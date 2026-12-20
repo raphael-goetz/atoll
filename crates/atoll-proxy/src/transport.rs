@@ -1,10 +1,7 @@
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::time::Duration;
 
 use atoll_observe::Counter;
-use atoll_wire::{FrameReader, FrameWriter, WireError, edge, exchange::SessionKeys, serverbound};
+use atoll_wire::{FrameReader, FrameWriter, WireError, exchange::SessionKeys, serverbound};
 use tokio::{
     io::BufReader,
     net::{
@@ -35,16 +32,16 @@ pub(crate) enum Phase {
     Play,
 }
 
-struct Input<'a> {
+struct Input {
     stream: FrameReader<BufReader<OwnedReadHalf>>,
-    bytes: &'a Counter,
+    bytes: Counter,
     side: Side,
     interval: Instant,
     packets: usize,
     decoded: usize,
 }
 
-impl Input<'_> {
+impl Input {
     async fn read(&mut self, phase: Phase) -> Result<Vec<u8>, ProxyError> {
         let packet = match phase {
             Phase::Handshake | Phase::Status | Phase::Login => {
@@ -78,12 +75,12 @@ impl Input<'_> {
     }
 }
 
-struct Output<'a> {
+struct Output {
     stream: FrameWriter<OwnedWriteHalf>,
-    bytes: &'a Counter,
+    bytes: Counter,
 }
 
-impl Output<'_> {
+impl Output {
     async fn write(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
         timeout(WRITE_TIMEOUT, self.stream.write(packet))
             .await
@@ -95,17 +92,17 @@ impl Output<'_> {
 
 /// A socket owns both cipher directions and its own negotiated threshold.
 /// Neither side borrows protocol state from its peer.
-pub(crate) struct Link<'a> {
-    input: Input<'a>,
-    output: Output<'a>,
+pub(crate) struct Link {
+    input: Input,
+    output: Output,
     phase: Phase,
 }
 
-impl<'a> Link<'a> {
+impl Link {
     pub(crate) fn new(
         socket: TcpStream,
         side: Side,
-        metrics: &'a Traffic,
+        metrics: &Traffic,
     ) -> Result<Self, ProxyError> {
         socket.set_nodelay(true)?;
         let (reader, writer) = socket.into_split();
@@ -113,14 +110,14 @@ impl<'a> Link<'a> {
             input: Input {
                 stream: FrameReader::new(BufReader::new(reader)),
                 side,
-                bytes: &metrics.inbound,
+                bytes: metrics.inbound.clone(),
                 interval: Instant::now(),
                 packets: 0,
                 decoded: 0,
             },
             output: Output {
                 stream: FrameWriter::new(writer),
-                bytes: &metrics.outbound,
+                bytes: metrics.outbound.clone(),
             },
             phase: Phase::Handshake,
         })
@@ -156,7 +153,10 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
-    pub(crate) async fn acknowledge(&mut self, threshold: Option<usize>) -> Result<(), ProxyError> {
+    pub(crate) async fn acknowledge(
+        mut self,
+        threshold: Option<usize>,
+    ) -> Result<Peer, ProxyError> {
         let ack = serverbound::login_acknowledged()?;
         match self.input.side {
             Side::Client => {
@@ -170,74 +170,82 @@ impl<'a> Link<'a> {
             self.input.stream.set_compression(size);
             self.output.stream.set_compression(size);
         }
-        self.transition(Phase::Configuration)
+        self.transition(Phase::Configuration)?;
+        Ok(Peer::start(self))
     }
 }
 
-// Both directions progress independently. Each owns at most one in-flight
-// packet and stops reading until its write completes. Neither a partial frame
-// nor an early configuration reply is discarded when the other side wakes.
-async fn relay_config(
-    input: &mut Input<'_>,
-    output: &mut Output<'_>,
-    finish_sent: &AtomicBool,
-    current: &(impl Fn() -> bool + Sync),
-) -> Result<(), ProxyError> {
-    let from_client = input.side == Side::Client;
-    loop {
-        let packet = input.read(Phase::Configuration).await?;
-        if edge::config_finished(&packet, from_client)? {
-            if from_client && !finish_sent.load(Ordering::Acquire) {
-                return Err(WireError::Invalid("early configuration acknowledgement").into());
+/// After login the framing options are fixed. Keep the one in-progress read
+/// alive across select branches, including a cutover in the middle of a
+/// length prefix. Reserve before reading so even a stalled client can have
+/// at most one extra decoded frame waiting on each socket.
+pub(crate) struct Peer {
+    frames: tokio::sync::mpsc::Receiver<Result<Vec<u8>, ProxyError>>,
+    reader: tokio::task::JoinHandle<()>,
+    output: Output,
+    phase: Phase,
+}
+
+impl Peer {
+    fn start(link: Link) -> Self {
+        let Link {
+            mut input,
+            output,
+            phase,
+        } = link;
+        let (sender, frames) = tokio::sync::mpsc::channel(1);
+        let reader = tokio::spawn(async move {
+            while let Ok(permit) = sender.reserve().await {
+                // Both post-login tables have the same frame limits. Only
+                // the session owner interprets packet IDs or changes tables.
+                let result = input.read(phase).await;
+                let failed = result.is_err();
+                permit.send(result);
+                if failed {
+                    break;
+                }
             }
-            if !current() {
-                return Err(ProxyError::Backend);
-            }
-            output.write(packet).await?;
-            if !from_client {
-                finish_sent.store(true, Ordering::Release);
-            }
-            return Ok(());
+        });
+        Self {
+            frames,
+            reader,
+            output,
+            phase,
         }
-        output.write(packet).await?;
+    }
+
+    pub(crate) fn playing(&self) -> bool {
+        self.phase == Phase::Play
+    }
+
+    pub(crate) fn transition(&mut self, next: Phase) -> Result<(), ProxyError> {
+        match (self.phase, next) {
+            (Phase::Configuration, Phase::Play) | (Phase::Play, Phase::Configuration) => {
+                self.phase = next;
+                Ok(())
+            }
+            _ => Err(WireError::Invalid("out-of-order state transition").into()),
+        }
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
+        self.frames
+            .recv()
+            .await
+            .ok_or(WireError::Invalid("reader stopped"))?
+    }
+
+    pub(crate) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
+        self.output.write(packet).await
+    }
+
+    pub(crate) fn idle(&mut self) {
+        self.output.stream.release_buffers();
     }
 }
 
-pub(crate) async fn configure(
-    client: &mut Link<'_>,
-    backend: &mut Link<'_>,
-    current: impl Fn() -> bool + Sync,
-) -> Result<(), ProxyError> {
-    let finish_sent = AtomicBool::new(false);
-    tokio::try_join!(
-        relay_config(
-            &mut client.input,
-            &mut backend.output,
-            &finish_sent,
-            &current
-        ),
-        relay_config(
-            &mut backend.input,
-            &mut client.output,
-            &finish_sent,
-            &current
-        )
-    )?;
-    client.transition(Phase::Play)?;
-    backend.transition(Phase::Play)
-}
-
-async fn relay_play(input: &mut Input<'_>, output: &mut Output<'_>) -> Result<(), ProxyError> {
-    loop {
-        let packet = input.read(Phase::Play).await?;
-        edge::check_play(&packet, input.side == Side::Client)?;
-        output.write(packet).await?;
-    }
-}
-
-pub(crate) async fn play(client: &mut Link<'_>, backend: &mut Link<'_>) -> Result<(), ProxyError> {
-    tokio::select! {
-        result = relay_play(&mut client.input, &mut backend.output) => result,
-        result = relay_play(&mut backend.input, &mut client.output) => result,
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.reader.abort();
     }
 }

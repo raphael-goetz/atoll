@@ -45,6 +45,8 @@ impl PositionSync {
 /// Clientbound play data used by a headless client on the pinned protocol.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayPacket {
+    /// Pause gameplay and acknowledge a return to the configuration packet table.
+    StartConfiguration,
     /// The server has admitted the local player to the world.
     Login {
         /// World-local ID of the client.
@@ -112,6 +114,7 @@ pub(crate) fn component(input: &mut &[u8]) -> Result<String, WireError> {
 pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
     let packet_id = PacketId(read_varint(&mut input)?);
     let packet = match packet_id {
+        id::START_CONFIGURATION => PlayPacket::StartConfiguration,
         id::LOGIN => {
             return Ok(PlayPacket::Login {
                 entity_id: input.get_i32_be().map_err(WireError::codec)?,

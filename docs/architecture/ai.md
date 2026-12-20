@@ -92,7 +92,8 @@ Open `/mcp` in either client. Ask it to read `atoll://v1/project`, report
 the active scope and call `system_info` with `{}`. The expected response
 includes the build, version and count of authorized operations. An empty
 job list is normal on a fresh installation. The setup above grants no
-domain writes. Later roadmap steps supply the domain operations.
+domain writes. For content authoring, use a network-scoped profile and the
+[Kraken workflow](../development/kraken-operations.md).
 
 On Unix with both clients installed, run the optional connection check
 from the repository root. It uses disposable client settings and a temporary
@@ -122,6 +123,7 @@ Enforcement happens in Rust at the registry and transaction boundaries.
 | `atoll://v1/schemas/system.info` | Operation input and result schemas |
 | `atoll://v1/plans/{plan_id}` | Pending plan, expiry, effects and approval status |
 | `atoll://v1/jobs` and `atoll://v1/jobs/{job_id}` | Authorized jobs, progress and terminal diagnostics |
+| [Kraken resources](../development/kraken-operations.md#paging-resources-and-prompts) | Schema versions, entries, draft diffs and release manifests |
 
 Use the dotted operation name for other documentation and schema resources.
 The prompts `diagnose_v1` and `prepare_change_v1` accept an optional
