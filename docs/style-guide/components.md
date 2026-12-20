@@ -10,6 +10,7 @@ Start with the task the user needs to complete. These pages describe the compone
 | [Controls](components/controls.md) | Buttons, form fields, choices, toggles, tabs and validation | `#controls` |
 | [Display and feedback](components/display.md) | Cards, tags, badges, alerts, avatars, progress, empty states and loading states | `#display` |
 | [Tables and charts](components/data.md) | Tables, numeric readings, charts, sparklines and counters | `#data` |
+| [Network operations](components/network.md) | Player flow, instance health, load, uptime, queues and capacity | `#network` |
 | [Navigation](components/navigation.md) | App shell, navigation, breadcrumbs, pagination, steps and timelines | `#navigation` |
 | [Overlays and toasts](components/overlays.md) | Dialogs, drawers, confirmation, menus, command search and transient notices | `#overlays` |
 | [Panes](components/panes.md) | Editing code, issuing console commands and reading live logs | `#operations` |

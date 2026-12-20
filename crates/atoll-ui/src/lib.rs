@@ -10,6 +10,7 @@ mod display;
 mod editor;
 mod game;
 mod icons;
+mod network;
 mod overlay;
 mod palette;
 mod panes;
@@ -27,6 +28,7 @@ pub use display::*;
 pub use editor::*;
 pub use game::*;
 pub use icons::*;
+pub use network::*;
 pub use overlay::*;
 pub use palette::*;
 pub use panes::*;
@@ -79,6 +81,7 @@ pub fn stylesheet() -> String {
         &display::stylesheet(),
         data::TABLE_CSS,
         data::CHART_CSS,
+        &network::stylesheet(),
         panes::CSS,
         panes::EDITOR_CSS,
         panes::SPLIT_CSS,

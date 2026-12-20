@@ -176,6 +176,7 @@ const FAMILIES: &[Family] = &[
         DisplayGallery,
     ),
     Family("data", "Tables and charts", Glyph::Overview, DataGallery),
+    Family("network", "Network views", Glyph::Servers, NetworkGallery),
     Family("navigation", "Navigation", Glyph::Menu, NavigationExamples),
     Family(
         "overlays",
