@@ -1,0 +1,164 @@
+# Node agent v0
+
+Run one unprivileged agent per environment. It starts one native game process
+and one small monitor per assignment. Control owns placement, the exact port
+and the process generation. The monitor owns the child handle, signals, probes
+and log pipes. Restarting the agent leaves the monitor and game running.
+
+## Provision a host
+
+1. Start the management API and create the network and deployment environment
+   as described in [the control guide](../atoll-control/README.md). The agent
+   makes outbound requests through [atoll-client](../atoll-client/src/lib.rs).
+   It opens no management listener. Use HTTPS with a trusted certificate
+   between machines. Plain HTTP is limited to loopback. Redirects are disabled.
+2. As staff, use `token.create` twice with `kind` set to `node`, the exact
+   network scope and explicit expiries. Give the short-lived enrollment
+   credential only `node.report`. Give the regular identity `node.assignments`
+   and `node.report`. Keep the two returned secrets in a service credential
+   manager. Only their non-secret IDs belong in the registration.
+3. Plan and apply `node.register` as the operator. Supply `network_id`, a unique
+   `name`, the existing `environment`, `enrollment_id`, `credential_id` for the
+   regular identity, `capacity`, optional `headroom`, and `ports` as disjoint
+   inclusive intervals. A pending host cannot receive placements. Control
+   consumes the bootstrap binding on `node.enroll`. Only the regular identity
+   can fetch work, download assigned artifacts and report observations.
+   Existing direct registrations can run without a bootstrap credential.
+4. Create a private directory owned by the service account with Unix mode
+   `0700`. Put the following in `node.toml`, replacing the two placeholders
+   with the network and registered node IDs. The supervision table shows
+   defaults. Omit optional labels, link capacity or cgroup delegation when
+   unknown.
+
+```toml
+network_id = "<network-id>"
+node_id = "<node-id>"
+environment = "dev"
+labels = ["local"]
+# network_mbps = 1000
+# cgroup_root = "<absolute delegated cgroup v2 directory>"
+
+[supervision]
+startup_ms = 60000
+grace_ms = 15000
+backoff_ms = 1000
+restart_limit = 3
+log_bytes = 1048576
+```
+
+5. Inject the regular secret as `ATOLL_NODE_TOKEN` and the bootstrap secret
+   as `ATOLL_ENROLLMENT_TOKEN` into the service environment. Run the command
+   below. Remove the bootstrap secret from the service environment after
+   activation. Subsequent runs need only the regular identity.
+
+```sh
+atoll node run --control http://localhost:8080 --data-dir ./node-data
+```
+
+The agent first tries the regular identity. If the registration is pending,
+it redeems the bootstrap binding, then polls again as the node. Restarting
+after a lost activation response therefore works. Wrong or revoked credentials
+cannot authorize work. The root locks out concurrent agents and records the
+control origin, network, host and environment in `identity.json`. Reuse the
+same origin spelling. No bearer secret is written there or passed to children.
+
+## Launch and recovery
+
+Publish the server executable and UTF-8 TOML containing a `[server]` table
+through the [template workflow](../atoll-control/README.md). The node polls
+the v1 operation API about once per second and retries transient failures
+with a delay of up to 15 seconds. It starts with a full snapshot on every
+restart. A saved cursor fences rollback. During a control outage the node
+keeps established processes running and waits for instructions before
+replacing failed children.
+
+- Each current and starting assignment counts against host headroom, memory,
+  CPU and its port range. The node checks for duplicate reservations and
+  probes the assigned port before launch. The server performs the final bind.
+  An unrelated process winning that race causes a failed start. Control
+  owns port selection, so the node never silently substitutes another port.
+- The agent fetches missing direct manifest pins through `node.artifact`.
+  It verifies BLAKE3 before cache publication and on reuse. A damaged cache
+  entry blocks launch. Inspect the failed digest, remove that entry while the
+  node is offline and use `group.reconcile` for an authorized retry. V0 moves
+  each blob as one base64 JSON response. Budget transient memory for both
+  encoded and decoded bytes and the client's request deadline for large pins.
+  The store's default maximum is 256 MiB per object.
+- The root contains `<environment>/cache/blobs/` and
+  `<environment>/instances/<instance-id>/<generation>/`. The latter holds
+  the rendered `atoll.toml`, launch record, monitor lock, status and logs.
+  The sibling `data/` persists across generations. Forwarding, if enabled,
+  reads only `data/forwarding.secret` under the instance root. See the
+  [server guide](../atoll-server/README.md) for the shared file format.
+  Writable worlds use the engine's writer fence. Mapless read-only and
+  copy-on-write assignments use disposable generation-local terrain with
+  chunk saving disabled. Explicit map pins fail closed until there is a
+  validated snapshot materializer. The node does not activate a Kraken
+  release or implement a distro switch on behalf of the runtime.
+- An exclusive monitor lock and durable claim precede child launch. PID,
+  parent PID, process start time, instance, generation and port are checked
+  on adoption. Only the monitor signals its own unreaped child. A stale PID
+  never authorizes a signal. If the monitor itself dies without an exit
+  receipt, the health sample loses liveness and readiness. Other verified
+  siblings remain supervised. Cordon the host, stop the agent and confirm
+  that the child and any world writer have exited before recovery. Use the
+  node identity to report `failed` for that exact generation, archive its
+  generation directory outside the active inventory, then restart the agent.
+  Uncordon and reconcile only after checking persistent world integrity.
+  When using a service manager, preserve the monitors' process groups on
+  agent restart.
+- Readiness requires the child log marker `Java listener ready` (or
+  `ATOLL_READY` for a test runtime) and a successful loopback TCP probe.
+  Losing the probe withdraws local readiness. Five seconds of continuous
+  failure or the startup deadline terminates the child. These process-level
+  checks precede the authenticated runtime link in roadmap step 16.
+- Drain and stop send SIGTERM. The rendered server grace leaves time for
+  shutdown within the monitor deadline. After the deadline the monitor
+  forces termination and waits for exit. Reasons distinguish cancellation,
+  graceful exit, force, startup and health timeouts, and abnormal exit.
+  The exit code or signal is preserved in `status.json`. Player counts, TPS
+  and explicit save or discard acknowledgements require the step 16 link.
+- A crash report withdraws readiness and requests a fresh generation in the
+  same transaction. Control rechecks startup capacity and cordoning before
+  retaining the port. Retries wait one, two and four seconds by default,
+  doubling from `backoff_ms` up to one minute. The control ceiling is eight
+  retries. Exhaustion, a cordon, insufficient startup capacity or a bad pin
+  leaves the replica failed. Inspect `instance.list`, fix the cause and
+  apply `group.reconcile` to restore desired capacity. Scale to zero to
+  retire a group. Stopping the agent alone preserves its games.
+
+## Resource enforcement and observations
+
+| Host | Enforcement |
+| --- | --- |
+| All supported hosts | Reserve startup and steady resources. Cap each simulation, compute, generation and chunk I/O pool at the smaller of available parallelism and the steady CPU budget rounded up to whole cores, with a minimum of one. Bound Tokio and Rayon through worker-count environment variables. |
+| Linux with delegated cgroup v2 | Configure an absolute `cgroup_root` with CPU, memory and PIDs controllers delegated to the service account. A helper joins a fresh leaf before executing server code. Set `cpu.max` and `memory.max` at startup and reduce them to steady limits on readiness. Set `pids.max` to 64 plus 16 per allowed core. Missing controllers or failed writes block launch. |
+| macOS and Linux without delegation | Reservations and worker limits apply. Kernel CPU, resident memory and process-count caps are unavailable in this mode. A structured warning and `limits_enforced = false` expose this. |
+
+Use separate OS accounts, private roots, node credentials and reservations
+for development and production, even on a shared machine. Native execution
+trusts the operator who publishes the executable. Same-user processes can
+access same-user files. Use independently isolated hosts for untrusted code.
+
+Read `node.health` with `network.read` and the network and node IDs. The
+agent sends observations after transitions and about every ten seconds.
+Control retains the latest sample in each of 30 rotating ten-second slots.
+It includes host CPU, memory, disk, Linux I/O pressure where available, up
+to 256 cached digests and up to 1024 process samples with RSS, CPU, readiness
+and enforcement status. Check sample timestamps for staleness. Heartbeats
+cannot allocate seats. Transition history is in `instance.list`.
+
+Each output stream keeps a current log and one rotated file. A new launch
+keeps the previous generation for diagnosis and prunes older confirmed
+exits. Rotation counts and log errors appear in `status.json` and health
+samples. Protect raw child output as private operational data. Structured
+agent events contain
+operation ID, generation, instance, template revision and diagnostic codes.
+Raw child output stays on the node.
+
+## Verification
+
+Run `cargo test -p atoll-node`. The [acceptance binary](tests/supervision.rs)
+hosts an authenticated control API and runs a [test child](tests/fixture/mod.rs)
+as a separate native process. The suite needs no engine build or external
+service. Live cgroup enforcement additionally needs a delegated Linux host.

@@ -648,3 +648,131 @@ async fn grants_scope_and_validation_errors_are_checked_before_scheduling() {
     }
     assert_eq!(f.node.poll(&host).await, before);
 }
+
+#[tokio::test]
+async fn health_is_bounded_to_the_reporting_identity_and_never_advances_placement() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let other = FakeNode::register(&host, f.network, "other").await;
+    let node = f.node.client(&host);
+    let operator = host.operator();
+    let snapshot = f.node.poll(&host).await;
+    let assignment = &snapshot["assignments"][0];
+    let mut heartbeat = json!({
+        "network_id": f.network, "node_id": f.node.id, "generation": snapshot["generation"],
+        "architecture": "test", "labels": ["test"], "logical_cpus": 4,
+        "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
+        "cached_digests": [f.template["manifest"]["configuration"]],
+        "instances": [{
+            "instance_id":assignment["id"], "generation": assignment["generation"],
+            "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+            "attempts": 1, "limits_enforced": false, "log_rotations": 0, "log_error": false
+        }]
+    });
+    let name = control::NODE_HEARTBEAT;
+    let other_node = other.client(&host);
+    other_node.denied(name, heartbeat.clone()).await;
+    let mut forged = heartbeat.clone();
+    forged["node_id"] = json!(other.id);
+    other_node.denied(name, forged).await;
+    node.denied("node.health", f.node.reference()).await;
+    assert_eq!(
+        operator.read("node.health", f.node.reference()).await,
+        json!([])
+    );
+
+    let stale = node.plan(name, &heartbeat).await;
+    let at = node.change(name, heartbeat.clone()).await;
+    assert_eq!(
+        node.apply(name, heartbeat.clone(), &stale)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let samples = operator.read("node.health", f.node.reference()).await;
+    assert_eq!(samples[0]["at"], at);
+    assert_eq!(samples[0]["heartbeat"]["instances"], heartbeat["instances"]);
+    assert_eq!(f.node.poll(&host).await, snapshot);
+    assert_eq!(
+        operator.read("instance.list", f.group.clone()).await[0]["phase"],
+        "assigned"
+    );
+
+    for (field, invalid_value) in [
+        ("io_pressure_millis", json!(1001)),
+        ("labels", json!(vec!["x"; 33])),
+        ("cached_digests", json!(["invalid"])),
+    ] {
+        let mut bad = heartbeat.clone();
+        bad[field] = invalid_value;
+        assert_eq!(
+            node.preview(name, bad).await.unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+    let mut stale = heartbeat.clone();
+    stale["instances"][0]["generation"] = json!(0);
+    assert_eq!(
+        node.preview(name, stale).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let mut stale = heartbeat.clone();
+    stale["generation"] = json!(1);
+    assert_eq!(
+        node.preview(name, stale).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    f.node.report(&host, assignment, "failed").await;
+    assert_eq!(
+        node.preview(name, heartbeat.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    heartbeat["instances"] = json!([]);
+    node.change(name, heartbeat).await;
+}
+
+#[tokio::test]
+async fn crash_replacement_rechecks_the_whole_startup_peak() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    host.operator().change("group.scale", f.scale(2)).await;
+    let snapshot = f.node.poll(&host).await;
+    let first = &snapshot["assignments"][0];
+    for a in snapshot["assignments"].as_array().unwrap() {
+        for phase in ["preparing", "starting", "ready"] {
+            f.node.report(&host, a, phase).await;
+        }
+    }
+    let mut crash = f.node.observation(first, "failed");
+    crash["restart"] = json!(true);
+    let node = f.node.client(&host);
+    let stale = node.plan(control::NODE_REPORT, &crash).await;
+    assert_eq!(stale.impact.changes["replacement"]["generation"], 2);
+    // Two steady reservations and the third startup now consume all memory.
+    host.operator().change("group.scale", f.scale(3)).await;
+    let error = node
+        .apply(control::NODE_REPORT, crash.clone(), &stale)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let safe = node.plan(control::NODE_REPORT, &crash).await;
+    assert!(safe.impact.changes["replacement"].is_null());
+    node.apply(control::NODE_REPORT, crash, &safe)
+        .await
+        .unwrap();
+    let after = f.node.poll(&host).await;
+    assert_eq!(after["assignments"].as_array().unwrap().len(), 2);
+    assert!(
+        after["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["id"] != first["id"])
+    );
+}

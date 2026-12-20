@@ -1,0 +1,126 @@
+//! Test server run by the supervision harness in a separate process.
+
+use std::{
+    env, fs,
+    io::{self, Write},
+    net::Ipv4Addr,
+    path::Path,
+    time::Duration,
+};
+
+use serde::Deserialize;
+use tokio::net::TcpListener;
+
+#[derive(Deserialize)]
+struct Launch {
+    instance: atoll_types::InstanceId,
+    generation: u64,
+    port: u16,
+    steady: atoll_control::Resources,
+}
+
+fn settings() -> io::Result<u16> {
+    let launch: Launch = serde_json::from_slice(&fs::read("launch.json")?)?;
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args
+        != [
+            "--config",
+            "atoll.toml",
+            "--data-dir",
+            "../data",
+            "--port",
+            &launch.port.to_string(),
+        ]
+        || launch.port == 0
+    {
+        return Err(io::Error::other("unexpected server arguments"));
+    }
+    let threads = launch.steady.cpu_millis.div_ceil(1000).clamp(
+        1,
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+    );
+    for (name, value) in [
+        ("ATOLL_INSTANCE_ID", launch.instance.to_string()),
+        ("ATOLL_GENERATION", launch.generation.to_string()),
+        ("TOKIO_WORKER_THREADS", threads.to_string()),
+        ("RAYON_NUM_THREADS", threads.to_string()),
+    ] {
+        if env::var(name).ok() != Some(value) {
+            return Err(io::Error::other(
+                "incorrect process identity or worker count",
+            ));
+        }
+    }
+    if env::vars_os().any(|(name, _)| name.to_string_lossy().contains("TOKEN")) {
+        return Err(io::Error::other("unexpected inherited credential"));
+    }
+    let config: toml::Table = toml::from_str(&fs::read_to_string("atoll.toml")?)
+        .map_err(|_| io::Error::other("invalid instance configuration"))?;
+    let server = &config["server"];
+    if server["port"].as_integer() != Some(i64::from(launch.port))
+        || server["data_dir"].as_str() != Some("../data")
+        || server["bind_address"]
+            .as_str()
+            .and_then(|s| s.parse::<Ipv4Addr>().ok())
+            != Some(Ipv4Addr::LOCALHOST)
+    {
+        return Err(io::Error::other("incorrect instance configuration"));
+    }
+    for worker in ["simulation", "compute", "generation", "chunk_io"] {
+        if !server["workers"][worker]
+            .as_integer()
+            .is_some_and(|n| (1..=i64::from(threads)).contains(&n))
+        {
+            return Err(io::Error::other("worker limit exceeded"));
+        }
+    }
+    Ok(launch.port)
+}
+
+/// Bind the rendered endpoint, signal readiness, and respond to test controls.
+pub(super) async fn server() -> io::Result<()> {
+    let port = settings()?;
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    if Path::new("../data/crash-always").try_exists()? {
+        std::process::exit(42);
+    }
+    writeln!(io::stdout().lock(), "ATOLL_READY")?;
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    let mut flooded = false;
+    loop {
+        tokio::select! {
+            result = listener.accept() => drop(result?),
+            _ = async {
+                #[cfg(unix)]
+                term.recv().await;
+                #[cfg(not(unix))]
+                let _ = tokio::signal::ctrl_c().await;
+            } => {
+                fs::File::create("term")?.sync_all()?;
+                if !Path::new("ignore-term").try_exists()? {
+                    return Ok(());
+                }
+            },
+            _ = tick.tick() => {
+                // A failed test drops its temporary directory without stopping us.
+                if !Path::new("launch.json").try_exists()? {
+                    return Ok(());
+                }
+                if Path::new("crash").try_exists()? || Path::new("../data/crash-always").try_exists()? {
+                    std::process::exit(42);
+                }
+                if !flooded && Path::new("flood").try_exists()? {
+                    let bytes = [b'x'; 16 * 1024];
+                    let mut out = io::stdout().lock();
+                    out.write_all(&bytes)?;
+                    out.flush()?;
+                    io::stderr().lock().write_all(&bytes)?;
+                    fs::File::create("flooded")?.sync_all()?;
+                    flooded = true;
+                }
+            }
+        }
+    }
+}

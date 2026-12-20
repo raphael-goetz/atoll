@@ -106,6 +106,7 @@ pub struct Prepared<T> {
     pub impact: Impact,
     /// Private revision preconditions for the registry digest.
     pub observed: Value,
+    pub(crate) sample: Option<Box<crate::HealthSample>>,
     output: T,
     snapshot: Snapshot,
 }
@@ -142,6 +143,9 @@ impl<T: Clone> Prepared<T> {
                 history.extend_from_slice(entries);
                 tx.put(HISTORY, &key, &history, None)?;
             }
+        }
+        if let Some(sample) = &self.sample {
+            sample.commit(tx)?;
         }
         Ok(self.output.clone())
     }
@@ -204,7 +208,7 @@ impl Snapshot {
             .desired
             .nodes
             .get(&node)
-            .is_none_or(|n| n.credential_id != token)
+            .is_none_or(|n| n.credential_id != token || n.enrollment_id.is_some())
         {
             return Err(forbidden());
         }
@@ -229,6 +233,7 @@ impl Snapshot {
                 "observed": self.observed_version,
                 "networks": self.index_version,
             }),
+            sample: None,
             impact,
             output,
             snapshot: self,

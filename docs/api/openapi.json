@@ -4044,6 +4044,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "restarts": {
+            "default": 0,
+            "description": "Consecutive automatic replacements since the last operator reconciliation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "revision": {
             "description": "Immutable template version chosen at assignment time.",
             "format": "uint64",
@@ -4060,6 +4067,7 @@
           "group_id",
           "node_id",
           "generation",
+          "restarts",
           "port",
           "intent",
           "template_id",
@@ -4146,6 +4154,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "restarts": {
+                "default": 0,
+                "description": "Consecutive automatic replacements since the last operator reconciliation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "revision": {
                 "description": "Immutable template version chosen at assignment time.",
                 "format": "uint64",
@@ -4169,6 +4184,7 @@
               "group_id",
               "node_id",
               "generation",
+              "restarts",
               "port",
               "intent",
               "template_id",
@@ -4428,6 +4444,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "restarts": {
+            "default": 0,
+            "description": "Consecutive automatic replacements since the last operator reconciliation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "revision": {
             "description": "Immutable template version chosen at assignment time.",
             "format": "uint64",
@@ -4444,6 +4467,7 @@
           "group_id",
           "node_id",
           "generation",
+          "restarts",
           "port",
           "intent",
           "template_id",
@@ -5301,6 +5325,61 @@
         "title": "Array_of_Network",
         "type": "array"
       },
+      "node.artifact.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Retrieve one immutable artifact pinned to a current local assignment.",
+        "properties": {
+          "digest": {
+            "description": "Direct pin from the assignment manifest.",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Reject retired, stopped or reassigned generations.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.artifact.Input/$defs/InstanceId",
+            "description": "Exact instance requesting the bytes."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.artifact.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.artifact.Input/$defs/NodeId",
+            "description": "Registered node requesting the file."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation",
+          "digest"
+        ],
+        "title": "FetchArtifact",
+        "type": "object"
+      },
+      "node.artifact.Output": {
+        "title": "string",
+        "type": "string"
+      },
       "node.assignments.Input": {
         "$defs": {
           "NetworkId": {
@@ -5510,9 +5589,167 @@
             ],
             "type": "object"
           },
+          "Node": {
+            "description": "A registered host. No machine addresses or credential material are stored.",
+            "properties": {
+              "capacity": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/Resources",
+                "description": "Total resources."
+              },
+              "cordoned": {
+                "description": "Prevent new placements while retaining existing assignments.",
+                "type": "boolean"
+              },
+              "credential_id": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/TokenId",
+                "description": "Non-secret reference to this agent's delegated credential."
+              },
+              "enrollment_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/TokenId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+              },
+              "environment": {
+                "default": null,
+                "description": "Restrict this agent to a single deployment environment.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "headroom": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/Resources",
+                "description": "Reserved host resources."
+              },
+              "id": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/NodeId",
+                "description": "Stable host identity."
+              },
+              "monthly_cost_cents": {
+                "description": "Fixed cost of the existing host, in monthly euro cents. Absent if unknown.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Network-local name.",
+                "type": "string"
+              },
+              "ports": {
+                "description": "Assignable process ports, ordered and disjoint.",
+                "items": {
+                  "$ref": "#/components/schemas/node.assignments.Output/$defs/PortRange"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "credential_id",
+              "enrollment_id",
+              "environment",
+              "capacity",
+              "headroom",
+              "ports",
+              "monthly_cost_cents",
+              "cordoned"
+            ],
+            "type": "object"
+          },
           "NodeId": {
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "Phase": {
+            "description": "Observed lifecycle of one instance generation.",
+            "oneOf": [
+              {
+                "const": "pending",
+                "description": "Requested.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "Resources reserved and available for polling.",
+                "type": "string"
+              },
+              {
+                "const": "preparing",
+                "description": "Fetching and verifying inputs.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "Process launched, readiness outstanding.",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "description": "Healthy and accepting work.",
+                "type": "string"
+              },
+              {
+                "const": "allocated",
+                "description": "Serving allocated work.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "No new admissions.",
+                "type": "string"
+              },
+              {
+                "const": "saving",
+                "description": "Final checkpoint in progress.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Exit confirmed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Failed launch or confirmed abnormal exit.",
+                "type": "string"
+              }
+            ]
+          },
+          "PortRange": {
+            "additionalProperties": false,
+            "description": "Inclusive process port interval.",
+            "properties": {
+              "first": {
+                "description": "First usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last": {
+                "description": "Last usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "first",
+              "last"
+            ],
+            "type": "object"
           },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -5564,6 +5801,15 @@
             "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Work": {
             "description": "Everything required to adopt or launch this lifetime.",
             "properties": {
@@ -5597,10 +5843,25 @@
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/NodeId",
                 "description": "Host that owns this generation."
               },
+              "observed_at": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/Timestamp",
+                "description": "Controller timestamp of the last transition, including restart backoff."
+              },
+              "phase": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/Phase",
+                "description": "Last accepted phase, so a reconnect need not guess which reports committed."
+              },
               "port": {
                 "description": "Exclusive port reservation for this lifetime.",
                 "format": "uint16",
                 "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "restarts": {
+                "default": 0,
+                "description": "Consecutive automatic replacements since the last operator reconciliation.",
+                "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -5620,12 +5881,15 @@
               "group_id",
               "node_id",
               "generation",
+              "restarts",
               "port",
               "intent",
               "template_id",
               "revision",
               "manifest",
-              "environment"
+              "environment",
+              "phase",
+              "observed_at"
             ],
             "type": "object"
           },
@@ -5665,12 +5929,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "node": {
+            "$ref": "#/components/schemas/node.assignments.Output/$defs/Node",
+            "description": "Exact host limits, port ranges and deployment boundary."
+          },
           "unchanged": {
             "description": "If true, retain the previous snapshot unchanged.",
             "type": "boolean"
           }
         },
         "required": [
+          "node",
           "generation",
           "unchanged",
           "assignments"
@@ -5786,6 +6055,26 @@
             "$ref": "#/components/schemas/node.cordon.Output/$defs/TokenId",
             "description": "Non-secret reference to this agent's delegated credential."
           },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.cordon.Output/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+          },
+          "environment": {
+            "default": null,
+            "description": "Restrict this agent to a single deployment environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "headroom": {
             "$ref": "#/components/schemas/node.cordon.Output/$defs/Resources",
             "description": "Reserved host resources."
@@ -5819,6 +6108,8 @@
           "id",
           "name",
           "credential_id",
+          "enrollment_id",
+          "environment",
           "capacity",
           "headroom",
           "ports",
@@ -5827,6 +6118,650 @@
         ],
         "title": "Node",
         "type": "object"
+      },
+      "node.enroll.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Activate a pre-authorized host once using its bootstrap identity.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/node.enroll.Input/$defs/NetworkId",
+            "description": "Network containing the registration."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.enroll.Input/$defs/NodeId",
+            "description": "Only this host's bootstrap credential can activate it."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id"
+        ],
+        "title": "Enroll",
+        "type": "object"
+      },
+      "node.enroll.Output": {
+        "$defs": {
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PortRange": {
+            "additionalProperties": false,
+            "description": "Inclusive process port interval.",
+            "properties": {
+              "first": {
+                "description": "First usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last": {
+                "description": "Last usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A registered host. No machine addresses or credential material are stored.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/node.enroll.Output/$defs/Resources",
+            "description": "Total resources."
+          },
+          "cordoned": {
+            "description": "Prevent new placements while retaining existing assignments.",
+            "type": "boolean"
+          },
+          "credential_id": {
+            "$ref": "#/components/schemas/node.enroll.Output/$defs/TokenId",
+            "description": "Non-secret reference to this agent's delegated credential."
+          },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.enroll.Output/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+          },
+          "environment": {
+            "default": null,
+            "description": "Restrict this agent to a single deployment environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/node.enroll.Output/$defs/Resources",
+            "description": "Reserved host resources."
+          },
+          "id": {
+            "$ref": "#/components/schemas/node.enroll.Output/$defs/NodeId",
+            "description": "Stable host identity."
+          },
+          "monthly_cost_cents": {
+            "description": "Fixed cost of the existing host, in monthly euro cents. Absent if unknown.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Network-local name.",
+            "type": "string"
+          },
+          "ports": {
+            "description": "Assignable process ports, ordered and disjoint.",
+            "items": {
+              "$ref": "#/components/schemas/node.enroll.Output/$defs/PortRange"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "credential_id",
+          "enrollment_id",
+          "environment",
+          "capacity",
+          "headroom",
+          "ports",
+          "monthly_cost_cents",
+          "cordoned"
+        ],
+        "title": "Node",
+        "type": "object"
+      },
+      "node.health.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read the newest sample in each of a node's 30 rotating ten-second slots.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/node.health.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.health.Input/$defs/NodeId",
+            "description": "Registered node to inspect."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id"
+        ],
+        "title": "NodeHealth",
+        "type": "object"
+      },
+      "node.health.Output": {
+        "$defs": {
+          "HealthSample": {
+            "description": "One controller-timestamped observation in a ten-second bucket.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/Timestamp",
+                "description": "Time of acceptance on the control host."
+              },
+              "heartbeat": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/Heartbeat",
+                "description": "Inventory and running assignments at the time of the report."
+              }
+            },
+            "required": [
+              "at",
+              "heartbeat"
+            ],
+            "type": "object"
+          },
+          "Heartbeat": {
+            "additionalProperties": false,
+            "description": "A bounded inventory and pressure sample from an enrolled node.",
+            "properties": {
+              "architecture": {
+                "description": "Machine architecture, without a host name.",
+                "type": "string"
+              },
+              "available_disk_bytes": {
+                "description": "Space available on the data volume when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "available_memory_bytes": {
+                "description": "Memory available to applications in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cached_digests": {
+                "description": "Up to 256 distinct cached artifact digests.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cpu_millis": {
+                "description": "Observed total CPU use in thousandths of a core.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "generation": {
+                "description": "Last assignment cursor processed by this node.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instances": {
+                "description": "Up to 1024 observations from active assignments.",
+                "items": {
+                  "$ref": "#/components/schemas/node.health.Output/$defs/InstanceHealth"
+                },
+                "type": "array"
+              },
+              "io_pressure_millis": {
+                "description": "Fraction of wall time stalled on I/O, in thousandths.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "labels": {
+                "description": "Up to 32 short, non-sensitive placement labels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "logical_cpus": {
+                "description": "Online logical processors.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "network_id": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/NetworkId",
+                "description": "Owning network."
+              },
+              "network_mbps": {
+                "description": "Operator-declared link capacity in megabits per second when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/NodeId",
+                "description": "Must match the caller's registered identity."
+              },
+              "physical_cpus": {
+                "description": "Physical cores where known.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_memory_bytes": {
+                "description": "Host memory in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "network_id",
+              "node_id",
+              "generation",
+              "labels",
+              "architecture",
+              "physical_cpus",
+              "logical_cpus",
+              "total_memory_bytes",
+              "available_memory_bytes",
+              "available_disk_bytes",
+              "io_pressure_millis",
+              "network_mbps",
+              "cpu_millis",
+              "cached_digests",
+              "instances"
+            ],
+            "type": "object"
+          },
+          "InstanceHealth": {
+            "additionalProperties": false,
+            "description": "One supervised process, including any interval spent waiting for a retry.",
+            "properties": {
+              "attempts": {
+                "description": "Number of launches since the last operator reconciliation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cpu_millis": {
+                "description": "Observed CPU use in thousandths of a core.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "generation": {
+                "description": "Exact assignment lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/InstanceId",
+                "description": "Replica assigned to this node."
+              },
+              "limits_enforced": {
+                "description": "The host applied hard limits to this process.",
+                "type": "boolean"
+              },
+              "live": {
+                "description": "The process is still alive.",
+                "type": "boolean"
+              },
+              "log_error": {
+                "default": false,
+                "description": "An output pipe or the log sink reported a gap.",
+                "type": "boolean"
+              },
+              "log_rotations": {
+                "default": 0,
+                "description": "Rotations across stdout and stderr. Earlier output may have expired.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ready": {
+                "description": "The runtime announced readiness and its endpoint is reachable.",
+                "type": "boolean"
+              },
+              "rss_bytes": {
+                "description": "Resident memory in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "live",
+              "ready",
+              "cpu_millis",
+              "rss_bytes",
+              "attempts",
+              "limits_enforced",
+              "log_rotations",
+              "log_error"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/node.health.Output/$defs/HealthSample"
+        },
+        "title": "Array_of_HealthSample",
+        "type": "array"
+      },
+      "node.heartbeat.Input": {
+        "$defs": {
+          "InstanceHealth": {
+            "additionalProperties": false,
+            "description": "One supervised process, including any interval spent waiting for a retry.",
+            "properties": {
+              "attempts": {
+                "description": "Number of launches since the last operator reconciliation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cpu_millis": {
+                "description": "Observed CPU use in thousandths of a core.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "generation": {
+                "description": "Exact assignment lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/InstanceId",
+                "description": "Replica assigned to this node."
+              },
+              "limits_enforced": {
+                "description": "The host applied hard limits to this process.",
+                "type": "boolean"
+              },
+              "live": {
+                "description": "The process is still alive.",
+                "type": "boolean"
+              },
+              "log_error": {
+                "default": false,
+                "description": "An output pipe or the log sink reported a gap.",
+                "type": "boolean"
+              },
+              "log_rotations": {
+                "default": 0,
+                "description": "Rotations across stdout and stderr. Earlier output may have expired.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ready": {
+                "description": "The runtime announced readiness and its endpoint is reachable.",
+                "type": "boolean"
+              },
+              "rss_bytes": {
+                "description": "Resident memory in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "live",
+              "ready",
+              "cpu_millis",
+              "rss_bytes",
+              "attempts",
+              "limits_enforced"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A bounded inventory and pressure sample from an enrolled node.",
+        "properties": {
+          "architecture": {
+            "description": "Machine architecture, without a host name.",
+            "type": "string"
+          },
+          "available_disk_bytes": {
+            "description": "Space available on the data volume when known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "available_memory_bytes": {
+            "description": "Memory available to applications in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cached_digests": {
+            "description": "Up to 256 distinct cached artifact digests.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cpu_millis": {
+            "description": "Observed total CPU use in thousandths of a core.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "description": "Last assignment cursor processed by this node.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instances": {
+            "description": "Up to 1024 observations from active assignments.",
+            "items": {
+              "$ref": "#/components/schemas/node.heartbeat.Input/$defs/InstanceHealth"
+            },
+            "type": "array"
+          },
+          "io_pressure_millis": {
+            "description": "Fraction of wall time stalled on I/O, in thousandths.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "labels": {
+            "description": "Up to 32 short, non-sensitive placement labels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "logical_cpus": {
+            "description": "Online logical processors.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "network_mbps": {
+            "description": "Operator-declared link capacity in megabits per second when known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NodeId",
+            "description": "Must match the caller's registered identity."
+          },
+          "physical_cpus": {
+            "description": "Physical cores where known.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total_memory_bytes": {
+            "description": "Host memory in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "generation",
+          "labels",
+          "architecture",
+          "logical_cpus",
+          "total_memory_bytes",
+          "available_memory_bytes",
+          "cpu_millis",
+          "cached_digests",
+          "instances"
+        ],
+        "title": "Heartbeat",
+        "type": "object"
+      },
+      "node.heartbeat.Output": {
+        "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+        "format": "date-time",
+        "title": "Timestamp",
+        "type": "string"
       },
       "node.list.Input": {
         "$defs": {
@@ -5866,6 +6801,26 @@
                 "$ref": "#/components/schemas/node.list.Output/$defs/TokenId",
                 "description": "Non-secret reference to this agent's delegated credential."
               },
+              "enrollment_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.list.Output/$defs/TokenId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+              },
+              "environment": {
+                "default": null,
+                "description": "Restrict this agent to a single deployment environment.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "headroom": {
                 "$ref": "#/components/schemas/node.list.Output/$defs/Resources",
                 "description": "Reserved host resources."
@@ -5899,6 +6854,8 @@
               "id",
               "name",
               "credential_id",
+              "enrollment_id",
+              "environment",
               "capacity",
               "headroom",
               "ports",
@@ -6040,6 +6997,24 @@
             "$ref": "#/components/schemas/node.register.Input/$defs/TokenId",
             "description": "Non-secret delegated node token ID."
           },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.register.Input/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional one-use bootstrap credential, distinct from the node identity."
+          },
+          "environment": {
+            "description": "Required for bootstrap enrollment. Legacy pre-bound hosts may omit it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "headroom": {
             "$ref": "#/components/schemas/node.register.Input/$defs/Resources",
             "default": {
@@ -6156,6 +7131,26 @@
             "$ref": "#/components/schemas/node.register.Output/$defs/TokenId",
             "description": "Non-secret reference to this agent's delegated credential."
           },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.register.Output/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+          },
+          "environment": {
+            "default": null,
+            "description": "Restrict this agent to a single deployment environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "headroom": {
             "$ref": "#/components/schemas/node.register.Output/$defs/Resources",
             "description": "Reserved host resources."
@@ -6189,6 +7184,8 @@
           "id",
           "name",
           "credential_id",
+          "enrollment_id",
+          "environment",
           "capacity",
           "headroom",
           "ports",
@@ -6345,6 +7342,11 @@
           "reason": {
             "description": "Short reason code, without logs or operator-entered data.",
             "type": "string"
+          },
+          "restart": {
+            "default": false,
+            "description": "Request a fresh generation after confirmed abnormal exit.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -11771,6 +12773,98 @@
         "x-version": 1
       }
     },
+    "/v1/operations/node.artifact": {
+      "post": {
+        "description": "Fetch a verified assignment artifact as base64",
+        "operationId": "node.artifact",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.artifact.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.artifact.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Fetch a verified assignment artifact as base64",
+        "x-capability": "node.assignments",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/node.assignments": {
       "post": {
         "description": "Poll the enrolled node's current assignments",
@@ -11987,6 +13081,358 @@
         ],
         "summary": "Disable or restore new placements on a node",
         "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.enroll": {
+      "post": {
+        "description": "Activate a pre-authorized node identity once",
+        "operationId": "node.enroll",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.enroll.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.enroll.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Activate a pre-authorized node identity once",
+        "x-capability": "node.report",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.health": {
+      "post": {
+        "description": "Inspect recent host and process health samples",
+        "operationId": "node.health",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.health.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.health.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect recent host and process health samples",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.heartbeat": {
+      "post": {
+        "description": "Report health for this node and its current assignments",
+        "operationId": "node.heartbeat",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.heartbeat.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.heartbeat.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Report health for this node and its current assignments",
+        "x-capability": "node.report",
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,

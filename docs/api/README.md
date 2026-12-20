@@ -35,12 +35,12 @@ credentials have different audiences. A staff session travels in the
 `{"namespace":"build"}`. Omit it for global administration. An unrecognized
 or out-of-scope credential never falls back to local access.
 
-The two node operations, `node.assignments` and `node.report`, require a
-dedicated node bearer and the exact network in `X-Atoll-Scope`. Issue a
-network-scoped `node` credential through `token.create` with these two
-capabilities. Bind its non-secret ID to the host with `node.register`.
-The agent can then poll assignments and plan and apply observations.
-The host rejects this bearer on all other HTTP routes, including discovery.
+The agent operations `node.enroll`, `node.assignments`, `node.artifact`,
+`node.report` and `node.heartbeat` require a dedicated node bearer and the
+exact network in `X-Atoll-Scope`. Bind the non-secret credential IDs with
+`node.register` as described in the [node guide](../../crates/atoll-node/README.md).
+The host rejects node bearers on all other HTTP routes, including discovery.
+Operators inspect samples with `node.health` under `network.read`.
 
 Only `POST /v1/operations/auth.login` accepts an anonymous invocation.
 Plan with the handle, password and optional second factor in `input`, then

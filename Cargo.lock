@@ -316,6 +316,8 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-mcp",
+ "atoll-node",
+ "atoll-observe",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -515,6 +517,25 @@ version = "0.0.0"
 [[package]]
 name = "atoll-node"
 version = "0.0.0"
+dependencies = [
+ "atoll-api",
+ "atoll-auth",
+ "atoll-client",
+ "atoll-control",
+ "atoll-ops",
+ "atoll-store",
+ "atoll-types",
+ "axum",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+]
 
 [[package]]
 name = "atoll-observe"
@@ -537,6 +558,7 @@ dependencies = [
  "atoll-kraken",
  "atoll-store",
  "atoll-types",
+ "base64 0.22.1",
  "blake3",
  "getrandom 0.4.4",
  "schemars",

@@ -32,6 +32,8 @@ fn scenario(policy: Policy) -> (Desired, GroupId, NodeId) {
             id: node,
             name: "host".into(),
             credential_id: TokenId::generate(),
+            enrollment_id: None,
+            environment: None,
             capacity: resources(2000, 4096),
             headroom: resources(200, 256),
             ports: vec![PortRange {
@@ -173,4 +175,17 @@ fn concurrent_peaks_headroom_and_drains_reserve_cpu_memory_and_ports() {
     o.insert(next.id, report(next, Phase::Failed, now));
     let retry = reconcile(&d, &o, id, now).unwrap();
     assert_eq!(retry.actions[0].assignment().generation, 3);
+}
+
+#[test]
+fn placement_excludes_pending_enrollment_and_wrong_environment() {
+    let (mut desired, group, id) = scenario(Policy::Fixed { replicas: 1 });
+    for (environment, bootstrap) in [("dev", Some(TokenId::generate())), ("production", None)] {
+        let node = desired.nodes.get_mut(&id).unwrap();
+        node.environment = Some(environment.into());
+        node.enrollment_id = bootstrap;
+        let result = reconcile(&desired, &Observed::new(), group, Timestamp::now()).unwrap();
+        assert!(result.actions.is_empty());
+        assert_eq!(result.blocked.len(), 1);
+    }
 }
