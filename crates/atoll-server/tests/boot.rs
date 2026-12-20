@@ -56,7 +56,10 @@ async fn void_server_answers_a_java_ping_then_stops() -> Result<()> {
     assert_eq!(status.motd, config.motd);
     assert_eq!(status.max_players, config.max_players);
     assert_eq!(env::current_dir()?, original);
-    assert!(data.path().join("world/level.dat").is_file());
+    assert_eq!(
+        data.path().join("world/level.dat").is_file(),
+        config.storage.mode == atoll_pumpkin::StorageMode::Writable
+    );
     assert!(data.path().join("data/ops.json").is_file());
     Ok(())
 }

@@ -71,7 +71,8 @@ impl BlockBehaviour for NetherPortalBlock {
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         let level_info = args.world.level_info.load();
         let difficulty = level_info.difficulty;
-        if !level_info.game_rules.spawn_mobs
+        if !args.world.natural_spawning_enabled()
+            || !level_info.game_rules.spawn_mobs
             || difficulty == Difficulty::Peaceful
             || !args.world.dimension.nether_portal_spawns_piglin
         {

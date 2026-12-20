@@ -7,25 +7,39 @@ use crate::world::World;
 
 pub mod bell;
 pub mod buttons;
+#[cfg(feature = "redstone")]
 pub mod comparator;
+#[cfg(feature = "redstone")]
 pub mod copper_bulb;
+#[cfg(feature = "redstone")]
 pub mod crafter;
 pub mod daylight_detector;
+#[cfg(feature = "redstone")]
 pub mod dropper;
 pub mod lever;
 pub mod lightning_rod;
+#[cfg(feature = "redstone")]
 pub mod observer;
 pub mod pressure_plate;
 pub mod rails;
+#[cfg(feature = "redstone")]
 pub mod redstone_block;
+#[cfg(feature = "redstone")]
 pub mod redstone_lamp;
+#[cfg(feature = "redstone")]
 pub mod redstone_ore;
+#[cfg(feature = "redstone")]
 pub mod redstone_torch;
+#[cfg(feature = "redstone")]
 pub mod redstone_wire;
+#[cfg(feature = "redstone")]
 pub mod repeater;
 pub mod sculk_sensor;
+#[cfg(feature = "redstone")]
 pub mod target_block;
+#[cfg(feature = "redstone")]
 pub mod tripwire;
+#[cfg(feature = "redstone")]
 pub mod tripwire_hook;
 
 // abstract
@@ -142,6 +156,9 @@ fn get_strong_power(
 }
 
 pub fn block_receives_redstone_power(world: &World, pos: &BlockPos) -> bool {
+    if !cfg!(feature = "redstone") || !world.level.capabilities.redstone {
+        return false;
+    }
     for facing in BlockDirection::all() {
         let neighbor_pos = pos.offset(facing.to_offset());
         let (block, state) = world.get_block_and_state(&neighbor_pos);

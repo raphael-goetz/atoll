@@ -1,6 +1,7 @@
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::generation_cache::Cache;
 use super::{ChunkPos, IOLock};
+#[cfg(any(feature = "worldgen", test))]
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
@@ -8,6 +9,7 @@ use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
 use crate::chunk::palette::{BiomePalette, BlockPalette};
 use crate::chunk::{ChunkData, ChunkLight, ChunkParsingError, ChunkReadingError, ChunkSections};
 use crate::level::{Level, MissingChunkPolicy};
+#[cfg(any(feature = "worldgen", test))]
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::{
     BlockStateId,
@@ -15,7 +17,9 @@ use pumpkin_data::{
 };
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
+#[cfg(any(feature = "worldgen", test))]
 use std::sync::atomic::Ordering::Relaxed;
+#[cfg(feature = "world-write")]
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
@@ -38,6 +42,7 @@ pub enum RecvChunk {
 /// Checks if a chunk needs relighting based on the current lighting configuration
 /// Returns true if the chunk has uniform lighting (from full/dark mode) but the server
 /// is now running in default mode (which needs proper lighting calculation)
+#[cfg(any(feature = "worldgen", test))]
 fn needs_relighting(chunk: &crate::chunk::ChunkData, config: LightingEngineConfig) -> bool {
     if config != LightingEngineConfig::Default {
         return false;
@@ -66,6 +71,7 @@ fn needs_relighting(chunk: &crate::chunk::ChunkData, config: LightingEngineConfi
     !has_complex_light
 }
 
+#[cfg(feature = "worldgen")]
 fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChunk {
     ProtoChunk::from_chunk_data(chunk, &level.world_gen.load())
 }
@@ -89,6 +95,13 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
     crate::lighting::SkyLightHeightMigration::discard_persisted(chunk);
 }
 
+#[cfg(not(feature = "worldgen"))]
+fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, _: &Level) -> Chunk {
+    refresh_heightmaps(&chunk);
+    Chunk::Level(chunk)
+}
+
+#[cfg(feature = "worldgen")]
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
@@ -149,6 +162,9 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
 
 fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
     match level.missing_chunks {
+        #[cfg(not(feature = "worldgen"))]
+        MissingChunkPolicy::Generate => RecvChunk::Refused("Terrain generation is disabled".into()),
+        #[cfg(feature = "worldgen")]
         MissingChunkPolicy::Generate => RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
             pos.x,
             pos.y,
@@ -303,13 +319,16 @@ pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<I
 }
 
 /// How often the writer checks for region files with chunks waiting to be written.
+#[cfg(feature = "world-write")]
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) enum WriteRequest {
     Chunks(Vec<(ChunkPos, Chunk)>),
+    #[cfg_attr(not(feature = "world-write"), allow(dead_code))]
     Barrier(tokio::sync::oneshot::Sender<()>),
 }
 
+#[cfg(feature = "world-write")]
 pub(super) async fn io_write_work(
     mut recv: tokio::sync::mpsc::Receiver<WriteRequest>,
     level: Arc<Level>,
@@ -366,6 +385,7 @@ pub(super) async fn io_write_work(
     }
 }
 
+#[cfg(feature = "worldgen")]
 pub fn run_generation(
     pos: ChunkPos,
     mut cache: Cache,

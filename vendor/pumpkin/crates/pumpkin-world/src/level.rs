@@ -1,5 +1,7 @@
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
 use crate::generation::generator::WorldGenerator;
+#[cfg(feature = "worldgen")]
+use crate::generation::get_world_gen_with_all_settings;
 use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
@@ -14,7 +16,6 @@ use crate::{
         },
         palette::has_random_ticking_fluid,
     },
-    generation::get_world_gen_with_all_settings,
     tick::{OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
@@ -126,14 +127,35 @@ pub struct SubsystemCapabilities {
     pub daylight_cycle: bool,
     /// Advance the rain and thunder timers.
     pub weather_cycle: bool,
+    /// Run mob goals, brains and movement controllers.
+    pub mob_ai: bool,
+    /// Run automatic mob spawners, including generation-time spawning.
+    pub natural_spawning: bool,
+    /// Register redstone components and allow power propagation.
+    pub redstone: bool,
+    /// Run scheduled and random block updates and tick block entities.
+    pub block_ticks: bool,
+    /// Register fluid behaviors and run scheduled and random fluid updates.
+    pub fluids: bool,
+    /// Register the built-in command tree.
+    pub commands: bool,
+    /// Propagate sky and block light after terrain or block changes.
+    pub dynamic_light: bool,
 }
 
 impl Default for SubsystemCapabilities {
     fn default() -> Self {
         Self {
-            chunk_saving: true,
+            chunk_saving: cfg!(feature = "world-write"),
             daylight_cycle: true,
             weather_cycle: true,
+            mob_ai: true,
+            natural_spawning: true,
+            redstone: true,
+            block_ticks: true,
+            fluids: true,
+            commands: true,
+            dynamic_light: cfg!(feature = "dynamic-light"),
         }
     }
 }
@@ -209,6 +231,7 @@ pub struct Level {
     pub chunk_listener: Arc<ChunkListener>,
 }
 
+#[derive(Default)]
 pub struct TickData {
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
@@ -435,7 +458,22 @@ impl Level {
         generator: Option<&Generator>,
         options: &LevelOptions,
     ) -> Result<Arc<Self>, ChunkConversionError> {
-        let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
+        let seed = Seed(seed as u64);
+        let world_gen = match options.missing_chunks {
+            #[cfg(feature = "worldgen")]
+            MissingChunkPolicy::Generate => Self::configured_generator(seed, dimension, generator),
+            #[cfg(not(feature = "worldgen"))]
+            MissingChunkPolicy::Generate => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "worldgen is not compiled in",
+                )
+                .into());
+            }
+            MissingChunkPolicy::Empty | MissingChunkPolicy::Reject => {
+                Self::stored_terrain(seed, dimension, generator)
+            }
+        };
         let folder = options.executors.install_io(|| {
             LevelFolder::open_storage(
                 root_folder,
@@ -453,7 +491,46 @@ impl Level {
         ))
     }
 
+    // Chunk decoding and Java login still need the dimension, seed and flat flag.
+    // A published noise world does not need noise routers or a structure cache.
+    fn stored_terrain(
+        seed: Seed,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+    ) -> Arc<WorldGenerator> {
+        use crate::generation::generator::{CustomChunkGenerator, flat::FlatGenerator};
+
+        if let Some(flat) = generator.filter(|g| g.generator_type == "minecraft:flat") {
+            let biome = flat
+                .settings
+                .as_ref()
+                .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
+                .map_or_else(|| "minecraft:plains".to_owned(), |settings| settings.biome);
+            return Arc::new(WorldGenerator::Flat(Box::new(FlatGenerator::new(
+                seed,
+                dimension,
+                Vec::new(),
+                biome,
+            ))));
+        }
+
+        struct StoredTerrain(Seed, Dimension);
+        impl CustomChunkGenerator for StoredTerrain {
+            fn dimension(&self) -> &Dimension {
+                &self.1
+            }
+
+            fn seed(&self) -> u64 {
+                self.0.0
+            }
+        }
+        Arc::new(WorldGenerator::Custom(Arc::new(StoredTerrain(
+            seed, dimension,
+        ))))
+    }
+
     /// Resolves vanilla generation settings without opening or converting world storage.
+    #[cfg(feature = "worldgen")]
     #[must_use]
     pub fn configured_generator(
         seed: Seed,
@@ -564,7 +641,14 @@ impl Level {
         }
         let level_folder = Arc::new(folder);
 
-        if options.missing_chunks == MissingChunkPolicy::Generate
+        let missing_chunks = match options.missing_chunks {
+            MissingChunkPolicy::Generate if !cfg!(feature = "worldgen") => {
+                MissingChunkPolicy::Reject
+            }
+            policy => policy,
+        };
+        #[cfg(feature = "worldgen")]
+        if missing_chunks == MissingChunkPolicy::Generate
             && let Some(cache) = world_gen.global_structure_cache()
         {
             if let Some(pool) = &executors.generation {
@@ -587,17 +671,26 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let mut capabilities = options.capabilities;
+        capabilities.chunk_saving &= cfg!(feature = "world-write");
+        capabilities.dynamic_light &= cfg!(feature = "dynamic-light");
         let level_ref = Arc::new(Self {
             executors: executors.clone(),
-            capabilities: options.capabilities,
-            missing_chunks: options.missing_chunks,
+            capabilities,
+            missing_chunks,
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
             level_folder,
-            lighting_config: level_config.lighting,
+            // The scheduler fills static light sections as it installs each chunk.
+            lighting_config: match level_config.lighting {
+                LightingEngineConfig::Default if !capabilities.dynamic_light => {
+                    LightingEngineConfig::Full
+                }
+                other => other,
+            },
             light_engine: DynamicLightEngine::new(),
             chunk_saver,
             entity_saver,
@@ -621,7 +714,7 @@ impl Level {
             write_error: Mutex::default(),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
-            autosave_ticks: if options.capabilities.chunk_saving {
+            autosave_ticks: if capabilities.chunk_saving {
                 level_config.autosave_ticks
             } else {
                 0
@@ -783,6 +876,9 @@ impl Level {
     }
 
     async fn save_entity_regions(&self) {
+        if !cfg!(feature = "world-write") || !self.capabilities.chunk_saving {
+            return;
+        }
         let chunks_to_write = self
             .loaded_entity_chunks
             .iter()
@@ -965,6 +1061,9 @@ impl Level {
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
     ) -> TickData {
+        if !self.capabilities.block_ticks && !self.capabilities.fluids {
+            return TickData::default();
+        }
         let samples_per_section = random_tick_speed.max(0);
 
         let mut ticks = TickData {
@@ -1002,8 +1101,10 @@ impl Level {
                             let y_in_section = ((r >> 4) & 0xF) as usize;
 
                             let block_state_id = sections[i].get(x_offset, y_in_section, z_offset);
-                            let tick_block = has_random_ticks(block_state_id);
-                            let tick_fluid = has_random_ticking_fluid(block_state_id);
+                            let tick_block =
+                                self.capabilities.block_ticks && has_random_ticks(block_state_id);
+                            let tick_fluid = self.capabilities.fluids
+                                && has_random_ticking_fluid(block_state_id);
                             if tick_block || tick_fluid {
                                 ticks.random_ticks.push(RandomTickSample {
                                     position: BlockPos::new(
@@ -1031,12 +1132,18 @@ impl Level {
         for pos in scheduled_chunk_pos {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                 let chunk = chunk.value();
-                ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-                ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
+                // Leave disabled queues intact for a subsequent full simulation.
+                if self.capabilities.block_ticks {
+                    ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
+                }
+                if self.capabilities.fluids {
+                    ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
+                }
 
                 // Enqueue releases the queue lock before registering the chunk.
                 self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
-                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+                    !(self.capabilities.block_ticks && chunk.block_ticks.has_ticks()
+                        || self.capabilities.fluids && chunk.fluid_ticks.has_ticks())
                 });
             } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
                 self.loaded_chunks.entry(pos)
@@ -1393,7 +1500,7 @@ impl Level {
         &self,
         positions: &[Vector2<i32>],
     ) -> Result<(), crate::chunk::ChunkWritingError> {
-        if !self.capabilities.chunk_saving {
+        if !cfg!(feature = "world-write") || !self.capabilities.chunk_saving {
             return Err(crate::chunk::ChunkWritingError::IoError(
                 std::io::Error::new(std::io::ErrorKind::Unsupported, "Chunk saving is disabled"),
             ));
@@ -1441,7 +1548,10 @@ impl Level {
     }
 
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
-        if !self.capabilities.chunk_saving || chunks_to_write.is_empty() {
+        if !cfg!(feature = "world-write")
+            || !self.capabilities.chunk_saving
+            || chunks_to_write.is_empty()
+        {
             return;
         }
 
@@ -1458,7 +1568,10 @@ impl Level {
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if !self.capabilities.chunk_saving || chunks_to_write.is_empty() {
+        if !cfg!(feature = "world-write")
+            || !self.capabilities.chunk_saving
+            || chunks_to_write.is_empty()
+        {
             return;
         }
 
@@ -1711,6 +1824,9 @@ impl Level {
         priority: TickPriority,
         persist: bool,
     ) {
+        if !self.capabilities.block_ticks {
+            return;
+        }
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
@@ -1741,6 +1857,9 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
+        if !self.capabilities.fluids {
+            return;
+        }
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {

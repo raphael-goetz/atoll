@@ -2,8 +2,9 @@ use super::channel::LevelChange;
 use super::chunk_holder::ChunkHolder;
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::dag::{DAG, EdgeKey, Node, NodeKey};
+#[cfg(feature = "worldgen")]
 use super::generation_cache::{Cache, SurfaceBiomeNeighborhood};
-use super::worker_logic::{RecvChunk, WriteRequest, io_read_work, io_write_work};
+use super::worker_logic::{RecvChunk, WriteRequest, io_read_work};
 use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
@@ -98,12 +99,12 @@ pub struct GenerationSchedule {
     io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
     io_write: tokio::sync::mpsc::Sender<WriteRequest>,
     checkpoints: tokio::sync::mpsc::Receiver<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(feature = "worldgen")]
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
-    generation_enabled: bool,
     lighting_config: LightingEngineConfig,
     last_unload: std::time::Instant,
-    generation_pool: Arc<rayon::ThreadPool>,
+    generation_pool: Option<Arc<rayon::ThreadPool>>,
 }
 
 impl GenerationSchedule {
@@ -151,14 +152,21 @@ impl GenerationSchedule {
             ));
         }
 
-        level.chunk_system_tasks.spawn(io_write_work(
-            recv_write_io,
-            level.clone(),
-            io_lock.clone(),
-        ));
+        #[cfg(feature = "world-write")]
+        if level.capabilities.chunk_saving {
+            level
+                .chunk_system_tasks
+                .spawn(super::worker_logic::io_write_work(
+                    recv_write_io,
+                    level.clone(),
+                    io_lock.clone(),
+                ));
+        }
+        #[cfg(not(feature = "world-write"))]
+        drop(recv_write_io);
 
         // A host budget applies to the whole instance, including later dimensions.
-        let generation_pool = level.executors.generation.clone().unwrap_or_else(|| {
+        let standalone_pool = || {
             let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
             Arc::new(
                 rayon::ThreadPoolBuilder::new()
@@ -167,9 +175,19 @@ impl GenerationSchedule {
                     .build()
                     .expect("Failed to build Chunk Generation ThreadPool"),
             )
+        };
+        let generation_pool = (cfg!(feature = "worldgen")
+            && level.missing_chunks == MissingChunkPolicy::Generate)
+            .then(|| {
+                level
+                    .executors
+                    .generation
+                    .clone()
+                    .unwrap_or_else(standalone_pool)
+            });
+        let max_in_flight = generation_pool.as_ref().map_or(0, |pool| {
+            u16::try_from(pool.current_num_threads() * 2).unwrap_or(u16::MAX)
         });
-        let max_in_flight =
-            u16::try_from(generation_pool.current_num_threads() * 2).unwrap_or(u16::MAX);
 
         let level_sched = level;
         let lighting_config = level_sched.lighting_config;
@@ -198,9 +216,9 @@ impl GenerationSchedule {
                     io_read: send_read_io,
                     io_write: send_write_io,
                     checkpoints,
+                    #[cfg(feature = "worldgen")]
                     send_chunk,
                     listener,
-                    generation_enabled: level_sched.missing_chunks == MissingChunkPolicy::Generate,
                     chunk_map: HashMap::default(),
                     lighting_config,
                     last_unload: std::time::Instant::now(),
@@ -612,7 +630,7 @@ impl GenerationSchedule {
     /// The Empty stage is the disk read. Without generation only full tickets
     /// need that read, and there is no surrounding ring of generation dependencies.
     fn ticket_stage(&self, stage: StagedChunkEnum) -> StagedChunkEnum {
-        if self.generation_enabled {
+        if self.generation_pool.is_some() {
             stage
         } else if stage == StagedChunkEnum::Full {
             StagedChunkEnum::Empty
@@ -1062,7 +1080,7 @@ impl GenerationSchedule {
                 };
                 // Run the unload hook above even when discarding changes. It
                 // also removes block entities from the live world.
-                if dirty && level.capabilities.chunk_saving {
+                if cfg!(feature = "world-write") && dirty && level.capabilities.chunk_saving {
                     chunks.push((pos, chunk));
                 } else {
                     clean.push(pos);
@@ -1091,7 +1109,7 @@ impl GenerationSchedule {
     }
 
     fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
-        if !level.capabilities.chunk_saving {
+        if !cfg!(feature = "world-write") || !level.capabilities.chunk_saving {
             return;
         }
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
@@ -1581,9 +1599,10 @@ impl GenerationSchedule {
                     self.queue.shrink_to_fit();
                     self.waiting_for_chunks.shrink_to_fit();
                     self.unload_chunks.shrink_to_fit();
-                    if self.generation_enabled {
-                        self.generation_pool.spawn_broadcast(|_| {
-                            crate::generation::noise::router::density_volume::clear_density_buffers();
+                    if let Some(pool) = &self.generation_pool {
+                        pool.spawn_broadcast(|_| {
+                            crate::generation::noise::router::density_volume::clear_density_buffers(
+                            );
                         });
                     }
                 }
@@ -1759,7 +1778,10 @@ impl GenerationSchedule {
                             self.save_all_chunk(true, level);
                             break 'out2;
                         }
-                    } else {
+                        continue;
+                    }
+                    #[cfg(feature = "worldgen")]
+                    if let Some(pool) = self.generation_pool.clone() {
                         // Send any pending IO batch before starting generation
                         if !io_batch.is_empty()
                             && self
@@ -1881,7 +1903,7 @@ impl GenerationSchedule {
                         let send_chunk = self.send_chunk.clone();
                         let level = level.clone();
 
-                        self.generation_pool.spawn(move || {
+                        pool.spawn(move || {
                             let result = crate::chunk_system::worker_logic::run_generation(
                                 pos, cache, stage, &level,
                             );
@@ -1956,7 +1978,7 @@ impl GenerationSchedule {
                     }
                     debug_assert_eq!(self.running_task_count, 0);
                     let changes = self.send_level.wait_and_get(level);
-                    if self.generation_enabled && matches!(changes, (None, None)) {
+                    if self.generation_pool.is_some() && matches!(changes, (None, None)) {
                         level.world_gen().trim_idle_workers();
                     }
                     if self.resort_work(changes) {

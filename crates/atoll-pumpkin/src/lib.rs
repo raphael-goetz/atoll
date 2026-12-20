@@ -4,7 +4,9 @@ mod arrival;
 mod capabilities;
 mod checkpoint;
 mod config;
+mod distro;
 mod instance;
+mod settings;
 mod storage;
 mod tick;
 mod transport;
@@ -33,6 +35,8 @@ pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
+pub use distro::{Distro, compiled_capabilities};
+pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
 
@@ -65,6 +69,9 @@ pub enum EngineError {
     /// Invalid host configuration.
     #[error("invalid server configuration: {0}")]
     InvalidConfig(&'static str),
+    /// The artifact omits one or more requested implementations.
+    #[error("capabilities unavailable in this binary: {0}")]
+    UnavailableCapabilities(String),
     /// A filesystem or listener operation failed.
     #[error("server I/O failed: {0}")]
     Io(#[from] io::Error),
@@ -90,7 +97,10 @@ impl Engine {
     ///
     /// Run on a Tokio runtime with I/O and timers enabled. Use a separate writable
     /// instance directory per engine. Conversion requires an explicit import.
-    pub async fn start(config: EngineConfig) -> Result<RunningEngine, EngineError> {
+    pub async fn start(mut config: EngineConfig) -> Result<RunningEngine, EngineError> {
+        config.normalize_legacy();
+        config.validate()?;
+        let applied = settings::Applied::new(config.clone());
         let (basic, mut advanced) = config.settings()?;
         let trusted_proxies = if let Some(forwarding) = config.forwarding {
             let (secret, peers) = tokio::task::spawn_blocking(move || forwarding.load()).await??;
@@ -109,10 +119,7 @@ impl Engine {
         let storage =
             Arc::new(tokio::task::spawn_blocking(move || storage_config.open(&root)).await??);
         paths.world.clone_from(&storage.root);
-        let mut capabilities = config.capabilities.for_level();
-        if config.storage.mode == StorageMode::ReadOnly {
-            capabilities.chunk_saving = false;
-        }
+        let capabilities = config.capabilities.for_level();
         let (ticks, hooks) = tick::Ticks::new(config.command_capacity)?;
         world::prepare(&paths.world, &basic, config.world)?;
         let prepared = PreparedServer::new(
@@ -170,6 +177,7 @@ impl Engine {
             .await?
         });
         let mut engine = RunningEngine {
+            applied,
             address,
             server,
             next_local_client,
@@ -210,6 +218,7 @@ pub struct OnlinePlayer {
 /// A bound server. Dropping the handle requests a stop without waiting for saves.
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
+    applied: Arc<std::sync::Mutex<settings::Applied>>,
     address: SocketAddr,
     server: Arc<Server>,
     next_local_client: Arc<AtomicU64>,

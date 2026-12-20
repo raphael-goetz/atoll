@@ -1,7 +1,7 @@
 use crate::ShutdownError;
 use crate::block::registry::BlockRegistry;
-use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
+use crate::command::commands::dispatcher_for;
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
@@ -30,8 +30,11 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, PumpkinConfig, T
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
+#[cfg(feature = "worldgen")]
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
-use pumpkin_world::level::{Level, LevelFolder, LevelOptions, SubsystemCapabilities};
+#[cfg(feature = "worldgen")]
+use pumpkin_world::level::LevelFolder;
+use pumpkin_world::level::{Level, LevelOptions, MissingChunkPolicy, SubsystemCapabilities};
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
@@ -44,12 +47,12 @@ use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::world_seed::Seed;
+#[cfg(feature = "worldgen")]
+use pumpkin_world::world_info::DataPacks;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
-use pumpkin_world::world_info::{
-    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
-};
+use pumpkin_world::world_info::{LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter};
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
@@ -248,7 +251,7 @@ impl Server {
             None,
             SubsystemCapabilities::default(),
             plugin_loaders,
-        )?
+        )
         .load_worlds()
         .await
     }
@@ -270,20 +273,26 @@ impl Server {
             paths,
             data: vanilla_data,
             plugin_loaders,
-            simulation_pool,
-            compute_pool,
-            level_options,
+            budget,
+            mut level_options,
         } = prepared;
+        // The host chooses the missing-chunk policy after preparing the server.
+        // Only allocate generation workers once that policy is final.
+        let generate = level_options.missing_chunks == MissingChunkPolicy::Generate;
+        let (simulation_pool, compute_pool, executors) = executors::build(budget, generate)?;
+        level_options.executors = executors;
         let permission_manager = Arc::new(PermissionManager::new());
         // First register the default commands. After that, plugins can put in their own.
-        let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
+        let command_dispatcher = ArcSwap::from_pointee(dispatcher_for(
             &permission_manager,
             &advanced_config.commands,
+            &level_options,
+            advanced_config.plugins.enabled,
         ));
 
         let world_path = paths.world.clone();
 
-        let block_registry = super::block::registry::default_registry();
+        let block_registry = super::block::registry::registry_for(level_options.capabilities);
 
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
             Ok(mut level_info) => {
@@ -297,7 +306,8 @@ impl Server {
                 }
                 level_info
             }
-            Err(WorldInfoError::InfoNotFound) => {
+            #[cfg(feature = "worldgen")]
+            Err(WorldInfoError::InfoNotFound) if generate => {
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -626,10 +636,12 @@ impl Server {
 
         info!("All worlds loaded successfully.");
 
-        let source = crate::command::CommandSender::Console.into_source(&server);
-        let _ = server
-            .datapack_manager
-            .execute_function(&server, &source, "#minecraft:load");
+        if server.capabilities().commands {
+            let source = crate::command::CommandSender::Console.into_source(&server);
+            let _ = server
+                .datapack_manager
+                .execute_function(&server, &source, "#minecraft:load");
+        }
 
         Ok(server)
     }
@@ -774,6 +786,7 @@ impl Server {
     /// Creates a world with a worker using the saved generator and seed, if present.
     ///
     /// An explicit seed overrides the saved seed. A loaded world cannot be replaced.
+    #[cfg(feature = "worldgen")]
     pub fn create_world_with_generator(
         self: &Arc<Self>,
         name: String,
@@ -781,6 +794,9 @@ impl Server {
         seed_override: Option<i64>,
         build_generator: impl FnOnce(&WorldGenerator) -> Result<Arc<WorldGenerator>, String>,
     ) -> Result<Arc<World>, String> {
+        if self.level_options.missing_chunks != MissingChunkPolicy::Generate {
+            return Err("terrain generation is disabled for this server".into());
+        }
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
@@ -1076,10 +1092,12 @@ impl Server {
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
 
-        let source = crate::command::CommandSender::Console.into_source(server);
-        let _ = self
-            .datapack_manager
-            .execute_function(server, &source, "#minecraft:load");
+        if self.capabilities().commands {
+            let source = crate::command::CommandSender::Console.into_source(server);
+            let _ = self
+                .datapack_manager
+                .execute_function(server, &source, "#minecraft:load");
+        }
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
         for player in self.get_all_players() {
@@ -1125,6 +1143,9 @@ impl Server {
         &self,
         publish: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
+        if !cfg!(feature = "world-write") {
+            return Err("Persistence is not compiled in".into());
+        }
         let _writes = self.player_data_storage.writes.lock().await;
         self.management_hub.broadcast_server_saving();
 
@@ -1611,6 +1632,9 @@ impl Server {
                 result = result.and(Err(ShutdownError::save("dimension", err)));
             }
             world.release_references();
+        }
+        if !cfg!(feature = "world-write") {
+            return result;
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
@@ -2102,18 +2126,23 @@ impl Server {
 
     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
     pub fn tick_worlds(self: &Arc<Self>) {
-        let source = crate::command::CommandSender::Console
-            .into_source(self)
-            .with_silent();
-        let _ = self
-            .datapack_manager
-            .execute_function(self, &source, "#minecraft:tick");
-
-        self.plugin_manager.tick_loaders(self);
-        self.scheduled_functions.tick(
-            self,
-            self.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
-        );
+        if self.capabilities().commands {
+            let source = crate::command::CommandSender::Console
+                .into_source(self)
+                .with_silent();
+            let _ = self
+                .datapack_manager
+                .execute_function(self, &source, "#minecraft:tick");
+        }
+        if self.advanced_config.plugins.enabled {
+            self.plugin_manager.tick_loaders(self);
+        }
+        if self.capabilities().commands {
+            self.scheduled_functions.tick(
+                self,
+                self.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
+            );
+        }
 
         self.sync_game_time();
 
@@ -2291,7 +2320,7 @@ fn world_folder(name: &Path) -> PathBuf {
     folder
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "worldgen"))]
 mod worldgen_tests {
     use super::{Path, world_folder};
 

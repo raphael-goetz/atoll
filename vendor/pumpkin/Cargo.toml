@@ -244,7 +244,7 @@ pumpkin-auth = { path = "crates/pumpkin-auth", default-features = false }
 pumpkin-codecs = { path = "crates/pumpkin-codecs", default-features = false }
 pumpkin-command = { path = "crates/pumpkin-command", default-features = false }
 pumpkin-config = { path = "crates/pumpkin-config", default-features = false }
-pumpkin-core = { path = "crates/pumpkin-core", default-features = false }
+pumpkin-core = { path = "crates/pumpkin-core" }
 pumpkin-data = { path = "crates/pumpkin-data", default-features = false }
 pumpkin-datafix = { path = "crates/pumpkin-datafix", default-features = false }
 pumpkin-gametest = { path = "crates/pumpkin-gametest", default-features = false }

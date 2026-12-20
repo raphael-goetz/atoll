@@ -5,6 +5,7 @@ use crate::{
 use std::{any::Any, path::Path, pin::Pin, sync::Arc};
 use thiserror::Error;
 
+#[cfg(feature = "native-plugins")]
 pub mod native;
 
 pub type PluginLoadFuture<'a> = Pin<
