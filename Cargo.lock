@@ -44,6 +44,13 @@ version = "0.0.0"
 [[package]]
 name = "atoll-content"
 version = "0.0.0"
+dependencies = [
+ "atoll-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "atoll-control"
