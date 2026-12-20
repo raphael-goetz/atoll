@@ -5,10 +5,14 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
-use crate::chunk::{ChunkParsingError, ChunkReadingError};
-use crate::level::Level;
+use crate::chunk::palette::{BiomePalette, BlockPalette};
+use crate::chunk::{ChunkData, ChunkLight, ChunkParsingError, ChunkReadingError, ChunkSections};
+use crate::level::{Level, MissingChunkPolicy};
 use pumpkin_config::lighting::LightingEngineConfig;
-use pumpkin_data::chunk::ChunkStatus;
+use pumpkin_data::{
+    BlockStateId,
+    chunk::{Biome, ChunkStatus},
+};
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -28,10 +32,7 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
-    UnsupportedVersion {
-        pos: ChunkPos,
-        error: String,
-    },
+    Refused(Box<str>),
 }
 
 /// Checks if a chunk needs relighting based on the current lighting configuration
@@ -91,7 +92,8 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
-        let needs_relight = needs_relighting(&chunk, level.lighting_config);
+        let needs_relight = level.missing_chunks == MissingChunkPolicy::Generate
+            && needs_relighting(&chunk, level.lighting_config);
         if needs_relight {
             debug!(
                 "Chunk {pos:?} has uniform lighting, downgrading to Features stage for relighting"
@@ -119,6 +121,62 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     } else {
         let proto = load_proto_chunk(&chunk, level);
         Chunk::Proto(Box::new(proto))
+    }
+}
+
+async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -> RecvChunk {
+    if level.missing_chunks != MissingChunkPolicy::Generate && chunk.status != ChunkStatus::Full {
+        return RecvChunk::Refused("Stored chunk requires terrain generation".into());
+    }
+    let pos = ChunkPos::new(chunk.x, chunk.z);
+    let worker_level = level.clone();
+    let work = move || process_loaded_chunk(chunk, &worker_level);
+    match run_cpu(&level.executors, work).await {
+        Ok(processed) => RecvChunk::IO(processed),
+        Err(err)
+            if level.level_folder.managed
+                || level.missing_chunks != MissingChunkPolicy::Generate =>
+        {
+            RecvChunk::Refused(err.to_string().into())
+        }
+        Err(err) => RecvChunk::GenerationFailure {
+            pos,
+            stage: StagedChunkEnum::Empty,
+            error: err.to_string(),
+        },
+    }
+}
+
+fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
+    match level.missing_chunks {
+        MissingChunkPolicy::Generate => RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
+            pos.x,
+            pos.y,
+            &level.world_gen.load(),
+        )))),
+        MissingChunkPolicy::Empty => {
+            let generator = level.world_gen.load();
+            let dimension = generator.dimension();
+            let count = dimension.height as usize / BlockPalette::SIZE;
+            let sky = if dimension.has_skylight { 15 } else { 0 };
+            let chunk = ChunkData {
+                section: ChunkSections::from_palettes(
+                    vec![BlockPalette::Homogeneous(BlockStateId::AIR); count].into_boxed_slice(),
+                    vec![BiomePalette::Homogeneous(Biome::THE_VOID.id); count].into_boxed_slice(),
+                    dimension.min_y,
+                ),
+                light_engine: std::sync::Mutex::new(ChunkLight {
+                    sky_light: vec![LightContainer::Empty(sky); count].into_boxed_slice(),
+                    block_light: vec![LightContainer::Empty(0); count].into_boxed_slice(),
+                }),
+                light_populated: std::sync::atomic::AtomicBool::new(true),
+                ..ChunkData::empty(pos.x, pos.y)
+            };
+            RecvChunk::IO(Chunk::Level(Arc::new(chunk)))
+        }
+        MissingChunkPolicy::Reject => {
+            RecvChunk::Refused("Missing chunk rejected by level policy".into())
+        }
     }
 }
 
@@ -175,16 +233,7 @@ pub async fn io_read_work(
             match data {
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
-                    let level = level.clone();
-                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
-                    let received = match result {
-                        Ok(processed) => RecvChunk::IO(processed),
-                        Err(err) => RecvChunk::GenerationFailure {
-                            pos,
-                            stage: StagedChunkEnum::Empty,
-                            error: err.to_string(),
-                        },
-                    };
+                    let received = decode_chunk(&level, chunk).await;
                     if send.send((pos, received)).is_err() {
                         break;
                     }
@@ -200,32 +249,21 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                LoadedData::Error((pos, err))
+                    if level.level_folder.managed
+                        || err.is_unsupported_data_version()
+                        || level.missing_chunks != MissingChunkPolicy::Generate =>
+                {
+                    error!(?pos, %err, "Refusing to replace unreadable chunk");
                     if send
-                        .send((
-                            pos,
-                            RecvChunk::UnsupportedVersion {
-                                pos,
-                                error: err.to_string(),
-                            },
-                        ))
+                        .send((pos, RecvChunk::Refused(err.to_string().into())))
                         .is_err()
                     {
                         break;
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
-                        .is_err()
-                    {
+                    if send.send((pos, missing_chunk(&level, pos))).is_err() {
                         break;
                     }
                 }
@@ -267,8 +305,13 @@ pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<I
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
-pub async fn io_write_work(
-    mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
+pub(super) enum WriteRequest {
+    Chunks(Vec<(ChunkPos, Chunk)>),
+    Barrier(tokio::sync::oneshot::Sender<()>),
+}
+
+pub(super) async fn io_write_work(
+    mut recv: tokio::sync::mpsc::Receiver<WriteRequest>,
     level: Arc<Level>,
     lock: IOLock,
 ) {
@@ -281,14 +324,18 @@ pub async fn io_write_work(
             last_flush = Instant::now();
         }
         let data = match received {
-            Ok(Some(data)) => data,
+            Ok(Some(WriteRequest::Chunks(data))) => data,
+            Ok(Some(WriteRequest::Barrier(done))) => {
+                let _ = done.send(());
+                continue;
+            }
             Ok(None) => break,
             Err(_) => continue,
         };
         // debug!("io write thread receive chunks size {}", data.len());
         let positions = data.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
         let level_for_upgrade = level.clone();
-        let upgrade_result = run_cpu(move || {
+        let upgrade_result = run_cpu(&level.executors, move || {
             let mut vec = Vec::with_capacity(data.len());
             for (pos, chunk) in data {
                 match chunk {
@@ -307,26 +354,15 @@ pub async fn io_write_work(
             vec
         })
         .await;
-        let upgrade_failed = match upgrade_result {
-            Ok(vec) => {
-                if let Err(e) = level
-                    .chunk_saver
-                    .save_chunks(&level.level_folder, vec)
-                    .await
-                {
-                    error!("Failed to save chunks: {:?}", e);
-                }
-                false
+        match upgrade_result {
+            Ok(chunks) => level.write_chunks(chunks).await,
+            Err(error) => {
+                level.record_write_error(format!("Failed to upgrade chunks for saving: {error}"));
+                release_chunk_writes(&lock, positions);
+                break;
             }
-            Err(_) => true,
-        };
-
-        release_chunk_writes(&lock, positions);
-
-        if upgrade_failed {
-            error!("Failed to upgrade chunks for saving");
-            break;
         }
+        release_chunk_writes(&lock, positions);
     }
 }
 
@@ -336,6 +372,9 @@ pub fn run_generation(
     stage: StagedChunkEnum,
     level: &Level,
 ) -> RecvChunk {
+    if level.missing_chunks != MissingChunkPolicy::Generate {
+        return RecvChunk::Refused("Terrain generation is disabled".into());
+    }
     let portal = level.world_portal.load_full();
     let Some(portal_ref) = portal.as_deref() else {
         error!("Chunk generation FAILED at {pos:?} ({stage:?}): World portal is not initialized");

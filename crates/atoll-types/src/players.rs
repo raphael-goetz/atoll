@@ -1,0 +1,118 @@
+//! Network-scoped player wire types. Only identity readers receive a UUID,
+//! profile, external account subjects or name and skin history.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{InstanceId, PlayerId, Timestamp, define_id};
+
+define_id!(PlayerRef, "pref");
+define_id!(SessionEpoch, "epoch");
+define_id!(LinkId, "link");
+
+/// Current Minecraft identity as observed by an authenticated proxy.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    /// Current game name, preserving case.
+    pub name: String,
+    /// Skin asset identifier, absent when using the default skin.
+    pub skin: Option<String>,
+}
+
+/// A half-open interval of observed identity, with an open end for current data.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Period<T> {
+    /// Value observed during this interval.
+    pub value: T,
+    /// First observation, inclusive.
+    pub valid_from: Timestamp,
+    /// First observation of its replacement, exclusive.
+    pub valid_until: Option<Timestamp>,
+}
+
+/// Names and skins change independently.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IdentityHistory {
+    /// Oldest retained name through the current one.
+    pub names: Vec<Period<String>>,
+    /// Oldest retained skin through the current one.
+    pub skins: Vec<Period<Option<String>>>,
+}
+
+/// Canonical provider namespace and provider-issued account identifier.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExternalAccount {
+    /// Provider namespace.
+    pub provider: String,
+    /// Stable provider identifier, independent of display name.
+    pub subject: String,
+}
+
+/// A verified link. Re-linking always creates a new generation.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AccountLink {
+    /// Account controlled by this player.
+    pub account: ExternalAccount,
+    /// Identifies this particular binding.
+    pub generation: LinkId,
+    /// Confirmation time.
+    pub linked_at: Timestamp,
+}
+
+/// Privileged lookup result.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Identity {
+    /// Network-local, random public reference.
+    pub reference: PlayerRef,
+    /// Minecraft UUID.
+    pub player: PlayerId,
+    /// Latest profile.
+    pub profile: Profile,
+    /// Currently verified accounts.
+    pub links: Vec<AccountLink>,
+}
+
+/// The exact route a staff action targets.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    /// Owning proxy instance.
+    pub proxy: InstanceId,
+    /// Game server instance.
+    pub backend: InstanceId,
+    /// World on that server.
+    pub world: String,
+}
+
+/// Required target for an action on a live player. The network comes from
+/// the authenticated staff request. No UUID or name is needed to act.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTarget {
+    /// Opaque player reference in the staff member's network.
+    pub reference: PlayerRef,
+    /// Generation selected when the staff member reviewed the action.
+    pub epoch: SessionEpoch,
+    /// Expected proxy, backend and world.
+    pub destination: Destination,
+}
+
+/// Presence for one generation. An epoch is a concurrency guard, never a credential.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Session {
+    /// Replaced on every login or move.
+    pub epoch: SessionEpoch,
+    /// Route confirmed for this generation.
+    pub destination: Destination,
+    /// Last confirmed proxy ownership.
+    pub proxy_confirmed_at: Timestamp,
+    /// Last confirmed server attachment.
+    pub backend_confirmed_at: Timestamp,
+    /// Last confirmed world.
+    pub world_confirmed_at: Timestamp,
+    /// Start of this generation.
+    pub started_at: Timestamp,
+    /// Transfer, replacement or disconnection time.
+    pub ended_at: Option<Timestamp>,
+}

@@ -1,7 +1,9 @@
-//! Atoll operation CLI and local MCP server.
+//! Atoll management CLI, API host and local MCP server.
 
 mod bootstrap;
 mod friendly;
+mod remote;
+mod serve;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};
@@ -16,32 +18,71 @@ use serde_json::Value;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<ExitCode> {
-    let registry = Arc::new(atoll_auth::registry().context("building operation registry")?);
+    let registry = atoll_auth::registry().context("building operation registry")?;
     let ctx = Context::local();
-    let matches = command(&registry, &ctx).get_matches();
-    if matches.subcommand_name() == Some("mcp") {
-        atoll_mcp::serve_stdio(registry, ctx)
+    let matches = match command(&registry, &ctx).try_get_matches() {
+        Ok(matches) => matches,
+        Err(error) if error.exit_code() == 2 && std::env::args_os().any(|a| a == "--json") => {
+            let failure = ctx.annotate(invalid("Invalid command or arguments. Check --help"));
+            serde_json::to_writer(io::stderr().lock(), &failure)?;
+            eprintln!();
+            return Ok(ExitCode::from(2));
+        }
+        Err(error) => error.exit(),
+    };
+    let result = if matches.subcommand_name() != Some("ops")
+        && ["server", "token", "scope"]
+            .iter()
+            .any(|s| matches.contains_id(s))
+    {
+        Err(invalid("Remote options require an ops command"))
+    } else if matches.subcommand_name() == Some("mcp") {
+        atoll_mcp::serve_stdio(Arc::new(registry), ctx)
             .await
             .context("serving MCP over stdio")?;
         return Ok(ExitCode::SUCCESS);
-    }
-
-    match execute(&registry, &ctx, &matches).await {
+    } else if let Some(args) = matches
+        .subcommand_matches("api")
+        .and_then(|api| api.subcommand_matches("serve"))
+    {
+        serve::run(registry, args).await
+    } else {
+        execute(&registry, &ctx, &matches).await
+    };
+    match result {
         Ok(value) => {
             let mut out = io::stdout().lock();
             if matches.get_flag("json") {
                 serde_json::to_writer(&mut out, &value)?;
+                writeln!(out)?;
             } else {
-                serde_json::to_writer_pretty(&mut out, &value)?;
+                human_output(&mut out, &matches, &value)?;
             }
-            writeln!(out)?;
             Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
-            let error = ctx.annotate(error);
+            // Preserve a remote trace, which is the one the operator can look up.
+            let error = if error.trace_id().is_some() {
+                error
+            } else {
+                ctx.annotate(error)
+            };
             let mut err = io::stderr().lock();
-            serde_json::to_writer(&mut err, &error)?;
-            writeln!(err)?;
+            if matches.get_flag("json") {
+                serde_json::to_writer(&mut err, &error)?;
+                writeln!(err)?;
+            } else {
+                writeln!(err, "{error}")?;
+                for path in error.field_paths() {
+                    writeln!(err, "  Field  {path}")?;
+                }
+                if let Some(advice) = error.guidance() {
+                    writeln!(err, "{advice}")?;
+                }
+                if let Some(id) = error.trace_id() {
+                    writeln!(err, "  Trace  {id}")?;
+                }
+            }
             Ok(exit_code(error.code))
         }
     }
@@ -50,12 +91,50 @@ async fn main() -> anyhow::Result<ExitCode> {
 fn exit_code(code: ErrorCode) -> ExitCode {
     ExitCode::from(match code {
         ErrorCode::Internal => 1,
-        ErrorCode::InvalidInput => 2,
+        ErrorCode::InvalidInput => 7,
         ErrorCode::Unauthorized | ErrorCode::Forbidden => 3,
         ErrorCode::NotFound => 4,
         ErrorCode::Conflict => 5,
         ErrorCode::RateLimited | ErrorCode::Unavailable => 6,
     })
+}
+
+fn human_output(out: &mut impl Write, matches: &ArgMatches, value: &Value) -> io::Result<()> {
+    let action = matches
+        .subcommand_matches("ops")
+        .and_then(ArgMatches::subcommand_name);
+    if action == Some("list")
+        && let Some(entries) = value.as_array()
+    {
+        if entries.is_empty() {
+            writeln!(out, "No operations available")?;
+        }
+        for entry in entries {
+            let name = entry["name"].as_str().unwrap_or_default();
+            let summary = entry["summary"].as_str().unwrap_or_default();
+            writeln!(out, "{name:<24}  {summary}")?;
+        }
+        return Ok(());
+    }
+    let mut result = value;
+    if action == Some("call")
+        && let Some(summary) = value["summary"].as_str()
+        && let Some(output) = value.get("output")
+    {
+        writeln!(out, "{summary}")?;
+        result = output;
+    }
+    if let Some(fields) = result.as_object() {
+        for (name, field) in fields {
+            writeln!(out, "{name:<20}  {field:#}")?;
+        }
+    } else {
+        writeln!(out, "{result:#}")?;
+    }
+    if let Some(next) = value["next_cursor"].as_str() {
+        writeln!(out, "Continue with --cursor {next}")?;
+    }
+    Ok(())
 }
 
 fn command(registry: &Registry, ctx: &Context) -> Command {
@@ -72,14 +151,22 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
             Command::new("call")
                 .about("Call an operation by name")
                 .arg(arg!(<name> "Dotted operation name"))
-                .arg(arg!(--input <JSON> "Inline JSON, @file or - for stdin").default_value("{}")),
+                .arg(arg!(--input <JSON> "Inline JSON, @file or - for stdin").default_value("{}"))
+                .arg(arg!(--cursor <HANDLE> "Continue a remote read").conflicts_with_all(["plan", "apply", "review"]))
+                .arg(arg!(--"idempotency-key" <ID> "Remote apply request ID (defaults to the plan's ULID)"))
+                .arg(arg!(--review "Review and confirm a new plan interactively with ATOLL_SESSION")
+                    .conflicts_with_all(["dry-run", "plan", "apply"])),
         ));
     let mut cli = Command::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))
         .about("Manage Atoll operations")
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .arg(arg!(--json "Emit compact JSON instead of pretty JSON").global(true))
+        .arg(arg!(--json "Emit machine-readable JSON").global(true))
+        .arg(arg!(--server <URL> "Remote ops endpoint (or ATOLL_SERVER)").global(true))
+        .arg(arg!(--token <TOKEN> "API token for ops (prefer ATOLL_TOKEN)").global(true))
+        .arg(arg!(--scope <JSON> "Exact scope for remote ops").global(true))
+        .subcommand(serve::command())
         .subcommand(
             Command::new("auth")
                 .about("Manage authentication")
@@ -117,25 +204,43 @@ async fn execute(
         let Some((command, args)) = ops.subcommand() else {
             return Err(invalid("Choose an ops command"));
         };
-        if command == "list" {
-            return registry.export(&ctx.principal);
+        let remote = remote::Remote::from_args(matches)?;
+        if matches!(command, "list" | "describe") {
+            let catalog = match remote {
+                Some(remote) => remote.catalog().await?,
+                None => registry.export(&ctx.principal)?,
+            };
+            if command == "list" {
+                return Ok(catalog);
+            }
+            let name = args
+                .get_one::<String>("name")
+                .ok_or_else(|| invalid("Missing operation name"))?;
+            return catalog
+                .as_array()
+                .and_then(|entries| entries.iter().find(|d| d["name"] == *name))
+                .cloned()
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Operation not found"));
         }
         let name = args
             .get_one::<String>("name")
             .ok_or_else(|| invalid("Missing operation name"))?;
-        if command == "describe" {
-            let descriptor = registry
-                .descriptors(&ctx.principal)
-                .find(|d| d.name == name)
-                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Operation not found"))?;
-            return serde_json::to_value(descriptor).map_err(|_| {
-                ApiError::new(ErrorCode::Internal, "Cannot serialize operation metadata")
-            });
-        }
         let raw = args
             .get_one::<String>("input")
             .ok_or_else(|| invalid("Missing JSON input"))?;
-        (name.clone(), args, read_input(raw)?)
+        let input = read_input(raw)?;
+        if let Some(remote) = remote {
+            return remote.invoke(name, args, make_call(args, input)?).await;
+        }
+        if args.get_flag("review")
+            || args.contains_id("idempotency-key")
+            || args.contains_id("cursor")
+        {
+            return Err(invalid(
+                "Review, idempotency keys and cursors require a remote server",
+            ));
+        }
+        (name.clone(), args, input)
     } else {
         friendly::parse(matches)
     };

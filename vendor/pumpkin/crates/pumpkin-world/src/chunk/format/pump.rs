@@ -11,9 +11,10 @@ use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
 
 use crate::chunk::{
-    ChunkReadingError, ChunkSerializingError, ChunkWritingError,
+    ChunkParsingError, ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
-        anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
+        PUMP_CHUNK_VERSION,
+        anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer, WORLD_DATA_VERSION},
         zstd,
     },
     io::{RegionFile, read_exact_at, write_all_at},
@@ -52,6 +53,8 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// or its new version.
 pub struct PumpFile {
     path: PathBuf,
+    // A base handle is always read-only. Only file() can promote it.
+    base: Option<PathBuf>,
     region: Vector2<i32>,
     file: Option<File>,
     file_len: u64,
@@ -63,6 +66,108 @@ pub struct PumpFile {
 }
 
 impl PumpFile {
+    pub(crate) fn requires_upgrade(
+        path: &Path,
+        region: Vector2<i32>,
+    ) -> Result<bool, ChunkReadingError> {
+        let file = File::open(path).map_err(ChunkReadingError::IoError)?;
+        let reader = Self::from_file(path, region, Some(file), None)?;
+        for index in 0..CHUNK_COUNT {
+            if let Some(raw) = reader.read_chunk(index)?
+                && Self::payload_requires_upgrade(&Self::decode_chunk(raw)?)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The container version and Minecraft `DataVersion` advance independently.
+    /// Inspect raw tags before the terrain or entity decoder can apply data fixes.
+    fn payload_requires_upgrade(payload: &[u8]) -> Result<bool, ChunkReadingError> {
+        if let Some(header) = payload.strip_prefix(&PUMP_CHUNK_MAGIC) {
+            return Ok(header.first() != Some(&PUMP_CHUNK_VERSION)
+                || header.get(1..5) != Some(WORLD_DATA_VERSION.to_be_bytes().as_slice()));
+        }
+
+        // Entity regions and older terrain payloads use named or unnamed Java NBT.
+        let mut cursor = std::io::Cursor::new(payload);
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let nbt = if payload.starts_with(&[0x0a, 0, 0]) {
+            pumpkin_nbt::Nbt::read(&mut reader)
+        } else {
+            pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+        }
+        .map_err(|error| {
+            ChunkReadingError::ParsingError(ChunkParsingError::ErrorDeserializingChunk(
+                error.to_string(),
+            ))
+        })?;
+        Ok(nbt.root_tag.get_int("DataVersion") != Some(WORLD_DATA_VERSION))
+    }
+
+    fn from_file(
+        path: &Path,
+        region: Vector2<i32>,
+        file: Option<File>,
+        base: Option<PathBuf>,
+    ) -> Result<Self, ChunkReadingError> {
+        let mut this = Self {
+            path: path.to_path_buf(),
+            base,
+            region,
+            file: None,
+            file_len: 0,
+            offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            used_sectors: SectorBitmap::default(),
+            staged: FxHashMap::default(),
+            unsynced: false,
+        };
+        this.used_sectors.set(0, HEADER_SECTORS, true);
+
+        let Some(file) = file else { return Ok(this) };
+        let file_len = file.metadata().map_err(ChunkReadingError::IoError)?.len();
+        if file_len == 0 {
+            this.file = Some(file);
+            return Ok(this);
+        }
+        if file_len < HEADER_BYTES as u64 {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+
+        let mut header = vec![0; HEADER_BYTES];
+        read_exact_at(&file, &mut header, 0).map_err(ChunkReadingError::IoError)?;
+        if header[..SIGNATURE.len()] != SIGNATURE {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+
+        let mut table = &header[SECTOR_BYTES..];
+        for index in 0..CHUNK_COUNT {
+            let offset = table.get_u32();
+            let len = table.get_u32();
+            if offset == 0 && len == 0 {
+                continue;
+            }
+            let count = sector_count(len);
+            let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
+            if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
+                warn!(
+                    "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
+                    path.display()
+                );
+                continue;
+            }
+            this.offsets[index] = offset;
+            this.lengths[index] = len;
+            this.used_sectors.set(offset, count, true);
+        }
+
+        this.file = Some(file);
+        this.file_len = file_len;
+        Ok(this)
+    }
+
     fn flush_with_sync(
         &mut self,
         sync: bool,
@@ -187,6 +292,27 @@ impl PumpFile {
     }
 
     fn file(&mut self) -> std::io::Result<&File> {
+        if let Some(base) = &self.base {
+            let temp = self
+                .path
+                .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            let mut copy = File::options()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(&temp)?;
+            let result = (|| {
+                std::io::copy(&mut File::open(base)?, &mut copy)?;
+                copy.sync_all()?;
+                std::fs::rename(&temp, &self.path)
+            })();
+            if let Err(error) = result {
+                let _ = std::fs::remove_file(temp);
+                return Err(error);
+            }
+            self.file = Some(copy);
+            self.base = None;
+        }
         if self.file.is_none() {
             if let Some(parent) = self.path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -220,63 +346,35 @@ impl RegionFile for PumpFile {
     }
 
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
-        let mut this = Self {
-            path: path.to_path_buf(),
-            region,
-            file: None,
-            file_len: 0,
-            offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
-            lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
-            used_sectors: SectorBitmap::default(),
-            staged: FxHashMap::default(),
-            unsynced: false,
-        };
-        this.used_sectors.set(0, HEADER_SECTORS, true);
+        Self::open_layered(path, None, region)
+    }
 
-        let file = match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(this),
-            Err(err) => return Err(ChunkReadingError::IoError(err)),
-        };
-        let file_len = file.metadata().map_err(ChunkReadingError::IoError)?.len();
-        if file_len == 0 {
-            this.file = Some(file);
-            return Ok(this);
-        }
-        if file_len < HEADER_BYTES as u64 {
-            return Err(ChunkReadingError::InvalidHeader);
-        }
-
-        let mut header = vec![0; HEADER_BYTES];
-        read_exact_at(&file, &mut header, 0).map_err(ChunkReadingError::IoError)?;
-        if header[..SIGNATURE.len()] != SIGNATURE {
-            return Err(ChunkReadingError::InvalidHeader);
-        }
-
-        let mut table = &header[SECTOR_BYTES..];
-        for index in 0..CHUNK_COUNT {
-            let offset = table.get_u32();
-            let len = table.get_u32();
-            if offset == 0 && len == 0 {
-                continue;
+    fn open_layered(
+        path: &Path,
+        base: Option<&Path>,
+        region: Vector2<i32>,
+    ) -> Result<Self, ChunkReadingError> {
+        match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => Self::from_file(path, region, Some(file), None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(base) = base {
+                    match File::open(base) {
+                        Ok(file) => {
+                            return Self::from_file(
+                                path,
+                                region,
+                                Some(file),
+                                Some(base.to_owned()),
+                            );
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => return Err(ChunkReadingError::IoError(err)),
+                    }
+                }
+                Self::from_file(path, region, None, None)
             }
-            let count = sector_count(len);
-            let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
-            if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
-                warn!(
-                    "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
-                    path.display()
-                );
-                continue;
-            }
-            this.offsets[index] = offset;
-            this.lengths[index] = len;
-            this.used_sectors.set(offset, count, true);
+            Err(err) => Err(ChunkReadingError::IoError(err)),
         }
-
-        this.file = Some(file);
-        this.file_len = file_len;
-        Ok(this)
     }
 
     fn has_chunk(&self, index: usize) -> bool {
@@ -291,6 +389,10 @@ impl RegionFile for PumpFile {
             return Ok(was_staged);
         }
 
+        // A failed copy-up must leave the original entry visible for retry.
+        if self.base.is_some() {
+            self.file()?;
+        }
         self.offsets[index] = 0;
         self.lengths[index] = 0;
 

@@ -6,7 +6,10 @@ use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -18,6 +21,9 @@ use tracing::{debug, error};
 /// This struct provides server-wide access to the `PlayerDataStorage` and
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
+    /// Serializes background snapshots, disconnects and coordinated saves.
+    pub(crate) writes: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) failed: Arc<AtomicBool>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
@@ -26,8 +32,19 @@ pub struct ServerPlayerData {
 impl ServerPlayerData {
     /// Creates a new `ServerPlayerData` with specified configuration.
     pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
+        Self::with_base(data_path, save_interval, enabled, None)
+    }
+
+    pub(crate) fn with_base(
+        data_path: impl Into<PathBuf>,
+        save_interval: Duration,
+        enabled: bool,
+        base: Option<PathBuf>,
+    ) -> Self {
         Self {
-            storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
+            writes: Arc::default(),
+            failed: Arc::default(),
+            storage: Arc::new(PlayerDataStorage::new(data_path, enabled).with_base(base)),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
         }
@@ -67,6 +84,10 @@ impl ServerPlayerData {
         let should_save = now.duration_since(last_save) >= self.save_interval;
 
         if should_save && self.storage.is_save_enabled() {
+            let Ok(permit) = self.writes.clone().try_lock_owned() else {
+                return;
+            };
+            let failed = self.failed.clone();
             self.last_save.store(now);
             // Snapshot all online players periodically across all worlds
             let mut snapshots = Vec::new();
@@ -89,9 +110,11 @@ impl ServerPlayerData {
             // The tick runs on a simulation thread with no Tokio context, so use the
             // server's runtime handle instead of `tokio::task::spawn_blocking`.
             server.runtime.spawn_blocking(move || {
+                let _permit = permit;
                 for (uuid, nbt) in snapshots {
                     if let Err(e) = storage.save_player_data(&uuid, nbt) {
-                        error!("Failed to save player data for {uuid}: {e}");
+                        failed.store(true, Ordering::Release);
+                        error!(error = %e, "Failed to save player data");
                     }
                 }
                 debug!("Periodic player data save completed");
@@ -106,17 +129,18 @@ impl ServerPlayerData {
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
 
-        // Save players from all worlds
-        for world in server.worlds.load().iter() {
-            for player in world
-                .players
-                .load()
-                .iter()
-                .filter(|player| player.client.should_persist_player_data())
-            {
-                self.extract_data_and_save_player(player)?;
-                total_players += 1;
-            }
+        for player in server
+            .get_all_players()
+            .iter()
+            .filter(|player| player.client.should_persist_player_data())
+        {
+            self.extract_data_and_save_player(player)?;
+            total_players += 1;
+        }
+        if self.failed.load(Ordering::Acquire) {
+            return Err(PlayerDataError::Io(std::io::Error::other(
+                "a background player save failed",
+            )));
         }
 
         debug!("Saved data for {total_players} online players");

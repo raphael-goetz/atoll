@@ -1,0 +1,668 @@
+//! Real HTTP, WebSocket, client and audit boundaries on an ephemeral listener.
+#![cfg(test)]
+
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+use atoll_api::{Api, Limits, document};
+use atoll_auth::Authenticator;
+use atoll_client::Client;
+use atoll_ops::{
+    Context, Mutation, Operation, Preview, PrincipalKind, Registry, Risk, SystemInfoOutput,
+};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{
+    ApiError, CallRequest, CsrfToken, ErrorCode, EventFrame, EventTicket, Impact, OperationId,
+    Scope, Timestamp,
+};
+use futures_util::StreamExt;
+use reqwest::{Client as Http, StatusCode};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error as WsError, client::IntoClientRequest},
+};
+
+const COUNT: Table<str, u32> = Table::new("test.count", 1);
+const WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize, JsonSchema)]
+struct Input {
+    amount: u32,
+}
+
+struct Increment;
+
+impl Operation for Increment {
+    type Input = Input;
+    type Output = u32;
+    const NAME: &'static str = "test.increment";
+    const SUMMARY: &'static str = "Increase the test counter";
+    const DESCRIPTION: &'static str = "Apply a change to the scoped counter.";
+    const RISK: Risk = Risk::Write;
+    const CAPABILITY: &'static str = "network.write";
+    const IDEMPOTENT: bool = false;
+}
+
+impl Mutation for Increment {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &Input,
+        db: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let row = db.get(COUNT, &ctx.principal.scope)?;
+        Ok(Preview {
+            observed: json!(row.map(|r| r.version)),
+            impact: Impact {
+                changes: json!({"amount": input.amount}),
+                ..Default::default()
+            },
+        })
+    }
+
+    fn apply(&self, ctx: &Context, input: Input, tx: &mut WriteTx) -> Result<u32, ApiError> {
+        let scope = &ctx.principal.scope;
+        let next = tx.get(COUNT, scope)?.map_or(0, |row| row.value) + input.amount;
+        tx.put(COUNT, scope, &next, None)?;
+        Ok(next)
+    }
+}
+
+fn registry() -> Registry {
+    let mut registry = atoll_auth::registry().unwrap();
+    registry.register_mutation(Increment).unwrap();
+    registry
+}
+
+struct Host {
+    url: String,
+    owner: Client,
+    session: String,
+    auth: Authenticator,
+    store: Store,
+    http: Http,
+    server: tokio::task::JoinHandle<()>,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Host {
+    async fn new(limits: Limits) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let session = auth.login("owner", &password, "fixture").unwrap().token;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let router = Api::new(registry(), store.clone())
+            .with_origin(url.clone())
+            .with_limits(limits)
+            .router();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        Self {
+            owner: Client::new(&url).unwrap().cookie(&session),
+            auth,
+            session,
+            store,
+            url,
+            server,
+            http: Http::new(),
+            _dir: dir,
+        }
+    }
+
+    async fn approved(&self, name: &str, input: Value) -> Value {
+        let plan = self.owner.plan(name, &input).await.unwrap();
+        self.owner
+            .clone()
+            .confirm(&plan.digest)
+            .apply::<Value>(name, &input, plan.plan_id, None)
+            .await
+            .unwrap()
+            .output
+    }
+
+    async fn delegate(&self, grants: &[&str]) -> String {
+        let result = self
+            .approved(
+                "token.create",
+                json!({
+                    "kind":"api", "label":"test", "capabilities":grants,
+                    "expires_at": Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()
+                }),
+            )
+            .await;
+        result["token"].as_str().unwrap().to_owned()
+    }
+
+    fn count(&self) -> u32 {
+        self.store
+            .read(|tx| tx.get(COUNT, "local"))
+            .unwrap()
+            .map_or(0, |r| r.value)
+    }
+
+    fn cookie(&self) -> String {
+        format!("atoll_session={}", self.session)
+    }
+
+    async fn csrf(&self) -> String {
+        self.http
+            .get(format!("{}/v1/session/csrf", self.url))
+            .header("cookie", self.cookie())
+            .send()
+            .await
+            .unwrap()
+            .json::<CsrfToken>()
+            .await
+            .unwrap()
+            .csrf
+    }
+
+    async fn ticket(&self) -> String {
+        self.http
+            .post(format!("{}/v1/events/ticket", self.url))
+            .header("cookie", self.cookie())
+            .header("origin", &self.url)
+            .header("x-atoll-csrf", self.csrf().await)
+            .json(&json!({"operation":Increment::NAME}))
+            .send()
+            .await
+            .unwrap()
+            .json::<EventTicket>()
+            .await
+            .unwrap()
+            .ticket
+    }
+
+    async fn socket(
+        &self,
+        ticket: &str,
+        origin: &str,
+    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, WsError> {
+        let mut req =
+            format!("{}/v1/events", self.url.replacen("http", "ws", 1)).into_client_request()?;
+        req.headers_mut().insert(
+            "sec-websocket-protocol",
+            format!("atoll.v1, ticket.{ticket}").parse().unwrap(),
+        );
+        req.headers_mut().insert("origin", origin.parse().unwrap());
+        connect_async(req).await.map(|p| p.0)
+    }
+}
+
+async fn increment(client: &Client) -> u32 {
+    let input = json!({"amount":1});
+    let plan = client.plan(Increment::NAME, &input).await.unwrap();
+    client
+        .apply::<u32>(Increment::NAME, &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output
+}
+
+#[tokio::test]
+async fn bearer_discovery_openapi_and_direct_denial_use_the_same_live_grants() {
+    let host = Host::new(Limits::default()).await;
+    for path in ["operations", "events", "openapi.json"] {
+        let response = host
+            .http
+            .get(format!("{}/v1/{path}", host.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let trace = response.headers()["x-trace-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let error = response.json::<ApiError>().await.unwrap();
+        assert_eq!(error.trace_id().unwrap().to_string(), trace);
+    }
+    let token = host.delegate(&["system.read"]).await;
+    let client = Client::new(&host.url).unwrap().bearer(&token);
+    let list = client.discover().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "system.info");
+    let info = client
+        .read::<SystemInfoOutput>("system.info", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(info.output.operation_count, 1);
+    let denied = client
+        .plan(Increment::NAME, &json!({"amount":1}))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    let input = json!({"amount":1});
+    let plan = host.owner.plan(Increment::NAME, &input).await.unwrap();
+    let denied = client
+        .apply::<u32>(Increment::NAME, &input, plan.plan_id, None)
+        .await;
+    assert!(matches!(denied, Err(error) if error.code == ErrorCode::Forbidden));
+    assert_eq!(host.count(), 0);
+    assert_eq!(
+        client.events(Increment::NAME, 0).await.err().unwrap().code,
+        ErrorCode::Forbidden
+    );
+    let doc: Value = host
+        .http
+        .get(format!("{}/v1/openapi.json", host.url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let principal = host
+        .auth
+        .authenticate(&token, PrincipalKind::Api, None)
+        .unwrap();
+    assert_eq!(doc, document(registry().descriptors(&principal)));
+    assert!(doc["paths"].get("/v1/operations/test.increment").is_none());
+    let wrong = Client::new(&host.url).unwrap().bearer(&host.session);
+    assert_eq!(
+        wrong.discover().await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+}
+
+#[tokio::test]
+async fn all_modes_validate_and_retry_one_receipt() {
+    let host = Host::new(Limits::default()).await;
+    let token = host.delegate(&[Increment::CAPABILITY]).await;
+    let client = Client::new(&host.url).unwrap().bearer(token);
+    let name = Increment::NAME;
+    let validation = client
+        .plan(name, &json!({"amount":"bad"}))
+        .await
+        .unwrap_err();
+    assert_eq!(validation.code, ErrorCode::InvalidInput);
+    assert_eq!(validation.field_paths(), ["amount"]);
+    assert!(validation.guidance().is_some() && validation.trace_id().is_some());
+    let input = json!({"amount":3});
+    let impact = client.dry_run(name, &input).await.unwrap();
+    let plan = client.plan(name, &input).await.unwrap();
+    assert_eq!(impact.changes, plan.impact.changes);
+    assert_eq!(host.count(), 0);
+    let key = OperationId::generate();
+    for _ in 0..2 {
+        let result = client
+            .apply::<u32>(name, &input, plan.plan_id, Some(key))
+            .await
+            .unwrap();
+        assert_eq!(result.trace_id, key);
+        assert_eq!(result.output, 3);
+        assert_eq!(result.summary, Increment::SUMMARY);
+    }
+    let conflict = client
+        .apply::<u32>(name, &json!({"amount":4}), plan.plan_id, Some(key))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(conflict.code, ErrorCode::Conflict);
+    assert_eq!(host.count(), 3);
+}
+
+#[tokio::test]
+async fn browser_proofs_and_limits_fail_closed() {
+    let host = Host::new(Limits {
+        body_bytes: 256,
+        ..Default::default()
+    })
+    .await;
+    let proof = host.csrf().await;
+    let path = format!("{}/v1/operations/{}", host.url, Increment::NAME);
+    for (origin, csrf) in [
+        ("https://other.invalid", proof.as_str()),
+        (&host.url, "forged"),
+        ("", &proof),
+    ] {
+        let mut request = host
+            .http
+            .post(&path)
+            .header("cookie", host.cookie())
+            .header("x-atoll-csrf", csrf);
+        if !origin.is_empty() {
+            request = request.header("origin", origin);
+        }
+        let response = request
+            .json(&json!({"mode":"plan","input":{"amount":1}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let response = host
+        .http
+        .post(&path)
+        .header("cookie", host.cookie())
+        .header("x-atoll-csrf", proof)
+        .header("origin", &host.url)
+        .json(&json!({"input":"x".repeat(512)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        response.json::<ApiError>().await.unwrap().code,
+        ErrorCode::InvalidInput
+    );
+    let ticket = host.ticket().await;
+    assert!(
+        matches!(host.socket(&ticket,"https://other.invalid").await,Err(WsError::Http(r)) if r.status()==StatusCode::FORBIDDEN)
+    );
+    assert!(
+        matches!(host.socket(&ticket,&host.url).await,Err(WsError::Http(r)) if r.status()==StatusCode::UNAUTHORIZED)
+    );
+    assert_eq!(host.count(), 0);
+}
+
+#[tokio::test]
+async fn live_and_replay_are_ordered_scoped_and_stable() {
+    let host = Host::new(Limits::default()).await;
+    let client = Client::new(&host.url)
+        .unwrap()
+        .bearer(host.delegate(&[Increment::CAPABILITY]).await);
+    let mut live = client.events(Increment::NAME, 0).await.unwrap();
+    increment(&client).await;
+    let first = timeout(WAIT, live.recv()).await.unwrap().unwrap();
+    drop(live);
+    increment(&client.clone().with_scope(Scope::Namespace("other".into()))).await;
+    increment(&client).await;
+    increment(&client).await;
+    let mut resumed = client.events(Increment::NAME, first.cursor).await.unwrap();
+    let second = timeout(WAIT, resumed.recv()).await.unwrap().unwrap();
+    assert_eq!(second.cursor, first.cursor + 2);
+    let third = timeout(WAIT, resumed.recv()).await.unwrap().unwrap();
+    assert_eq!(third.cursor, second.cursor + 1);
+    assert_ne!(second.id, third.id);
+    let mut replay = client.events(Increment::NAME, first.cursor).await.unwrap();
+    assert_eq!(timeout(WAIT, replay.recv()).await.unwrap().unwrap(), second);
+    increment(&client).await;
+    assert_eq!(
+        timeout(WAIT, resumed.recv()).await.unwrap().unwrap().cursor,
+        third.cursor + 1
+    );
+}
+
+#[tokio::test]
+async fn a_full_ack_window_resets_only_the_stalled_subscriber() {
+    let host = Host::new(Limits {
+        event_window: 1,
+        ack_timeout: Duration::from_millis(700),
+        ..Default::default()
+    })
+    .await;
+    let mut stalled = host.socket(&host.ticket().await, &host.url).await.unwrap();
+    let mut healthy = host.owner.events(Increment::NAME, 0).await.unwrap();
+    let mut last = 0;
+    for _ in 0..3 {
+        increment(&host.owner).await;
+        let event = timeout(WAIT, healthy.recv()).await.unwrap().unwrap();
+        assert!(event.cursor > last);
+        last = event.cursor;
+    }
+    let mut frames = Vec::new();
+    for _ in 0..2 {
+        let message = timeout(WAIT, stalled.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        frames.push(serde_json::from_str::<EventFrame>(message.to_text().unwrap()).unwrap());
+    }
+    assert!(matches!(
+        frames.as_slice(),
+        [EventFrame::Event(_), EventFrame::Reset { after: 0 }]
+    ));
+    increment(&host.owner).await;
+    assert!(timeout(WAIT, healthy.recv()).await.unwrap().unwrap().cursor > last);
+}
+
+#[tokio::test]
+async fn revoked_role_ends_an_idle_stream_and_prevents_replay() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    let account = host
+        .approved(
+            "account.create",
+            json!({"handle":"editor","display_name":"Editor","password":password}),
+        )
+        .await;
+    let mut role = json!({"role":"developer","account_id":account});
+    host.approved("role.assign", role.clone()).await;
+    let session = host.auth.login("editor", &password, "fixture").unwrap();
+    let client = Client::new(&host.url).unwrap().cookie(session.token);
+    let mut stream = client.events(Increment::NAME, 0).await.unwrap();
+    let input = json!({"amount":7});
+    increment(&host.owner).await;
+    let cursor = timeout(WAIT, stream.recv()).await.unwrap().unwrap().cursor;
+    let plan = client.plan(Increment::NAME, &input).await.unwrap();
+    role["remove"] = json!(true);
+    host.approved("role.assign", role).await;
+    let error = timeout(WAIT, stream.recv()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let denied = client
+        .apply::<u32>(Increment::NAME, &input, plan.plan_id, None)
+        .await;
+    assert!(matches!(denied, Err(error) if error.code == ErrorCode::Forbidden));
+    assert_eq!(host.count(), 1);
+    increment(&host.owner).await;
+    assert_eq!(
+        client
+            .events(Increment::NAME, cursor)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::Forbidden
+    );
+    assert!(
+        client
+            .discover()
+            .await
+            .unwrap()
+            .iter()
+            .all(|op| op.name != Increment::NAME)
+    );
+}
+
+#[tokio::test]
+async fn pages_require_the_same_credential_query_and_revision() {
+    let host = Host::new(Limits {
+        page_size: 2,
+        ..Default::default()
+    })
+    .await;
+    let page = host.owner.discover_page(None).await.unwrap();
+    assert_eq!(page.items.len(), 2);
+    let cursor = page.next_cursor.unwrap();
+    let all = host.owner.discover().await.unwrap();
+    assert!(all.len() > 2);
+    assert!(all.windows(2).all(|p| p[0].name < p[1].name));
+    let api = Client::new(&host.url)
+        .unwrap()
+        .bearer(host.delegate(&["system.read"]).await);
+    assert_eq!(
+        api.discover_page(Some(&cursor)).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    let first = host
+        .owner
+        .read::<Vec<Value>>("role.list", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(first.output.len(), 2);
+    let request = CallRequest {
+        cursor: first.next_cursor,
+        ..Default::default()
+    };
+    let second = host
+        .owner
+        .invoke::<Vec<Value>>("role.list", &request)
+        .await
+        .unwrap();
+    assert_ne!(first.output[0]["name"], second.output[0]["name"]);
+    assert!(first.result_ref.is_some());
+    assert_eq!(first.result_ref, second.result_ref);
+    host.approved(
+        "role.create",
+        json!({"name":"new-role","capabilities":["system.read"]}),
+    )
+    .await;
+    assert_eq!(
+        host.owner
+            .invoke::<Value>("role.list", &request)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::Conflict
+    );
+}
+
+#[tokio::test]
+async fn browser_login_sets_an_httponly_cookie_and_binds_the_csrf_proof() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    host.approved(
+        "account.create",
+        json!({
+            "handle":"staff", "display_name":"Staff", "password":password
+        }),
+    )
+    .await;
+    let login = format!("{}/v1/operations/auth.login", host.url);
+    let input = json!({"handle":"staff","password":password});
+    let post = |body: Value| {
+        host.http
+            .post(&login)
+            .header("origin", &host.url)
+            .json(&body)
+    };
+    let plan = post(json!({"mode":"plan","input":input}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let response = post(json!({"mode":"apply","input":input,"plan_id":plan["output"]["plan_id"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let result = response.json::<Value>().await.unwrap();
+    assert!(result["output"].get("token").is_none());
+    let cookie = cookie.split(';').next().unwrap();
+    let logout = format!("{}/v1/operations/auth.logout", host.url);
+    let forged = host
+        .http
+        .post(logout)
+        .header("cookie", cookie)
+        .header("origin", &host.url)
+        .header("x-atoll-csrf", host.csrf().await)
+        .json(&json!({"mode":"plan"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+    let staff = Client::new(&host.url)
+        .unwrap()
+        .cookie(cookie.strip_prefix("atoll_session=").unwrap());
+    assert!(staff.plan("auth.logout", &json!({})).await.is_ok());
+}
+
+#[tokio::test]
+async fn audit_continuations_are_bound_to_unchanged_filters() {
+    let host = Host::new(Limits::default()).await;
+    for _ in 0..3 {
+        host.owner
+            .read::<Value>("system.info", &json!({}))
+            .await
+            .unwrap();
+    }
+    let input = json!({"limit":1,"operation":"system.info"});
+    let first = host
+        .owner
+        .read::<Value>("audit.query", &input)
+        .await
+        .unwrap();
+    let cursor = first.next_cursor.unwrap();
+    assert_eq!(first.output["next_cursor"], cursor.as_str());
+    let mut request = CallRequest {
+        input,
+        cursor: Some(cursor),
+        ..Default::default()
+    };
+    let second = host
+        .owner
+        .invoke::<Value>("audit.query", &request)
+        .await
+        .unwrap();
+    assert_ne!(
+        first.output["items"][0]["request_id"],
+        second.output["items"][0]["request_id"]
+    );
+    request.input["operation"] = json!("auth.login");
+    let error = host
+        .owner
+        .invoke::<Value>("audit.query", &request)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn rate_and_live_concurrency_are_per_subject() {
+    let host = Host::new(Limits {
+        concurrent: 1,
+        ..Default::default()
+    })
+    .await;
+    let _stream = host.owner.events(Increment::NAME, 0).await.unwrap();
+    let error = host.owner.discover().await.unwrap_err();
+    assert!(error.retryable);
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    let quota = Host::new(Limits {
+        requests_per_minute: 1,
+        ..Default::default()
+    })
+    .await;
+    quota.owner.discover().await.unwrap();
+    assert_eq!(
+        quota.owner.discover().await.unwrap_err().code,
+        ErrorCode::RateLimited
+    );
+}

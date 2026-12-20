@@ -87,15 +87,10 @@ pub mod suggestion {
     }
 }
 
-/// Whether console command output is broadcast to online operators.
-///
-/// Set from [`CommandsConfig::broadcast_console_to_ops`] during server startup.
-/// Defaults to `true` for vanilla compatibility.
+/// Legacy standalone setting for senders without an attached server.
 static BROADCAST_CONSOLE_TO_OPS: AtomicBool = AtomicBool::new(true);
 
-/// Initializes the console broadcast setting from server configuration.
-///
-/// Called once during server startup. Subsequent calls are ignored.
+/// Set the standalone console default. Hosted command sources use their own server.
 pub fn set_broadcast_console_to_ops(value: bool) {
     BROADCAST_CONSOLE_TO_OPS.store(value, std::sync::atomic::Ordering::Relaxed);
 }

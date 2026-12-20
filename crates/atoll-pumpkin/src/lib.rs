@@ -1,28 +1,64 @@
-//! Embedded Pumpkin lifecycle for a dedicated Atoll server process.
-//!
-//! Until Pumpkin supports per-instance player data paths, the engine owns the
-//! process working directory. Use absolute paths in other tasks while it runs.
+//! Independently hosted Pumpkin instances with tick-boundary commands and telemetry.
 
+mod capabilities;
+mod checkpoint;
 mod config;
 mod instance;
+mod storage;
+mod tick;
 mod world;
 
-use std::{io, net::SocketAddr, sync::Arc};
+use std::{
+    io,
+    net::SocketAddr,
+    path,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
-use pumpkin_config::TelemetryConfig;
-use pumpkin_core::{PumpkinServer, data::VanillaData, server::Server};
-use tokio::{net::TcpListener, task::JoinHandle};
+use pumpkin_config::{PumpkinConfig, TelemetryConfig};
+use pumpkin_core::{
+    PumpkinServer,
+    server::{
+        Server,
+        host::{PreparedServer, ServerPaths},
+    },
+};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
-pub use config::{EngineConfig, WorldKind};
-use instance::InstanceDirectory;
+pub use capabilities::SubsystemCapabilities;
+pub use checkpoint::SaveOutcome;
+pub use config::{EngineConfig, ExecutorBudget, WorldKind};
+pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
+pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
 
 /// Configuration, initialization or shutdown failure.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// An instance already owns this process's working directory.
-    #[error("another embedded engine is active in this process")]
+    /// A running instance already has this writable data directory open.
+    #[error("another engine is using this data directory")]
     AlreadyRunning,
+    /// A previous owner cannot reuse an old or revoked generation.
+    #[error("stale world writer generation")]
+    StaleWriter,
+    /// A published source needs an explicit conversion into a separate world.
+    #[error(
+        "world requires conversion: set convert = true with a source and an empty writable directory"
+    )]
+    ConversionRequired,
+    /// The save did not produce a verified checkpoint.
+    #[error("world checkpoint failed: {0}")]
+    Checkpoint(String),
+    /// The pre-tick checkpoint request was not accepted or completed.
+    #[error(transparent)]
+    Command(#[from] CommandError),
+    /// An explicit generation request conflicts with the missing-chunk policy.
+    #[error("terrain generation is disabled for this world")]
+    GenerationDisabled,
+    /// A requested chunk was refused or could not be loaded.
+    #[error("terrain chunk unavailable")]
+    ChunkUnavailable,
     /// Invalid host configuration.
     #[error("invalid server configuration: {0}")]
     InvalidConfig(&'static str),
@@ -35,6 +71,9 @@ pub enum EngineError {
     /// The embedded server could not initialize its world or services.
     #[error("could not initialize Pumpkin: {0}")]
     Setup(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A ticker or final save failed. Cleanup still ran for the remaining worlds.
+    #[error("embedded server shutdown failed: {0}")]
+    Shutdown(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The server task panicked or was cancelled.
     #[error("embedded server task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
@@ -44,48 +83,98 @@ pub enum EngineError {
 pub struct Engine;
 
 impl Engine {
-    /// Bind the listener, open the writable instance directory and initialize the world.
+    /// Return after world loading and the first complete tick, before accepting joins.
     ///
-    /// Run on a Tokio runtime with I/O and timers enabled. This temporarily changes
-    /// the process working directory. Only one engine may run per process. Pumpkin
-    /// may convert existing region files on open, so use a writable copy.
+    /// Run on a Tokio runtime with I/O and timers enabled. Use a separate writable
+    /// instance directory per engine. Conversion requires an explicit import.
     pub async fn start(config: EngineConfig) -> Result<RunningEngine, EngineError> {
         let (basic, mut advanced) = config.settings()?;
-        // Pumpkin normally binds after opening and potentially converting the world.
         // Reserve the port first so a conflict leaves the data directory untouched.
         let listener = TcpListener::bind(advanced.networking.java.address).await?;
         let address = listener.local_addr()?;
         advanced.networking.java.address = address;
-        let mut directory = InstanceDirectory::enter(&config.data_dir)?;
-        world::prepare(&basic.get_world_path(), &basic, config.world)?;
-        let telemetry = TelemetryConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        let mut pumpkin = PumpkinServer::new(
-            basic,
-            advanced,
-            telemetry,
-            VanillaData::load(),
+        let root = path::absolute(&config.data_dir)?;
+        let mut paths = ServerPaths::under(&root);
+        let storage_config = config.storage.clone();
+        let storage =
+            Arc::new(tokio::task::spawn_blocking(move || storage_config.open(&root)).await??);
+        paths.world.clone_from(&storage.root);
+        let mut capabilities = config.capabilities.for_level();
+        if config.storage.mode == StorageMode::ReadOnly {
+            capabilities.chunk_saving = false;
+        }
+        let (ticks, hooks) = tick::Ticks::new(config.command_capacity)?;
+        world::prepare(&paths.world, &basic, config.world)?;
+        let prepared = PreparedServer::new(
+            PumpkinConfig {
+                basic,
+                advanced,
+                telemetry: TelemetryConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+            },
+            paths,
+            Some(config.workers.for_server()),
+            capabilities,
             Vec::new(),
-            false,
-        )
-        .await
-        .map_err(|error| EngineError::Setup(Box::new(error)))?;
-
+        )?
+        .with_storage(storage.policy.clone(), config.storage.missing_chunks.into());
+        let server = prepared.load_worlds().await.map_err(setup_error)?;
+        let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
+            .await
+            .map_err(setup_error)?;
         pumpkin.tcp_listener = Some(listener);
-        let server = Arc::clone(&pumpkin.server);
+
+        // A cancelled start drops the handle, signalling stop. The task retains
+        // the directory lock until the ticker and storage have been shut down.
+        let (ready, started) = oneshot::channel();
+        let active_storage = Arc::downgrade(&storage);
         let task = tokio::spawn(async move {
-            pumpkin.start().await;
-            drop(pumpkin);
-            directory.restore()
+            let startup = match pumpkin.start_ticker(hooks) {
+                Ok(first_tick) => first_tick.wait().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = startup {
+                pumpkin.server.shutdown().await;
+                return Err(setup_error(error));
+            }
+            if ready.send(()).is_err() {
+                pumpkin.server.stop();
+            }
+            pumpkin
+                .serve()
+                .await
+                .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
+            tokio::task::spawn_blocking(move || {
+                Arc::try_unwrap(storage)
+                    .map_err(|_| {
+                        EngineError::Checkpoint("world still in use during shutdown".into())
+                    })?
+                    .finish(capabilities.chunk_saving)
+            })
+            .await?
         });
-        Ok(RunningEngine {
+        let mut engine = RunningEngine {
             address,
             server,
+            ticks,
+            storage: active_storage,
+            outcome: None,
             task: Some(task),
-        })
+        };
+        if started.await.is_err() {
+            engine.wait().await?;
+            return Err(EngineError::Io(io::Error::other(
+                "server stopped before readiness",
+            )));
+        }
+        Ok(engine)
     }
+}
+
+fn setup_error(error: impl std::error::Error + Send + Sync + 'static) -> EngineError {
+    EngineError::Setup(Box::new(error))
 }
 
 /// A player's identity and server-side position at the time of observation.
@@ -108,7 +197,10 @@ pub struct OnlinePlayer {
 pub struct RunningEngine {
     address: SocketAddr,
     server: Arc<Server>,
-    task: Option<JoinHandle<io::Result<()>>>,
+    ticks: tick::Ticks,
+    storage: Weak<storage::Storage>,
+    outcome: Option<SaveOutcome>,
+    task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }
 
 impl RunningEngine {
@@ -141,16 +233,78 @@ impl RunningEngine {
         if let Some(task) = &mut self.task {
             let result = task.await;
             self.task = None;
-            result??;
+            self.outcome = Some(result??);
         }
         Ok(())
     }
 
-    /// Stop this instance and wait for connections and world saves to finish.
-    /// Pumpkin currently reports some individual save failures only through logs.
-    pub async fn shutdown(mut self) -> Result<(), EngineError> {
+    /// Save a single tick boundary. Publication runs under the player save
+    /// guard after all region writers have acknowledged their flushes.
+    pub async fn checkpoint(&self) -> Result<SaveOutcome, EngineError> {
+        let storage = self.storage.upgrade().ok_or(CommandError::Closed)?;
+        if storage.writer.is_some() && !self.capabilities().chunk_saving {
+            return Err(EngineError::Checkpoint(
+                "chunk saving is disabled for this world".into(),
+            ));
+        }
+        let server = Arc::clone(&self.server);
+        let receipt = self.commands().try_enqueue(move |_| {
+            let Some(writer) = &storage.writer else {
+                return Ok(SaveOutcome::Discarded);
+            };
+            writer.check()?;
+            server
+                .runtime
+                .block_on(server.checkpoint(|| storage.publish().map_err(|e| e.to_string())))
+                .map_err(EngineError::Checkpoint)
+        })?;
+        receipt.wait().await?.1
+    }
+
+    /// Load terrain according to the profile, or explicitly request generation.
+    /// Explicit generation is refused for both empty and reject policies.
+    pub async fn load_chunk(&self, x: i32, z: i32, generate: bool) -> Result<(), EngineError> {
+        use pumpkin_world::{chunk_system::ChunkPos, level::ChunkRequestError};
+        let worlds = self.server.worlds.load_full();
+        let level = &worlds.first().ok_or(EngineError::ChunkUnavailable)?.level;
+        let pos = ChunkPos::new(x, z);
+        if generate {
+            level
+                .request_generation(pos)
+                .await
+                .map_err(|error| match error {
+                    ChunkRequestError::GenerationDisabled => EngineError::GenerationDisabled,
+                    ChunkRequestError::Unavailable => EngineError::ChunkUnavailable,
+                })?;
+            Ok(())
+        } else {
+            level
+                .try_get_or_fetch_chunk(pos, |_| ())
+                .await
+                .ok_or(EngineError::ChunkUnavailable)
+        }
+    }
+
+    /// Reject new sessions, allow existing players to leave, then force a stop
+    /// at the deadline and wait for a verified final save or discard.
+    pub async fn drain(mut self, grace: Duration) -> Result<SaveOutcome, EngineError> {
+        self.server.close_admission();
+        let _ = tokio::time::timeout(grace, async {
+            while self.server.get_player_count() > 0 && !self.server.stop_token.is_cancelled() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
         self.server.stop();
-        self.wait().await
+        self.wait().await?;
+        self.outcome
+            .take()
+            .ok_or_else(|| EngineError::Checkpoint("no final save result".into()))
+    }
+
+    /// Stop immediately and wait for the final save or discard.
+    pub async fn shutdown(self) -> Result<(), EngineError> {
+        self.drain(Duration::ZERO).await.map(|_| ())
     }
 }
 

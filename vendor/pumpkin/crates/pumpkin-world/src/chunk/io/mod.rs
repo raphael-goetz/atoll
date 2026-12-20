@@ -10,6 +10,7 @@ pub mod converter;
 pub mod file_manager;
 mod pool;
 
+pub use pool::ChunkExecutors;
 pub(crate) use pool::{init_io_pool, run_cpu, run_io};
 
 /// The result of loading a chunk data.
@@ -72,10 +73,10 @@ where
 
     /// Writes regions whose staged chunks have waited long enough and drops idle regions
     /// from the cache.
-    fn flush_due(&self) -> impl Future<Output = ()> + Send + '_;
+    fn flush_due(&self) -> impl Future<Output = Result<(), ChunkWritingError>> + Send + '_;
 
     /// Writes every staged chunk, syncs the files and closes successfully flushed regions with no pending I/O.
-    fn flush_all(&self) -> impl Future<Output = ()> + Send + '_;
+    fn flush_all(&self) -> impl Future<Output = Result<(), ChunkWritingError>> + Send + '_;
 
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.
     fn is_chunk_generated<'a>(
@@ -114,6 +115,21 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// Opens the region at `path`. A missing file is an empty region; it is created on the
     /// first flush.
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError>;
+
+    /// A snapshot must never be opened for writing, even when the overlay
+    /// doesn't exist yet. Formats have to opt in to layered storage.
+    fn open_layered(
+        path: &Path,
+        base: Option<&Path>,
+        region: Vector2<i32>,
+    ) -> Result<Self, ChunkReadingError> {
+        if base.is_some() {
+            return Err(ChunkReadingError::IoError(std::io::Error::other(
+                "unsupported layered region format",
+            )));
+        }
+        Self::open(path, region)
+    }
 
     /// Returns whether the chunk at `index` exists in this region without reading its payload.
     fn has_chunk(&self, index: usize) -> bool;

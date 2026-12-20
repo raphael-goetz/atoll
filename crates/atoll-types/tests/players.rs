@@ -1,0 +1,56 @@
+//! Portable player payloads retain the native UUID alongside distinct typed IDs.
+#![cfg(test)]
+
+use atoll_types::players::{Identity, LinkId, PlayerRef, Session, SessionEpoch, SessionTarget};
+use schemars::schema_for;
+use serde_json::{Value, json};
+
+#[test]
+fn player_and_session_payloads_preserve_types_and_timestamps() {
+    let identity = json!({
+        "reference":"pref_01J00000000000000000000000",
+        "player":"00000000-0000-4000-8000-000000000001",
+        "profile":{"name":"Synthetic", "skin":null},
+        "links":[{
+            "account":{"provider":"test","subject":"fixture"},
+            "generation":"link_01J00000000000000000000000",
+            "linked_at":"2026-01-01T00:00:00Z"
+        }]
+    });
+    let parsed: Identity = serde_json::from_value(identity.clone()).unwrap();
+    assert_eq!(json!(parsed), identity);
+    let mut session = json!({
+        "epoch":"epoch_01J00000000000000000000000",
+        "destination":{
+            "proxy":"ins_01J00000000000000000000000",
+            "backend":"ins_01J00000000000000000000001",
+            "world":"lobby"
+        },
+        "started_at":"2026-01-01T00:00:00Z",
+        "proxy_confirmed_at":"2026-01-01T00:00:00.001Z",
+        "backend_confirmed_at":"2026-01-01T00:00:00.002Z",
+        "world_confirmed_at":"2026-01-01T00:00:00.003Z",
+        "ended_at":null
+    });
+    let parsed: Session = serde_json::from_value(session.clone()).unwrap();
+    assert_eq!(json!(parsed), session);
+    let mut target = json!({
+        "reference":identity["reference"],
+        "epoch":session["epoch"],
+        "destination":session["destination"]
+    });
+    assert!(serde_json::from_value::<SessionTarget>(target.clone()).is_ok());
+    target.as_object_mut().unwrap().remove("epoch");
+    assert!(serde_json::from_value::<SessionTarget>(target).is_err());
+    session["epoch"] = identity["reference"].clone();
+    assert!(serde_json::from_value::<Session>(session).is_err());
+    assert!(serde_json::from_value::<PlayerRef>(identity["player"].clone()).is_err());
+    for (schema, prefix) in [
+        (schema_for!(PlayerRef), "^pref_"),
+        (schema_for!(LinkId), "^link_"),
+        (schema_for!(SessionEpoch), "^epoch_"),
+    ] {
+        let schema: Value = schema.into();
+        assert!(schema["pattern"].as_str().unwrap().starts_with(prefix));
+    }
+}

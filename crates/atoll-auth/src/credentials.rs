@@ -128,6 +128,10 @@ impl Credential {
             return Err(denied());
         }
         let mut grants = roles::grants(tx, &issuer.assignments, scope)?;
+        // Player management is available only in an exact staff network scope.
+        if self.delegation.is_some() || !matches!(scope, Some(Scope::Network(_))) {
+            grants.retain(|grant| !grant.starts_with("players."));
+        }
         if let Some(delegation) = &self.delegation {
             if delegation.scope.is_some() && delegation.scope.as_ref() != scope {
                 return Err(forbidden());
@@ -487,6 +491,7 @@ impl Change<CreateToken> for Service {
             || input.capabilities.iter().any(|grant| {
                 grant.starts_with("auth.")
                     || grant.starts_with("audit.")
+                    || grant.starts_with("players.")
                     || grant == "ops.production"
             })
         {

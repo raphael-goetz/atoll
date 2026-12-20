@@ -19,37 +19,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
-pub use mutation::{AuditEvent, AuditSink, Impact, Mutation, Plan, PlanId, Preview, WriteServices};
+pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, WriteServices};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
-/// Consequence of executing an operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Risk {
-    /// Does not change authoritative state.
-    Read,
-    /// Changes state after planning.
-    Write,
-    /// Removes data or causes difficult-to-reverse effects.
-    Destructive,
-    /// Affects the live network.
-    Production,
-}
+pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 
-/// Execution phase. Queries simply execute in every mode.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    /// Validate and preview the effects without creating a plan.
-    #[default]
-    DryRun,
-    /// Issue an immutable, expiring plan.
-    Plan,
-    /// Attempt to commit a previously issued plan.
-    Apply,
-}
-
-/// Shared wire request. Omitting the mode can never commit a mutation.
+/// Registry invocation after a transport resolves request metadata.
+/// Omitting the mode can never commit a mutation.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Call {
@@ -112,55 +88,25 @@ pub trait ReadOperation: Operation {
     ) -> impl Future<Output = Result<Self::Output, ApiError>> + Send;
 }
 
-/// Machine-readable operation metadata. Schemas describe the wire types in
-/// their actual direction, including asymmetric serde attributes.
-#[derive(Debug, Clone, Serialize)]
-pub struct Descriptor {
-    /// Stable dotted name.
-    pub name: &'static str,
-    /// Contract version.
-    pub version: u32,
-    /// Short discovery label.
-    pub summary: &'static str,
-    /// Detailed usage and effects.
-    pub description: &'static str,
-    /// Required grant.
-    pub capability: &'static str,
-    /// Strongest possible effect.
-    pub risk: Risk,
-    /// Whether repeated calls have the same effect.
-    pub idempotent: bool,
-    /// Mutations support dry-run, plan and explicit apply together.
-    pub supports_plan: bool,
-    /// JSON Schema for operation-specific arguments.
-    pub input_schema: Value,
-    /// JSON Schema for query or apply results.
-    pub output_schema: Value,
-}
+/// Registry metadata with static strings shared by all requests.
+pub type Descriptor = atoll_types::OperationDescriptor<&'static str>;
 
-impl Descriptor {
-    fn of<O: Operation>() -> Self {
-        Self {
-            name: O::NAME,
-            version: O::VERSION,
-            summary: O::SUMMARY,
-            description: O::DESCRIPTION,
-            capability: O::CAPABILITY,
-            risk: O::RISK,
-            idempotent: O::IDEMPOTENT,
-            supports_plan: O::RISK != Risk::Read,
-            input_schema: schemars::schema_for!(O::Input).into(),
-            output_schema: SchemaSettings::default()
-                .for_serialize()
-                .into_generator()
-                .into_root_schema_for::<O::Output>()
-                .into(),
-        }
-    }
-
-    /// The single MCP spelling of this name, checked for collisions on registration.
-    pub fn tool_name(&self) -> String {
-        self.name.replace('.', "_")
+fn descriptor<O: Operation>() -> Descriptor {
+    Descriptor {
+        name: O::NAME,
+        version: O::VERSION,
+        summary: O::SUMMARY,
+        description: O::DESCRIPTION,
+        capability: O::CAPABILITY,
+        risk: O::RISK,
+        idempotent: O::IDEMPOTENT,
+        supports_plan: O::RISK != Risk::Read,
+        input_schema: schemars::schema_for!(O::Input).into(),
+        output_schema: SchemaSettings::default()
+            .for_serialize()
+            .into_generator()
+            .into_root_schema_for::<O::Output>()
+            .into(),
     }
 }
 
@@ -250,7 +196,7 @@ impl Registry {
         {
             return Err(RegistrationError::InvalidMetadata(name));
         }
-        let descriptor = Descriptor::of::<O>();
+        let descriptor = descriptor::<O>();
         if descriptor.supports_plan != mutation {
             return Err(RegistrationError::WrongRisk(name));
         }
@@ -274,14 +220,24 @@ impl Registry {
         Ok(())
     }
 
+    /// Complete registry for offline schema generation. Use [Self::descriptors]
+    /// for discovery on any authenticated surface.
+    pub fn all_descriptors(&self) -> impl Iterator<Item = &Descriptor> {
+        self.entries.values().map(|e| &e.descriptor)
+    }
+
+    /// Look up the contract for dispatch or subscription authorization.
+    /// Check its grant before exposing any metadata.
+    pub fn descriptor(&self, name: &str) -> Option<&Descriptor> {
+        self.entries.get(name).map(|e| &e.descriptor)
+    }
+
     /// Discover only operations visible to the caller, in stable name order.
     pub fn descriptors<'a>(
         &'a self,
         principal: &'a Principal,
     ) -> impl Iterator<Item = &'a Descriptor> {
-        self.entries
-            .values()
-            .map(|e| &e.descriptor)
+        self.all_descriptors()
             .filter(|d| principal.allows(d.capability))
     }
 
@@ -301,6 +257,20 @@ impl Registry {
     /// Authorize before decoding input or invoking a handler. Returns the
     /// serialized query result, [Impact], [Plan] or applied output.
     pub async fn dispatch(&self, ctx: &Context, name: &str, call: Call) -> Response {
+        self.dispatch_with_input(ctx, name, call, |_, _| Ok(()))
+            .await
+    }
+
+    /// Resolve transport-managed references, such as a signed continuation,
+    /// after checking access and before decoding the operation input. Rejections
+    /// follow the same redaction and audit path as any other invocation.
+    pub async fn dispatch_with_input(
+        &self,
+        ctx: &Context,
+        name: &str,
+        mut call: Call,
+        resolve: impl FnOnce(&Descriptor, &mut Value) -> Result<(), ApiError>,
+    ) -> Response {
         let result = async {
             let entry = self
                 .entries
@@ -308,6 +278,7 @@ impl Registry {
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
             ctx.principal.authorize(entry.descriptor.capability, None)?;
             ctx.check_deadline()?;
+            resolve(&entry.descriptor, &mut call.input)?;
             let mut request = ctx.clone();
             if name == "system.info" {
                 request.operation_count = self.descriptors(&ctx.principal).count();

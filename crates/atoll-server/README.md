@@ -26,11 +26,14 @@ A server list ping needs no account or internet access.
 - `--data-dir` overrides `data_dir`. The default is `.atoll/server` under the
   user's home directory. Relative paths resolve from the launching directory.
   Use a separate writable directory outside the checkout for each instance.
-- `world` selects `"void"` or `"flat"` on first boot. The world lives in
-  `world/` and Pumpkin's access lists and user cache live in `data/`, both
-  under the instance directory. An existing world's generator takes precedence.
-- Ctrl-C and, on Unix, SIGTERM stop admission and wait for Pumpkin to save
-  and stop. Set `RUST_LOG` to change the tracing filter.
+- `world` selects `"void"` or `"flat"` when creating a world. An existing
+  world's generator takes precedence. Access lists and the user cache live
+  under `data_dir/data/` even when the map is read-only.
+- Ctrl-C and, on Unix, SIGTERM close admission immediately. Set
+  `drain_grace_seconds` in `[server]` to let connected players leave before
+  the server disconnects them (default 0). The server then logs the save or
+  discard outcome and exits with an error on failure. Set `RUST_LOG` to
+  change the tracing filter.
 
 See [crates/atoll-server/src/main.rs](src/main.rs) and
 [crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
@@ -62,22 +65,97 @@ cargo test --frozen -p atoll-server --test boot
 starts a temporary offline void world on a loopback port, checks Java status
 and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 
-## Storage and lifecycle limits
+## World storage
 
-**Use a writable copy of any existing map.** Pumpkin can convert region and
-entity files on open, remove the original files after conversion and rewrite
-level metadata on save. Some save errors only reach the log. Read-only and
-copy-on-write storage and save results belong to step 22. See
-[Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/crates/pumpkin-world/src/level.rs),
-[Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/chunk/io/converter.rs](../../vendor/pumpkin/crates/pumpkin-world/src/chunk/io/converter.rs)
-and [Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/server/mod.rs](../../vendor/pumpkin/crates/pumpkin-core/src/server/mod.rs).
+Choose the storage policy in `[server.storage]` before starting the server.
+All relative paths resolve from the launching directory. A `source` points
+to the directory containing `level.dat`. Keep it immutable and separate
+from the instance's writable paths.
 
-Until step 21 provides per-instance paths, the adapter temporarily changes
-the process working directory and rejects a second active engine. Other tasks
-in that process should use absolute paths. The original directory is restored
-after shutdown. See
-[Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/data/usercache.rs](../../vendor/pumpkin/crates/pumpkin-core/src/data/usercache.rs)
-and [crates/atoll-pumpkin/src/instance.rs](../atoll-pumpkin/src/instance.rs).
+| `mode` | What happens to changes |
+|---|---|
+| `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
+| `"read-only"` | The server reads from `source` and uses temporary storage under `data_dir`. Players can change the live world. Changes are discarded. Omit `directory` and `writer_generation`. |
+| `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
+
+To run a match on a published arena, replace the example's storage table.
+
+```toml
+[server.storage]
+mode = "copy-on-write"
+source = "maps/arena"
+directory = "instances/match-1/world"
+missing_chunks = "empty"
+```
+
+`missing_chunks` controls access beyond stored terrain. The default
+`"generate"` uses the world's generator. `"empty"` (also `"void"`) supplies air and
+`"reject"` refuses the load. Both disable explicit generation requests.
+
+### Import an older map
+
+Startup checks the level metadata and scans terrain and entity regions for
+older data versions. It refuses a map that needs conversion. To convert a
+supported source, use a **new, empty writable directory** for a one-time import. Set both
+`source` and `convert = true`. The source stays intact. Remove both settings
+before restarting the copy.
+
+```toml
+[server.storage]
+mode = "writable"
+source = "maps/legacy"
+directory = "maps/imported"
+convert = true
+```
+
+### Writers and checkpoints
+
+Each persistent world or overlay has one writer. An OS lock prevents a
+second writer from taking over while the first is running. On restart the
+writer generation advances automatically. A supervisor can supply
+`writer_generation` in `[server.storage]` instead. It must exceed the last
+generation, even when the previous process has stopped. This fence assumes
+local storage with working OS locks. A supervisor must wait for the previous
+writer to release its lock before starting a replacement.
+
+The embedded host exposes `RunningEngine::checkpoint()` and
+`RunningEngine::drain(grace)`. Read-only worlds report `Discarded`.
+Persistent checkpoints coordinate player data, terrain, block entities,
+entity regions, points of interest and level metadata. A required write
+failure fails the checkpoint. Only a verified checkpoint advances the
+`.atoll/CURRENT` manifest in the world or overlay directory. A live checkpoint
+pauses simulation between ticks while it copies, syncs and verifies the files.
+Each distinct checkpoint stores a full copy of the world or overlay. Allow
+space for these copies and the temporary staging directory. The server
+keeps previous checkpoints until an operator removes them.
+
+To recover, stop the writer and read `digest` from `.atoll/CURRENT`. Copy the
+contents of `.atoll/checkpoints/<digest>/`, including hidden files, into a
+fresh directory. Set `directory` to that copy. For an overlay, keep the same
+`source`.
+
+See [crates/atoll-pumpkin/src/storage.rs](../atoll-pumpkin/src/storage.rs),
+[crates/atoll-pumpkin/src/checkpoint.rs](../atoll-pumpkin/src/checkpoint.rs),
+[crates/atoll-testkit/tests/storage.rs](../atoll-testkit/tests/storage.rs)
+and [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/crates/pumpkin-world/src/level.rs).
+
+## Runtime controls
+
+Each embedded engine owns its listeners, access lists, player cache, worker
+pools and tick queue. Engines can run concurrently in one process with distinct
+writable directories. Startup waits for the first complete tick.
+
+Use `[server.workers]` to set positive thread counts for `simulation`, `compute`,
+`generation` and `chunk_io`. Each defaults to one. The dedicated ticker, chunk
+scheduler and host Tokio runtime are separate. Set `command_capacity` in
+`[server]` to bound the pre-tick queue (default 256). In `[server.capabilities]`,
+`chunk_saving`, `daylight_cycle` and `weather_cycle` all default to true.
+Disabling chunk saving still permits world metadata and player saves. With
+this setting, persistent worlds refuse explicit checkpoints and report
+discarded terrain on drain. No checkpoint manifest advances.
+
+See [crates/atoll-pumpkin/src/lib.rs](../atoll-pumpkin/src/lib.rs)
+and [crates/atoll-pumpkin/src/tick.rs](../atoll-pumpkin/src/tick.rs).
 
 ## Debug baseline
 

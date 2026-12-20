@@ -163,6 +163,7 @@ async fn handle_socket(socket: WebSocket, server: Arc<Server>) {
 
     loop {
         tokio::select! {
+            () = server.stop_token.cancelled() => break,
             incoming = receiver.next() => {
                 let Some(msg_res) = incoming else { break };
                 let msg = match msg_res {

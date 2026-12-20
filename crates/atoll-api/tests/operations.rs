@@ -1,27 +1,63 @@
-//! Exercise the public router in memory, including request extraction and error mapping.
-
+//! Exercise the router in memory, including request extraction and error mapping.
 #![cfg(test)]
 
-use atoll_api::router;
-use atoll_ops::{Context, Principal, Registry, SystemInfoOutput};
-use atoll_types::{ApiError, ErrorCode};
+use atoll_api::Api;
+use atoll_auth::Authenticator;
+use atoll_ops::{Registry, SystemInfoOutput};
+use atoll_store::Store;
+use atoll_types::{ApiError, ErrorCode, OperationId};
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header::CONTENT_TYPE},
+    http::{
+        Request, StatusCode,
+        header::{CONTENT_TYPE, COOKIE, ORIGIN},
+    },
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const LIST: &str = "/v1/operations";
 const INFO: &str = "/v1/operations/system.info";
+const SITE: &str = "https://studio.invalid";
 
-async fn send(app: Router, request: Request<Body>, status: StatusCode) -> Value {
+fn fixture() -> (tempfile::TempDir, Router, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password).unwrap();
+    let session = auth.login("owner", &password, "test").unwrap();
+    let app = Api::new(Registry::standard().unwrap(), store)
+        .with_origin(SITE.into())
+        .router();
+    (dir, app, session.token)
+}
+
+async fn send(app: Router, session: &str, mut request: Request<Body>, status: StatusCode) -> Value {
+    let headers = request.headers_mut();
+    headers.insert(COOKIE, format!("atoll_session={session}").parse().unwrap());
+    headers.insert(ORIGIN, SITE.parse().unwrap());
+    let csrf = hex::encode(blake3::derive_key(
+        "atoll session csrf v1",
+        session.as_bytes(),
+    ));
+    headers.insert("x-atoll-csrf", csrf.parse().unwrap());
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+    let trace: OperationId = response.headers()["x-trace-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    if !status.is_success() {
+        assert_eq!(value["details"]["trace_id"], json!(trace));
+        assert!(value["details"]["guidance"].is_string());
+    }
+    value
 }
 
 fn post(path: &str, body: &'static str) -> Request<Body> {
@@ -33,48 +69,20 @@ fn post(path: &str, body: &'static str) -> Request<Body> {
 
 #[tokio::test]
 async fn discover_and_call_system_info() {
-    let registry = Registry::standard().unwrap();
-    let expected = json!(
-        registry
-            .descriptors(&Context::local().principal)
-            .collect::<Vec<_>>()
-    );
-    let app = router(registry);
+    let (_dir, app, cookie) = fixture();
     let list = Request::get(LIST).body(Body::empty()).unwrap();
-    let catalog = send(app.clone(), list, StatusCode::OK).await;
-    assert_eq!(catalog, expected);
-    assert_eq!(catalog[0]["name"], "system.info");
-
+    let catalog = send(app.clone(), &cookie, list, StatusCode::OK).await;
+    assert_eq!(catalog["items"][0]["name"], "system.info");
     let request = post(INFO, r#"{"input":{},"mode":"dry_run"}"#);
-    let info: SystemInfoOutput =
-        serde_json::from_value(send(app, request, StatusCode::OK).await).unwrap();
+    let response = send(app, &cookie, request, StatusCode::OK).await;
+    let info: SystemInfoOutput = serde_json::from_value(response["output"].clone()).unwrap();
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(info.operation_count, 1);
 }
 
 #[tokio::test]
-async fn middleware_context_controls_discovery_and_dispatch() {
-    let app = router(Registry::standard().unwrap());
-    let restricted = || Context::new(Principal::new("limited", ["unrelated.read"]));
-    let list = Request::get(LIST)
-        .extension(restricted())
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(send(app.clone(), list, StatusCode::OK).await, json!([]));
-
-    let mut request = post(INFO, r#"{"input":{}}"#);
-    let ctx = restricted();
-    let id = ctx.request_id;
-    request.extensions_mut().insert(ctx);
-    let response = send(app, request, StatusCode::FORBIDDEN).await;
-    let error = serde_json::from_value::<ApiError>(response).unwrap();
-    assert_eq!(error.code, ErrorCode::Forbidden);
-    assert_eq!(error.details["trace_id"], json!(id));
-}
-
-#[tokio::test]
 async fn registry_and_extractor_errors_use_the_same_redacted_envelope() {
-    let app = router(Registry::standard().unwrap());
+    let (_dir, app, cookie) = fixture();
     for (request, status, code) in [
         (
             Request::get(INFO).body(Body::empty()).unwrap(),
@@ -132,7 +140,7 @@ async fn registry_and_extractor_errors_use_the_same_redacted_envelope() {
             ErrorCode::InvalidInput,
         ),
     ] {
-        let response = send(app.clone(), request, status).await;
+        let response = send(app.clone(), &cookie, request, status).await;
         assert!(!response.to_string().contains("private-marker"));
         let error = serde_json::from_value::<ApiError>(response).unwrap();
         assert_eq!(error.code, code);

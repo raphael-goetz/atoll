@@ -277,7 +277,10 @@ async fn dry_run_and_plan_are_previews_and_only_a_committed_write_is_audited() {
         .unwrap();
     let event = f.store.subscribe_from(0).recv().await.unwrap().unwrap();
     assert_eq!(event.topic, "operation.applied");
-    assert_eq!(event.payload, json!([Scale::NAME, ctx.request_id]));
+    let change: atoll_ops::Applied = serde_json::from_value(event.payload).unwrap();
+    assert_eq!(change.operation, Scale::NAME);
+    assert_eq!(change.scope, ctx.principal.scope);
+    assert_eq!(change.request_id, ctx.request_id);
 }
 
 #[tokio::test]
