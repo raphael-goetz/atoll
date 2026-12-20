@@ -1,0 +1,39 @@
+//! Shared allowlist for the development directory and the release build script.
+
+use std::{fs, io, path::Path};
+
+pub(super) fn content_type(name: &str) -> Option<&'static str> {
+    if name == "index.html" {
+        return Some("text/html; charset=utf-8");
+    }
+    let (digest, extension) = name.strip_prefix("studio-")?.split_once('.')?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match extension {
+        "css" => Some("text/css; charset=utf-8"),
+        "js" => Some("text/javascript; charset=utf-8"),
+        "wasm" => Some("application/wasm"),
+        _ => None,
+    }
+}
+
+pub(super) fn names(dir: &Path) -> io::Result<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && let Ok(name) = entry.file_name().into_string()
+            && content_type(&name).is_some()
+        {
+            files.push(name);
+        }
+    }
+    for suffix in [".html", ".js", ".css", ".wasm"] {
+        if !files.iter().any(|name| name.ends_with(suffix)) {
+            return Err(io::Error::other("Incomplete Studio bundle"));
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
+}

@@ -212,6 +212,50 @@
   --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.24);
 }
 
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --canvas: #F6F5FA;
+    --surface: #FFFFFF;
+    --raised: #EFEDF6;
+    --selected: #E9E1FF;
+    --text: #1D1A2C;
+    --muted: #57536B;
+    --accent: #5E36AE;
+    --action: #FFDB66;
+    --action-hover: #FFE590;
+    --action-pressed: #F2C34E;
+    --on-action: #241B08;
+    --border: #DCD9E7;
+    --edge: #77728D;
+    --success: #086244;
+    --success-soft: #D9F6EB;
+    --warning: #87440D;
+    --warning-soft: #FFF0D7;
+    --danger: #AB2342;
+    --danger-soft: #FFE5EB;
+    --info: #195893;
+    --info-soft: #DFEFFF;
+    --series-1: #7451C2;
+    --series-2: #007A78;
+    --series-3: #AA427F;
+    --series-4: #236AAC;
+    --series-5: #976812;
+    --series-6: #52770F;
+    --focus: var(--accent);
+    --action-edge: var(--on-action);
+    --scrim: rgb(12 9 27 / 0.44);
+    --rarity-common: var(--text);
+    --rarity-uncommon: var(--success);
+    --rarity-rare: var(--info);
+    --rarity-epic: var(--accent);
+    --rarity-legendary: var(--warning);
+    --rarity-mythic: var(--danger);
+    --shadow-menu: 0px 8px 24px -4px rgb(12 9 27 / 0.16);
+    --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.24);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-fast: var(--motion-none);

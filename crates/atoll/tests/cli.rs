@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+mod support;
+
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -179,6 +181,15 @@ fn start_server(data: &std::path::Path, tls: bool) -> (Server, String) {
 }
 
 fn start_host(data: &std::path::Path, tls: bool, mcp: bool) -> (Server, String) {
+    start_host_with_studio(data, tls, mcp, None)
+}
+
+fn start_host_with_studio(
+    data: &std::path::Path,
+    tls: bool,
+    mcp: bool,
+    studio: Option<&std::path::Path>,
+) -> (Server, String) {
     use std::{
         io::{BufRead, BufReader},
         net::Ipv4Addr,
@@ -197,6 +208,9 @@ fn start_host(data: &std::path::Path, tls: bool, mcp: bool) -> (Server, String) 
         .arg(data);
     if mcp {
         serve.arg("--mcp");
+    }
+    if let Some(dir) = studio {
+        serve.arg("--studio-dir").arg(dir);
     }
     if tls {
         serve
@@ -298,6 +312,59 @@ async fn issue(data: &std::path::Path, kind: &str, scope: Value) -> (AccountId, 
         .await
         .unwrap();
     (owner, session, issued["token"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy() {
+    use serde_json::json;
+
+    let data = tempfile::tempdir().unwrap();
+    let studio = tempfile::tempdir().unwrap();
+    let (dir, marker) = if cfg!(feature = "embed-studio") {
+        (None, "Atoll Studio".to_owned())
+    } else {
+        (Some(studio.path()), support::studio_fixture(studio.path()))
+    };
+    let scope = json!({"namespace":"build"});
+    let (_, _, agent) = issue(data.path(), "agent", scope.clone()).await;
+    let (_server, base) = start_host_with_studio(data.path(), false, true, dir);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let page = http.get(&base).send().await.unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(page.headers()["cache-control"], "no-cache");
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("'wasm-unsafe-eval'")
+    );
+    assert!(page.text().await.unwrap().contains(&marker));
+
+    let response = http
+        .post(format!("{base}/v1/mcp"))
+        .header("origin", &base)
+        .header("accept", "application/json, text/event-stream")
+        .header("x-atoll-scope", scope.to_string())
+        .bearer_auth(agent)
+        .json(&json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+                "protocolVersion":"2025-11-25", "capabilities":{},
+                "clientInfo":{"name":"fixture","version":"1"}
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(!response.headers().contains_key("content-security-policy"));
+    let rpc = response.json::<Value>().await.unwrap();
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "atoll");
 }
 
 #[tokio::test]
