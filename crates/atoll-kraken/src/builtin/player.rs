@@ -91,13 +91,15 @@ pub struct CompiledSidebar {
 }
 
 /// Visible components, in display order, for one viewer.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct SidebarPreview {
     /// Interval between evaluations.
     pub refresh_ticks: u16,
     /// Resolved heading.
+    #[schemars(with = "super::RenderedSchema")]
     pub title: Rendered,
     /// Only rows whose audience conditions passed.
+    #[schemars(with = "Vec<super::RenderedSchema>")]
     pub lines: Vec<Rendered>,
 }
 
@@ -196,15 +198,18 @@ pub struct CompiledTabList {
 }
 
 /// Resolved header and footer with one sample player.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct TabListPreview {
     /// Interval between evaluations.
     pub refresh_ticks: u16,
     /// Text above the list.
+    #[schemars(with = "super::RenderedSchema")]
     pub header: Rendered,
     /// Text below the list.
+    #[schemars(with = "super::RenderedSchema")]
     pub footer: Rendered,
     /// Formatted player name.
+    #[schemars(with = "super::RenderedSchema")]
     pub name: Rendered,
     /// Zero-based index of the matching rank group, or the trailing group.
     pub sort_index: usize,

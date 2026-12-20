@@ -1,5 +1,5 @@
-use atoll_store::ReadTransaction;
-use atoll_types::{ApiError, GroupId, NetworkId, NodeId};
+use atoll_store::{BlobError, BlobId, ReadTransaction, Storage, Store};
+use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -161,11 +161,17 @@ pub struct Work {
     pub manifest: Manifest,
     /// Deployment boundary for local storage isolation.
     pub environment: String,
+    /// Last accepted phase, so a reconnect need not guess which reports committed.
+    pub phase: Phase,
+    /// Controller timestamp of the last transition, including restart backoff.
+    pub observed_at: Timestamp,
 }
 
 /// Full replacement snapshot unless the cursor was already current.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Assignments {
+    /// Exact host limits, port ranges and deployment boundary.
+    pub node: Node,
     /// Persist only after applying the complete snapshot.
     pub generation: u64,
     /// If true, retain the previous snapshot unchanged.
@@ -192,6 +198,8 @@ impl Query for Poll {
             for a in s.desired.assignments.values() {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
                     assignments.push(Work {
+                        phase: a.phase(&s.observed),
+                        observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         assignment: a.clone(),
                         manifest: s.desired.manifest(a.template_id, a.revision)?.clone(),
                         environment: s.desired.group(a.group_id)?.environment.clone(),
@@ -200,9 +208,69 @@ impl Query for Poll {
             }
         }
         Ok(Assignments {
+            node: s
+                .desired
+                .nodes
+                .get(&self.node_id)
+                .ok_or_else(forbidden)?
+                .clone(),
             generation,
             unchanged,
             assignments,
+        })
+    }
+}
+
+/// Retrieve one immutable artifact pinned to a current local assignment.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FetchArtifact {
+    /// Network containing the deployment.
+    pub network_id: NetworkId,
+    /// Registered node requesting the file.
+    pub node_id: NodeId,
+    /// Exact instance requesting the bytes.
+    pub instance_id: InstanceId,
+    /// Reject retired, stopped or reassigned generations.
+    pub generation: u64,
+    /// Direct pin from the assignment manifest.
+    #[schemars(with = "String")]
+    pub digest: BlobId,
+}
+
+impl FetchArtifact {
+    /// Authorize before opening the blob. The store verifies its digest on read.
+    pub fn fetch(&self, store: &Store, scope: Boundary) -> Result<Vec<u8>, ApiError> {
+        store.read(|tx| {
+            let s = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+            let a = s
+                .desired
+                .assignments
+                .get(&self.instance_id)
+                .filter(|a| a.node_id == self.node_id)
+                .ok_or_else(forbidden)?;
+            if a.generation != self.generation
+                || a.intent != crate::Intent::Run
+                || a.phase(&s.observed).terminal()
+            {
+                return Err(crate::conflict("Assignment changed during artifact transfer").into());
+            }
+            if !s
+                .desired
+                .manifest(a.template_id, a.revision)?
+                .retained_blobs()
+                .any(|pin| pin == self.digest)
+            {
+                return Err(forbidden().into());
+            }
+            Ok(())
+        })?;
+        store.blobs().get(self.digest).map_err(|error| match error {
+            BlobError::Corrupt => crate::missing("Assigned artifact failed verification"),
+            BlobError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::missing("Assigned artifact is unavailable")
+            }
+            other => atoll_store::Error::from(other).into(),
         })
     }
 }

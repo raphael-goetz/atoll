@@ -118,6 +118,16 @@ pub fn player_loaded() -> Result<Vec<u8>, WireError> {
     encode(&play::SPlayerLoaded)
 }
 
+/// Acknowledge a nonnegative offset in the current play session's chat window.
+pub fn chat_ack(offset: i32) -> Result<Vec<u8>, WireError> {
+    if offset < 0 {
+        return Err(WireError::Invalid("negative chat acknowledgement"));
+    }
+    encode(&play::SChatAck {
+        offset: VarInt(offset),
+    })
+}
+
 /// Encode an unsigned offline message up to 256 Java UTF-16 code units.
 pub fn chat(text: &str) -> Result<Vec<u8>, WireError> {
     if text.encode_utf16().nth(256).is_some()

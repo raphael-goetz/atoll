@@ -8,12 +8,30 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{Allocations, Diagnostic, DiagnosticCode, Files, TargetProfile, canonical_json};
+use super::{
+    Allocations, CompileOptions, Diagnostic, DiagnosticCode, Files, TargetProfile, VanillaFallback,
+    canonical_json, layers, render::Renderer,
+};
+
+// Increment when archive or registry generation changes independently of the
+// workspace version. Revision 2 binds the ordered pack stack to the registry.
+const COMPILER_REVISION: u32 = 2;
+
+// Step 33 records predate the versioned stack. Keep their allocations readable
+// for a rebuild, but only accept registries binding all downloads for hosting.
+fn legacy_revision() -> u32 {
+    1
+}
+
+fn legacy_required() -> bool {
+    true
+}
 
 /// Content address and exact byte length of an artifact or archive member.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Artifact {
     /// Lowercase BLAKE3 storage address.
+    #[schemars(with = "String")]
     pub blake3: BlobId,
     /// Number of bytes before any further compression.
     pub size: u64,
@@ -28,6 +46,45 @@ impl Artifact {
     }
 }
 
+/// One immutable ZIP in a release's low-to-high priority stack.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PackLayer {
+    /// Unique name within the release.
+    pub name: String,
+    /// Zero-based push order, starting with `base`.
+    pub order: u32,
+    /// Whether this layer gates dependent content.
+    pub required: bool,
+    /// Earlier layers needed to use these resources.
+    pub dependencies: Vec<String>,
+    /// Storage address and exact download size.
+    pub pack: Artifact,
+    /// Forty lowercase hexadecimal digits for Java delivery.
+    pub sha1: String,
+}
+
+impl PackLayer {
+    fn base(pack: Artifact, sha1: String, required: bool) -> Self {
+        Self {
+            name: "base".into(),
+            order: 0,
+            required,
+            dependencies: Vec::new(),
+            pack,
+            sha1,
+        }
+    }
+}
+
+/// Verification record for an optional download.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LayerManifest {
+    /// Ordering, dependencies and download hashes.
+    pub delivery: PackLayer,
+    /// ZIP member names and hashes of the uncompressed files.
+    pub files: BTreeMap<String, Artifact>,
+}
+
 /// Server-side build record. Hashes of the ZIP live outside the ZIP.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PackManifest {
@@ -35,6 +92,9 @@ pub struct PackManifest {
     pub target: TargetProfile,
     /// Version of the pack generator.
     pub compiler_version: String,
+    /// Generator revision independent of workspace package version.
+    #[serde(default = "legacy_revision")]
+    pub compiler_revision: u32,
     /// Version of the authored definitions.
     pub schema_version: u32,
     /// Canonical snapshot digest, including all asset bindings and tombstones.
@@ -50,12 +110,21 @@ pub struct PackManifest {
     pub allocation_revision: BlobId,
     /// Sorted archive paths, with hashes of their uncompressed bytes.
     pub files: BTreeMap<String, Artifact>,
-    /// Finished client ZIP.
+    /// Finished base ZIP.
     pub pack: Artifact,
     /// Canonical server-side definitions and mappings.
     pub registry: Artifact,
     /// Protocol delivery hash of the finished ZIP, as forty lowercase hex digits.
     pub sha1: String,
+    /// Whether the base pack is required.
+    #[serde(default = "legacy_required")]
+    pub required: bool,
+    /// Additional downloads in ascending order after the base.
+    #[serde(default)]
+    pub layers: Vec<LayerManifest>,
+    /// Optional content presentations, in permanent ID order.
+    #[serde(default)]
+    pub fallbacks: Vec<VanillaFallback>,
 }
 
 /// Complete, unpublished artifacts for a single target.
@@ -63,6 +132,8 @@ pub struct PackManifest {
 pub struct CompiledPack {
     /// Resource pack ready for storage.
     pub zip: Vec<u8>,
+    /// Additional ZIPs ordered as in [`PackManifest::layers`].
+    pub layer_zips: Vec<Vec<u8>>,
     /// Canonical JSON of the content set, profile and mappings.
     pub registry: Vec<u8>,
     /// Verification data and retained allocations.
@@ -78,7 +149,10 @@ struct Registry {
     allocations: Allocations,
     rigs: BTreeMap<ContentId, RuntimeRig>,
     compiler_version: String,
+    compiler_revision: u32,
     schema_version: u32,
+    packs: Vec<PackLayer>,
+    fallbacks: Vec<VanillaFallback>,
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
@@ -113,14 +187,30 @@ fn revisions(set: &ContentSet) -> Result<BTreeMap<ContentId, BlobId>, Diagnostic
 }
 
 pub(super) fn package(
-    content: &ContentSet,
-    files: Files,
-    target: TargetProfile,
-    allocations: Allocations,
-    rigs: BTreeMap<ContentId, RuntimeRig>,
+    mut renderer: Renderer<'_>,
+    options: &CompileOptions<'_>,
     warnings: Vec<Diagnostic>,
 ) -> Result<CompiledPack, Diagnostic> {
-    let mut snapshot = content.clone();
+    let split = renderer.split(options.layers)?;
+    let (zip, members) = write_zip(renderer.files)?;
+    let base = PackLayer::base(Artifact::new(&zip), delivery_hash(&zip), options.required);
+    let mut layers = Vec::with_capacity(split.len());
+    let mut layer_zips = Vec::with_capacity(split.len());
+    for (index, (files, layer)) in split.into_iter().zip(options.layers).enumerate() {
+        let (bytes, files) = write_zip(files)?;
+        let delivery = PackLayer {
+            name: layer.name.clone(),
+            order: index as u32 + 1,
+            required: false,
+            dependencies: layer.dependencies.clone(),
+            pack: Artifact::new(&bytes),
+            sha1: delivery_hash(&bytes),
+        };
+        layers.push(LayerManifest { delivery, files });
+        layer_zips.push(bytes);
+    }
+
+    let mut snapshot = renderer.content.clone();
     snapshot.entries.sort_by_key(|entry| entry.id);
     // Selectors are sets. Preserve order in model layers, sound variants, HUDs, etc.
     for entry in &mut snapshot.entries {
@@ -130,16 +220,52 @@ pub(super) fn package(
     }
     let source_revision = BlobId::digest(&encode(&snapshot)?);
     let content_revisions = revisions(&snapshot)?;
+    let allocations = renderer.plan.allocations;
     let allocation_revision = BlobId::digest(&encode(&allocations)?);
+    let mut fallbacks = options.fallbacks.to_vec();
+    fallbacks.sort_by_key(|fallback| fallback.id);
     let data = Registry {
         content: snapshot,
-        target,
+        target: renderer.profile.clone(),
         allocations,
-        rigs,
+        rigs: renderer.rigs,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
+        compiler_revision: COMPILER_REVISION,
         schema_version: SCHEMA_VERSION,
+        packs: std::iter::once(base.clone())
+            .chain(layers.iter().map(|layer| layer.delivery.clone()))
+            .collect(),
+        fallbacks,
     };
     let registry = encode(&data)?;
+    let manifest = PackManifest {
+        target: data.target,
+        compiler_version: data.compiler_version,
+        compiler_revision: data.compiler_revision,
+        schema_version: data.schema_version,
+        source_revision,
+        content_revisions,
+        allocations: data.allocations,
+        rigs: data.rigs,
+        allocation_revision,
+        files: members,
+        pack: base.pack,
+        registry: Artifact::new(&registry),
+        sha1: base.sha1,
+        required: base.required,
+        layers,
+        fallbacks: data.fallbacks,
+    };
+    Ok(CompiledPack {
+        zip,
+        layer_zips,
+        registry,
+        manifest,
+        warnings,
+    })
+}
+
+fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
     let options = SimpleFileOptions::DEFAULT
         .system(System::Unix)
         .unix_permissions(0o644)
@@ -153,35 +279,67 @@ pub(super) fn package(
         archive.write_all(&bytes).map_err(packaging)?;
         members.insert(name, Artifact::new(&bytes));
     }
-    let zip = archive.finish().map_err(packaging)?.into_inner();
-    let manifest = PackManifest {
-        target: data.target,
-        compiler_version: data.compiler_version,
-        schema_version: data.schema_version,
-        source_revision,
-        content_revisions,
-        allocations: data.allocations,
-        rigs: data.rigs,
-        allocation_revision,
-        files: members,
-        pack: Artifact::new(&zip),
-        registry: Artifact::new(&registry),
-        sha1: delivery_hash(&zip),
-    };
-    Ok(CompiledPack {
-        zip,
-        registry,
-        manifest,
-        warnings,
-    })
+    Ok((archive.finish().map_err(packaging)?.into_inner(), members))
+}
+
+impl CompiledPack {
+    /// Downloads in exactly the order returned by [`PackManifest::packs`].
+    pub fn zips(&self) -> impl Iterator<Item = &[u8]> {
+        std::iter::once(self.zip.as_slice()).chain(self.layer_zips.iter().map(Vec::as_slice))
+    }
+
+    /// Validate every ZIP and its binding to the registry before staging.
+    pub fn verify(&self) -> Result<(), Diagnostic> {
+        self.manifest
+            .verify_all(&self.zips().collect::<Vec<_>>(), &self.registry)
+    }
 }
 
 impl PackManifest {
+    /// Ordered delivery descriptors including the base at index zero.
+    pub fn packs(&self) -> impl Iterator<Item = PackLayer> {
+        std::iter::once(PackLayer::base(
+            self.pack.clone(),
+            self.sha1.clone(),
+            self.required,
+        ))
+        .chain(self.layers.iter().map(|layer| layer.delivery.clone()))
+    }
+
+    /// Verify a single-pack release. Split releases require [`Self::verify_all`].
+    pub fn verify(&self, zip: &[u8], registry: &[u8]) -> Result<(), Diagnostic> {
+        self.verify_all(&[zip], registry)
+    }
+
     /// Check retained artifacts against this trusted build record before promotion.
     /// The delivery hash is for the Java protocol. Storage integrity uses BLAKE3.
-    pub fn verify(&self, zip: &[u8], registry: &[u8]) -> Result<(), Diagnostic> {
-        if Artifact::new(zip) != self.pack || delivery_hash(zip) != self.sha1 {
-            return Err(integrity("/pack"));
+    pub fn verify_all(&self, zips: &[&[u8]], registry: &[u8]) -> Result<(), Diagnostic> {
+        if self.target != self.target.target.profile() {
+            return Err(integrity("/target"));
+        }
+        if zips.len() != self.layers.len() + 1 {
+            return Err(integrity("/layers"));
+        }
+        let members =
+            std::iter::once(&self.files).chain(self.layers.iter().map(|layer| &layer.files));
+        let mut budget = self.target.max_bytes;
+        let mut count = self.target.max_files;
+        for (index, ((layer, files), zip)) in self.packs().zip(members).zip(zips).enumerate() {
+            if layer.order as usize != index
+                || (index > 0 && layer.required)
+                || Artifact::new(zip) != layer.pack
+                || delivery_hash(zip) != layer.sha1
+            {
+                return Err(integrity("/pack"));
+            }
+            count = count
+                .checked_sub(files.len())
+                .ok_or_else(|| integrity("/files"))?;
+            budget = files
+                .values()
+                .try_fold(budget, |remaining, file| remaining.checked_sub(file.size))
+                .ok_or_else(|| integrity("/files"))?;
+            verify_members(zip, files)?;
         }
         if Artifact::new(registry) != self.registry {
             return Err(integrity("/registry"));
@@ -196,32 +354,49 @@ impl PackManifest {
         if data.rigs != self.rigs
             || data.target != self.target
             || data.compiler_version != self.compiler_version
+            || data.compiler_revision != self.compiler_revision
             || data.schema_version != self.schema_version
+            || data.fallbacks != self.fallbacks
+            || data.packs.into_iter().ne(self.packs())
             || data.target.target != data.allocations.target
             || self.source_revision != BlobId::digest(&encode(&data.content)?)
             || self.content_revisions != revisions(&data.content)?
         {
             return Err(integrity("/registry"));
         }
-        let invalid = |_| integrity("/files");
-        let mut archive = ZipArchive::new(Cursor::new(zip)).map_err(invalid)?;
-        if archive.len() != self.files.len() {
+        layers::validate(
+            &data.content,
+            self.required,
+            self.layers.iter().map(|layer| {
+                (
+                    layer.delivery.name.as_str(),
+                    layer.delivery.dependencies.as_slice(),
+                )
+            }),
+            &self.fallbacks,
+        )
+    }
+}
+
+fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {
+    let invalid = |_| integrity("/files");
+    let mut archive = ZipArchive::new(Cursor::new(zip)).map_err(invalid)?;
+    if archive.len() != files.len() || !files.contains_key("pack.mcmeta") {
+        return Err(integrity("/files"));
+    }
+    let mut bytes = Vec::new();
+    for (index, (name, expected)) in files.iter().enumerate() {
+        let file = archive.by_index(index).map_err(invalid)?;
+        if file.name_raw() != name.as_bytes() || file.size() != expected.size {
             return Err(integrity("/files"));
         }
-        let mut bytes = Vec::new();
-        for (index, (name, expected)) in self.files.iter().enumerate() {
-            let file = archive.by_index(index).map_err(invalid)?;
-            if file.name_raw() != name.as_bytes() || file.size() != expected.size {
-                return Err(integrity("/files"));
-            }
-            bytes.clear();
-            file.take(expected.size.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map_err(|_| integrity("/files"))?;
-            if Artifact::new(&bytes) != *expected {
-                return Err(integrity("/files"));
-            }
+        bytes.clear();
+        file.take(expected.size.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| integrity("/files"))?;
+        if Artifact::new(&bytes) != *expected {
+            return Err(integrity("/files"));
         }
-        Ok(())
     }
+    Ok(())
 }

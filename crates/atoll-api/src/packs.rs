@@ -1,0 +1,295 @@
+//! Public, immutable ZIP downloads. Only the published catalog can resolve an
+//! address. The management API and its credentials are not used on this route.
+
+use std::{
+    collections::HashMap,
+    io,
+    net::{IpAddr, SocketAddr},
+    ops::Range,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use atoll_pack::host::{CHUNK_SIZE, PackHost, PackReader};
+use atoll_store::BlobId;
+use axum::{
+    Router,
+    body::Body,
+    extract::{ConnectInfo, Request, State},
+    http::{HeaderMap, Method, StatusCode, header, response::Builder},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures_util::stream;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::spawn_blocking,
+};
+
+/// Budgets for the public pack route, independent of management operations.
+#[derive(Clone, Copy, Debug)]
+pub struct PackLimits {
+    /// Maximum number of concurrent lookups and response streams, combined.
+    pub concurrent: usize,
+    /// Token bucket capacity and refill per minute for each peer address.
+    pub requests_per_minute: u32,
+}
+
+impl Default for PackLimits {
+    fn default() -> Self {
+        Self {
+            concurrent: 16,
+            requests_per_minute: 120,
+        }
+    }
+}
+
+/// Serve `GET` and `HEAD` at `/packs/{digest}.zip`. Install socket connect
+/// info on the listener for per-client budgets. Requests without it share one
+/// budget. Forwarding headers are never trusted to identify the peer.
+pub fn router(host: PackHost, limits: PackLimits) -> Router {
+    let downloads = Downloads {
+        host,
+        slots: Arc::new(Semaphore::new(
+            limits.concurrent.min(Semaphore::MAX_PERMITS),
+        )),
+        clients: Mutex::new(Clients {
+            buckets: HashMap::new(),
+            sweep: Instant::now(),
+            capacity: f64::from(limits.requests_per_minute),
+        }),
+    };
+    Router::new()
+        .route("/packs", get(download))
+        .route("/packs/", get(download))
+        .route("/packs/{*entry}", get(download))
+        .with_state(Arc::new(downloads))
+}
+
+struct Downloads {
+    host: PackHost,
+    slots: Arc<Semaphore>,
+    clients: Mutex<Clients>,
+}
+
+struct Clients {
+    buckets: HashMap<Option<IpAddr>, Bucket>,
+    sweep: Instant,
+    capacity: f64,
+}
+
+struct Bucket {
+    last: Instant,
+    tokens: f64,
+}
+
+impl Clients {
+    fn admit(&mut self, peer: Option<IpAddr>, now: Instant) -> bool {
+        // A public endpoint must cap the table even under address churn.
+        const MAX_CLIENTS: usize = 16_384;
+        if now >= self.sweep {
+            self.buckets
+                .retain(|_, bucket| now.duration_since(bucket.last) < Duration::from_secs(60));
+            self.sweep = now + Duration::from_secs(5);
+        }
+        if self.buckets.len() >= MAX_CLIENTS && !self.buckets.contains_key(&peer) {
+            return false;
+        }
+        let bucket = self.buckets.entry(peer).or_insert(Bucket {
+            last: now,
+            tokens: self.capacity,
+        });
+        let elapsed = now.duration_since(bucket.last).as_secs_f64();
+        bucket.last = now;
+        bucket.tokens = (bucket.tokens + elapsed * self.capacity / 60.0).min(self.capacity);
+        if bucket.tokens < 1.0 {
+            return false;
+        }
+        bucket.tokens -= 1.0;
+        true
+    }
+}
+
+fn unavailable(status: StatusCode) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
+
+async fn download(State(state): State<Arc<Downloads>>, request: Request) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip().to_canonical());
+    if !state
+        .clients
+        .lock()
+        .is_ok_and(|mut clients| clients.admit(peer, Instant::now()))
+    {
+        return unavailable(StatusCode::TOO_MANY_REQUESTS);
+    }
+    // Parse the raw path to keep encoded aliases, bad UTF-8 and traversal
+    // attempts indistinguishable from an unpublished digest.
+    let Some(digest) = request
+        .uri()
+        .path()
+        .strip_prefix("/packs/")
+        .and_then(|path| path.strip_suffix(".zip"))
+        .and_then(|hex| hex.parse::<BlobId>().ok())
+    else {
+        return unavailable(StatusCode::NOT_FOUND);
+    };
+    let Ok(permit) = state.slots.clone().try_acquire_owned() else {
+        return unavailable(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let host = state.host.clone();
+    // A disconnected caller can drop this future while blocking work is
+    // still running. Keep the permit with that work, then with the body.
+    let opened = spawn_blocking(move || (host.open(digest), permit)).await;
+    let (reader, permit) = match opened {
+        Ok((Ok(Some(reader)), permit)) => (reader, permit),
+        Ok((Ok(None), _)) => return unavailable(StatusCode::NOT_FOUND),
+        _ => return unavailable(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let etag = format!("\"{digest}\"");
+    let headers = request.headers();
+    let response = Builder::new()
+        .header(header::ETAG, &etag)
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(header::ACCEPT_RANGES, "bytes");
+    if headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|line| line.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+    {
+        // Axum would infer a zero Content-Length from the empty body.
+        // A 304 length must match the selected representation.
+        return finish(
+            response
+                .status(StatusCode::NOT_MODIFIED)
+                .header(header::CONTENT_LENGTH, reader.len()),
+            Body::empty(),
+        );
+    }
+
+    let size = reader.len();
+    let response = response.header(header::CONTENT_TYPE, "application/zip");
+    if request.method() == Method::HEAD {
+        return finish(response.header(header::CONTENT_LENGTH, size), Body::empty());
+    }
+    let (response, span) = match requested_range(headers, &etag, size) {
+        Ok(None) => (response, 0..size),
+        Ok(Some(span)) => (
+            response.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {}-{}/{size}", span.start, span.end - 1),
+            ),
+            span,
+        ),
+        Err(()) => {
+            return finish(
+                Builder::new()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::CONTENT_RANGE, format!("bytes */{size}")),
+                Body::empty(),
+            );
+        }
+    };
+    finish(
+        response.header(header::CONTENT_LENGTH, span.end - span.start),
+        stream_pack(reader, permit, span),
+    )
+}
+
+fn finish(response: Builder, body: Body) -> Response {
+    response
+        .body(body)
+        .unwrap_or_else(|_| unavailable(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+// Single byte ranges only. Ignore unsupported units, multipart requests and
+// stale If-Range validators by sending the entire representation.
+fn requested_range(headers: &HeaderMap, etag: &str, size: u64) -> Result<Option<Range<u64>>, ()> {
+    let mut ranges = headers.get_all(header::RANGE).iter();
+    let Some(range) = ranges.next() else {
+        return Ok(None);
+    };
+    if ranges.next().is_some()
+        || headers
+            .get_all(header::IF_RANGE)
+            .iter()
+            .any(|tag| tag != etag)
+    {
+        return Ok(None);
+    }
+    let (unit, spec) = range.to_str().map_err(|_| ())?.split_once('=').ok_or(())?;
+    if !unit.eq_ignore_ascii_case("bytes") || spec.contains(',') {
+        return Ok(None);
+    }
+    let (first, last) = spec.trim().split_once('-').ok_or(())?;
+    let span = match (first, last) {
+        ("", suffix) => size.saturating_sub(decimal(suffix)?)..size,
+        (start, "") => decimal(start)?..size,
+        (start, end) => decimal(start)?..decimal(end)?.saturating_add(1).min(size),
+    };
+    if span.is_empty() {
+        return Err(());
+    }
+    Ok(Some(span))
+}
+
+fn decimal(value: &str) -> Result<u64, ()> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(());
+    }
+    // Oversized ends and suffixes still cover the end of the representation.
+    Ok(value.parse().unwrap_or(u64::MAX))
+}
+
+fn stream_pack(reader: PackReader, permit: OwnedSemaphorePermit, span: Range<u64>) -> Body {
+    Body::from_stream(stream::try_unfold(
+        (reader, permit, span),
+        |(reader, permit, span)| async move {
+            if span.is_empty() {
+                return Ok(None);
+            }
+            let count = (span.end - span.start).min(CHUNK_SIZE as u64) as usize;
+            let failed = || io::Error::other("pack read failed");
+            let (bytes, reader, permit) =
+                spawn_blocking(move || (reader.read_chunk(span.start, count), reader, permit))
+                    .await
+                    .map_err(|_| failed())?;
+            let bytes = bytes.map_err(|_| failed())?;
+            if bytes.is_empty() || bytes.len() > count {
+                return Err(failed());
+            }
+            let rest = (span.start + bytes.len() as u64)..span.end;
+            Ok(Some((bytes, (reader, permit, rest))))
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_budget_refills_gradually_and_expires_idle_peers() {
+        let start = Instant::now();
+        let mut clients = Clients {
+            buckets: HashMap::new(),
+            sweep: start,
+            capacity: 2.0,
+        };
+        assert!(clients.admit(None, start));
+        assert!(clients.admit(None, start));
+        assert!(!clients.admit(None, start + Duration::from_secs(15)));
+        assert!(clients.admit(None, start + Duration::from_secs(30)));
+        assert!(!clients.admit(None, start + Duration::from_secs(30)));
+        let peer = Some(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
+        assert!(clients.admit(peer, start + Duration::from_secs(90)));
+        assert!(!clients.buckets.contains_key(&None));
+    }
+}

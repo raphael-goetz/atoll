@@ -9,8 +9,13 @@ publish.workspace = true
 
 [dependencies]
 atoll-control.workspace = true
+atoll-pack.workspace = true
+atoll-kraken.workspace = true
+atoll-moderation.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
+atoll-world.workspace = true
+base64.workspace = true
 blake3.workspace = true
 getrandom.workspace = true
 schemars.workspace = true
@@ -21,7 +26,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
+atoll-content.workspace = true
 atoll-kraken.workspace = true
+atoll-auth.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 

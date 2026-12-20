@@ -79,7 +79,7 @@ impl Problem {
         error
     }
 
-    fn api(self, id: ContentId) -> ApiError {
+    pub(crate) fn api(self, id: ContentId) -> ApiError {
         let mut error = self.error();
         error.details["id"] = json!(id);
         error
@@ -182,11 +182,11 @@ impl<S: Storage> Kraken<S> {
 }
 
 /// An editor preview contains only resolved values, in display order.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", content = "preview", rename_all = "snake_case")]
 pub enum Preview {
     /// A message with all arguments substituted.
-    Message(Rendered),
+    Message(#[schemars(with = "RenderedSchema")] Rendered),
     /// Absent if the viewer fails the sidebar condition.
     Sidebar(Option<SidebarPreview>),
     /// Tab list and the player's sort position.
@@ -220,7 +220,7 @@ fn decode<T: DeserializeOwned>(payload: &Json) -> Result<T, Problem> {
 
 impl Presentation {
     // Both callers check the structural schema before this semantic pass.
-    fn compile(schema: &Schema, payload: &Json) -> Result<Self, Problem> {
+    pub(crate) fn compile(schema: &Schema, payload: &Json) -> Result<Self, Problem> {
         let types = Types::deserialize(&schema.json_schema[BINDINGS])
             .map_err(|_| Problem::new("/schema", "install the corresponding built-in schema"))?;
         Ok(match schema.id.as_str() {
@@ -366,4 +366,15 @@ fn check_refresh(ticks: u16, minimum: u16) -> Result<(), Problem> {
         ));
     }
     Ok(())
+}
+
+// Mirror the serializable component from atoll-content, which exposes no
+// JsonSchema implementation for its render result.
+#[derive(schemars::JsonSchema)]
+#[schemars(rename = "Rendered")]
+#[allow(dead_code)]
+struct RenderedSchema {
+    component: Json,
+    plain: String,
+    pixels: usize,
 }

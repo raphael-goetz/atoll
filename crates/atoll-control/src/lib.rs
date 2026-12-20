@@ -5,6 +5,7 @@
 //! writes, which the registry commits alongside its receipt, audit and event.
 
 mod commands;
+mod health;
 mod manifest;
 mod model;
 mod planner;
@@ -12,6 +13,7 @@ mod queries;
 mod repository;
 
 pub use commands::*;
+pub use health::*;
 pub use manifest::*;
 pub use model::*;
 pub use planner::*;

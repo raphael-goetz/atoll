@@ -6,12 +6,13 @@ use pumpkin_data::{
     translation,
 };
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, ServerPacket, VarInt,
+    ClientPacket, ConnectionState, KnownPack, ServerPacket, VarInt,
     java::{
         client::{
+            config::{CFinishConfig, CKnownPacks},
             login::{
-                CApplyOptions, CEncryptionRequest, CLoginDisconnect, CSetCompression,
-                FLAG_COMPRESSION, FLAG_ENCRYPTION,
+                CApplyOptions, CEncryptionRequest, CLoginDisconnect, CLoginPluginRequest,
+                CSetCompression, FLAG_COMPRESSION, FLAG_ENCRYPTION,
             },
             status::{CPingResponse, CStatusResponse},
         },
@@ -192,6 +193,29 @@ pub fn set_compression(threshold: i32) -> Result<Vec<u8>, WireError> {
     encode(&CSetCompression::new(VarInt(threshold)))
 }
 
+/// Request modern forwarding through the pinned Velocity login query.
+pub fn forwarding_request(id: i32) -> Result<Vec<u8>, WireError> {
+    encode(&CLoginPluginRequest::new(
+        VarInt(id),
+        "velocity:player_info",
+        &[4],
+    ))
+}
+
+/// Ask the client whether it already has the pinned vanilla core pack.
+pub fn known_packs() -> Result<Vec<u8>, WireError> {
+    encode(&CKnownPacks::new(&[KnownPack {
+        namespace: "minecraft",
+        id: "core",
+        version: GAME_VERSION,
+    }]))
+}
+
+/// End a configuration exchange and request the client's acknowledgement.
+pub fn finish_configuration() -> Result<Vec<u8>, WireError> {
+    encode(&CFinishConfig)
+}
+
 /// Extract the single outstanding Velocity query ID and the maximum requested
 /// version. Original implementations omitted the version byte and only support v1.
 pub fn forwarding_query(mut packet: &[u8]) -> Result<(i32, u8), WireError> {
@@ -298,7 +322,7 @@ pub fn check_play(mut packet: &[u8], from_client: bool) -> Result<(), WireError>
 
 #[cfg(test)]
 mod tests {
-    use pumpkin_protocol::java::client::login::{CLoginPluginRequest, CLoginSuccess};
+    use pumpkin_protocol::java::client::login::CLoginSuccess;
 
     use super::*;
     use crate::{serverbound as actions, write_varint};

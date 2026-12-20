@@ -316,6 +316,8 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-mcp",
+ "atoll-node",
+ "atoll-observe",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -345,8 +347,10 @@ version = "0.0.0"
 dependencies = [
  "atoll-auth",
  "atoll-client",
+ "atoll-content",
  "atoll-mcp",
  "atoll-ops",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
  "axum",
@@ -360,6 +364,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "subtle",
  "tempfile",
  "tokio",
@@ -478,6 +483,8 @@ version = "0.0.0"
 name = "atoll-mcp"
 version = "0.0.0"
 dependencies = [
+ "atoll-auth",
+ "atoll-kraken",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -514,10 +521,39 @@ dependencies = [
 [[package]]
 name = "atoll-moderation"
 version = "0.0.0"
+dependencies = [
+ "atoll-kraken",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "atoll-node"
 version = "0.0.0"
+dependencies = [
+ "atoll-api",
+ "atoll-auth",
+ "atoll-client",
+ "atoll-control",
+ "atoll-ops",
+ "atoll-store",
+ "atoll-types",
+ "axum",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+]
 
 [[package]]
 name = "atoll-observe"
@@ -536,10 +572,16 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-auth",
+ "atoll-content",
  "atoll-control",
  "atoll-kraken",
+ "atoll-moderation",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
+ "atoll-world",
+ "base64 0.22.1",
  "blake3",
  "getrandom 0.4.4",
  "schemars",
@@ -569,6 +611,8 @@ dependencies = [
  "sha1 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
+ "uuid",
  "zip",
 ]
 
@@ -687,6 +731,7 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "hex",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -744,6 +789,24 @@ dependencies = [
 [[package]]
 name = "atoll-world"
 version = "0.0.0"
+dependencies = [
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "flate2",
+ "jsonschema",
+ "lz4_flex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "xxhash-rust",
+ "zip",
+ "zrip",
+ "zrip-decode",
+]
 
 [[package]]
 name = "atomic-waker"

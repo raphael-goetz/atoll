@@ -1,0 +1,433 @@
+//! Directory and ZIP intake. Only world data is promoted. Player identities,
+//! session locks, server configuration and executable datapacks stay outside.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{Read, Seek, Write},
+    path::Path,
+};
+
+use atoll_store::{BlobId, Storage};
+use tempfile::TempDir;
+
+use crate::{
+    Dependencies, Manifest, MapMetadata, MapStore, Prepared, RegionIndex, Result, WorldError,
+    archive::{self, MAX_BYTES, MAX_FILES, safe_path},
+    chunk::{self, ChunkKind, MAX_NBT_BYTES},
+    invalid, metadata, region,
+};
+
+const OVERWORLD: &str = "minecraft:overworld";
+// Independent from the archive and on-disk budgets. Process a chunk at a time.
+const MAX_EXPANDED_WORLD: u64 = 8 << 30;
+
+#[derive(Default)]
+struct Tree {
+    directories: BTreeSet<String>,
+    files: BTreeMap<String, u64>,
+    bytes: u64,
+}
+
+pub(crate) fn regular(path: &Path) -> Result<u64> {
+    let info = fs::symlink_metadata(path)?;
+    if !info.is_file() {
+        return Err(invalid("world", "expected a regular file"));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&info) != 1 {
+        return Err(invalid("world", "hard links are forbidden"));
+    }
+    Ok(info.len())
+}
+
+pub(crate) fn directory(path: &Path) -> Result<()> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(invalid("world", "expected a directory without links"));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_small(path: &Path, label: &str, max: usize) -> Result<Vec<u8>> {
+    if regular(path)? > max as u64 {
+        return Err(invalid(label, "file too large"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        return Err(invalid(label, "file too large"));
+    }
+    Ok(bytes)
+}
+
+impl Tree {
+    // When hashing a checkpoint, follow the exact entry order and framing of
+    // crates/atoll-pumpkin/src/checkpoint.rs, including empty directories.
+    fn walk(
+        &mut self,
+        root: &Path,
+        prefix: &str,
+        mut hash: Option<&mut blake3::Hasher>,
+    ) -> Result<()> {
+        let dir = root.join(prefix);
+        directory(&dir)?;
+        let mut entries = fs::read_dir(dir)?
+            .take(MAX_FILES + 1)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_unstable_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            if self.files.len() + self.directories.len() >= MAX_FILES {
+                return Err(invalid("world", "too many files"));
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid("world", "non-UTF-8 path"))?;
+            let path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if !safe_path(&path) || path == ".atoll" {
+                return Err(invalid("world", "unsafe or reserved world path"));
+            }
+            let folder = entry.file_type()?.is_dir();
+            if let Some(h) = &mut hash {
+                let relative = Path::new(&path)
+                    .components()
+                    .collect::<std::path::PathBuf>();
+                let bytes = relative.as_os_str().as_encoded_bytes();
+                h.update(&[u8::from(folder)]);
+                h.update(&(bytes.len() as u64).to_le_bytes());
+                h.update(bytes);
+            }
+            if folder {
+                self.directories.insert(path.clone());
+                self.walk(root, &path, hash.as_deref_mut())?;
+            } else {
+                let len = regular(&entry.path())?;
+                self.bytes = self
+                    .bytes
+                    .checked_add(len)
+                    .filter(|n| *n <= MAX_BYTES)
+                    .ok_or_else(|| invalid("world", "world size limit exceeded"))?;
+                if let Some(h) = &mut hash {
+                    let mut file = blake3::Hasher::new();
+                    file.update_reader(File::open(entry.path())?.take(len + 1))?;
+                    if file.count() != len {
+                        return Err(invalid(&path, "file changed during hashing"));
+                    }
+                    h.update(file.finalize().as_bytes());
+                }
+                self.files.insert(path, len);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn digest(root: &Path) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    Tree::default().walk(root, "", Some(&mut hash))?;
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+fn dimension(path: &str) -> Result<String> {
+    let id = match path {
+        "" => OVERWORLD.into(),
+        "DIM-1" => "minecraft:the_nether".into(),
+        "DIM1" => "minecraft:the_end".into(),
+        _ => {
+            let (namespace, name) = path
+                .strip_prefix("dimensions/")
+                .and_then(|r| r.split_once('/'))
+                .ok_or_else(|| invalid(path, "unexpected dimension layout"))?;
+            format!("{namespace}:{name}")
+        }
+    };
+    if !metadata::valid_dimension(&id) {
+        return Err(invalid(path, "invalid dimension identifier"));
+    }
+    Ok(id)
+}
+
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn channel(path: &str) -> Option<(&str, ChunkKind)> {
+    let (prefix, name) = split(path);
+    Some((
+        prefix,
+        match name {
+            "region" => ChunkKind::Terrain,
+            "entities" => ChunkKind::Entities,
+            "poi" => ChunkKind::Poi,
+            _ => return None,
+        },
+    ))
+}
+
+fn parse_region(path: &str, native_allowed: bool) -> Result<RegionIndex> {
+    let (directory, name) = split(path);
+    let (prefix, kind) =
+        channel(directory).ok_or_else(|| invalid(path, "region outside dimension"))?;
+    let error = || invalid(path, "invalid or unsupported region filename");
+    let mut parts = name.split('.');
+    if parts.next() != Some("r") {
+        return Err(error());
+    }
+    let x = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .ok_or_else(error)?;
+    let z = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .ok_or_else(error)?;
+    let extension = parts.next().ok_or_else(error)?;
+    let native = extension == "pump" && native_allowed && kind != ChunkKind::Poi;
+    if (!native && extension != "mca") || name != format!("r.{x}.{z}.{extension}") {
+        return Err(error());
+    }
+    Ok(RegionIndex {
+        dimension: dimension(prefix)?,
+        kind,
+        region: [x, z],
+        native,
+        slots: BTreeMap::new(),
+    })
+}
+
+pub(crate) fn check_index(manifest: &Manifest, path: &str, index: &RegionIndex) -> Result<()> {
+    let expected = parse_region(path, true)?;
+    let prefix = split(split(path).0).0;
+    if expected.dimension != index.dimension
+        || expected.kind != index.kind
+        || expected.native != index.native
+        || expected.region != index.region
+        || manifest
+            .dimensions
+            .get(&index.dimension)
+            .map(String::as_str)
+            != Some(prefix)
+    {
+        return Err(invalid(path, "region index and dimension layout disagree"));
+    }
+    for (&slot, object) in &index.slots {
+        index.coordinates(slot)?;
+        let valid = if index.native {
+            object.compression == 0 && !object.external
+        } else {
+            (1..=4).contains(&object.compression)
+        };
+        if !valid {
+            return Err(invalid(format!("{path}[{slot}]"), "invalid chunk framing"));
+        }
+    }
+    Ok(())
+}
+
+fn world_data(path: &str) -> bool {
+    path.ends_with(".dat")
+        && (path.starts_with("data/")
+            || ((path.starts_with("DIM-1/")
+                || path.starts_with("DIM1/")
+                || path.starts_with("dimensions/"))
+                && path.contains("/data/")))
+}
+
+fn read_nbt(root: &Path, path: &str, remaining: &mut u64) -> Result<(Vec<u8>, Vec<u8>)> {
+    let bytes = read_small(&root.join(path), path, MAX_NBT_BYTES)?;
+    let codec = if bytes.starts_with(&[0x1f, 0x8b]) {
+        1
+    } else {
+        3
+    };
+    let nbt = region::expand(path, codec, &bytes)?;
+    *remaining = remaining
+        .checked_sub(nbt.len() as u64)
+        .ok_or_else(|| invalid(path, "world expansion limit exceeded"))?;
+    Ok((bytes, nbt))
+}
+
+impl MapStore {
+    /// Import a bounded ZIP32 upload from a seekable stream. The temporary
+    /// directory is private and removed even when validation fails.
+    pub fn stage_zip(&self, reader: impl Read + Seek) -> Result<Prepared> {
+        let temp = TempDir::new()?;
+        let root = archive::extract(reader, temp.path())?;
+        self.stage_directory(&root)
+    }
+
+    /// Import a quiescent, private Anvil tree. Do not pass an active server
+    /// directory or a directory that another process can modify during intake.
+    pub fn stage_directory(&self, root: &Path) -> Result<Prepared> {
+        self.stage_tree(root, None, None)
+    }
+
+    // An overlay masks entire region files, never individual missing slots.
+    // The engine eagerly copied level metadata, so those files are authoritative.
+    pub(crate) fn stage_tree(
+        &self,
+        root: &Path,
+        parent: Option<BlobId>,
+        base: Option<&Manifest>,
+    ) -> Result<Prepared> {
+        let mut tree = Tree::default();
+        tree.walk(root, "", None)?;
+        if tree.files.contains_key(".atoll-base") != base.is_some() {
+            return Err(invalid(
+                ".atoll-base",
+                "partial overlay requires a verified base",
+            ));
+        }
+        if !tree.files.contains_key("level.dat") {
+            return Err(invalid("level.dat", "missing level metadata"));
+        }
+        let mut remaining = MAX_EXPANDED_WORLD;
+        let (bytes, level) = read_nbt(root, "level.dat", &mut remaining)?;
+        let (data_version, name) =
+            chunk::level_version(&level).map_err(|source| WorldError::Nbt {
+                path: "level.dat".into(),
+                source,
+            })?;
+        let blobs = self.store.blobs();
+        let mut files = BTreeMap::from([("level.dat".into(), blobs.put(&bytes)?)]);
+        let mut dimensions = base.map(|m| m.dimensions.clone()).unwrap_or_default();
+        let mut regions = base.map(|m| m.regions.clone()).unwrap_or_default();
+        let mut sidecars: BTreeSet<_> = tree
+            .files
+            .keys()
+            .filter(|p| p.ends_with(".mcc"))
+            .cloned()
+            .collect();
+        for dir in &tree.directories {
+            if let Some((prefix, _)) = channel(dir) {
+                let id = dimension(prefix)?;
+                if let Some(previous) = dimensions.insert(id, prefix.to_owned())
+                    && previous != prefix
+                {
+                    return Err(invalid(dir, "ambiguous dimension layout"));
+                }
+            }
+        }
+        dimensions.entry(OVERWORLD.into()).or_insert_with(|| {
+            if tree.directories.contains("dimensions/minecraft/overworld") {
+                "dimensions/minecraft/overworld".into()
+            } else {
+                String::new()
+            }
+        });
+        for (path, &length) in &tree.files {
+            if world_data(path) {
+                let (bytes, nbt) = read_nbt(root, path, &mut remaining)?;
+                chunk::validate_nbt(&nbt).map_err(|source| WorldError::Nbt {
+                    path: path.clone(),
+                    source,
+                })?;
+                files.insert(path.clone(), blobs.put(&bytes)?);
+            } else if path.ends_with(".mca") || path.ends_with(".pump") || path.ends_with(".linear")
+            {
+                let mut index = parse_region(path, parent.is_some())?;
+                if index.kind == ChunkKind::Poi && length == 0 && base.is_some() {
+                    regions.remove(path);
+                    continue;
+                }
+                let other = if index.native { "mca" } else { "pump" };
+                if regions.contains_key(&format!(
+                    "{}.{other}",
+                    path.trim_end_matches(if index.native { ".pump" } else { ".mca" })
+                )) {
+                    return Err(invalid(path, "mixed native and Anvil region"));
+                }
+                index.read(
+                    root,
+                    path,
+                    data_version,
+                    blobs,
+                    &mut remaining,
+                    &mut sidecars,
+                )?;
+                regions.insert(path.clone(), self.put(&index)?);
+            }
+        }
+        if let Some(path) = sidecars.first() {
+            return Err(invalid(path, "unreferenced external chunk"));
+        }
+        let (mut metadata, dependencies) = if let Some(parent) = parent {
+            (self.metadata(parent)?, self.manifest(parent)?.dependencies)
+        } else {
+            (
+                MapMetadata::for_dimensions(dimensions.keys().cloned()),
+                Dependencies::default(),
+            )
+        };
+        for dim in dimensions.keys() {
+            metadata.dimensions.entry(dim.clone()).or_default();
+        }
+        self.finish(Manifest {
+            version: 1,
+            parents: parent.into_iter().collect(),
+            data_version,
+            game_version: name.unwrap_or_else(|| format!("data-{data_version}")),
+            generator: None,
+            dimensions,
+            files,
+            regions,
+            metadata: self.put(&metadata)?,
+            dependencies,
+        })
+    }
+
+    /// Materialize a complete snapshot in a new private directory. Anvil imports
+    /// remain Anvil, and native engine checkpoints remain native. No conversion
+    /// runs on a published source. Generator-only manifests require a first save.
+    pub fn export(&self, revision: BlobId, destination: &Path) -> Result<()> {
+        if destination.try_exists()? || destination.is_symlink() {
+            return Err(WorldError::Conflict);
+        }
+        let m = self.manifest(revision)?;
+        if !m.files.contains_key("level.dat") {
+            return Err(invalid("level.dat", "generator has not been materialized"));
+        }
+        self.verify(revision)?;
+        let parent = destination
+            .parent()
+            .ok_or_else(|| invalid("destination", "missing parent"))?;
+        let staging = TempDir::new_in(parent)?;
+        // Empty dimensions still have a layout. Without a channel directory
+        // a second import could silently drop them or move the overworld.
+        for (id, prefix) in &m.dimensions {
+            if (!prefix.is_empty() && !safe_path(prefix)) || dimension(prefix)? != *id {
+                return Err(invalid("dimensions", "invalid stored dimension path"));
+            }
+            fs::create_dir_all(staging.path().join(prefix).join("region"))?;
+        }
+        for (path, &id) in &m.files {
+            if !safe_path(path) || (path != "level.dat" && !world_data(path)) {
+                return Err(invalid("files", "invalid metadata path"));
+            }
+            let file = staging.path().join(path);
+            if let Some(dir) = file.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            File::create_new(file)?.write_all(&self.store.blobs().get(id)?)?;
+        }
+        for (path, &id) in &m.regions {
+            if !safe_path(path) {
+                return Err(invalid("regions", "invalid region path"));
+            }
+            parse_region(path, true)?;
+            let file = staging.path().join(path);
+            if let Some(dir) = file.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            self.index(id)?.export(self.store.blobs(), &file)?;
+        }
+        fs::rename(staging.path(), destination)?;
+        Ok(())
+    }
+}

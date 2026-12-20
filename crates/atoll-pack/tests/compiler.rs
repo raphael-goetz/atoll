@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Cursor, Read},
 };
 
@@ -11,10 +11,12 @@ use atoll_content::{
     Severity,
 };
 use atoll_pack::compiler::{
-    CompileOptions, CompiledPack, ConflictPolicy, DiagnosticCode, Overlay, PackManifest, Target,
-    compile,
+    CompileOptions, CompiledPack, ConflictPolicy, DiagnosticCode, LayerAssets, OptionalLayer,
+    Overlay, PackManifest, Target, VanillaFallback, compile,
 };
-use atoll_store::{BlobId, BlobStore};
+use atoll_pack::host::{CHUNK_SIZE, PackHost, retained_blobs};
+use atoll_store::{BlobId, BlobStore, Storage, Store};
+use atoll_types::ReleaseId;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use zip::{CompressionMethod, DateTime, ZipArchive};
@@ -499,4 +501,262 @@ fn normalized_resource_collisions_do_not_overwrite_pixels() {
     source.hash = hash.to_string().parse().unwrap();
     let errors = compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap_err();
     assert_eq!(errors.diagnostics[0].code, DiagnosticCode::OutputConflict);
+}
+
+fn stack() -> [OptionalLayer; 2] {
+    [
+        OptionalLayer {
+            name: "audio".into(),
+            dependencies: vec!["base".into()],
+            assets: LayerAssets::Audio,
+        },
+        OptionalLayer {
+            name: "festival".into(),
+            dependencies: vec!["base".into(), "audio".into()],
+            assets: LayerAssets::Cosmetics(BTreeMap::from([(
+                "demo:item/bell".parse().unwrap(),
+                "trim:item/bell".parse().unwrap(),
+            )])),
+        },
+    ]
+}
+
+fn vanilla(layer: &str) -> VanillaFallback {
+    VanillaFallback {
+        id: id(1),
+        layer: layer.into(),
+        material: "minecraft:bell".parse().unwrap(),
+        label: "Festival bell".into(),
+    }
+}
+
+#[test]
+fn split_stack_preserves_base_art_and_hashes_each_download_independently() {
+    let (mut content, mut blobs) = fixture();
+    let layers = stack();
+    let fallbacks = [vanilla("festival")];
+    let build = |set: &ContentSet, blobs: &Blobs| {
+        compile(
+            set,
+            blobs,
+            CompileOptions {
+                layers: &layers,
+                fallbacks: &fallbacks,
+                ..CompileOptions::new(CURRENT)
+            },
+        )
+        .unwrap()
+    };
+    let first = build(&content, &blobs);
+    first.verify().unwrap();
+    let manifest = &first.manifest;
+    assert_eq!(manifest.fallbacks, fallbacks);
+    assert_eq!(manifest.target, CURRENT.profile());
+    assert_eq!(manifest.compiler_version, env!("CARGO_PKG_VERSION"));
+    assert!(manifest.compiler_revision > 0);
+    assert_eq!(manifest.registry.size, first.registry.len() as u64);
+    assert_eq!(manifest.registry.blake3, BlobId::digest(&first.registry));
+    let descriptors: Vec<_> = manifest.packs().collect();
+    let registry: Value = serde_json::from_slice(&first.registry).unwrap();
+    assert_eq!(registry["packs"], json!(descriptors));
+    assert_eq!(registry["fallbacks"], json!(fallbacks));
+    assert_eq!(descriptors.len(), 3);
+    assert_eq!(descriptors[2].dependencies, ["base", "audio"]);
+    for (index, (layer, bytes)) in descriptors.iter().zip(first.zips()).enumerate() {
+        assert_eq!(layer.name, ["base", "audio", "festival"][index]);
+        assert_eq!(layer.order as usize, index);
+        assert_eq!(layer.required, index == 0);
+        assert_eq!(layer.pack.blake3, BlobId::digest(bytes));
+        assert_eq!(layer.pack.size, bytes.len() as u64);
+        assert_eq!(layer.sha1, hex::encode(Sha1::digest(bytes)));
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert!(zip.by_name("pack.mcmeta").is_ok());
+        assert_eq!(zip.by_name("assets/demo/sounds.json").is_ok(), index == 1);
+        assert_eq!(
+            zip.by_name("assets/demo/sounds/bell.ogg").is_ok(),
+            index == 1
+        );
+        if index != 1 {
+            let mut image = Vec::new();
+            zip.by_name("assets/demo/textures/item/bell.png")
+                .unwrap()
+                .read_to_end(&mut image)
+                .unwrap();
+            assert_eq!(image, if index == 0 { png(4, 1) } else { png(2, 2) });
+        }
+    }
+
+    // Retune the original mono fixture and reseal its Ogg identification page.
+    let mut sound = OGG.to_vec();
+    sound[40..44].copy_from_slice(&16_000u32.to_le_bytes());
+    sound[22..26].fill(0);
+    let mut crc = 0u32;
+    for byte in &sound[..58] {
+        crc ^= u32::from(*byte) << 24;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ if crc >> 31 == 0 { 0 } else { 0x04c1_1db7 };
+        }
+    }
+    sound[22..26].copy_from_slice(&crc.to_le_bytes());
+    let digest = BlobId::digest(&sound);
+    blobs.insert(digest, sound);
+    let Definition::Sound(sound) = &mut content.entries[2].definition else {
+        panic!()
+    };
+    let atoll_content::SoundSource::File { asset, .. } = &mut sound.variants[0].source else {
+        panic!()
+    };
+    asset.hash = digest.to_string().parse().unwrap();
+    content
+        .assets
+        .insert(asset.path.clone(), asset.hash.clone());
+    let second = build(&content, &blobs);
+    second.verify().unwrap();
+    assert_ne!(manifest.source_revision, second.manifest.source_revision);
+    assert_ne!(manifest.registry, second.manifest.registry);
+    assert_eq!(manifest.pack, second.manifest.pack);
+    assert_ne!(manifest.layers[0], second.manifest.layers[0]);
+    assert_eq!(manifest.layers[1], second.manifest.layers[1]);
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let host = PackHost::new(store.clone());
+    let mut downloads = HashSet::new();
+    let mut roots = HashSet::new();
+    for build in [&first, &second] {
+        let release = ReleaseId::generate();
+        let pin = host.stage("local", release, build).unwrap();
+        roots.extend([pin, build.manifest.registry.blake3]);
+        let published = host.publish("local", release, CURRENT).unwrap();
+        assert_eq!(published.manifest, pin);
+        assert!(published.packs.iter().cloned().eq(build.manifest.packs()));
+        for (layer, zip) in published.packs.iter().zip(build.zips()) {
+            // These small ZIPs each occupy a single complete blob.
+            assert!(zip.len() <= CHUNK_SIZE);
+            let reader = host.open(layer.pack.blake3).unwrap().unwrap();
+            assert_eq!(reader.len(), zip.len() as u64);
+            assert_eq!(reader.read_chunk(0, CHUNK_SIZE).unwrap(), zip);
+            downloads.insert(layer.pack.blake3);
+        }
+    }
+    assert_eq!(downloads.len(), 4);
+    roots.extend(downloads);
+    assert_eq!(store.read(retained_blobs).unwrap(), roots);
+}
+
+#[test]
+fn incomplete_swapped_or_tampered_stacks_cannot_be_verified() {
+    let (set, blobs) = fixture();
+    let pack = compile(
+        &set,
+        &blobs,
+        CompileOptions {
+            layers: &stack(),
+            fallbacks: &[vanilla("festival")],
+            ..CompileOptions::new(CURRENT)
+        },
+    )
+    .unwrap();
+    let manifest = &pack.manifest;
+    let mut zips: Vec<_> = pack.zips().collect();
+    assert!(manifest.verify(&pack.zip, &pack.registry).is_err());
+    zips.swap(1, 2);
+    assert!(manifest.verify_all(&zips, &pack.registry).is_err());
+    zips.swap(1, 2);
+    for change in 0..7 {
+        let mut edited = manifest.clone();
+        let audio = &mut edited.layers[0].delivery;
+        match change {
+            0 => audio.dependencies.clear(),
+            1 => audio.sha1.clear(),
+            2 => audio.order = 2,
+            3 => audio.pack.size += 1,
+            4 => edited.compiler_revision += 1,
+            5 => edited.fallbacks[0].label.clear(),
+            _ => edited.layers[1].files.clear(),
+        }
+        assert_eq!(
+            edited.verify_all(&zips, &pack.registry).unwrap_err().code,
+            DiagnosticCode::Integrity
+        );
+    }
+}
+
+#[test]
+fn legacy_allocations_can_seed_a_rebuild_but_do_not_authenticate_new_downloads() {
+    let (set, blobs) = fixture();
+    let pack = compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap();
+    let mut legacy = json!(pack.manifest);
+    for field in ["compiler_revision", "required", "layers", "fallbacks"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    let prior: PackManifest = serde_json::from_value(legacy).unwrap();
+    assert!(prior.required);
+    assert!(prior.verify(&pack.zip, &pack.registry).is_err());
+    let rebuilt = compile(
+        &set,
+        &blobs,
+        CompileOptions {
+            previous: Some(&prior.allocations),
+            ..CompileOptions::new(CURRENT)
+        },
+    )
+    .unwrap();
+    assert_eq!(rebuilt, pack);
+}
+
+#[test]
+fn layer_names_order_and_vanilla_presentations_are_checked_before_release() {
+    let (set, blobs) = fixture();
+    let build = |layers: &[OptionalLayer], fallbacks: &[VanillaFallback], required| {
+        compile(
+            &set,
+            &blobs,
+            CompileOptions {
+                layers,
+                fallbacks,
+                required,
+                ..CompileOptions::new(CURRENT)
+            },
+        )
+    };
+    let optional = build(&[], &[vanilla("base")], false).unwrap();
+    optional.verify().unwrap();
+    assert!(!optional.manifest.packs().next().unwrap().required);
+    let required = build(&[], &[], true).unwrap();
+    assert_eq!(optional.zip, required.zip);
+    assert_ne!(optional.registry, required.registry);
+
+    for change in 0..7 {
+        let mut layers = stack();
+        match change {
+            0 => layers.swap(0, 1),
+            1 => layers[0].dependencies = vec!["audio".into()],
+            2 => layers[1].name = "audio".into(),
+            3 => layers[0].name = "base".into(),
+            4 => layers[0].name = "../unsafe".into(),
+            5 => layers[1].dependencies = vec!["base".into(), "base".into()],
+            _ => layers[1].dependencies.clear(),
+        }
+        assert_eq!(
+            build(&layers, &[], true).unwrap_err().diagnostics[0].code,
+            DiagnosticCode::InvalidLayer
+        );
+    }
+    for change in 0..7 {
+        let mut fallback = vanilla("festival");
+        match change {
+            0 => fallback.label = "  ".into(),
+            1 => fallback.material = "custom:bell".parse().unwrap(),
+            2 => fallback.id = id(99),
+            3 => fallback.layer = "base".into(),
+            4 => fallback.layer = "unknown".into(),
+            5 => fallback.material = "minecraft:air".parse().unwrap(),
+            _ => fallback.label = "a".repeat(257),
+        }
+        assert_eq!(
+            build(&stack(), &[fallback], true).unwrap_err().diagnostics[0].code,
+            DiagnosticCode::InvalidLayer
+        );
+    }
 }

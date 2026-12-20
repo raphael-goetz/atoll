@@ -12,8 +12,10 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
 | `network.scale` | `group.scale`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
-| `node.assignments` | `node.assignments` | Enrolled credential and exact network |
-| `node.report` | `node.report` | Enrolled credential, exact network and assigned lifetime |
+| `network.read` | `node.health` | Installation or matching network |
+| `node.assignments` | `node.assignments`, `node.artifact` | Enrolled credential and exact network. Artifact reads require a direct pin of a current running assignment. |
+| `node.report` | `node.enroll` | Pre-authorized bootstrap credential for this host and network |
+| `node.report` | `node.report`, `node.heartbeat` | Enrolled credential, exact network and assigned lifetimes |
 
 ## Review and apply
 
@@ -52,14 +54,17 @@ revisions, inspect the committed receipts and replan against the new state.
    node grants. Register its non-secret `credential_id`, a unique host name,
    `capacity`, optional `headroom` and inclusive `ports` intervals with
    `first` and `last`. Optionally include `monthly_cost_cents` in euro cents.
-   A cordon blocks new placements. Existing assignments continue to run.
+   For [two-stage enrollment](../atoll-node/README.md), also supply the
+   deployment `environment` and a distinct bootstrap `enrollment_id`.
+   Pending hosts cannot accept placements. A cordon blocks new placements
+   and automatic replacements. Existing assignments continue to run.
 3. Create a named template. Stage the executable, configuration and optional
    artifacts in the control store's blob service. Publish with `template_id`
    and a `manifest` containing the BLAKE3 pins `runtime_digest` and
    `configuration`, Java `protocol` 779, `distro`, `resources` and `capacity`.
    Every revision is retained. Include [control's retained blobs](src/repository.rs)
    and each network's Kraken roots in any GC job. Staging and artifact transfer
-   are host responsibilities.
+   use the published direct pins. The node retrieves only missing objects.
 4. Use the template ID and one-based revision to create the group. For example,
    the following input assumes the network, environment and template exist.
    Replace the synthetic IDs with the IDs from the preceding calls.
@@ -142,6 +147,11 @@ as the Rust wire types. Authenticate as the node on both operations.
    shut down the process. Report saving for checkpoints and stopped only
    after exit. Failed means launch failed or abnormal exit was confirmed.
    Terminal generations disappear from polls and remain in `instance.list`.
+   A failed run can request `restart: true`. If its startup peak still fits
+   and retry policy allows, control atomically assigns a fresh generation
+   on the same host and port. The new `restarts` count and `observed_at`
+   timestamp preserve backoff across reconnects. An operator reconciliation
+   after terminal failure resets the count.
 5. To move a replica, cordon its source, drain and confirm exit, then reconcile
    its group. A replacement reuses a retired logical replica with a higher
    generation. The network, group and published manifest remain unchanged.

@@ -15,11 +15,13 @@ atoll-types.workspace = true
 flate2.workspace = true
 hex.workspace = true
 png.workspace = true
-schemars.workspace = true
+schemars = { workspace = true, features = ["uuid1"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha1.workspace = true
 thiserror.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 zip.workspace = true
 
 [dev-dependencies]

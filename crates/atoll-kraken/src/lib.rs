@@ -78,6 +78,10 @@
 //! | Table | Key after network | Value |
 //! | --- | --- | --- |
 //! | `kraken.schemas` | schema ID, version | immutable [Schema] |
+//! | `kraken.schema_index` | none | ordered schema IDs and versions |
+//! | `kraken.search_version` | none | row version invalidating stale searches |
+//! | `kraken.proposals` | draft ID | isolated proposed revisions, materialized only at publication |
+//! | `kraken.briefs` | draft ID | optional author-supplied assumptions, source and questions |
 //! | `kraken.keys` | exact current [ContentKey] | permanent content ID |
 //! | `kraken.heads` | content ID | latest per-item revision number |
 //! | `kraken.revisions` | content ID, revision | append-only [RevisionMetadata] |
@@ -118,6 +122,7 @@ mod draft;
 mod graph;
 mod index;
 mod model;
+pub mod operations;
 mod publish;
 mod release;
 mod schema;
@@ -174,22 +179,8 @@ impl<S: Storage> Kraken<S> {
         for schema in schemas {
             schema.check()?;
         }
-        self.store.write(|tx| {
-            for schema in schemas {
-                let key = (self.network, schema.id.clone(), schema.version);
-                if allow_identical && tx.get(SCHEMAS, &key)?.is_some_and(|r| r.value == *schema) {
-                    continue;
-                }
-                tx.put(SCHEMAS, &key, schema, Some(0))?;
-                tx.append(
-                    "kraken.schema.registered",
-                    json!({
-                        "network": self.network, "schema": schema.id, "schema_version": schema.version,
-                    }),
-                )?;
-            }
-            Ok(())
-        })?;
+        self.store
+            .write(|tx| install(tx, self.network, schemas, allow_identical))?;
         Ok(())
     }
 
@@ -418,6 +409,37 @@ impl<S: Storage> Kraken<S> {
         })
         .transpose()
     }
+}
+
+fn install(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    schemas: &[Schema],
+    allow_identical: bool,
+) -> atoll_store::Result<()> {
+    let mut catalog = tx
+        .get(operations::CATALOG, &network)?
+        .map(|r| r.value)
+        .unwrap_or_default();
+    let mut changed = false;
+    for schema in schemas {
+        changed |= catalog.insert((schema.id.clone(), schema.version));
+        let key = (network, schema.id.clone(), schema.version);
+        if allow_identical && tx.get(SCHEMAS, &key)?.is_some_and(|r| r.value == *schema) {
+            continue;
+        }
+        tx.put(SCHEMAS, &key, schema, Some(0))?;
+        tx.append(
+            "kraken.schema.registered",
+            json!({
+                "network": network, "schema": schema.id, "schema_version": schema.version,
+            }),
+        )?;
+    }
+    if changed {
+        tx.put(operations::CATALOG, &network, &catalog, None)?;
+    }
+    Ok(())
 }
 
 fn next_revision(current: u64) -> Result<u64> {
