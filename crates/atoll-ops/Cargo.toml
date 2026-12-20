@@ -9,9 +9,11 @@ publish.workspace = true
 
 [dependencies]
 atoll-control.workspace = true
+atoll-mapgen.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 atoll-world.workspace = true
+base64.workspace = true
 blake3.workspace = true
 getrandom.workspace = true
 schemars.workspace = true

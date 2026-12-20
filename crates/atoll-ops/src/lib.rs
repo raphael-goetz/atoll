@@ -13,6 +13,7 @@ pub mod jobs;
 mod maps;
 mod mutation;
 pub(crate) mod plans;
+mod previews;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, WriteServices};
 pub use plans::ReviewerAuthority;
+pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
 pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
@@ -163,6 +165,7 @@ impl Registry {
         })?;
         jobs::register(&mut registry)?;
         maps::register(&mut registry)?;
+        previews::register(&mut registry)?;
         plans::register(&mut registry)?;
         Ok(registry)
     }

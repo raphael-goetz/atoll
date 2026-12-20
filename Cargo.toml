@@ -87,6 +87,9 @@ web-sys = "0.3.107"
 
 # Studio, content and game components.
 atoll-content = { path = "crates/atoll-content" }
+atoll-mapgen = { path = "crates/atoll-mapgen" }
+atoll-model = { path = "crates/atoll-model" }
+atoll-pack = { path = "crates/atoll-pack" }
 atoll-world = { path = "crates/atoll-world" }
 lz4_flex = { version = "0.11.7", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh32", "xxh64"] }
