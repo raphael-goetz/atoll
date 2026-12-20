@@ -586,7 +586,7 @@ impl Collector {
 }
 
 fn activation(schema: &mut Schema) -> Option<Value> {
-    use builtin::{ITEM, MESSAGE, MOTD, SERVER_LIST, SIDEBAR, TAB_LIST};
+    use builtin::{FONT, HUD, ITEM, MESSAGE, MOTD, SERVER_LIST, SIDEBAR, TAB_LIST};
     let declared = schema
         .json_schema
         .as_object_mut()?
@@ -595,7 +595,7 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         (MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST, builtin::VERSION) => {
             Some(json!("live"))
         }
-        (ITEM, atoll_content::SCHEMA_VERSION) => Some(json!("pack_ready")),
+        (ITEM | FONT | HUD, atoll_content::SCHEMA_VERSION) => Some(json!("pack_ready")),
         _ => declared,
     }
 }

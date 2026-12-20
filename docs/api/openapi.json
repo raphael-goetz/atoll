@@ -3936,6 +3936,428 @@
         "title": "Array_of_Environment",
         "type": "array"
       },
+      "font.get.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/font.get.Input/$defs/ContentId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/font.get.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id"
+        ],
+        "title": "GetInput",
+        "type": "object"
+      },
+      "font.get.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/font.get.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/font.get.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Glyph": {
+            "description": "Metrics use signed vertical offsets and support moving the cursor backwards.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single image rendered relative to the text baseline.",
+                "properties": {
+                  "advance": {
+                    "default": 0,
+                    "description": "Legacy author hint. The compiler always measures the image.",
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ascent": {
+                    "description": "Pixels above the baseline. Negative values lower the glyph.",
+                    "format": "int16",
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  },
+                  "height": {
+                    "description": "Rendered pixel height.",
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "bitmap",
+                    "type": "string"
+                  },
+                  "source": {
+                    "$ref": "#/components/schemas/font.get.Output/$defs/AssetRef",
+                    "description": "Image containing this glyph."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "source",
+                  "ascent",
+                  "height",
+                  "advance"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Horizontal cursor movement without drawing pixels.",
+                "properties": {
+                  "advance": {
+                    "description": "Signed advance in pixels.",
+                    "format": "int16",
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "space",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "advance"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "GlyphMetrics": {
+            "description": "One allocated glyph and the exact client movement for this release.",
+            "properties": {
+              "advance": {
+                "description": "Authoritative pixel advance. This supersedes any legacy bitmap hint in `glyph`.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "character": {
+                "description": "Private-use character scoped to the owning font.",
+                "maxLength": 1,
+                "minLength": 1,
+                "type": "string"
+              },
+              "glyph": {
+                "$ref": "#/components/schemas/font.get.Output/$defs/Glyph",
+                "description": "Source, ascent and height for an image, or the authored signed space."
+              }
+            },
+            "required": [
+              "character",
+              "advance",
+              "glyph"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "description": "One active font and its release-bound assignments.",
+        "properties": {
+          "glyphs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/font.get.Output/$defs/GlyphMetrics"
+            },
+            "description": "Live glyphs only.",
+            "type": "object"
+          },
+          "id": {
+            "$ref": "#/components/schemas/font.get.Output/$defs/ContentId",
+            "description": "Permanent logical identity."
+          },
+          "key": {
+            "$ref": "#/components/schemas/font.get.Output/$defs/Key",
+            "description": "Client font resource."
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "glyphs"
+        ],
+        "title": "RegisteredFont",
+        "type": "object"
+      },
+      "font.list.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/font.list.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "ListInput",
+        "type": "object"
+      },
+      "font.list.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "FontSummary": {
+            "properties": {
+              "glyph_count": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/font.list.Output/$defs/ContentId"
+              },
+              "key": {
+                "$ref": "#/components/schemas/font.list.Output/$defs/Key"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "glyph_count"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/font.list.Output/$defs/FontSummary"
+        },
+        "title": "Array_of_FontSummary",
+        "type": "array"
+      },
+      "font.preview.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "glyph": {
+            "description": "Authored name in this font, independent of the allocated character.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/font.preview.Input/$defs/ContentId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/font.preview.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id",
+          "glyph"
+        ],
+        "title": "GlyphInput",
+        "type": "object"
+      },
+      "font.preview.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/font.preview.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/font.preview.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "Glyph": {
+            "description": "Metrics use signed vertical offsets and support moving the cursor backwards.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single image rendered relative to the text baseline.",
+                "properties": {
+                  "advance": {
+                    "default": 0,
+                    "description": "Legacy author hint. The compiler always measures the image.",
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ascent": {
+                    "description": "Pixels above the baseline. Negative values lower the glyph.",
+                    "format": "int16",
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  },
+                  "height": {
+                    "description": "Rendered pixel height.",
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "bitmap",
+                    "type": "string"
+                  },
+                  "source": {
+                    "$ref": "#/components/schemas/font.preview.Output/$defs/AssetRef",
+                    "description": "Image containing this glyph."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "source",
+                  "ascent",
+                  "height",
+                  "advance"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Horizontal cursor movement without drawing pixels.",
+                "properties": {
+                  "advance": {
+                    "description": "Signed advance in pixels.",
+                    "format": "int16",
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "space",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "advance"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "GlyphMetrics": {
+            "description": "One allocated glyph and the exact client movement for this release.",
+            "properties": {
+              "advance": {
+                "description": "Authoritative pixel advance. This supersedes any legacy bitmap hint in `glyph`.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "character": {
+                "description": "Private-use character scoped to the owning font.",
+                "maxLength": 1,
+                "minLength": 1,
+                "type": "string"
+              },
+              "glyph": {
+                "$ref": "#/components/schemas/font.preview.Output/$defs/Glyph",
+                "description": "Source, ascent and height for an image, or the authored signed space."
+              }
+            },
+            "required": [
+              "character",
+              "advance",
+              "glyph"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "description": "A single Java glyph and its PNG-free drawing information.",
+        "properties": {
+          "component": {
+            "description": "Isolated font and character as one Java text component."
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/font.preview.Output/$defs/GlyphMetrics",
+            "description": "Assigned character, image reference or spacing, and exact advance."
+          }
+        },
+        "required": [
+          "component",
+          "metrics"
+        ],
+        "title": "GlyphPreview",
+        "type": "object"
+      },
       "group.create.Input": {
         "$defs": {
           "Capacity": {
@@ -5537,6 +5959,804 @@
           "manual"
         ],
         "title": "Group",
+        "type": "object"
+      },
+      "hud.get.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/hud.get.Input/$defs/ContentId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/hud.get.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id"
+        ],
+        "title": "GetInput",
+        "type": "object"
+      },
+      "hud.get.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GlyphRef": {
+            "additionalProperties": false,
+            "description": "A named glyph in a particular font, independent of assigned code points.",
+            "properties": {
+              "font": {
+                "$ref": "#/components/schemas/hud.get.Output/$defs/ContentId",
+                "description": "Font definition."
+              },
+              "glyph": {
+                "description": "Name in the font's glyph map.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "font",
+              "glyph"
+            ],
+            "type": "object"
+          },
+          "Hud": {
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "properties": {
+                  "layers": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "layers"
+                ]
+              },
+              {
+                "properties": {
+                  "elements": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "elements"
+                ]
+              }
+            ],
+            "description": "Ordered canvas, in unscaled font pixels. Existing glyph-only documents\nuse an action bar and a 182-pixel canvas.",
+            "properties": {
+              "duration_ticks": {
+                "description": "Lifetime of a notice in simulation ticks. Absent for persistent lines.",
+                "format": "uint32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "elements": {
+                "default": [],
+                "description": "Independently anchored groups drawn over those layers.",
+                "items": {
+                  "$ref": "#/components/schemas/hud.get.Output/$defs/HudElement"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              "layers": {
+                "default": [],
+                "description": "Absolute glyph layers drawn first, back to front.",
+                "items": {
+                  "$ref": "#/components/schemas/hud.get.Output/$defs/HudLayer"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              "surface": {
+                "$ref": "#/components/schemas/hud.get.Output/$defs/HudSurface",
+                "default": "action_bar",
+                "description": "Destination for all layers."
+              },
+              "width": {
+                "default": 182,
+                "description": "Reported line advance, independent of the widths of its overlays.",
+                "format": "uint16",
+                "maximum": 4096,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface",
+              "width",
+              "layers",
+              "elements"
+            ],
+            "type": "object"
+          },
+          "HudAnchor": {
+            "description": "Which edge of a measured run aligns with the same edge of the canvas.",
+            "oneOf": [
+              {
+                "const": "left",
+                "description": "Start at the left edge.",
+                "type": "string"
+              },
+              {
+                "const": "center",
+                "description": "Center the run, rounding towards the left on a tie.",
+                "type": "string"
+              },
+              {
+                "const": "right",
+                "description": "End at the right edge.",
+                "type": "string"
+              }
+            ]
+          },
+          "HudElement": {
+            "additionalProperties": false,
+            "description": "A single group. Relative spacing applies inside the group only.",
+            "properties": {
+              "anchor": {
+                "$ref": "#/components/schemas/hud.get.Output/$defs/HudAnchor",
+                "default": "left",
+                "description": "Horizontal alignment after localization and substitution."
+              },
+              "parts": {
+                "description": "Ordered sequence to measure and draw as one unit.",
+                "items": {
+                  "$ref": "#/components/schemas/hud.get.Output/$defs/HudPart"
+                },
+                "maxItems": 256,
+                "minItems": 1,
+                "type": "array"
+              },
+              "x": {
+                "default": 0,
+                "description": "Adjustment to the aligned position, positive right.",
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "anchor",
+              "x",
+              "parts"
+            ],
+            "type": "object"
+          },
+          "HudLayer": {
+            "additionalProperties": false,
+            "description": "Placement of a HUD glyph relative to the display origin.",
+            "properties": {
+              "glyph": {
+                "$ref": "#/components/schemas/hud.get.Output/$defs/GlyphRef",
+                "description": "Font and glyph to render."
+              },
+              "x": {
+                "description": "Horizontal pixel offset.",
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768,
+                "type": "integer"
+              },
+              "y": {
+                "description": "Vertical pixel offset, positive down.",
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "glyph",
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "HudNumber": {
+            "anyOf": [
+              {
+                "description": "Signed decimal value.",
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "description": "Name of an integer in the viewer's rich text bindings.",
+                "type": "string"
+              }
+            ],
+            "description": "An integer known at publication or supplied per viewer."
+          },
+          "HudPart": {
+            "description": "Atomic content in a measured group.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "One line of bounded rich text. Every locale uses the same typed slots.",
+                "properties": {
+                  "kind": {
+                    "const": "text",
+                    "type": "string"
+                  },
+                  "packaged": {
+                    "description": "Markup to use if neither the locale nor its language matches.",
+                    "type": "string"
+                  },
+                  "translations": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "default": {},
+                    "description": "Canonical language or locale tags to alternative markup.",
+                    "maxProperties": 64,
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "packaged",
+                  "translations"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A named bitmap or authored signed space.",
+                "properties": {
+                  "glyph": {
+                    "$ref": "#/components/schemas/hud.get.Output/$defs/GlyphRef",
+                    "description": "Stable reference resolved before emission."
+                  },
+                  "kind": {
+                    "const": "icon",
+                    "type": "string"
+                  },
+                  "y": {
+                    "default": 0,
+                    "description": "Baseline displacement in pixels, positive down.",
+                    "format": "int16",
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "glyph",
+                  "y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A row of bitmap cells. The filled fraction is value divided by maximum.",
+                "properties": {
+                  "empty": {
+                    "$ref": "#/components/schemas/hud.get.Output/$defs/GlyphRef",
+                    "description": "Bitmap used for the remaining cells."
+                  },
+                  "filled": {
+                    "$ref": "#/components/schemas/hud.get.Output/$defs/GlyphRef",
+                    "description": "Bitmap used for each completed cell."
+                  },
+                  "kind": {
+                    "const": "bar",
+                    "type": "string"
+                  },
+                  "maximum": {
+                    "$ref": "#/components/schemas/hud.get.Output/$defs/HudNumber",
+                    "description": "Positive denominator."
+                  },
+                  "segments": {
+                    "description": "Number of cells.",
+                    "format": "uint8",
+                    "maximum": 128,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "value": {
+                    "$ref": "#/components/schemas/hud.get.Output/$defs/HudNumber",
+                    "description": "Current amount, between zero and maximum."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "filled",
+                  "empty",
+                  "segments",
+                  "value",
+                  "maximum"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A signed decimal integer in the vanilla font.",
+                "properties": {
+                  "kind": {
+                    "const": "number",
+                    "type": "string"
+                  },
+                  "value": {
+                    "$ref": "#/components/schemas/hud.get.Output/$defs/HudNumber",
+                    "description": "Literal or viewer binding."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Move the cursor in either direction without painting.",
+                "properties": {
+                  "advance": {
+                    "description": "Signed pixel count.",
+                    "format": "int16",
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "space",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "advance"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "HudSurface": {
+            "description": "Destination for a single localized component. Titles and subtitles are\nindependent lines. One sidebar component represents one display row.",
+            "oneOf": [
+              {
+                "const": "action_bar",
+                "description": "Ordinary action bar.",
+                "type": "string"
+              },
+              {
+                "const": "boss_bar",
+                "description": "Title of a boss bar.",
+                "type": "string"
+              },
+              {
+                "const": "title",
+                "description": "Large title line.",
+                "type": "string"
+              },
+              {
+                "const": "subtitle",
+                "description": "Smaller second title line.",
+                "type": "string"
+              },
+              {
+                "const": "sidebar",
+                "description": "One scoreboard sidebar line.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Temporary action bar overlay with a positive lifetime.",
+                "type": "string"
+              }
+            ]
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "description": "A named HUD in a frozen release.",
+        "properties": {
+          "hud": {
+            "$ref": "#/components/schemas/hud.get.Output/$defs/Hud",
+            "description": "All layers and localized alternatives."
+          },
+          "id": {
+            "$ref": "#/components/schemas/hud.get.Output/$defs/ContentId",
+            "description": "Permanent logical identity."
+          },
+          "key": {
+            "$ref": "#/components/schemas/hud.get.Output/$defs/Key",
+            "description": "Editable name at this revision."
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "hud"
+        ],
+        "title": "RegisteredHud",
+        "type": "object"
+      },
+      "hud.list.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/hud.list.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "ListInput",
+        "type": "object"
+      },
+      "hud.list.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "HudSummary": {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/hud.list.Output/$defs/ContentId"
+              },
+              "key": {
+                "$ref": "#/components/schemas/hud.list.Output/$defs/Key"
+              },
+              "surface": {
+                "$ref": "#/components/schemas/hud.list.Output/$defs/HudSurface"
+              },
+              "width": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "surface",
+              "width"
+            ],
+            "type": "object"
+          },
+          "HudSurface": {
+            "description": "Destination for a single localized component. Titles and subtitles are\nindependent lines. One sidebar component represents one display row.",
+            "oneOf": [
+              {
+                "const": "action_bar",
+                "description": "Ordinary action bar.",
+                "type": "string"
+              },
+              {
+                "const": "boss_bar",
+                "description": "Title of a boss bar.",
+                "type": "string"
+              },
+              {
+                "const": "title",
+                "description": "Large title line.",
+                "type": "string"
+              },
+              {
+                "const": "subtitle",
+                "description": "Smaller second title line.",
+                "type": "string"
+              },
+              {
+                "const": "sidebar",
+                "description": "One scoreboard sidebar line.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Temporary action bar overlay with a positive lifetime.",
+                "type": "string"
+              }
+            ]
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/hud.list.Output/$defs/HudSummary"
+        },
+        "title": "Array_of_HudSummary",
+        "type": "array"
+      },
+      "hud.preview.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Value": {
+            "anyOf": [
+              {
+                "description": "Unformatted text.",
+                "type": "string"
+              },
+              {
+                "description": "Signed integer.",
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "description": "Boolean flag.",
+                "type": "boolean"
+              }
+            ],
+            "description": "Application data. Strings can never introduce markup or interactions."
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/hud.preview.Input/$defs/ContentId"
+          },
+          "locale": {
+            "description": "Viewer locale such as de-AT or de_at.",
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/hud.preview.Input/$defs/ReleaseId"
+          },
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/hud.preview.Input/$defs/Value"
+            },
+            "default": {},
+            "description": "Literal sample values for the HUD's placeholders.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "release",
+          "id",
+          "locale"
+        ],
+        "title": "HudInput",
+        "type": "object"
+      },
+      "hud.preview.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/hud.preview.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/hud.preview.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "HudPaint": {
+            "description": "Drawing data without image bytes. Component styles remain in the\ncorresponding child of [HudPreview::component].",
+            "oneOf": [
+              {
+                "description": "Cursor movement, including authored spaces.",
+                "properties": {
+                  "kind": {
+                    "const": "space",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Localized, substituted text in logical Unicode order.",
+                "properties": {
+                  "kind": {
+                    "const": "text",
+                    "type": "string"
+                  },
+                  "plain": {
+                    "description": "Plain content for selection and accessibility.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "plain"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One image positioned relative to the line's baseline.",
+                "properties": {
+                  "ascent": {
+                    "description": "Pixels above the baseline, including the authored displacement.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "height": {
+                    "description": "Original image height in font pixels.",
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "bitmap",
+                    "type": "string"
+                  },
+                  "source": {
+                    "$ref": "#/components/schemas/hud.preview.Output/$defs/AssetRef",
+                    "description": "Asset path and frozen digest for Studio's texture cache."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "source",
+                  "height",
+                  "ascent"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "HudRun": {
+            "description": "A positioned chunk of a line, in the unscaled coordinates of its surface.\nPixel values are integral or exact halves, including bold Unihex runs.",
+            "properties": {
+              "advance": {
+                "description": "Cursor displacement after drawing.",
+                "format": "float",
+                "type": "number"
+              },
+              "paint": {
+                "$ref": "#/components/schemas/hud.preview.Output/$defs/HudPaint",
+                "description": "What Studio should draw at this position."
+              },
+              "x": {
+                "description": "Cursor before drawing, measured from the canvas's left edge.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "advance",
+              "paint"
+            ],
+            "type": "object"
+          },
+          "HudSurface": {
+            "description": "Destination for a single localized component. Titles and subtitles are\nindependent lines. One sidebar component represents one display row.",
+            "oneOf": [
+              {
+                "const": "action_bar",
+                "description": "Ordinary action bar.",
+                "type": "string"
+              },
+              {
+                "const": "boss_bar",
+                "description": "Title of a boss bar.",
+                "type": "string"
+              },
+              {
+                "const": "title",
+                "description": "Large title line.",
+                "type": "string"
+              },
+              {
+                "const": "subtitle",
+                "description": "Smaller second title line.",
+                "type": "string"
+              },
+              {
+                "const": "sidebar",
+                "description": "One scoreboard sidebar line.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Temporary action bar overlay with a positive lifetime.",
+                "type": "string"
+              }
+            ]
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "description": "A line ready to send and the corresponding Studio drawing instructions.",
+        "properties": {
+          "component": {
+            "description": "Java component with a neutral root and ordered children in `extra`."
+          },
+          "duration_ticks": {
+            "description": "Temporary overlay lifetime, if any.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "locale": {
+            "description": "Normalized requested locale. Each text part falls back independently.",
+            "type": "string"
+          },
+          "runs": {
+            "description": "One instruction per child in that same order, including cursor moves.",
+            "items": {
+              "$ref": "#/components/schemas/hud.preview.Output/$defs/HudRun"
+            },
+            "type": "array"
+          },
+          "surface": {
+            "$ref": "#/components/schemas/hud.preview.Output/$defs/HudSurface",
+            "description": "Destination of this line."
+          },
+          "width": {
+            "description": "Exact final client cursor in font pixels.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface",
+          "locale",
+          "width",
+          "duration_ticks",
+          "component",
+          "runs"
+        ],
+        "title": "HudPreview",
         "type": "object"
       },
       "instance.drain.Input": {
@@ -35713,6 +36933,264 @@
         "x-version": 1
       }
     },
+    "/v1/operations/font.get": {
+      "post": {
+        "description": "Inspect a published font with its glyph assignments and measured advances",
+        "operationId": "font.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/font.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/font.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect a published font with its glyph assignments and measured advances",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/font.list": {
+      "post": {
+        "description": "List fonts and glyph counts in a published release in permanent ID order",
+        "operationId": "font.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/font.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/font.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List fonts and glyph counts in a published release in permanent ID order",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/font.preview": {
+      "post": {
+        "description": "Render a named glyph as a Java component with its drawing metrics",
+        "operationId": "font.preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/font.preview.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/font.preview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Render a named glyph as a Java component with its drawing metrics",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/group.create": {
       "post": {
         "description": "Create a group and reserve its initial placements",
@@ -36272,6 +37750,264 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/hud.get": {
+      "post": {
+        "description": "Read the layers and localized elements of one published HUD",
+        "operationId": "hud.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/hud.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/hud.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the layers and localized elements of one published HUD",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/hud.list": {
+      "post": {
+        "description": "List published HUD surfaces and widths in permanent ID order",
+        "operationId": "hud.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/hud.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/hud.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List published HUD surfaces and widths in permanent ID order",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/hud.preview": {
+      "post": {
+        "description": "Render a localized HUD as a Java component and positioned drawing runs",
+        "operationId": "hud.preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/hud.preview.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/hud.preview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Render a localized HUD as a Java component and positioned drawing runs",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

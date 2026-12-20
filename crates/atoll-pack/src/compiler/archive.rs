@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
-    BlockRegistry, ContentId, ContentSet, Definition, ItemComponents, ItemFallback, ItemRegistry,
-    Key, SCHEMA_VERSION,
+    BlockRegistry, ContentId, ContentSet, Definition, GlyphAdvances, HudRegistry, ItemComponents,
+    ItemFallback, ItemRegistry, Key, SCHEMA_VERSION,
 };
 use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
@@ -13,14 +13,14 @@ use sha1::{Digest, Sha1};
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{
-    Allocations, CompileOptions, Diagnostic, DiagnosticCode, Files, TargetProfile, VanillaFallback,
-    canonical_json, layers,
+    Allocations, CompileOptions, Diagnostic, DiagnosticCode, Files, LayerAssets, OptionalLayer,
+    ShaderProfile, TargetProfile, VanillaFallback, canonical_json, layers,
     render::{Renderer, file},
 };
 
 // Increment when archive or registry generation changes independently of the
-// workspace version. Revision 4 scopes block pools and reserves vanilla visuals.
-const COMPILER_REVISION: u32 = 4;
+// workspace version. Revision 5 pins measured glyphs and shader profiles.
+const COMPILER_REVISION: u32 = 5;
 
 // Step 33 records predate the versioned stack. Keep their allocations readable
 // for a rebuild, but only accept registries binding all downloads for hosting.
@@ -114,6 +114,12 @@ pub struct PackManifest {
     /// Baked Blockbench display graphs, keyed by rig or furniture content ID.
     /// Each value uses the shared `atoll_model::RuntimeRig` JSON Schema.
     pub rigs: BTreeMap<ContentId, RuntimeRig>,
+    /// Measured advances of active bitmaps, indexed by permanent font ID and glyph name.
+    #[serde(default)]
+    pub glyph_advances: GlyphAdvances,
+    /// Tested shader resources by optional layer name. The base is always shader-free.
+    #[serde(default)]
+    pub shader_profiles: BTreeMap<String, ShaderProfile>,
     /// Digest of the canonical allocation table.
     pub allocation_revision: BlobId,
     /// Sorted archive paths, with hashes of their uncompressed bytes.
@@ -157,6 +163,8 @@ struct Registry {
     allocations: Allocations,
     item_patches: BTreeMap<ContentId, ItemComponents>,
     rigs: BTreeMap<ContentId, RuntimeRig>,
+    glyph_advances: GlyphAdvances,
+    shader_profiles: BTreeMap<String, ShaderProfile>,
     compiler_version: String,
     compiler_revision: u32,
     schema_version: u32,
@@ -247,14 +255,27 @@ fn compile_items(
 pub(super) fn package(
     mut renderer: Renderer<'_>,
     options: &CompileOptions<'_>,
+    selected: &[&OptionalLayer],
     warnings: Vec<Diagnostic>,
 ) -> Result<CompiledPack, Diagnostic> {
-    let split = renderer.split(options.layers)?;
+    HudRegistry::compile(
+        renderer.content,
+        &renderer.plan.allocations.glyphs,
+        &renderer.glyph_advances,
+    )
+    .map_err(|error| {
+        Diagnostic::error(DiagnosticCode::InvalidAsset, "/entries", error.to_string())
+    })?;
+    let split = renderer.split(selected)?;
     let (zip, members) = write_zip(renderer.files)?;
     let base = PackLayer::base(Artifact::new(&zip), delivery_hash(&zip), options.required);
     let mut layers = Vec::with_capacity(split.len());
     let mut layer_zips = Vec::with_capacity(split.len());
-    for (index, (files, layer)) in split.into_iter().zip(options.layers).enumerate() {
+    let mut shader_profiles = BTreeMap::new();
+    for (index, (files, layer)) in split.into_iter().zip(selected).enumerate() {
+        if let LayerAssets::Shaders(profile) = &layer.assets {
+            shader_profiles.insert(layer.name.clone(), profile.clone());
+        }
         let (bytes, files) = write_zip(files)?;
         let delivery = PackLayer {
             name: layer.name.clone(),
@@ -296,6 +317,8 @@ pub(super) fn package(
         allocations,
         item_patches,
         rigs: renderer.rigs,
+        glyph_advances: renderer.glyph_advances,
+        shader_profiles,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
         compiler_revision: COMPILER_REVISION,
         schema_version: SCHEMA_VERSION,
@@ -315,6 +338,8 @@ pub(super) fn package(
         allocations: data.allocations,
         item_carriers,
         rigs: data.rigs,
+        glyph_advances: data.glyph_advances,
+        shader_profiles: data.shader_profiles,
         allocation_revision,
         files: members,
         pack: base.pack,
@@ -425,8 +450,21 @@ impl PackManifest {
         self.registries(registry).map(|(_, blocks)| blocks)
     }
 
+    /// Load the same measured fonts and HUD definitions used by Studio previews.
+    pub fn hud_registry(&self, registry: &[u8]) -> Result<HudRegistry, Diagnostic> {
+        self.load(registry).map(|(_, _, hud)| hud)
+    }
+
     /// Load the matching gameplay registries together at a release boundary.
     pub fn registries(&self, registry: &[u8]) -> Result<(ItemRegistry, BlockRegistry), Diagnostic> {
+        self.load(registry)
+            .map(|(items, blocks, _)| (items, blocks))
+    }
+
+    fn load(
+        &self,
+        registry: &[u8],
+    ) -> Result<(ItemRegistry, BlockRegistry, HudRegistry), Diagnostic> {
         if self.target != self.target.target.profile() {
             return Err(integrity("/target"));
         }
@@ -441,6 +479,9 @@ impl PackManifest {
             return Err(integrity("/allocations"));
         }
         if data.rigs != self.rigs
+            || data.glyph_advances != self.glyph_advances
+            || data.shader_profiles != self.shader_profiles
+            || !self.valid_shaders(&data.content)
             || data.target != self.target
             || data.compiler_revision != COMPILER_REVISION
             || data.schema_version != SCHEMA_VERSION
@@ -491,7 +532,16 @@ impl PackManifest {
             }
         }
         let blocks = data.allocations.block_registry(&data.content)?;
-        Ok((items, blocks))
+        let hud = HudRegistry::compile(
+            &data.content,
+            &data.allocations.glyphs,
+            &data.glyph_advances,
+        )
+        .map_err(|_| integrity("/registry/glyph_advances"))?;
+        if !self.valid_fonts(&hud) {
+            return Err(integrity("/files"));
+        }
+        Ok((items, blocks, hud))
     }
 }
 

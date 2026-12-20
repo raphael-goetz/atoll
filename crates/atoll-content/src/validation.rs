@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Glyph, GlyphRef, Item,
-    JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
+    AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Font, Glyph, GlyphRef, Hud,
+    Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
 };
 
 /// Whether a finding blocks publication.
@@ -170,6 +170,20 @@ impl Item {
 impl Block {
     /// Validate one draft block and collect its model, texture, loot and
     /// sound dependencies. The release graph resolves their exact revisions.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Font {
+    /// Validate one draft font and collect its bitmap dependencies.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Hud {
+    /// Validate the complete localized draft and collect its font references.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
         analyze_draft(|cx| self.inspect(cx))
     }
@@ -364,14 +378,14 @@ impl Inspect<'_> {
         }
     }
 
-    pub(crate) fn background(&mut self, suffix: &str, glyph: &GlyphRef) {
+    pub(crate) fn bitmap(&mut self, suffix: &str, glyph: &GlyphRef) {
         self.glyph(suffix, glyph);
         if let Some(Definition::Font(font)) = self.definitions.get(&glyph.font)
             && matches!(font.glyphs.get(&glyph.glyph), Some(Glyph::Space { .. }))
         {
             self.unsupported(
                 &format!("{suffix}/glyph"),
-                "Menu backgrounds require a bitmap glyph",
+                "This field requires a bitmap glyph",
             );
         }
     }

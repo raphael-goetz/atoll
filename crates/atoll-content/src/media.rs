@@ -147,7 +147,8 @@ pub enum Glyph {
         /// Rendered pixel height.
         #[schemars(range(min = 1))]
         height: u16,
-        /// Horizontal advance in pixels.
+        /// Legacy author hint. The compiler always measures the image.
+        #[serde(default)]
         advance: u16,
     },
     /// Horizontal cursor movement without drawing pixels.
@@ -202,38 +203,6 @@ pub struct GlyphRef {
     pub glyph: String,
 }
 
-/// Heads-up display drawn back to front.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Hud {
-    /// Ordered images and spacing glyphs.
-    #[schemars(length(min = 1))]
-    pub layers: Vec<HudLayer>,
-}
-
-/// Placement of a HUD glyph relative to the display origin.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HudLayer {
-    /// Font and glyph to render.
-    pub glyph: GlyphRef,
-    /// Horizontal pixel offset.
-    pub x: i16,
-    /// Vertical pixel offset.
-    pub y: i16,
-}
-
-impl Hud {
-    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
-        if self.layers.is_empty() {
-            cx.invalid("/layers", "A HUD needs at least one layer");
-        }
-        for (i, layer) in self.layers.iter().enumerate() {
-            cx.glyph(&format!("/layers/{i}/glyph"), &layer.glyph);
-        }
-    }
-}
-
 /// Inventory grid with optional glyph background and named operations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -268,7 +237,7 @@ impl Menu {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         cx.rich_text("/title", &self.title);
         if let Some(background) = &self.background {
-            cx.background("/background", background);
+            cx.bitmap("/background", background);
         }
         // Java generic containers and the hopper layout.
         match (self.columns, self.rows) {

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{
-    AssetRef, CarrierFamily, ContentId, ContentSet, Definition, Font, Glyph, Key, Sound,
+    AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key, Sound,
     SoundSource,
 };
 use atoll_model::RuntimeRig;
@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 
 use super::{
     AssetSource, Diagnostic, DiagnosticCode, Files, Overlay, Target, TargetProfile,
-    allocation::Plan, canonical_json, carriers, escape, overlay,
+    allocation::Plan,
+    canonical_json, carriers,
+    fonts::{Bitmap, vanilla_font},
+    layers, overlay,
 };
 use crate::assets::{self, DeclaredKind, Limits, TexturePurpose};
 
@@ -24,6 +27,8 @@ pub(super) struct Renderer<'a> {
     blobs: &'a dyn AssetSource,
     pub(super) plan: Plan,
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
+    pub(super) glyph_advances: GlyphAdvances,
+    pub(super) font_textures: BTreeMap<String, Bitmap>,
     pub(super) warnings: Vec<Diagnostic>,
     size: u64,
 }
@@ -66,6 +71,8 @@ impl<'a> Renderer<'a> {
             profile,
             plan,
             rigs: BTreeMap::new(),
+            glyph_advances: BTreeMap::new(),
+            font_textures: BTreeMap::new(),
             warnings: Vec::new(),
             files: BTreeMap::new(),
             limits: Limits::default(),
@@ -273,6 +280,7 @@ impl<'a> Renderer<'a> {
                 _ => {}
             }
         }
+        self.hud_fonts(&entries)?;
         for (namespace, catalog) in events {
             self.json(
                 format!("assets/{namespace}/sounds.json"),
@@ -297,44 +305,6 @@ impl<'a> Renderer<'a> {
             &json!({
                 "model":{"type":"minecraft:model", "model": model}
             }),
-            path,
-        )
-    }
-
-    fn font(
-        &mut self,
-        id: ContentId,
-        key: &Key,
-        font: &Font,
-        path: &str,
-    ) -> Result<(), Diagnostic> {
-        let mut providers = Vec::new();
-        let mut advances = BTreeMap::new();
-        for (name, glyph) in &font.glyphs {
-            let ch = self.plan.allocations.glyphs[&id][name];
-            match glyph {
-                Glyph::Bitmap {
-                    source,
-                    ascent,
-                    height,
-                    ..
-                } => {
-                    let pointer = format!("{path}/glyphs/{}/source", escape(name));
-                    let resource = self.texture(source, &pointer, TexturePurpose::General)?;
-                    providers.push(json!({"type":"bitmap", "file":format!("{resource}.png"),
-                        "height":height, "ascent":ascent, "chars":[ch]}));
-                }
-                Glyph::Space { advance } => {
-                    advances.insert(ch, *advance);
-                }
-            }
-        }
-        if !advances.is_empty() {
-            providers.push(json!({"type":"space","advances":advances}));
-        }
-        self.json(
-            file(key.as_str(), "font", ".json"),
-            &json!({"providers":providers}),
             path,
         )
     }
@@ -452,10 +422,18 @@ impl<'a> Renderer<'a> {
             {
                 return Err(limit("/overlays"));
             }
+            if layers::shader_file(name) {
+                return Err(Diagnostic::error(
+                    DiagnosticCode::InvalidOverlay,
+                    "/overlays",
+                    "Supply tested shaders in an optional shader layer",
+                ));
+            }
             // A valid model can still erase the release's custom selectors or
             // the reserved equivalents for displaced vanilla mushroom faces.
             if (name.starts_with("assets/minecraft/blockstates/")
-                || name.starts_with("assets/atoll/models/block/carrier/"))
+                || name.starts_with("assets/atoll/models/block/carrier/")
+                || self.font_textures.contains_key(name))
                 && let Some(generated) = self.files.get(name)
             {
                 protected.insert(name, BlobId::digest(generated));
@@ -468,7 +446,13 @@ impl<'a> Renderer<'a> {
                 && name.starts_with("assets/")
                 && name.ends_with(".json")
         };
-        overlay::merge_where(&mut self.files, overlays, is_entry)?;
+        let fonts = self
+            .files
+            .keys()
+            .filter(|name| name.split('/').nth(2) == Some("font"))
+            .cloned()
+            .collect();
+        overlay::merge_where(&mut self.files, overlays, &fonts, is_entry)?;
         self.resolve_models(overlays)?;
         for (atlas, resources) in std::mem::take(&mut self.atlases) {
             let sources: Vec<_> = resources
@@ -481,13 +465,32 @@ impl<'a> Renderer<'a> {
                 "/entries",
             )?;
         }
-        overlay::merge_where(&mut self.files, overlays, |name| !is_entry(name))?;
+        overlay::merge_where(&mut self.files, overlays, &fonts, |name| !is_entry(name))?;
+        // Version-specific subdirectories are invisible to the merge
+        // above, but can shadow any measured provider or texture in-game.
+        if !fonts.is_empty()
+            && self.files.keys().any(|name| {
+                vanilla_font(name)
+                    || name.match_indices("/assets/").any(|(offset, _)| {
+                        let nested = &name[offset + 1..];
+                        vanilla_font(nested)
+                            || fonts.contains(nested)
+                            || self.font_textures.contains_key(nested)
+                    })
+            })
+        {
+            return Err(Diagnostic::error(
+                DiagnosticCode::OverlayConflict,
+                "/overlays",
+                "Overlay changes measured vanilla or generated font resources",
+            ));
+        }
         for (name, digest) in protected {
             if BlobId::digest(&self.files[name]) != digest {
                 return Err(Diagnostic::error(
                     DiagnosticCode::OverlayConflict,
                     "/overlays",
-                    format!("Overlay replaces allocated carrier mappings in {name}"),
+                    format!("Overlay replaces a protected pack resource in {name}"),
                 ));
             }
         }

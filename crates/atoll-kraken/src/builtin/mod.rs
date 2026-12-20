@@ -1,4 +1,4 @@
-//! Versioned presentation, item and block schemas for Kraken.
+//! Versioned presentation, item, block, font and HUD schemas for Kraken.
 //!
 //! Install [Kraken::register_builtins] once per network. The schema describes
 //! the JSON shape and pins the allowed bindings. Saves, [preview] and the
@@ -9,11 +9,14 @@
 //! to build from the exact revisions frozen for review.
 //! With [Kraken::register_blocks], use [Kraken::block_content] to build both
 //! item and block registries from the same release graph.
+//! [Kraken::register_huds] installs font and HUD schemas. [Kraken::hud_content]
+//! includes these visual definitions in the same frozen pack input.
 
 mod block;
 #[cfg(feature = "client")]
 mod client;
 mod content;
+mod hud;
 mod item;
 mod locale;
 mod player;
@@ -33,6 +36,7 @@ use crate::{Kraken, Schema, canonical_json};
 pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
 pub use block::BLOCK;
 pub(crate) use content::check_key;
+pub use hud::{FONT, HUD};
 pub use item::ITEM;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
 pub use player::*;
@@ -302,6 +306,8 @@ pub(crate) fn validate(
         match schema.id.as_str() {
             ITEM => return item::dependencies(id, payload),
             BLOCK => return block::dependencies(id, payload),
+            FONT => return hud::font_dependencies(id, payload),
+            HUD => return hud::hud_dependencies(id, payload),
             _ => {}
         }
     }

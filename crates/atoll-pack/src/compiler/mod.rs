@@ -7,6 +7,8 @@
 //! To split sound files and their catalogs or add alternative texture sets,
 //! supply [`CompileOptions::layers`] in stack order. [`CompiledPack::verify`]
 //! checks the entire set, including its registry and vanilla fallbacks.
+//! [PackManifest::hud_registry] loads measured glyphs and localized HUDs.
+//! Only optional [ShaderProfile] layers can enhance the shader-free base.
 //!
 //! Model dependencies use Java resource locations. For example, `demo:item/coin`
 //! looks up `demo:textures/item/coin.png` in [`ContentSet::assets`]. The folder
@@ -41,6 +43,7 @@
 mod allocation;
 mod archive;
 mod carriers;
+mod fonts;
 mod layers;
 mod models;
 mod overlay;
@@ -58,11 +61,13 @@ use serde_json::Value;
 pub use allocation::Allocations;
 pub use archive::{Artifact, CompiledPack, LayerManifest, PackLayer, PackManifest};
 pub use carriers::carrier_state;
-pub use layers::{LayerAssets, OptionalLayer, VanillaFallback};
+pub use layers::{LayerAssets, OptionalLayer, ShaderProfile, VanillaFallback};
 pub use overlay::{ConflictPolicy, Overlay};
 
 /// Supported compiler targets. This enum does not affect protocol negotiation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub enum Target {
     /// Pinned Java release.
     #[serde(rename = "java-26.4.1")]
@@ -303,20 +308,25 @@ pub fn compile(
     options: CompileOptions<'_>,
 ) -> Result<CompiledPack, CompileError> {
     let profile = options.target.profile();
+    let mut warnings = Vec::new();
+    let selected = layers::select(options.layers, options.target, &mut warnings)?;
     layers::validate(
         content,
         options.required,
-        options
-            .layers
+        selected
             .iter()
             .map(|layer| (layer.name.as_str(), layer.dependencies.as_slice())),
         options.fallbacks,
     )?;
     let plan = allocation::plan(content, &options, &profile)?;
-    let mut warnings = allocation::capabilities(content, &profile, options.unsupported)?;
+    warnings.extend(allocation::capabilities(
+        content,
+        &profile,
+        options.unsupported,
+    )?);
     let mut output = render::Renderer::new(content, blobs, &profile, plan);
     output.generate()?;
     output.merge(options.overlays)?;
     warnings.append(&mut output.warnings);
-    archive::package(output, &options, warnings).map_err(Into::into)
+    archive::package(output, &options, &selected, warnings).map_err(Into::into)
 }
