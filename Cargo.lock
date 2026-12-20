@@ -568,7 +568,7 @@ dependencies = [
  "md5",
  "num-bigint",
  "rand 0.10.5",
- "reqwest",
+ "reqwest 0.13.5",
  "rsa",
  "serde",
  "serde_json",
