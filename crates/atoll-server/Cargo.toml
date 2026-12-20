@@ -20,7 +20,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 atoll-wire.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["net", "time"] }
 
 [lints]
 workspace = true

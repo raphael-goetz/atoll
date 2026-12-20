@@ -495,6 +495,28 @@ dependencies = [
 [[package]]
 name = "atoll-proxy"
 version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "atoll-observe",
+ "atoll-wire",
+ "clap",
+ "hmac 0.13.0",
+ "md5",
+ "num-bigint",
+ "rand 0.10.5",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "atoll-pumpkin"
@@ -560,9 +582,13 @@ version = "0.0.0"
 name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
+ "atoll-observe",
+ "atoll-proxy",
  "atoll-pumpkin",
  "atoll-wire",
  "blake3",
+ "getrandom 0.4.4",
+ "hex",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -590,15 +616,24 @@ version = "0.0.0"
 name = "atoll-wire"
 version = "0.0.0"
 dependencies = [
+ "aes 0.9.4",
+ "cfb8",
+ "data-encoding",
  "flate2",
+ "hex",
+ "hkdf",
+ "hmac 0.13.0",
  "pumpkin-data",
  "pumpkin-protocol",
  "pumpkin-util",
+ "rand 0.10.5",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]
