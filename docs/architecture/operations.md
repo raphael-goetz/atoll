@@ -48,7 +48,9 @@ fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
 
 Call `register(&mut registry)?` in `Registry::standard` alongside `system.info`.
 The control host uses `atoll_auth::registry()` to add the identity contracts
-and their domain handlers. See
+and [control-plane operations](../../crates/atoll-control/README.md).
+The control handlers in `atoll-ops` translate the principal's exact scope and
+delegate scheduling and lifecycle decisions to `atoll-control`. See
 [crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
 for bootstrap, credential exchange and scoped request construction.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The
@@ -89,6 +91,16 @@ See `crates/atoll-ops/tests/registry.rs` for a working
 mutation and `docs/adr/0005-operation-registry.md` for the
 shared client contract.
 
+For an example with large immutable inputs, see the
+[map operations and upload flow](../../crates/atoll-world/README.md).
+The host validates the world and pins its immutable objects under a scoped
+upload ID. Applying a `map.import` plan queues a durable job and returns a
+`JobRef`. The worker verifies batches of objects outside the write transaction.
+Publication rechecks the initiating credential, scoped upload, source revision
+and collection fence. It consumes the upload in the same transaction as the
+new branch, job completion, audit and outbox record. Cancellation leaves the
+upload available for another plan.
+
 The registry sorts JSON object keys recursively for fingerprints. Override
 `Mutation::normalized_input` to serialize typed defaults and aliases
 consistently. Include every field that could affect execution. Keep secret
@@ -101,6 +113,11 @@ and capability checks. A staff session can confirm another credential's
 pending proposal with `plan.approve`. The host supplies `ReviewerAuthority`
 to verify the recorded staff session again in the apply transaction.
 See [agent review and ordered batches](ai.md#authority-and-review).
+
+The map catalog exposes reversible edits. `map.archive` retains all branch
+heads and can be undone. Deletion and shared blob collection are outside the
+registry. Any future destructive or production map operation must use the
+corresponding risk classification for staff confirmation and `ops.production`.
 
 ## Queue long-running work
 

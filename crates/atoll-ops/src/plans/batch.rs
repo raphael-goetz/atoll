@@ -186,6 +186,10 @@ pub(super) fn advance(tx: &mut WriteTx, id: PlanId, receipt: OperationId) -> Res
     Ok(())
 }
 
+pub(super) fn tracked(tx: &WriteTx, id: PlanId) -> Result<bool, ApiError> {
+    Ok(tx.get(MEMBERS, &id)?.is_some() || tx.get(BATCHES, &id)?.is_some())
+}
+
 pub(super) fn expire(tx: &mut WriteTx, id: PlanId) -> Result<(), ApiError> {
     tx.delete(MEMBERS, &id, None)?;
     tx.delete(BATCHES, &id, None)?;

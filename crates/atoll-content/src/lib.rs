@@ -14,6 +14,7 @@ mod blocks;
 mod carrier;
 mod identity;
 mod media;
+pub mod rich_text;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};

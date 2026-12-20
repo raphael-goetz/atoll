@@ -1,3 +1,140 @@
-//! Anvil and Pumpkin world formats, immutable map snapshots, schematics and map metadata.
+//! Immutable map revisions, bounded Java world imports and build workspaces.
 //!
-//! Roadmap steps 22, 29 and 75–77.
+//! Stage a world before starting the catalog transaction. All edits to branch
+//! heads use the same embedded store as the operation receipt and audit record.
+//! File and database I/O is synchronous. Call from a blocking worker.
+
+mod archive;
+mod catalog;
+pub mod chunk;
+mod metadata;
+mod region;
+mod snapshot;
+mod tree;
+mod workspace;
+
+pub use catalog::*;
+pub use metadata::*;
+pub use region::{ChunkObject, RegionIndex};
+pub use snapshot::*;
+pub use workspace::*;
+
+use atoll_store::{BlobError, Store};
+use atoll_types::{ApiError, ErrorCode};
+use std::io;
+
+/// Shared embedded catalog and immutable object pool.
+#[derive(Clone)]
+pub struct MapStore {
+    pub(crate) store: Store,
+}
+
+impl MapStore {
+    /// Use the same handle as the registry's transactional write services.
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+/// A world operation can fail before or during a database transaction.
+pub type Result<T> = std::result::Result<T, WorldError>;
+
+/// Domain diagnostics contain relative world paths or logical field paths.
+/// Keep untrusted path components and filesystem errors off public surfaces.
+#[derive(Debug, thiserror::Error)]
+pub enum WorldError {
+    /// The map, branch or upload is absent in this scope.
+    #[error("map resource not found")]
+    NotFound,
+    /// Stale head, occupied lease, invalid generation or concurrent edit.
+    #[error("map state changed or workspace is in use")]
+    Conflict,
+    /// A container, dependency or field broke an invariant.
+    #[error("{path}: {reason}")]
+    Invalid {
+        /// Relative path to the failing input.
+        path: String,
+        /// Invariant that failed.
+        reason: &'static str,
+    },
+    /// A named object is missing, too large or damaged.
+    #[error("{path}: {source}")]
+    Object {
+        /// Object role, index or dependency.
+        path: String,
+        /// Verification failure.
+        #[source]
+        source: BlobError,
+    },
+    /// Malformed or unsupported Java NBT.
+    #[error("{path}: {source}")]
+    Nbt {
+        /// File and, for regions, chunk coordinates.
+        path: String,
+        /// Field-level cause.
+        #[source]
+        source: chunk::ChunkError,
+    },
+    /// Invalid gameplay metadata.
+    #[error(transparent)]
+    Metadata(#[from] MetadataError),
+    /// Malformed archive.
+    #[error("upload: invalid zip archive")]
+    Zip(#[from] zip::result::ZipError),
+    /// Local input or output failure.
+    #[error("world I/O failed")]
+    Io(#[from] io::Error),
+    /// Failed to publish an immutable object.
+    #[error(transparent)]
+    Blob(#[from] BlobError),
+    /// Catalog failure.
+    #[error(transparent)]
+    Store(atoll_store::Error),
+    /// Damaged or unrepresentable manifest.
+    #[error("invalid snapshot JSON")]
+    Json(#[from] serde_json::Error),
+}
+
+fn invalid(path: impl Into<String>, reason: &'static str) -> WorldError {
+    WorldError::Invalid {
+        path: path.into(),
+        reason,
+    }
+}
+
+impl From<atoll_store::Error> for WorldError {
+    fn from(error: atoll_store::Error) -> Self {
+        match &error {
+            atoll_store::Error::Rejected(e) if e.code == ErrorCode::Conflict => Self::Conflict,
+            atoll_store::Error::Rejected(e) if e.code == ErrorCode::NotFound => Self::NotFound,
+            atoll_store::Error::Conflict { .. } => Self::Conflict,
+            _ => Self::Store(error),
+        }
+    }
+}
+
+impl From<WorldError> for ApiError {
+    fn from(error: WorldError) -> Self {
+        match error {
+            WorldError::NotFound => Self::new(ErrorCode::NotFound, "Map resource not found"),
+            WorldError::Conflict => {
+                Self::new(ErrorCode::Conflict, "Map changed or workspace is in use")
+            }
+            WorldError::Store(e) => e.into(),
+            WorldError::Invalid { reason, .. } => Self::new(ErrorCode::InvalidInput, reason),
+            WorldError::Metadata(_) | WorldError::Nbt { .. } | WorldError::Zip(_) => {
+                Self::new(ErrorCode::InvalidInput, "Invalid map input")
+            }
+            _ => Self::new(ErrorCode::Internal, "Map storage or verification failed"),
+        }
+    }
+}
+
+impl From<WorldError> for atoll_store::Error {
+    fn from(error: WorldError) -> Self {
+        match error {
+            WorldError::Store(e) => e,
+            other => Self::Rejected(other.into()),
+        }
+    }
+}

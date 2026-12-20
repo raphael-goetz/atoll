@@ -121,6 +121,33 @@ fn filtered_documents_exclude_restricted_paths_and_schema_components() {
     assert!(doc["paths"]["/v1/operations/system.info"].is_object());
     assert!(doc["paths"]["/v1/operations/account.create"].is_null());
     assert!(doc["components"]["schemas"]["account.create.Input"].is_null());
+    assert!(doc["components"]["securitySchemes"]["node"].is_null());
     assert!(!doc.to_string().contains("auth.admin"));
     check_references(&doc, &doc);
+}
+
+#[test]
+fn agent_contract_requires_the_node_audience_and_network_header() {
+    let registry = atoll_auth::registry().unwrap();
+    let doc = document(registry.all_descriptors());
+    assert_eq!(
+        doc["components"]["securitySchemes"]["node"]["scheme"],
+        "bearer"
+    );
+    for name in [
+        "node.assignments",
+        "node.report",
+        "node.enroll",
+        "node.heartbeat",
+        "node.artifact",
+    ] {
+        let post = &doc["paths"][format!("/v1/operations/{name}")]["post"];
+        assert_eq!(post["security"], json!([{"node":[]}]));
+        let header = &post["parameters"][0];
+        assert_eq!(header["name"], "x-atoll-scope");
+        assert_eq!(header["required"], true);
+        let scope = validator(&doc, &header["content"]["application/json"]["schema"]);
+        assert!(scope.is_valid(&json!({"network":atoll_types::NetworkId::generate()})));
+        assert!(!scope.is_valid(&json!({"group":atoll_types::GroupId::generate()})));
+    }
 }

@@ -1,0 +1,318 @@
+//! Durable ownership precedes spawn. Only confirmed exits release ownership.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+};
+
+use atoll_control::{Phase, Work};
+use atoll_types::InstanceId;
+use serde::Serialize;
+
+use crate::{
+    Config, Error,
+    monitor::{self, Launch, Status},
+};
+
+type Key = (InstanceId, u64);
+
+pub(super) enum Stopping {
+    Pending,
+    Exited(String),
+}
+
+pub(super) struct Processes {
+    pub(super) root: PathBuf,
+    active: BTreeSet<Key>,
+    helpers: BTreeMap<Key, Child>,
+    retiring: bool,
+    cursor: u64,
+}
+
+fn publish(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing parent"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut temporary, value)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    File::open(parent)?.sync_all()
+}
+
+impl Processes {
+    pub(super) fn open(dir: &Path, control: &str, config: &Config) -> Result<(Self, File), Error> {
+        let dir = dir.canonicalize()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if dir.metadata()?.permissions().mode() & 0o077 != 0 {
+                return Err(Error::Config);
+            }
+        }
+        let lease = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("agent.lock"))?;
+        lease.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => Error::Busy,
+            TryLockError::Error(e) => Error::Local(e),
+        })?;
+        let binding = dir.join("identity.json");
+        let identity = (
+            control,
+            config.network_id,
+            config.node_id,
+            &config.environment,
+        );
+        if binding.try_exists()? {
+            if fs::read(binding)? != serde_json::to_vec(&identity).map_err(|_| Error::Config)? {
+                return Err(Error::Config);
+            }
+        } else {
+            publish(&binding, &identity)?;
+        }
+        let root = dir.join(&config.environment);
+        let checkpoint = root.join("cursor.json");
+        let cursor = if checkpoint.try_exists()? {
+            serde_json::from_slice(&fs::read(checkpoint)?).map_err(|_| Error::Assignment)?
+        } else {
+            0
+        };
+        let instances = root.join("instances");
+        fs::create_dir_all(&instances)?;
+        let mut active = BTreeSet::new();
+        for entry in fs::read_dir(instances)? {
+            let instance = entry?;
+            let Ok(id) = instance.file_name().to_string_lossy().parse::<InstanceId>() else {
+                continue;
+            };
+            if !instance.file_type()?.is_dir() {
+                return Err(Error::Assignment);
+            }
+            for child in fs::read_dir(instance.path())? {
+                let child = child?;
+                let Ok(generation) = child.file_name().to_string_lossy().parse::<u64>() else {
+                    continue;
+                };
+                if !child.file_type()?.is_dir() {
+                    return Err(Error::Assignment);
+                }
+                if child.path().join("launch.json").try_exists()?
+                    && monitor::status(&child.path())?.is_none_or(|status| status.exit.is_none())
+                {
+                    active.insert((id, generation));
+                }
+            }
+        }
+        Ok((
+            Self {
+                root,
+                active,
+                helpers: BTreeMap::new(),
+                retiring: false,
+                cursor,
+            },
+            lease,
+        ))
+    }
+
+    pub(super) fn last_cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    pub(super) fn checkpoint(&mut self, generation: u64) -> io::Result<()> {
+        if self.cursor != generation {
+            publish(&self.root.join("cursor.json"), &generation)?;
+            self.cursor = generation;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cache(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
+    fn path(&self, (id, generation): Key) -> PathBuf {
+        self.root
+            .join("instances")
+            .join(id.to_string())
+            .join(generation.to_string())
+    }
+
+    pub(super) fn directory(&self, work: &Work) -> PathBuf {
+        self.path((work.assignment.id, work.assignment.generation))
+    }
+
+    pub(super) fn status(&self, work: &Work) -> Result<Option<Status>, Error> {
+        let directory = self.directory(work);
+        let a = &work.assignment;
+        let status = monitor::status(&directory)?;
+        if let Some(s) = &status {
+            let launch: Launch =
+                serde_json::from_reader(File::open(directory.join("launch.json"))?)
+                    .map_err(|_| Error::Assignment)?;
+            if s.instance != a.id
+                || s.generation != a.generation
+                || launch.instance != a.id
+                || launch.generation != a.generation
+                || launch.port != a.port
+                || launch.startup != work.manifest.resources.startup
+                || launch.steady != work.manifest.resources.steady
+            {
+                return Err(Error::Assignment);
+            }
+        }
+        Ok(status)
+    }
+
+    pub(super) fn start(
+        &mut self,
+        work: &Work,
+        executable: PathBuf,
+        config: &Config,
+    ) -> Result<(), Error> {
+        let a = &work.assignment;
+        let key = (a.id, a.generation);
+        let directory = self.path(key);
+        self.prune(key)?;
+        let launch = Launch {
+            instance: a.id,
+            generation: a.generation,
+            port: a.port,
+            executable,
+            startup: work.manifest.resources.startup,
+            steady: work.manifest.resources.steady,
+            grace_ms: config.supervision.grace_ms,
+            startup_ms: config.supervision.startup_ms,
+            log_bytes: config.supervision.log_bytes,
+            cgroup_root: config.cgroup_root.clone(),
+        };
+        let record = directory.join("launch.json");
+        if !record.try_exists()? {
+            publish(&record, &launch)?;
+        } else if fs::read(record)? != serde_json::to_vec(&launch).map_err(|_| Error::Assignment)? {
+            return Err(Error::Assignment);
+        }
+        self.active.insert(key);
+        self.ensure_monitor(key)?;
+        Ok(())
+    }
+
+    // Keep the preceding generation for diagnosis. Only remove known
+    // terminal attempts. Persistent instance state lives in a sibling directory.
+    fn prune(&self, (id, generation): Key) -> Result<(), Error> {
+        let root = self.root.join("instances").join(id.to_string());
+        for item in fs::read_dir(root)? {
+            let item = item?;
+            let Ok(old) = item.file_name().to_string_lossy().parse::<u64>() else {
+                continue;
+            };
+            if old.saturating_add(1) >= generation || !item.file_type()?.is_dir() {
+                continue;
+            }
+            if let Some(status) = monitor::status(&item.path())?
+                && status.instance == id
+                && status.generation == old
+                && status.exit.is_some()
+            {
+                fs::remove_dir_all(item.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_monitor(&mut self, key: Key) -> io::Result<()> {
+        if self.helpers.contains_key(&key) {
+            return Ok(());
+        }
+        let mut command = Command::new(std::env::current_exe()?);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command
+            .env_clear()
+            .args(["node", "supervise", "--directory"])
+            .arg(self.path(key))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        self.helpers.insert(key, child);
+        Ok(())
+    }
+
+    pub(super) fn reap(&mut self) -> io::Result<()> {
+        let mut finished = Vec::new();
+        for (key, child) in &mut self.helpers {
+            if child.try_wait()?.is_some() {
+                finished.push(*key);
+            }
+        }
+        for key in finished {
+            self.helpers.remove(&key);
+        }
+        Ok(())
+    }
+
+    fn request_stop(&mut self, key: Key, claimed: bool) -> io::Result<()> {
+        let stop = self.path(key).join("stop");
+        if !stop.try_exists()? {
+            File::create_new(stop)?.sync_all()?;
+        }
+        if !claimed {
+            // Complete an interrupted handoff. The monitor sees stop before spawn.
+            self.ensure_monitor(key)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stop(&mut self, work: &Work) -> Result<Stopping, Error> {
+        let key = (work.assignment.id, work.assignment.generation);
+        let status = self.status(work)?;
+        if let Some(reason) = status.as_ref().and_then(|s| s.exit.clone()) {
+            self.active.remove(&key);
+            return Ok(Stopping::Exited(reason));
+        }
+        if status.is_none() && !self.active.contains(&key) {
+            return if matches!(work.phase, Phase::Assigned | Phase::Preparing) {
+                Ok(Stopping::Exited("cancelled".into()))
+            } else {
+                Err(Error::Assignment)
+            };
+        }
+        self.request_stop(key, status.is_some())?;
+        Ok(Stopping::Pending)
+    }
+
+    pub(super) fn retiring(&self) -> bool {
+        self.retiring
+    }
+
+    /// Reconcile local claims before permitting a replacement, including an
+    /// authoritative empty snapshot after a disconnect.
+    pub(super) fn retire_absent(&mut self, assignments: &[Work]) -> Result<bool, Error> {
+        let wanted: BTreeSet<_> = assignments
+            .iter()
+            .map(|w| (w.assignment.id, w.assignment.generation))
+            .collect();
+        let stale: Vec<_> = self.active.difference(&wanted).copied().collect();
+        self.retiring = false;
+        for key in stale {
+            let status = monitor::status(&self.path(key))?;
+            if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+                self.active.remove(&key);
+            } else {
+                self.request_stop(key, status.is_some())?;
+                self.retiring = true;
+            }
+        }
+        Ok(self.retiring)
+    }
+}

@@ -1,4 +1,54 @@
-//! Desired state for nodes, groups, templates and instances, including scheduling, autoscaling
-//! and rolling deployments.
+//! Desired state, placement and the supervised-process contract.
 //!
-//! Roadmap steps 14 and 58–60.
+//! The registry authorizes each command before constructing a [Boundary].
+//! [reconcile] is pure. A [Change] prepares the corresponding transactional
+//! writes, which the registry commits alongside its receipt, audit and event.
+
+mod commands;
+mod health;
+mod manifest;
+mod model;
+mod planner;
+mod queries;
+mod repository;
+
+pub use commands::*;
+pub use health::*;
+pub use manifest::*;
+pub use model::*;
+pub use planner::*;
+pub use queries::*;
+pub use repository::{Boundary, Change, Prepared, Query, retained_blobs};
+
+use atoll_types::{ApiError, ErrorCode};
+use serde_json::json;
+
+fn invalid(path: impl Into<String>, message: &'static str) -> ApiError {
+    let mut error = ApiError::new(ErrorCode::InvalidInput, message);
+    error.details = json!({"path": path.into()});
+    error
+}
+
+fn conflict(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, message)
+}
+
+fn missing(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::NotFound, message)
+}
+
+fn forbidden() -> ApiError {
+    ApiError::new(
+        ErrorCode::Forbidden,
+        "Resource outside the authorized boundary",
+    )
+}
+
+// Stable names within a freshly minted network give plans reproducible IDs.
+// Retain the parent's ULID time, domain-separate the remaining 80 bits.
+fn child_id(parent: u128, kind: &str, name: &str) -> u128 {
+    let digest = blake3::hash(format!("{parent}:{kind}:{name}").as_bytes());
+    let mut bytes = parent.to_be_bytes();
+    bytes[6..].copy_from_slice(&digest.as_bytes()[..10]);
+    u128::from_be_bytes(bytes)
+}

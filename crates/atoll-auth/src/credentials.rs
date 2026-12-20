@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 use atoll_ops::{
     Authority, Context, Preview, Principal, PrincipalKind,
     auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken},
+    control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp, TokenId};
@@ -53,6 +54,14 @@ fn audience(kind: TokenKind) -> PrincipalKind {
         TokenKind::Server => PrincipalKind::Server,
         TokenKind::Agent => PrincipalKind::Agent,
     }
+}
+
+fn node_grant(grant: &str) -> bool {
+    matches!(grant, NODE_ASSIGNMENTS | NODE_REPORT)
+}
+
+fn scoped_node(kind: TokenKind, scope: Option<&Scope>) -> bool {
+    kind == TokenKind::Node && matches!(scope, Some(Scope::Network(_)))
 }
 
 fn prefix(kind: PrincipalKind) -> Result<&'static str, ApiError> {
@@ -154,6 +163,16 @@ impl Credential {
         // Player management is available only in an exact staff network scope.
         if self.delegation.is_some() || !matches!(scope, Some(Scope::Network(_))) {
             grants.retain(|grant| !grant.starts_with("players."));
+        }
+        // Staff may delegate these grants but only an explicitly scoped node
+        // credential can discover or exercise them. Check the stored boundary
+        // even when a caller supplies a network scope on the current request.
+        if !self
+            .delegation
+            .as_ref()
+            .is_some_and(|d| scoped_node(d.kind, d.scope.as_ref()))
+        {
+            grants.retain(|grant| !node_grant(grant));
         }
         let mut policy_revision = String::new();
         if let Some(delegation) = &self.delegation {
@@ -641,10 +660,10 @@ impl Change<CreateToken> for Service {
             None
         };
         if !input.capabilities.is_subset(&grants)
-            || input
-                .capabilities
-                .iter()
-                .any(|grant| !agent::delegable(grant))
+            || input.capabilities.iter().any(|grant| {
+                !agent::delegable(grant)
+                    || (node_grant(grant) && !scoped_node(input.kind, input.scope.as_ref()))
+            })
         {
             return Err(forbidden());
         }

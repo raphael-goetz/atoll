@@ -486,7 +486,7 @@ impl WriteServices {
                     },
                 };
                 tx.put(RECEIPTS, &key, &receipt, Some(0))?;
-                plans::completed(tx, plan_id, ctx.request_id)?;
+                plans::completed(tx, plan_id, ctx)?;
                 tx.delete(PLANS, &plan_id, None)?;
 
                 // Dropping the async join handle does not stop a blocking worker.

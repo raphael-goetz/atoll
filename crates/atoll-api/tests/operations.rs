@@ -73,7 +73,14 @@ async fn discover_and_call_system_info() {
     let list = Request::get(LIST).body(Body::empty()).unwrap();
     let catalog = send(app.clone(), &cookie, list, StatusCode::OK).await;
     let items = catalog["items"].as_array().unwrap();
-    for name in ["system.info", "job.get", "job.list", "job.cancel"] {
+    for name in [
+        "system.info",
+        "job.get",
+        "job.list",
+        "job.cancel",
+        "map.list",
+        "map.import",
+    ] {
         assert!(items.iter().any(|entry| entry["name"] == name));
     }
     let request = post(INFO, r#"{"input":{},"mode":"dry_run"}"#);

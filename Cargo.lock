@@ -316,6 +316,8 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-mcp",
+ "atoll-node",
+ "atoll-observe",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -424,6 +426,17 @@ dependencies = [
 [[package]]
 name = "atoll-control"
 version = "0.0.0"
+dependencies = [
+ "atoll-kraken",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "atoll-game-host"
@@ -437,11 +450,13 @@ version = "0.0.0"
 name = "atoll-kraken"
 version = "0.0.0"
 dependencies = [
+ "atoll-content",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",
  "futures-util",
  "jsonschema",
+ "schemars",
  "serde",
  "serde_json",
  "sysinfo",
@@ -504,6 +519,25 @@ version = "0.0.0"
 [[package]]
 name = "atoll-node"
 version = "0.0.0"
+dependencies = [
+ "atoll-api",
+ "atoll-auth",
+ "atoll-client",
+ "atoll-control",
+ "atoll-ops",
+ "atoll-store",
+ "atoll-types",
+ "axum",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+]
 
 [[package]]
 name = "atoll-observe"
@@ -522,8 +556,12 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-control",
+ "atoll-kraken",
  "atoll-store",
  "atoll-types",
+ "atoll-world",
+ "base64 0.22.1",
  "blake3",
  "getrandom 0.4.4",
  "schemars",
@@ -711,6 +749,24 @@ dependencies = [
 [[package]]
 name = "atoll-world"
 version = "0.0.0"
+dependencies = [
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "flate2",
+ "jsonschema",
+ "lz4_flex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "xxhash-rust",
+ "zip",
+ "zrip",
+ "zrip-decode",
+]
 
 [[package]]
 name = "atomic-waker"

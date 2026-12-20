@@ -32,9 +32,10 @@ pub use atoll_ops::auth::{
 };
 pub use credentials::looks_like_agent_token;
 
-/// The standard operation catalog plus all identity operations.
+/// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
     let mut registry = Registry::standard()?;
+    atoll_ops::control::register(&mut registry)?;
     register(&mut registry)?;
     Ok(registry)
 }

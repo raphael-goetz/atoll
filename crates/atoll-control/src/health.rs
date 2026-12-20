@@ -1,0 +1,313 @@
+//! Observations are independent of placement. A sample can neither create
+//! routable capacity nor advance the assignment cursor.
+
+use std::collections::HashSet;
+
+use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, Impact, InstanceId, NetworkId, NodeId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{
+    Boundary, Change, Prepared, Query, conflict, forbidden, invalid, missing, repository::Snapshot,
+};
+
+const SLOTS: i64 = 30;
+const SAMPLES: Table<(NetworkId, NodeId, i64), HealthSample> = Table::new("control.health", 1);
+const LAST_CURSOR: Table<(NetworkId, NodeId), u64> = Table::new("control.health_cursor", 1);
+
+/// One supervised process, including any interval spent waiting for a retry.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceHealth {
+    /// Replica assigned to this node.
+    pub instance_id: InstanceId,
+    /// Exact assignment lifetime.
+    pub generation: u64,
+    /// The process is still alive.
+    pub live: bool,
+    /// The runtime announced readiness and its endpoint is reachable.
+    pub ready: bool,
+    /// Observed CPU use in thousandths of a core.
+    pub cpu_millis: u32,
+    /// Resident memory in bytes.
+    pub rss_bytes: u64,
+    /// Number of launches since the last operator reconciliation.
+    pub attempts: u32,
+    /// The host applied hard limits to this process.
+    pub limits_enforced: bool,
+    /// Rotations across stdout and stderr. Earlier output may have expired.
+    #[serde(default)]
+    pub log_rotations: u64,
+    /// An output pipe or the log sink reported a gap.
+    #[serde(default)]
+    pub log_error: bool,
+}
+
+/// A bounded inventory and pressure sample from an enrolled node.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Heartbeat {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Must match the caller's registered identity.
+    pub node_id: NodeId,
+    /// Last assignment cursor processed by this node.
+    pub generation: u64,
+    /// Up to 32 short, non-sensitive placement labels.
+    pub labels: Vec<String>,
+    /// Machine architecture, without a host name.
+    pub architecture: String,
+    /// Physical cores where known.
+    pub physical_cpus: Option<u32>,
+    /// Online logical processors.
+    pub logical_cpus: u32,
+    /// Host memory in bytes.
+    pub total_memory_bytes: u64,
+    /// Memory available to applications in bytes.
+    pub available_memory_bytes: u64,
+    /// Space available on the data volume when known.
+    pub available_disk_bytes: Option<u64>,
+    /// Fraction of wall time stalled on I/O, in thousandths.
+    pub io_pressure_millis: Option<u32>,
+    /// Operator-declared link capacity in megabits per second when known.
+    pub network_mbps: Option<u64>,
+    /// Observed total CPU use in thousandths of a core.
+    pub cpu_millis: u32,
+    /// Up to 256 distinct cached artifact digests.
+    pub cached_digests: Vec<String>,
+    /// Up to 1024 observations from active assignments.
+    pub instances: Vec<InstanceHealth>,
+}
+
+/// One controller-timestamped observation in a ten-second bucket.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthSample {
+    /// Time of acceptance on the control host.
+    pub at: Timestamp,
+    /// Inventory and running assignments at the time of the report.
+    pub heartbeat: Heartbeat,
+}
+
+impl HealthSample {
+    pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        let h = &self.heartbeat;
+        let slot = self
+            .at
+            .into_jiff()
+            .as_second()
+            .div_euclid(10)
+            .rem_euclid(SLOTS);
+        tx.put(SAMPLES, &(h.network_id, h.node_id, slot), self, None)?;
+        tx.put(LAST_CURSOR, &(h.network_id, h.node_id), &h.generation, None)?;
+        Ok(())
+    }
+}
+
+fn label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_=".contains(&b))
+}
+
+impl Heartbeat {
+    fn validate(&self, state: &Snapshot) -> Result<(), ApiError> {
+        if self.labels.len() > 32
+            || !self.labels.iter().all(|s| label(s))
+            || !label(&self.architecture)
+        {
+            return Err(invalid(
+                "labels",
+                "Use short placement labels and architecture codes",
+            ));
+        }
+        if self.logical_cpus == 0
+            || self.physical_cpus == Some(0)
+            || self.available_memory_bytes > self.total_memory_bytes
+            || self.io_pressure_millis.is_some_and(|p| p > 1000)
+        {
+            return Err(invalid(
+                "capacity",
+                "Check host capacity and pressure measurements",
+            ));
+        }
+        let mut pins = HashSet::new();
+        if self.cached_digests.len() > 256
+            || self
+                .cached_digests
+                .iter()
+                .any(|s| s.parse::<BlobId>().is_err() || !pins.insert(s))
+        {
+            return Err(invalid(
+                "cached_digests",
+                "Report up to 256 distinct artifact digests",
+            ));
+        }
+        if self.instances.len() > 1024 {
+            return Err(invalid("instances", "Report up to 1024 assignments"));
+        }
+        let mut seen = HashSet::new();
+        for sample in &self.instances {
+            if !seen.insert(sample.instance_id) || sample.ready && !sample.live {
+                return Err(invalid(
+                    "instances",
+                    "Report each assignment once and only live processes as ready",
+                ));
+            }
+            let assignment = state
+                .desired
+                .assignments
+                .get(&sample.instance_id)
+                .filter(|a| a.node_id == self.node_id)
+                .ok_or_else(forbidden)?;
+            if assignment.generation != sample.generation
+                || assignment.phase(&state.observed).terminal()
+            {
+                return Err(conflict("Stale instance health sample"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Change for Heartbeat {
+    type Output = Timestamp;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Timestamp>, ApiError> {
+        let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        let last = tx.get(LAST_CURSOR, &(self.network_id, self.node_id))?;
+        // A node may just have committed lifecycle transitions from the same
+        // poll. Those advance the network cursor before its next heartbeat.
+        if self.generation == 0
+            || self.generation > state.generation()?
+            || last.as_ref().is_some_and(|row| row.value > self.generation)
+        {
+            return Err(conflict(
+                "Refresh the assignment cursor before reporting health",
+            ));
+        }
+        self.validate(&state)?;
+        let impact = Impact {
+            resources: vec![self.node_id.to_string()],
+            changes: json!({"generation": self.generation, "instances": self.instances.len()}),
+            ..Impact::default()
+        };
+        let mut prepared = state.prepare(now, impact);
+        // Reject out-of-order concurrent submissions without depending on
+        // unrelated placements or exposing inventory in plan summaries.
+        prepared.observed = json!({"last": last.map(|row| row.version)});
+        prepared.sample = Some(Box::new(HealthSample {
+            at: now,
+            heartbeat: self.clone(),
+        }));
+        Ok(prepared)
+    }
+}
+
+/// Read the newest sample in each of a node's 30 rotating ten-second slots.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeHealth {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Registered node to inspect.
+    pub node_id: NodeId,
+}
+
+impl Query for NodeHealth {
+    type Output = Vec<HealthSample>;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        scope.network(self.network_id)?;
+        let state = Snapshot::load(tx, self.network_id)?;
+        if !state.desired.nodes.contains_key(&self.node_id) {
+            return Err(missing("Unknown node"));
+        }
+        let mut samples = Vec::new();
+        for slot in 0..SLOTS {
+            if let Some(row) = tx.get(SAMPLES, &(self.network_id, self.node_id, slot))? {
+                samples.push(row.value);
+            }
+        }
+        samples.sort_by_key(|sample| sample.at);
+        Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use atoll_store::Storage;
+
+    use super::*;
+
+    #[test]
+    fn new_samples_replace_the_same_bucket_and_wrap_after_thirty_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network_id = NetworkId::generate();
+        let node_id = NodeId::generate();
+        let start = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let mut sample = HealthSample {
+            at: start,
+            heartbeat: Heartbeat {
+                network_id,
+                node_id,
+                generation: 1,
+                labels: vec![],
+                architecture: "test".into(),
+                physical_cpus: None,
+                logical_cpus: 1,
+                total_memory_bytes: 4096,
+                available_memory_bytes: 2048,
+                available_disk_bytes: None,
+                io_pressure_millis: None,
+                network_mbps: None,
+                cpu_millis: 0,
+                cached_digests: vec![],
+                instances: vec![],
+            },
+        };
+        store
+            .write(|tx| {
+                for seconds in [0, 9, 10, 300] {
+                    sample.at = start.checked_add(Duration::from_secs(seconds)).unwrap();
+                    sample.commit(tx)?;
+                    let slot = (seconds / 10) as i64 % SLOTS;
+                    assert_eq!(
+                        tx.get(SAMPLES, &(network_id, node_id, slot))?
+                            .unwrap()
+                            .value,
+                        sample
+                    );
+                }
+                assert_eq!(
+                    tx.get(SAMPLES, &(network_id, node_id, 0))?
+                        .unwrap()
+                        .value
+                        .at,
+                    sample.at
+                );
+                assert_eq!(
+                    tx.get(SAMPLES, &(network_id, node_id, 1))?
+                        .unwrap()
+                        .value
+                        .at,
+                    start.checked_add(Duration::from_secs(10)).unwrap()
+                );
+                assert!(tx.get(SAMPLES, &(network_id, node_id, 2))?.is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
+}

@@ -28,8 +28,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 11 | Test bots | `atoll-testkit` bot logs in, receives play state, chats and moves against `atoll-server` in an integration test | 8 | ✅ |
 | 12 | Auth and RBAC | Staff accounts, capabilities, scoped tokens and the audit log; every operation checks permissions | 10 | ✅ |
 | 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ✅ |
-| 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ⬜ |
-| 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ⬜ |
+| 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ✅ |
+| 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ✅ |
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
 | 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ✅ |
 | 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ⬜ |
@@ -104,7 +104,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ✅ |
 | 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ✅ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |
-| 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ⬜ |
+| 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ✅ |
 | 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ⬜ |
 | 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ⬜ |
 | 68 | Octopus importer | Read-only migration from Octopus with a reconciliation report | 62 | ⬜ |
@@ -119,7 +119,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 72 | Content editor UI | Items, blocks and furniture with live 3D preview using the shared model crate in WASM | 35, 37 | ⬜ |
 | 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ⬜ |
-| 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ⬜ |
+| 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ⬜ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ⬜ |

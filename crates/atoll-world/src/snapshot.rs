@@ -1,0 +1,549 @@
+//! Revisions form a graph of immutable, canonical (ordered JSON) objects.
+//! Only branches, leases and retention roots live in mutable tables.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    time::Duration,
+};
+
+use atoll_store::{BlobId, BlobStore, ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
+use atoll_types::{ContentId, OperationId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    MapMetadata, MapStore, RegionIndex, Result, WorldError, catalog,
+    chunk::{self, Chunk, ChunkError, ChunkKind},
+    invalid, region,
+};
+
+/// Pinned Java world data version for new worlds.
+pub const DATA_VERSION: i32 = 5141;
+/// Pinned Java game version for new worlds.
+pub const GAME_VERSION: &str = "26.4.1";
+
+/// Initial terrain policy, materialized by the engine on first writable open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Generator {
+    /// Air at all heights.
+    Void,
+    /// The standard flat plains preset.
+    Flat,
+}
+
+/// Exact binary dependencies. None explicitly selects the vanilla baseline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependencies {
+    /// Compiled pack object.
+    pub pack: Option<BlobId>,
+    /// Immutable content registry object.
+    pub registry: Option<BlobId>,
+    /// Exact capabilities the target runtime must advertise.
+    pub capabilities: BTreeSet<String>,
+}
+
+// Traverse the compiled registry's complete asset inventory, including
+// textures and item models that aren't directly named by a placement.
+#[derive(Deserialize)]
+struct Registry {
+    schema_version: u32,
+    content: Inventory,
+}
+
+#[derive(Deserialize)]
+struct Inventory {
+    assets: BTreeMap<String, BlobId>,
+}
+
+/// The BLAKE3 ID of this object is the immutable revision ID. File paths are
+/// relative to a single world root. Region values point to [RegionIndex]es.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    /// Storage schema, independent of the Java and gameplay versions.
+    pub version: u32,
+    /// Direct ancestors, retained transitively.
+    pub parents: Vec<BlobId>,
+    /// Exact game name if recorded, otherwise an explicit data-version label.
+    pub game_version: String,
+    /// Java format version from level.dat.
+    pub data_version: i32,
+    /// Initial generator for a newly authored world.
+    pub generator: Option<Generator>,
+    /// Namespaced dimension identifiers to original relative directory names.
+    pub dimensions: BTreeMap<String, String>,
+    /// Terrain, entity and POI indexes by relative file name.
+    pub regions: BTreeMap<String, BlobId>,
+    /// Original level and auxiliary world data, separate from player files.
+    pub files: BTreeMap<String, BlobId>,
+    /// The versioned [MapMetadata] object.
+    pub metadata: BlobId,
+    /// Runtime and content pins.
+    pub dependencies: Dependencies,
+}
+
+/// Verified object graph, valid until the next collection in this store.
+/// Values can only be obtained from the staging and verification APIs.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    id: BlobId,
+    epoch: OperationId,
+    blobs: BlobStore,
+}
+
+// A successful collection invalidates every unpublished proof, including
+// proofs built concurrently with the mark phase. Also binds proofs to one DB.
+pub(crate) const EPOCH: Table<(), OperationId> = Table::new("world.collection_epoch", 1);
+
+impl Prepared {
+    /// Immutable manifest address.
+    pub fn id(&self) -> BlobId {
+        self.id
+    }
+
+    /// Check the publication fence inside the caller's write transaction.
+    pub fn check(&self, tx: &impl ReadTransaction) -> Result<()> {
+        if tx.get(EPOCH, &())?.map(|row| row.value) != Some(self.epoch) {
+            return Err(WorldError::Conflict);
+        }
+        self.blobs.verify(self.id)?;
+        Ok(())
+    }
+}
+
+/// Additional GC roots. Branches and pending upload pins are automatic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Retention {
+    /// A named backup or checkpoint.
+    Checkpoint,
+    /// Candidate still under review.
+    Review,
+    /// Immutable release kept for deployment or rollback.
+    Release,
+    /// Runtime instance still consuming a revision.
+    Instance,
+}
+
+type Pins = BTreeMap<Retention, BTreeMap<String, BlobId>>;
+const PINS: Table<(), Pins> = Table::new("world.retained", 1);
+
+/// Resolved target inventory, produced by the release validator for the selected
+/// registry and runtime. A model must match both its revision and represented item.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// Advertised Java game name.
+    pub game_version: String,
+    /// Advertised world data version.
+    pub data_version: i32,
+    /// Pack, registry and available capabilities.
+    pub dependencies: Dependencies,
+    /// Resolved asset ID to (asset revision, represented item ID).
+    pub placements: BTreeMap<ContentId, (BlobId, ContentId)>,
+    /// Terrain that must be present in addition to spawn chunks.
+    pub required: BTreeSet<(String, i32, i32)>,
+}
+
+impl MapStore {
+    pub(crate) fn put(&self, value: &impl Serialize) -> Result<BlobId> {
+        Ok(self.store.blobs().put(&serde_json::to_vec(value)?)?)
+    }
+
+    fn load<T: DeserializeOwned>(&self, id: BlobId, path: &str) -> Result<T> {
+        let bytes = self
+            .store
+            .blobs()
+            .get(id)
+            .map_err(|source| WorldError::Object {
+                path: path.into(),
+                source,
+            })?;
+        serde_json::from_slice(&bytes).map_err(|_| invalid(path, "invalid stored document"))
+    }
+
+    /// Load the manifest by its immutable address.
+    pub fn manifest(&self, id: BlobId) -> Result<Manifest> {
+        let manifest: Manifest = self.load(id, "manifest")?;
+        if manifest.version != 1 {
+            return Err(invalid("manifest.version", "unsupported manifest"));
+        }
+        Ok(manifest)
+    }
+
+    /// Resolve the exact metadata document in a revision.
+    pub fn metadata(&self, revision: BlobId) -> Result<MapMetadata> {
+        self.load(self.manifest(revision)?.metadata, "metadata")
+    }
+
+    /// Read one region index by digest, without touching any chunk payloads.
+    pub fn index(&self, id: BlobId) -> Result<RegionIndex> {
+        self.load(id, "region index")
+    }
+
+    /// Stage a new generator manifest without constructing or starting an engine.
+    pub fn stage_new(&self, generator: Generator) -> Result<Prepared> {
+        self.finish(Manifest {
+            version: 1,
+            parents: vec![],
+            game_version: GAME_VERSION.into(),
+            data_version: DATA_VERSION,
+            generator: Some(generator),
+            dimensions: BTreeMap::from([(
+                "minecraft:overworld".into(),
+                "dimensions/minecraft/overworld".into(),
+            )]),
+            regions: BTreeMap::new(),
+            files: BTreeMap::new(),
+            metadata: self.put(&MapMetadata::default())?,
+            dependencies: Dependencies::default(),
+        })
+    }
+
+    /// Replace only the authored document. All terrain indexes keep their IDs.
+    pub fn stage_metadata(&self, parent: BlobId, metadata: &MapMetadata) -> Result<Prepared> {
+        let mut next = self.manifest(parent)?;
+        metadata.validate()?;
+        next.parents = vec![parent];
+        next.metadata = self.put(metadata)?;
+        self.finish(next)
+    }
+
+    /// Stage a child with updated pack, registry and runtime requirements.
+    pub fn stage_dependencies(
+        &self,
+        parent: BlobId,
+        dependencies: Dependencies,
+    ) -> Result<Prepared> {
+        let mut next = self.manifest(parent)?;
+        next.parents = vec![parent];
+        next.dependencies = dependencies;
+        self.finish(next)
+    }
+
+    pub(crate) fn finish(&self, manifest: Manifest) -> Result<Prepared> {
+        self.verify(self.put(&manifest)?)
+    }
+
+    fn epoch(&self) -> Result<OperationId> {
+        if let Some(row) = self.store.read(|tx| tx.get(EPOCH, &()))? {
+            return Ok(row.value);
+        }
+        Ok(self.store.write(|tx| {
+            if let Some(row) = tx.get(EPOCH, &())? {
+                return Ok(row.value);
+            }
+            let id = OperationId::generate();
+            tx.put(EPOCH, &(), &id, Some(0))?;
+            Ok(id)
+        })?)
+    }
+
+    /// Recheck the manifest, all indexes, file and chunk digests, gameplay
+    /// references and pinned dependencies outside the exclusive transaction.
+    pub fn verify(&self, revision: BlobId) -> Result<Prepared> {
+        let epoch = self.epoch()?;
+        let mut checked = HashSet::new();
+        self.traverse(vec![revision], |id, path| {
+            if checked.insert(id) {
+                self.store
+                    .blobs()
+                    .verify(id)
+                    .map_err(|source| WorldError::Object {
+                        path: path.into(),
+                        source,
+                    })?;
+            }
+            Ok(())
+        })?;
+        Ok(self.prepared(revision, epoch))
+    }
+
+    // Called after checking every object, either in one pass or across the
+    // private batches of a pinned upload. Publication still checks the epoch.
+    pub(crate) fn prepared(&self, revision: BlobId, epoch: OperationId) -> Prepared {
+        Prepared {
+            id: revision,
+            epoch,
+            blobs: self.store.blobs().clone(),
+        }
+    }
+
+    pub(crate) fn upload_objects(&self, revision: BlobId) -> Result<Vec<BlobId>> {
+        let mut objects = HashSet::new();
+        self.traverse(vec![revision], |id, _| {
+            objects.insert(id);
+            Ok(())
+        })?;
+        Ok(objects.into_iter().collect())
+    }
+
+    // History is a DAG. Visit each manifest and expand each shared index once,
+    // even for a long series of metadata-only edits.
+    fn traverse(
+        &self,
+        mut pending: Vec<BlobId>,
+        mut object: impl FnMut(BlobId, &str) -> Result<()>,
+    ) -> Result<()> {
+        let mut visited = HashSet::new();
+        let mut indexes = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            object(id, "manifest")?;
+            let m = self.manifest(id)?;
+            self.visit(&m, &mut indexes, &mut object)?;
+            pending.extend(m.parents);
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &self,
+        m: &Manifest,
+        indexes: &mut HashSet<BlobId>,
+        mut object: impl FnMut(BlobId, &str) -> Result<()>,
+    ) -> Result<()> {
+        chunk::check_version(m.data_version).map_err(|source| WorldError::Nbt {
+            path: "level.dat".into(),
+            source,
+        })?;
+        if m.game_version.is_empty()
+            || (m.generator.is_none() && !m.files.contains_key("level.dat"))
+        {
+            return Err(invalid("level.dat", "missing world metadata"));
+        }
+        let metadata: MapMetadata = self.load(m.metadata, "metadata")?;
+        metadata.validate()?;
+        if metadata.dimensions.keys().ne(m.dimensions.keys()) {
+            return Err(invalid(
+                "metadata.dimensions",
+                "dimensions differ from world",
+            ));
+        }
+        object(m.metadata, "metadata")?;
+        for (path, &id) in &m.files {
+            object(id, path)?;
+        }
+        for (path, &id) in &m.regions {
+            if !indexes.insert(id) {
+                continue;
+            }
+            object(id, path)?;
+            let index = self.index(id)?;
+            crate::tree::check_index(m, path, &index)?;
+            for (slot, entry) in index.slots {
+                object(entry.blob, &format!("{path}[{slot}]"))?;
+            }
+        }
+        if let Some(pack) = m.dependencies.pack {
+            object(pack, "dependencies.pack")?;
+        }
+        if let Some(registry) = m.dependencies.registry {
+            object(registry, "dependencies.registry")?;
+            let registry: Registry = self.load(registry, "dependencies.registry")?;
+            if registry.schema_version != 1 {
+                return Err(invalid(
+                    "dependencies.registry",
+                    "unsupported registry schema",
+                ));
+            }
+            for (name, id) in registry.content.assets {
+                object(id, &format!("dependencies.registry/assets/{name}"))?;
+            }
+        }
+        for (name, p) in metadata.placements {
+            object(p.revision, &format!("placements/{name}/revision"))?;
+        }
+        Ok(())
+    }
+
+    /// Resolve a single chunk, preserving the distinction between absent data,
+    /// stored air, unreadable content and unsupported formats.
+    pub fn chunk(
+        &self,
+        revision: BlobId,
+        dimension: &str,
+        kind: ChunkKind,
+        x: i32,
+        z: i32,
+    ) -> Result<Chunk> {
+        self.lookup(&self.manifest(revision)?, dimension, kind, x, z)
+    }
+
+    fn lookup(
+        &self,
+        m: &Manifest,
+        dimension: &str,
+        kind: ChunkKind,
+        x: i32,
+        z: i32,
+    ) -> Result<Chunk> {
+        let prefix = m
+            .dimensions
+            .get(dimension)
+            .ok_or_else(|| invalid("dimension", "unknown dimension"))?;
+        let dir = match kind {
+            ChunkKind::Terrain => "region",
+            ChunkKind::Entities => "entities",
+            ChunkKind::Poi => "poi",
+        };
+        let stem = format!("{dir}/r.{}.{}", x.div_euclid(32), z.div_euclid(32));
+        let stem = if prefix.is_empty() {
+            stem
+        } else {
+            format!("{prefix}/{stem}")
+        };
+        let Some(id) = m
+            .regions
+            .get(&format!("{stem}.mca"))
+            .or_else(|| m.regions.get(&format!("{stem}.pump")))
+        else {
+            return Ok(Chunk::Absent);
+        };
+        let index = self.index(*id)?;
+        let slot = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as u16;
+        let Some(entry) = index.slots.get(&slot) else {
+            return Ok(Chunk::Absent);
+        };
+        let corrupt = || {
+            Chunk::Corrupt(ChunkError::Invalid {
+                path: format!("{stem}[{slot}]"),
+                reason: "unreadable chunk object",
+            })
+        };
+        let Ok(payload) = self.store.blobs().get(entry.blob) else {
+            return Ok(corrupt());
+        };
+        let Ok(bytes) = region::expand(&stem, entry.compression, &payload) else {
+            return Ok(corrupt());
+        };
+        if index.native && bytes.starts_with(b"PCHK") {
+            return Ok(Chunk::Unsupported(ChunkError::Native));
+        }
+        Ok(Chunk::decode(bytes, x, z, m.data_version, kind))
+    }
+
+    /// Validate release inputs against the actual target inventory. Unknown or
+    /// unsupported required terrain fails closed, even on generator-backed maps.
+    pub fn validate_target(&self, id: BlobId, target: &Target) -> Result<()> {
+        self.verify(id)?;
+        let m = self.manifest(id)?;
+        if m.game_version != target.game_version {
+            return Err(invalid("game_version", "incompatible game version"));
+        }
+        if m.data_version != target.data_version {
+            return Err(invalid("data_version", "incompatible data version"));
+        }
+        if m.dependencies.pack != target.dependencies.pack {
+            return Err(invalid("dependencies.pack", "pack mismatch"));
+        }
+        if m.dependencies.registry != target.dependencies.registry {
+            return Err(invalid(
+                "dependencies.registry",
+                "content registry mismatch",
+            ));
+        }
+        if let Some(cap) = m
+            .dependencies
+            .capabilities
+            .difference(&target.dependencies.capabilities)
+            .next()
+        {
+            return Err(invalid(
+                format!("dependencies.capabilities/{cap}"),
+                "missing runtime capability",
+            ));
+        }
+        let metadata = self.metadata(id)?;
+        if !metadata.placements.is_empty() {
+            let registry = m
+                .dependencies
+                .registry
+                .ok_or_else(|| invalid("dependencies.registry", "placements require a registry"))?;
+            metadata.resolve_placements(&self.store.blobs().get(registry)?)?;
+        }
+        for (name, p) in metadata.placements {
+            if target.placements.get(&p.asset) != Some(&(p.revision, p.item)) {
+                return Err(invalid(
+                    format!("placements/{name}"),
+                    "unresolved placement",
+                ));
+            }
+        }
+        let spawns = metadata.spawns.values().map(|spawn| {
+            let [x, _, z] = spawn.position.xyz;
+            (
+                spawn.position.dimension.clone(),
+                (x.floor() as i32).div_euclid(16),
+                (z.floor() as i32).div_euclid(16),
+            )
+        });
+        for (dim, x, z) in target.required.iter().cloned().chain(spawns) {
+            self.lookup(&m, &dim, ChunkKind::Terrain, x, z)?
+                .into_data()
+                .map_err(|source| WorldError::Nbt {
+                    path: format!("{dim}/region[{x},{z}]"),
+                    source,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Atomically create, replace, or release a named retention root. Consumers
+    /// should stage this alongside their release or instance state change.
+    pub fn retain(
+        &self,
+        tx: &mut WriteTx,
+        kind: Retention,
+        key: &str,
+        revision: Option<&Prepared>,
+    ) -> Result<()> {
+        if key.is_empty() {
+            return Err(invalid("retention", "empty retention key"));
+        }
+        let mut pins = tx.get(PINS, &())?.map(|r| r.value).unwrap_or_default();
+        let entries = pins.entry(kind).or_default();
+        if let Some(proof) = revision {
+            proof.check(tx)?;
+            entries.insert(key.to_owned(), proof.id());
+        } else {
+            entries.remove(key);
+        }
+        tx.put(PINS, &(), &pins, None)?;
+        Ok(())
+    }
+
+    /// Mark every world object, including history, for a coordinated store GC.
+    /// Fails closed if a retained manifest or index cannot be traversed.
+    fn mark(&self, tx: &impl ReadTransaction, live: &mut HashSet<BlobId>) -> Result<()> {
+        let mut pending = catalog::roots(tx)?;
+        if let Some(pins) = tx.get(PINS, &())? {
+            pending.extend(pins.value.into_values().flat_map(BTreeMap::into_values));
+        }
+        self.traverse(pending, |id, _| {
+            live.insert(id);
+            Ok(())
+        })
+    }
+
+    /// Sweep the **shared** blob pool under the single writer barrier. The
+    /// owner must supply all non-map roots and in-flight work in `other_roots`
+    /// and choose a grace period covering non-map publication. Never sweep the
+    /// shared pool separately, as that would bypass the publication fence.
+    pub fn collect(
+        &self,
+        grace: Duration,
+        other_roots: impl FnOnce(&WriteTx, &mut HashSet<BlobId>) -> atoll_store::Result<()>,
+    ) -> Result<usize> {
+        let swept = self.store.write(|tx| {
+            let mut live = HashSet::new();
+            other_roots(tx, &mut live)?;
+            self.mark(tx, &mut live)?;
+            tx.put(EPOCH, &(), &OperationId::generate(), None)?;
+            // Commit the fence even when a filesystem failure interrupts sweep.
+            Ok(self.store.blobs().gc(&live, grace))
+        })?;
+        Ok(swept?)
+    }
+}

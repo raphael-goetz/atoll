@@ -157,13 +157,19 @@ pub(super) fn remember<O: Mutation>(
     Ok(())
 }
 
-pub(super) fn completed(
-    tx: &mut WriteTx,
-    id: PlanId,
-    receipt: OperationId,
-) -> Result<(), ApiError> {
-    tx.delete(REVIEWS, &id, None)?;
-    batch::advance(tx, id, receipt)
+pub(super) fn completed(tx: &mut WriteTx, id: PlanId, ctx: &Context) -> Result<(), ApiError> {
+    let indexed = tx.delete(REVIEWS, &id, None)?;
+    batch::advance(tx, id, ctx.request_id)?;
+    // Completed reports from all nodes sharing an issuer must not consume
+    // its pending-plan quota. Keep expiry tracking for proofs and batches.
+    if indexed && tx.get(CONSENTS, &id)?.is_none() && !batch::tracked(tx, id)? {
+        let subject = ctx.principal.id.as_str();
+        if let Some(mut index) = tx.get(INDEX, subject)? {
+            index.value.retain(|(plan, _)| *plan != id);
+            tx.put(INDEX, subject, &index.value, Some(index.version))?;
+        }
+    }
+    Ok(())
 }
 
 // Staff reviewers can fetch a proposal only for confirmation in the same scope.

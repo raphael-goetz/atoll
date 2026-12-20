@@ -1,0 +1,304 @@
+use super::*;
+
+fn string(buf: &mut Vec<u8>, value: &str) {
+    buf.extend((value.len() as u16).to_be_bytes());
+    buf.extend(value.as_bytes());
+}
+
+fn tag(buf: &mut Vec<u8>, id: u8, name: &str) {
+    buf.push(id);
+    string(buf, name);
+}
+
+fn int(buf: &mut Vec<u8>, name: &str, value: i32) {
+    tag(buf, 3, name);
+    buf.extend(value.to_be_bytes());
+}
+
+fn terrain(version: i32, status: &str, biome_words: usize, first_block: u8) -> Vec<u8> {
+    let mut buf = vec![10, 0, 0];
+    int(&mut buf, "DataVersion", version);
+    int(&mut buf, "xPos", -33);
+    tag(&mut buf, 8, status);
+    string(&mut buf, "minecraft:full");
+    tag(&mut buf, 9, "sections");
+    buf.extend([10, 0, 0, 0, 1]);
+    tag(&mut buf, 1, "Y");
+    buf.push(0xfc);
+    tag(&mut buf, 10, "block_states");
+    tag(&mut buf, 9, "palette");
+    buf.extend([10, 0, 0, 0, 2]);
+    for name in ["minecraft:air", "minecraft:oak_stairs"] {
+        tag(&mut buf, 8, "Name");
+        string(&mut buf, name);
+        if name.ends_with("stairs") {
+            tag(&mut buf, 10, "Properties");
+            tag(&mut buf, 8, "facing");
+            string(&mut buf, "west");
+            buf.push(0);
+        }
+        buf.push(0);
+    }
+    tag(&mut buf, 12, "data");
+    buf.extend(256_i32.to_be_bytes());
+    buf.extend(u64::from(first_block).to_be_bytes());
+    buf.resize(buf.len() + 255 * 8, 0);
+    buf.push(0);
+    tag(&mut buf, 10, "biomes");
+    tag(&mut buf, 9, "palette");
+    buf.extend([8, 0, 0, 0, 2]);
+    string(&mut buf, "minecraft:desert");
+    string(&mut buf, "minecraft:plains");
+    tag(&mut buf, 12, "data");
+    buf.extend((biome_words as i32).to_be_bytes());
+    buf.extend(1_i64.to_be_bytes());
+    buf.resize(buf.len() + (biome_words - 1) * 8, 0);
+    buf.extend([0, 0]);
+    tag(&mut buf, 8, "unknown");
+    // Modified UTF-8 encoded NUL. Do not normalize unknown string payloads.
+    buf.extend([0, 2, 0xc0, 0x80, 0]);
+    buf
+}
+
+#[test]
+fn mixed_version_chunks_select_biome_resolution_and_retain_unknown_tags() -> Result<()> {
+    for (version, status, words, resolution) in [
+        (4189, "Status", 1, 4),
+        (5116, "status", 64, 16),
+        (5141, "Status", 1, 4),
+    ] {
+        let nbt = terrain(version, status, words, 1);
+        let chunk = Chunk::decode(nbt.clone(), -33, 2, 5141, ChunkKind::Terrain);
+        assert!(matches!(chunk, Chunk::Present(_)));
+        let data = chunk.into_data()?;
+        assert_eq!(data.data_version, version);
+        assert_eq!(data.status.as_deref(), Some("minecraft:full"));
+        assert_eq!(data.nbt, nbt);
+        let section = &data.sections[&-4];
+        let block = section
+            .blocks
+            .as_ref()
+            .and_then(|b| b.get(0, 0, 0))
+            .ok_or(ChunkError::Absent)?;
+        assert_eq!(block.name, "minecraft:oak_stairs");
+        assert_eq!(block.properties["facing"], "west");
+        let biomes = section.biomes.as_ref().ok_or(ChunkError::Absent)?;
+        assert_eq!(biomes.resolution(), resolution);
+        assert_eq!(
+            biomes.get(0, 0, 0).map(String::as_str),
+            Some("minecraft:plains")
+        );
+        let adjacent = if resolution == 4 {
+            "minecraft:plains"
+        } else {
+            "minecraft:desert"
+        };
+        assert_eq!(biomes.get(1, 0, 0).map(String::as_str), Some(adjacent));
+        assert_eq!(biomes.get(16, 0, 0), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn absent_empty_unsupported_and_corrupt_are_distinct() {
+    let decode = |bytes| Chunk::decode(bytes, -33, 2, 5141, ChunkKind::Terrain);
+    assert_eq!(Chunk::Absent.into_data(), Err(ChunkError::Absent));
+    let empty = b"\x0a\0\0\x08\0\x06Status\0\x05empty\0".to_vec();
+    assert!(matches!(decode(empty), Chunk::Empty(_)));
+    assert!(matches!(
+        decode(terrain(4189, "Status", 1, 0)),
+        Chunk::Empty(_)
+    ));
+    assert!(matches!(
+        decode(terrain(5142, "status", 64, 1)),
+        Chunk::Unsupported(ChunkError::Unsupported(5142))
+    ));
+    assert!(
+        matches!(decode(terrain(5141, "status", 1, 1)), Chunk::Corrupt(ChunkError::Invalid {path, ..}) if path == "sections[0].biomes.data")
+    );
+    assert!(
+        matches!(decode(terrain(4189, "Status", 1, 2)), Chunk::Corrupt(ChunkError::Invalid {path, ..}) if path == "sections[0].block_states.data[0]")
+    );
+    assert!(
+        matches!(Chunk::decode(terrain(4189, "Status", 1, 1), -32, 2, 4189, ChunkKind::Terrain), Chunk::Corrupt(ChunkError::Invalid { path, .. }) if path == "xPos")
+    );
+}
+
+#[test]
+fn depth_bytes_and_collection_lengths_are_checked_before_allocation() {
+    let mut nested = [10, 0, 0].repeat(65);
+    nested.extend([0; 65]);
+    assert!(matches!(
+        validate_nbt(&nested),
+        Err(ChunkError::Malformed {
+            reason: "nesting limit exceeded",
+            ..
+        })
+    ));
+    assert!(validate_nbt(&vec![0; MAX_NBT_BYTES + 1]).is_err());
+    for id in [7, 9, 11, 12] {
+        let mut bytes = vec![10, 0, 0, id, 0, 0];
+        if id == 9 {
+            bytes.push(10);
+        }
+        bytes.extend(i32::MAX.to_be_bytes());
+        assert!(validate_nbt(&bytes).is_err());
+    }
+    for nbt in [
+        &[10, 0, 0, 0, 1][..],
+        &[10, 0, 0, 13, 0, 0, 0],
+        &[10, 0, 0, 1, 0, 0, 1, 1, 0, 0, 2, 0],
+    ] {
+        assert!(validate_nbt(nbt).is_err());
+    }
+}
+
+#[test]
+fn version_fallback_and_entity_records_are_preserved() -> Result<()> {
+    let mut level = vec![10, 0, 0];
+    tag(&mut level, 10, "Data");
+    tag(&mut level, 10, "Version");
+    int(&mut level, "Id", 5141);
+    tag(&mut level, 8, "Name");
+    string(&mut level, "26.4.1");
+    level.extend([0; 3]);
+    assert_eq!(level_version(&level)?, (5141, Some("26.4.1".into())));
+
+    for mut bytes in [vec![10, 0, 0], vec![10]] {
+        int(&mut bytes, "DataVersion", 5141);
+        tag(&mut bytes, 11, "Position");
+        for n in [2_i32, -1, 2] {
+            bytes.extend(n.to_be_bytes());
+        }
+        tag(&mut bytes, 9, "Entities");
+        bytes.extend([10, 0, 0, 0, 1]);
+        let payload = b"\x08\0\x02id\0\x03mod\0";
+        bytes.extend(payload);
+        bytes.push(0);
+        let data = Chunk::decode(bytes, -1, 2, 5141, ChunkKind::Entities).into_data()?;
+        assert_eq!(data.records().next(), Some(&payload[..]));
+    }
+    Ok(())
+}
+
+fn schematic_fixture(width: u16, samples: &[u8], display: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut doc = vec![10, 0, 0];
+    tag(&mut doc, 10, "Schematic");
+    int(&mut doc, "Version", 3);
+    int(&mut doc, "DataVersion", 5141);
+    for (name, value) in [("Width", width), ("Height", 1), ("Length", 1)] {
+        tag(&mut doc, 2, name);
+        doc.extend(value.to_be_bytes());
+    }
+    tag(&mut doc, 11, "Offset");
+    doc.extend([3_i32, -4, 0, 2].into_iter().flat_map(i32::to_be_bytes));
+    tag(&mut doc, 10, "Blocks");
+    tag(&mut doc, 10, "Palette");
+    int(
+        &mut doc,
+        "minecraft:oak_stairs[facing=east,shape=inner_left]",
+        0,
+    );
+    int(&mut doc, "minecraft:chest[facing=south,type=single]", 128);
+    doc.push(0);
+    tag(&mut doc, 7, "Data");
+    doc.extend((samples.len() as i32).to_be_bytes());
+    doc.extend(samples);
+    tag(&mut doc, 9, "BlockEntities");
+    doc.extend([10, 0, 0, 0, 1]);
+    tag(&mut doc, 8, "Id");
+    string(&mut doc, "minecraft:chest");
+    tag(&mut doc, 11, "Pos");
+    doc.extend([3_i32, 1, 0, 0].into_iter().flat_map(i32::to_be_bytes));
+    tag(&mut doc, 10, "Data");
+    int(&mut doc, "opaque", 123);
+    doc.extend([0; 3]);
+    tag(&mut doc, 9, "Entities");
+    doc.extend([10, 0, 0, 0, 1]);
+    tag(&mut doc, 8, "Id");
+    string(&mut doc, display);
+    tag(&mut doc, 9, "Pos");
+    doc.extend([6, 0, 0, 0, 3]);
+    doc.extend([0.25_f64, 0.5, 0.75].into_iter().flat_map(f64::to_be_bytes));
+    tag(&mut doc, 10, "Data");
+    tag(&mut doc, 9, "Rotation");
+    doc.extend([5, 0, 0, 0, 2]);
+    doc.extend([90.0_f32, 12.0].into_iter().flat_map(f32::to_be_bytes));
+    tag(&mut doc, 10, "item");
+    tag(&mut doc, 8, "id");
+    string(&mut doc, "minecraft:diamond");
+    doc.extend([0; 5]);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&doc)?;
+    encoder.finish()
+}
+
+#[test]
+fn sponge_rotates_and_mirrors_offsets_states_containers_and_displays()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use schematic::{Schematic, Transform};
+    let gz = schematic_fixture(2, &[0, 128, 1], "minecraft:item_display")?;
+    let known = |state: &str| state.starts_with("minecraft:");
+    let original = Schematic::import(&gz, known)?;
+    let transform = |input: &Schematic| {
+        input
+            .transformed(Transform::MirrorX, known)?
+            .transformed(Transform::Clockwise, known)
+    };
+    let edited = transform(&original)?;
+    assert_eq!(edited.size(), [1, 1, 2]);
+    assert_eq!(edited.offset(), [-2, 0, 3]);
+    let restored = Schematic::import(&edited.export()?, known)?;
+    assert_eq!(restored.nbt(), edited.nbt());
+    let doc = nbt::root(restored.nbt())?;
+    let body = doc.child("Schematic")?.ok_or(ChunkError::Absent)?;
+    let blocks = body.child("Blocks")?.ok_or(ChunkError::Absent)?;
+    let palette = blocks.child("Palette")?.ok_or(ChunkError::Absent)?;
+    assert_eq!(
+        palette.int("minecraft:oak_stairs[facing=north,shape=inner_right]")?,
+        Some(0)
+    );
+    assert_eq!(
+        palette.int("minecraft:chest[facing=west,type=single]")?,
+        Some(128)
+    );
+    assert!(matches!(blocks.get("Data"), Some(Tag::Bytes(bytes)) if *bytes == [128, 1, 0]));
+    let chest = blocks.list("BlockEntities", 10)?[0].compound("chest")?;
+    assert!(matches!(chest.get("Pos"), Some(Tag::Ints(bytes)) if *bytes == [0;12]));
+    let display = body.list("Entities", 10)?[0].compound("display")?;
+    assert!(matches!(
+        display.list("Pos", 6)?,
+        [Tag::Double(0.25), Tag::Double(0.5), Tag::Double(1.75)]
+    ));
+    let data = display.child("Data")?.ok_or(ChunkError::Absent)?;
+    assert!(matches!(
+        data.list("Rotation", 5)?,
+        [Tag::Float(0.0), Tag::Float(12.0)]
+    ));
+    // Applying this diagonal reflection twice recovers the exact original NBT.
+    assert_eq!(transform(&restored)?.nbt(), original.nbt());
+    Ok(())
+}
+
+#[test]
+fn sponge_rejects_bad_varints_unknown_states_and_unsupported_edits()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use schematic::{Schematic, Transform};
+    let gz = schematic_fixture(2, &[0, 128, 1], "mod:unknown")?;
+    assert!(
+        matches!(Schematic::import(&gz, |_| false), Err(ChunkError::Invalid { path, .. }) if path.starts_with("Blocks.Palette["))
+    );
+    let doc = Schematic::import(&gz, |_| true)?;
+    assert!(doc.transformed(Transform::MirrorX, |_| true).is_err());
+    for bytes in [
+        &[0, 128][..],
+        &[0, 1],
+        &[0, 128, 1, 0],
+        &[0, 128, 128, 128, 128, 128, 1],
+    ] {
+        assert!(Schematic::import(&schematic_fixture(2, bytes, "test:entity")?, |_| true).is_err());
+    }
+    assert!(Schematic::import(&schematic_fixture(0, &[], "test:entity")?, |_| true).is_err());
+    Ok(())
+}
