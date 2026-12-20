@@ -215,6 +215,7 @@ fn Catalog() -> Element {
                     h2 { "Data and status" }
                     DataGallery {}
                 }
+                section { class:"ui-stack", id:"display", h2 { "Display and feedback" } DisplayGallery {} }
                 section { class:"ui-stack", id:"controls", h2 { "Controls" } ControlsGallery {} }
                 section { class:"ui-stack", id:"navigation",
                     h2 { "Navigation" }

@@ -41,7 +41,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn presentation(self) -> (&'static str, Glyph) {
+    pub(crate) fn presentation(self) -> (&'static str, Glyph) {
         match self {
             Self::Healthy | Self::Saved => ("success", Glyph::Check),
             Self::Degraded | Self::Stale => ("warning", Glyph::Warning),
@@ -97,12 +97,16 @@ pub fn Badge(label: String, rarity: Option<Rarity>) -> Element {
 }
 
 /// A section with independent heading, body and footer. Only use `href` for one
-/// destination. Secondary actions stay above the stretched heading link.
+/// destination. Secondary actions stay above the stretched heading link. The
+/// optional square `media` slot accepts an image with alt text or an SVG. Use
+/// a [`crate::Tag`] in `tag` for an eyebrow above the title.
 #[component]
 pub fn Card(
     title: String,
     #[props(default)] compact: bool,
     href: Option<String>,
+    media: Option<Element>,
+    tag: Option<Element>,
     action: Option<Element>,
     footer: Option<Element>,
     last_updated: Option<String>,
@@ -110,7 +114,13 @@ pub fn Card(
 ) -> Element {
     rsx! {
         section { class: "ui-card", "data-compact": "{compact}", "data-linked": "{href.is_some()}",
+            if let Some(media) = media {
+                div { class: "ui-card-media", {media} }
+            }
             div { class: "ui-card-head",
+                if let Some(tag) = tag {
+                    div { class: "ui-card-tag", {tag} }
+                }
                 h3 { class: "ui-data-heading",
                     if let Some(href) = &href {
                         a { class: "ui-stretched", href: "{href}", "{title}" }
@@ -147,7 +157,8 @@ pub enum EmptyKind {
     MissingAccess,
 }
 
-/// A region-local explanation with an optional permitted action.
+/// A region-local explanation with an optional permitted action. Set
+/// `illustration` to replace the small state glyph with a decorative island.
 #[component]
 pub fn EmptyState(
     kind: EmptyKind,
@@ -155,6 +166,7 @@ pub fn EmptyState(
     guidance: String,
     action: Option<Element>,
     #[props(default)] compact: bool,
+    #[props(default)] illustration: bool,
 ) -> Element {
     let glyph = match kind {
         EmptyKind::FirstUse => Glyph::Plus,
@@ -164,10 +176,54 @@ pub fn EmptyState(
     };
     rsx! {
         div { class: "ui-empty", "data-compact": "{compact}",
-            Icon { glyph, size: 24 }
+            if illustration {
+                EmptyIsland {}
+            } else {
+                Icon { glyph, size: 24 }
+            }
             h4 { class: "ui-data-heading", "{title}" }
             p { "{guidance}" }
             {action}
+        }
+    }
+}
+
+#[component]
+fn EmptyIsland() -> Element {
+    rsx! {
+        svg { class: "ui-empty-island", "aria-hidden": "true", view_box: "0 0 32 20",
+            width: "128", height: "80", shape_rendering: "crispEdges",
+            rect { x: "22", y: "2", width: "5", height: "5", fill: "var(--art-sun)" }
+            g { fill: "var(--art-haze)",
+                rect { x: "3", y: "7", width: "5", height: "1" }
+                rect { x: "5", y: "6", width: "2", height: "1" }
+                rect { x: "24", y: "9", width: "6", height: "1" }
+            }
+            g { fill: "var(--art-water)",
+                rect { x: "1", y: "15", width: "30", height: "1" }
+                rect { x: "4", y: "16", width: "24", height: "1" }
+                rect { x: "8", y: "18", width: "7", height: "1" }
+                rect { x: "19", y: "18", width: "4", height: "1" }
+            }
+            g { fill: "var(--art-sand)",
+                rect { x: "6", y: "14", width: "20", height: "2" }
+                rect { x: "9", y: "12", width: "14", height: "2" }
+            }
+            g { fill: "var(--art-rock)",
+                rect { x: "14", y: "9", width: "2", height: "4" }
+                rect { x: "13", y: "5", width: "2", height: "5" }
+            }
+            g { fill: "var(--art-leaf)",
+                rect { x: "9", y: "4", width: "10", height: "2" }
+                rect { x: "8", y: "5", width: "3", height: "2" }
+                rect { x: "17", y: "6", width: "3", height: "2" }
+                rect { x: "11", y: "2", width: "2", height: "2" }
+            }
+            g { fill: "var(--art-mint)",
+                rect { x: "14", y: "2", width: "3", height: "3" }
+                rect { x: "16", y: "1", width: "3", height: "2" }
+                rect { x: "10", y: "4", width: "3", height: "1" }
+            }
         }
     }
 }
@@ -195,6 +251,40 @@ pub(crate) const CSS: &str = r#"
 :is(.ui-card,.ui-stat):has(.ui-stretched:active) {background:var(--selected)}
 .ui-card[data-linked=true] :is(button,input,summary,select,textarea,a:not(.ui-stretched)),.ui-card-action {position:relative; z-index:2}
 .ui-card-action {margin-inline-start:auto}
+.ui-card[data-linked] {
+    --card-padding:var(--space-6);
+    padding:var(--card-padding); border-radius:0; border-color:var(--card-edge,var(--border));
+    background:var(--card,var(--surface)); transition:border-color var(--motion-base) var(--ease-standard)
+}
+.ui-card[data-compact=true] {--card-padding:var(--space-4)}
+.ui-card[data-linked]:is(:hover,:focus-within),.ui-preview-hover > .ui-card[data-linked] {
+    border-color:var(--card-edge-hover,var(--text)); background:var(--card,var(--surface))
+}
+.ui-card:has(.ui-stretched:active),.ui-preview-press > .ui-card[data-linked] {
+    border-color:var(--text); background:var(--card,var(--surface))
+}
+.ui-card .ui-stretched {color:inherit; max-inline-size:100%}
+.ui-card .ui-stretched::after {border-radius:0}
+.ui-preview-focus > .ui-card .ui-stretched {
+    outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)
+}
+.ui-card-media {
+    inline-size:calc(100% + 2 * var(--card-padding)); aspect-ratio:1; align-self:start;
+    margin:calc(-1 * var(--card-padding)) calc(-1 * var(--card-padding)) 0;
+    overflow:hidden; background:var(--canvas-band,var(--canvas))
+}
+.ui-card-media > :is(img,svg) {
+    display:block; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated
+}
+.ui-card-tag {flex-basis:100%}
+.ui-card > footer {display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2)}
+.ui-card > footer > * {max-inline-size:100%}
+.ui-card-head .ui-data-heading,.ui-empty .ui-data-heading {
+    font:400 1.875rem/1.05 var(--font-display,ui-monospace); letter-spacing:normal
+}
+.ui-card[data-compact=true] > .ui-card-head > .ui-data-heading,.ui-empty[data-compact=true] > .ui-data-heading {
+    font-size:1.5rem
+}
 .ui-card-head,.ui-data-toolbar,.ui-chart-head,.ui-chart-legend,.ui-data-paging,.ui-stat-change {
     display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)
 }
@@ -205,13 +295,14 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-status-pill,.ui-badge {
     display:inline-flex; align-items:center; gap:var(--space-1h); max-inline-size:100%; inline-size:fit-content;
-    font:var(--type-caption); letter-spacing:var(--tracking-caption); background:var(--raised); color:var(--text);
-    padding:var(--space-half) var(--space-1h); min-block-size:var(--space-5); border-radius:var(--radius-sm);
+    font:400 .875rem/1.25 var(--font-pixel,ui-monospace); text-transform:uppercase;
+    background:var(--raised); color:var(--text); border:var(--stroke-hairline) solid var(--border);
+    padding:var(--space-half) var(--space-1h); min-block-size:var(--space-5);
     overflow-wrap:anywhere; vertical-align:middle
 }
 .ui-status-pill {
-    min-block-size:var(--space-6); padding-inline:var(--space-2); border-radius:var(--radius-pill); color:var(--muted);
-    overflow-wrap:normal; word-break:normal; min-inline-size:min-content
+    min-block-size:var(--space-6); padding-inline:var(--space-2); color:var(--muted);
+    overflow-wrap:normal; word-break:break-word
 }
 .ui-data-scroll .ui-status-pill {white-space:nowrap; min-inline-size:max-content}
 .ui-status-pill[data-tone=success] {background:var(--success-soft); color:var(--success)}
@@ -224,11 +315,26 @@ pub(crate) const CSS: &str = r#"
 .ui-badge[data-rarity=epic] {color:var(--rarity-epic)}
 .ui-badge[data-rarity=legendary] {color:var(--rarity-legendary)}
 .ui-badge[data-rarity=mythic] {color:var(--rarity-mythic)}
-.ui-empty {display:grid; justify-items:center; text-align:center; gap:var(--space-3); padding-block:var(--space-8)}
+.ui-empty {
+    display:grid; grid-template-columns:minmax(0,1fr); justify-items:center; text-align:center;
+    gap:var(--space-3); padding-block:var(--space-8)
+}
+.ui-empty > * {max-inline-size:100%}
 .ui-empty[data-compact=true] {padding:var(--space-4); justify-items:start; text-align:start}
 .ui-empty > :is(svg,p) {color:var(--muted)}
 .ui-empty p {max-inline-size:400px; margin:0}
-.ui-skeleton {display:block; min-block-size:1em; background:var(--raised); border-radius:var(--radius-sm)}
+.ui-empty-island {block-size:auto}
+.ui-skeleton {
+    display:block; min-block-size:1em; background:var(--raised); position:relative; overflow:hidden
+}
+.ui-skeleton::after {
+    content:""; position:absolute; inset:0; background:linear-gradient(100deg, transparent 20%, var(--border), transparent 80%);
+    animation:ui-skeleton-shimmer calc(6 * var(--motion-slow)) ease-in-out infinite
+}
+@keyframes ui-skeleton-shimmer {from {transform:translateX(-100%)} to {transform:translateX(100%)}}
+@media (prefers-reduced-motion: reduce) {
+    .ui-skeleton::after {animation:none; content:none}
+}
 .ui-stat {gap:var(--space-2); min-block-size:120px; align-content:space-between}
 .ui-stat h3 {margin:0; color:var(--muted); font:var(--type-label); letter-spacing:var(--tracking-label)}
 .ui-stat-reading {display:flex; min-inline-size:0; align-items:center; justify-content:space-between; gap:var(--space-2)}
