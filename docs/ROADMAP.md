@@ -85,7 +85,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 51 | Routing rules | Compiled rules by host, group, player state and version, with explanations and a simulation operation | 18 | ⬜ |
+| 51 | Routing rules | Compiled rules by host, group, player state and version, with explanations and a simulation operation | 18 | ✅ |
 | 52 | Reservations | Authoritative seat reservations across lobbies and replicas, global limits, reconnect grants | 51 | ⬜ |
 | 53 | Queues | Network admission queue and per-mode waiting rooms in the proxy limbo, with position display | 52 | ⬜ |
 | 54 | Matchmaking | Party-aware modes and team sizes, optional rating, dense arena packing, allocation | 52, 25 | ⬜ |
