@@ -11,6 +11,7 @@ publish.workspace = true
 atoll-kraken.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
+atoll-world.workspace = true
 blake3.workspace = true
 schemars.workspace = true
 serde.workspace = true

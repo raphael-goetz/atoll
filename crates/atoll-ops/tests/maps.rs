@@ -529,3 +529,190 @@ async fn revocation_before_the_audit_transaction_withholds_map_reads() {
         assert_eq!(f.audit(&ctx), name);
     }
 }
+
+#[tokio::test]
+async fn metadata_saves_check_revision_world_and_region_in_the_audit_transaction() {
+    let mut f = Fixture::new();
+    let map = f
+        .apply("map.create", json!({"generator":"void","name":"Arena"}))
+        .await;
+    let id = &map["id"];
+    let key = json!({"map":id, "branch":"main"});
+    let mut edit = f
+        .dispatch(&f.ctx.fresh(), "map.metadata", key.clone())
+        .await
+        .unwrap();
+    edit["map"] = id.clone();
+    edit["branch"] = json!("main");
+    edit["metadata"]["regions"]["vault"] = json!({
+        "dimension":"minecraft:overworld", "priority":1,
+        "shape":{"kind":"cuboid","bounds":{"min":[0,0,0],"max":[5,5,5]}}
+    });
+    edit["metadata"]["markers"]["door"] = json!({
+        "position":{"dimension":"minecraft:overworld","xyz":[1,1,1]},
+        "label":"Door","public":true
+    });
+    let update = "map.metadata.update";
+    let receipt = f.apply(update, edit.clone()).await;
+    assert_ne!(receipt["revision"], edit["revision"]);
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), update, edit.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    edit["revision"] = receipt["revision"].clone();
+    let mut broken = edit.clone();
+    broken["metadata"]["markers"]["door"]["label"] = json!("");
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), update, broken)
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["/markers/door/label"]
+    );
+    let mut moved = edit.clone();
+    moved["metadata"]["markers"]["door"]["position"]["xyz"] = json!([6, 1, 1]);
+    let pending = f.plan(update, moved.clone()).await;
+    let policy = json!({
+        "map":id, "version":0,
+        "policy":{
+            "world":{"owner":["admin"],"builder":["read","edit"]},
+            "regions":{"vault":{"owner":["admin"],"builder":["read"]}}
+        }
+    });
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "map.access.set", policy.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let builder = f.ctx.principal.clone();
+    f.ctx.principal = Principal::new("owner", ["maps.release"]);
+    let saved = f.apply("map.access.set", policy.clone()).await;
+    let loaded = f
+        .dispatch(&f.ctx.fresh(), "map.access.get", json!({"map":id}))
+        .await
+        .unwrap();
+    assert_eq!(loaded["policy"], policy["policy"]);
+    assert_eq!(loaded["version"], saved["version"]);
+    assert_eq!(
+        f.dispatch(
+            &f.ctx.fresh(),
+            "map.access.set",
+            json!({"map":id,"version":saved["version"]})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        ErrorCode::InvalidInput
+    );
+    f.ctx.principal = builder;
+    assert_eq!(
+        f.registry
+            .dispatch(&f.ctx.fresh(), update, pending)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), update, moved)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let mut deleted = edit.clone();
+    deleted["metadata"]["regions"] = json!({});
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), update, deleted)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let view = f
+        .dispatch(&f.ctx.fresh(), "map.metadata", key.clone())
+        .await
+        .unwrap();
+    assert_eq!(view["revision"], receipt["revision"]);
+    edit["metadata"]["markers"]["outside"] = json!({
+        "position":{"dimension":"minecraft:overworld","xyz":[-0.1,1,1]},
+        "label":"Entrance","public":false
+    });
+    f.apply(update, edit).await;
+    // A readable copy inherits the source restrictions.
+    f.apply(
+        "map.clone",
+        json!({"map":id, "branch":"main", "name":"Restricted copy"}),
+    )
+    .await;
+    f.ctx.principal = Principal::new("other", ["maps.write", "maps.read", "maps.release"]);
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "map.list", json!({}))
+            .await
+            .unwrap(),
+        json!([])
+    );
+    for (name, input) in [
+        ("map.metadata", key),
+        ("map.access.get", json!({"map":id})),
+        ("map.clone", json!({"map":id,"branch":"main","name":"Copy"})),
+        ("map.archive", json!({"map":id,"archived":true})),
+    ] {
+        assert_eq!(
+            f.dispatch(&f.ctx.fresh(), name, input)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+}
+
+#[tokio::test]
+async fn unsaved_documents_get_release_diagnostics_without_moving_the_head() {
+    let f = Fixture::new();
+    let map = f
+        .apply("map.create", json!({"generator":"void","name":"Arena"}))
+        .await;
+    let id = serde_json::from_value(map["id"].clone()).unwrap();
+    let key = json!({"map":id,"branch":"main"});
+    let maps = MapStore::new(f.store.clone());
+    let runtime = f.store.blobs().put(b"runtime").unwrap();
+    let profile = atoll_world::ValidationProfile::vanilla(runtime);
+    f.store
+        .write(|tx| {
+            maps.configure(tx, "local", "operator", id, None, &profile)?
+                .commit(tx)?;
+            Ok(())
+        })
+        .unwrap();
+    let view = f
+        .dispatch(&f.ctx.fresh(), "map.metadata", key.clone())
+        .await
+        .unwrap();
+    let mut edit = view.clone();
+    edit["map"] = json!(id);
+    edit["branch"] = json!("main");
+    let check = "map.metadata.validate";
+    let missing = f
+        .dispatch(&f.ctx.fresh(), check, edit.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(missing.field_paths(), ["/spawns"]);
+    edit["metadata"]["spawns"]["start"] = json!({
+        "position":{"dimension":"minecraft:overworld","xyz":[-0.5,65,0.5]},
+        "purpose":"start","yaw":120,"pitch":-45,"team":null
+    });
+    let missing = f.dispatch(&f.ctx.fresh(), check, edit).await.unwrap_err();
+    assert_eq!(missing.field_paths(), ["minecraft:overworld/region[-1,0]"]);
+    let after = f
+        .dispatch(&f.ctx.fresh(), "map.metadata", key)
+        .await
+        .unwrap();
+    assert_eq!(after, view);
+}

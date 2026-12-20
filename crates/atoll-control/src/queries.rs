@@ -201,7 +201,7 @@ impl Query for Poll {
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         assignment: a.clone(),
-                        manifest: s.desired.manifest(a.template_id, a.revision)?.clone(),
+                        manifest: crate::maps::assigned_manifest(tx, &s.desired, a)?,
                         environment: s.desired.group(a.group_id)?.environment.clone(),
                     });
                 }
@@ -255,9 +255,7 @@ impl FetchArtifact {
             {
                 return Err(crate::conflict("Assignment changed during artifact transfer").into());
             }
-            if !s
-                .desired
-                .manifest(a.template_id, a.revision)?
+            if !crate::maps::assigned_manifest(tx, &s.desired, a)?
                 .retained_blobs()
                 .any(|pin| pin == self.digest)
             {

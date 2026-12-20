@@ -1,4 +1,4 @@
-use atoll_store::{ReadTransaction, Store};
+use atoll_store::{ReadTransaction, Storage, Store};
 use atoll_types::{
     ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
@@ -385,6 +385,30 @@ impl Change for PublishTemplate {
         scope: Boundary,
         _: Timestamp,
     ) -> Result<Prepared<Revision>, ApiError> {
+        let (s, output, _) = self.publication(tx, store, scope)?;
+        // Previously supported opaque snapshots can still be pinned here.
+        // An Atoll manifest must go through review and the spawn readiness gate.
+        if let Some(id) = self.manifest.map {
+            let bytes = store.blobs().get(id).map_err(atoll_store::Error::from)?;
+            if serde_json::from_slice::<atoll_world::Manifest>(&bytes).is_ok() {
+                return Err(invalid(
+                    "manifest.map",
+                    "Use map.template.publish for a reviewed world",
+                ));
+            }
+        }
+        let effects = impact(self.template_id, &output);
+        Ok(s.prepare(output, effects))
+    }
+}
+
+impl PublishTemplate {
+    pub(crate) fn publication(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+    ) -> Result<(Snapshot, Revision, atoll_world::ReleaseRuntime), ApiError> {
         scope.network(self.network_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
         let template = s
@@ -392,7 +416,7 @@ impl Change for PublishTemplate {
             .templates
             .get_mut(&self.template_id)
             .ok_or_else(|| missing("Unknown template"))?;
-        self.manifest.validate(store, self.network_id)?;
+        let runtime = self.manifest.validate_runtime(store, self.network_id)?;
         let revision = template.revisions.len() as u64 + 1;
         template.revisions.insert(revision, self.manifest.clone());
         let output = Revision {
@@ -400,9 +424,8 @@ impl Change for PublishTemplate {
             revision,
             manifest: self.manifest.clone(),
         };
-        let effects = impact(self.template_id, &output);
         s.dirty = true;
-        Ok(s.prepare(output, effects))
+        Ok((s, output, runtime))
     }
 }
 
@@ -463,7 +486,7 @@ impl Change for CreateGroup {
             return Err(conflict("Group already exists"));
         }
         s.dirty = true;
-        plan_group(s, store, id, now)
+        plan_group(s, tx, store, id, now)
     }
 }
 
@@ -520,7 +543,7 @@ impl Change for ScaleGroup {
             }
         }
         s.dirty = before != (group.policy, group.manual);
-        let mut prepared = plan_group(s, store, self.group_id, now)?;
+        let mut prepared = plan_group(s, tx, store, self.group_id, now)?;
         prepared.impact.recovery.push(
             "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
         );
@@ -540,12 +563,13 @@ impl Change for GroupRef {
     ) -> Result<Prepared<Group>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
         let s = Snapshot::load(tx, self.network_id)?;
-        plan_group(s, store, self.group_id, now)
+        plan_group(s, tx, store, self.group_id, now)
     }
 }
 
 fn plan_group(
     mut s: Snapshot,
+    tx: &impl ReadTransaction,
     store: &Store,
     id: GroupId,
     now: Timestamp,
@@ -561,11 +585,11 @@ fn plan_group(
     }
     let output = group.clone();
     let plan = reconcile(&s.desired, &s.observed, id, now)?;
-    if plan.actions.iter().any(|a| matches!(a, Action::Start(_))) {
-        s.desired
-            .manifest(output.template_id, output.revision)?
-            .validate(store, s.desired.network.id)?;
-    }
+    let starts = plan.actions.iter().filter_map(|action| match action {
+        Action::Start(a) => Some(a),
+        Action::Drain(_) | Action::Stop(_) => None,
+    });
+    s.maps.reserve(tx, store, &s.desired, starts)?;
     let mut effects = stage(&mut s, plan, now)?;
     effects.changes["group"] = json!(output);
     Ok(s.prepare(output, effects))
@@ -696,7 +720,7 @@ impl Change for Report {
     fn preview(
         &self,
         tx: &impl ReadTransaction,
-        _: &Store,
+        store: &Store,
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<Transition>, ApiError> {
@@ -729,12 +753,13 @@ impl Change for Report {
                 .validate_group(group.kind, capacity)?;
         }
         let phase = a.phase(&s.observed);
+        s.maps.report(tx, self.network_id, a, self.phase)?;
         if self.restart
             && (self.phase != Phase::Failed || a.intent != Intent::Run || phase.terminal())
         {
             return Err(conflict("Only a failed running assignment may restart"));
         }
-        let replacement = if self.restart
+        let mut replacement = if self.restart
             && a.restarts < MAX_RESTARTS
             && crate::planner::can_restart(&s.desired, &s.observed, a)?
         {
@@ -749,13 +774,24 @@ impl Change for Report {
         } else {
             None
         };
-        let effects = impact(
+        let mut warnings = Vec::new();
+        if let Some(next) = &replacement
+            && !s.maps.restart(tx, store, &s.desired, next)?
+        {
+            replacement = None;
+            warnings.push(
+                "Restart blocked. Check the template and its map variants before reconciling."
+                    .into(),
+            );
+        }
+        let mut effects = impact(
             self.instance_id,
             json!({
                 "generation": self.generation, "before": phase, "after": self.phase, "reason": self.reason,
                 "replacement": replacement,
             }),
         );
+        effects.warnings = warnings;
         // A report depends only on this assignment and its last observation.
         // Other replicas can finish booting between plan and apply. The writer
         // merges this transition into the latest network snapshot.

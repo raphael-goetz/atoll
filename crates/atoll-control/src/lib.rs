@@ -7,6 +7,7 @@
 mod commands;
 mod health;
 mod manifest;
+mod maps;
 mod model;
 mod planner;
 mod queries;
@@ -15,6 +16,7 @@ mod repository;
 pub use commands::*;
 pub use health::*;
 pub use manifest::*;
+pub use maps::*;
 pub use model::*;
 pub use planner::*;
 pub use queries::*;

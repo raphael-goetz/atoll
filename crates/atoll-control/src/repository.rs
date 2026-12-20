@@ -147,11 +147,13 @@ impl<T: Clone> Prepared<T> {
         if let Some(sample) = &self.sample {
             sample.commit(tx)?;
         }
+        s.maps.commit(tx)?;
         Ok(self.output.clone())
     }
 }
 
 pub(crate) struct Snapshot {
+    pub maps: crate::maps::MapChanges,
     pub desired: Desired,
     pub observed: Observed,
     pub dirty: bool,
@@ -165,6 +167,7 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub(crate) fn create(network: Network, index_version: u64) -> Self {
         Self {
+            maps: Default::default(),
             desired: Desired::new(network),
             observed: Observed::new(),
             dirty: true,
@@ -185,6 +188,7 @@ impl Snapshot {
             .map(|r| (r.version, r.value))
             .unwrap_or_default();
         Ok(Self {
+            maps: Default::default(),
             desired: row.value,
             observed,
             dirty: false,
@@ -226,7 +230,8 @@ impl Snapshot {
         self.pending.entry(id).or_default().push(transition);
     }
 
-    pub(crate) fn prepare<T>(self, output: T, impact: Impact) -> Prepared<T> {
+    pub(crate) fn prepare<T>(self, output: T, mut impact: Impact) -> Prepared<T> {
+        self.maps.describe(&mut impact);
         Prepared {
             observed: json!({
                 "desired": self.desired_version,

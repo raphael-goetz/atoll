@@ -197,7 +197,7 @@ impl GroupKind {
         }
     }
 
-    fn check_capabilities(
+    pub(crate) fn check_capabilities(
         self,
         required: &BTreeSet<String>,
         path: &'static str,
@@ -230,7 +230,7 @@ impl Manifest {
         self.pins().map(|(_, pin)| pin)
     }
 
-    fn check_profile(&self) -> Result<GroupKind, ApiError> {
+    pub(crate) fn check_profile(&self) -> Result<GroupKind, ApiError> {
         let distro = GroupKind::for_distro(&self.distro)?;
         if self.protocol != JAVA_PROTOCOL {
             return Err(ManifestError::ProtocolMismatch.at("manifest.protocol"));
@@ -263,7 +263,16 @@ impl Manifest {
     /// Resolve immutable dependencies and verify each distinct blob. Call before
     /// publication and before scheduling a new process from this revision.
     pub fn validate(&self, store: &Store, network: NetworkId) -> Result<(), ApiError> {
+        self.validate_runtime(store, network).map(drop)
+    }
+
+    pub(crate) fn validate_runtime(
+        &self,
+        store: &Store,
+        network: NetworkId,
+    ) -> Result<atoll_world::ReleaseRuntime, ApiError> {
         let distro = self.check_profile()?;
+        let mut registry = None;
         let mut verified = HashSet::new();
         let mut verify = |path, pin| {
             if verified.insert(pin) {
@@ -292,6 +301,7 @@ impl Manifest {
                     }
                 })?;
             let target = &release.compatibility.target;
+            registry = release.artifacts.get("registry").copied();
             if target != "default" && target != &self.distro {
                 return Err(ManifestError::ReleaseTarget.at("manifest.content_release"));
             }
@@ -320,7 +330,16 @@ impl Manifest {
                 verify("manifest.content_release", pin)?;
             }
         }
-        Ok(())
+        Ok(self.release_runtime(registry))
+    }
+
+    pub(crate) fn release_runtime(&self, registry: Option<BlobId>) -> atoll_world::ReleaseRuntime {
+        atoll_world::ReleaseRuntime {
+            runtime_digest: self.runtime_digest,
+            game: self.game,
+            pack: self.pack,
+            registry,
+        }
     }
 
     fn check_limits(&self) -> Result<(), ApiError> {

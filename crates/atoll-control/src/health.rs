@@ -114,7 +114,7 @@ fn label(value: &str) -> bool {
 }
 
 impl Heartbeat {
-    fn validate(&self, state: &Snapshot) -> Result<(), ApiError> {
+    fn validate(&self, tx: &impl ReadTransaction, state: &Snapshot) -> Result<(), ApiError> {
         if self.labels.len() > 32
             || !self.labels.iter().all(|s| label(s))
             || !label(&self.architecture)
@@ -168,6 +168,9 @@ impl Heartbeat {
             {
                 return Err(conflict("Stale instance health sample"));
             }
+            if sample.ready {
+                crate::maps::require_ready(tx, self.network_id, assignment)?;
+            }
         }
         Ok(())
     }
@@ -195,7 +198,7 @@ impl Change for Heartbeat {
                 "Refresh the assignment cursor before reporting health",
             ));
         }
-        self.validate(&state)?;
+        self.validate(tx, &state)?;
         let impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),

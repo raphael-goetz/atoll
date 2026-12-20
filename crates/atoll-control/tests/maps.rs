@@ -1,0 +1,494 @@
+//! Map selectors are frozen in template revisions and resolved once per start.
+#![cfg(test)]
+
+#[path = "../../atoll-world/tests/support/arena.rs"]
+mod fixture;
+
+use atoll_control::{
+    Boundary, Change, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, FetchArtifact,
+    GroupKind, Heartbeat, JAVA_PROTOCOL, MapTemplateRef, Phase, Policy, Poll, PortRange,
+    PublishMapTemplate, PublishTemplate, Query, RegisterNode, Report, Resources, ScaleGroup,
+    affected_groups,
+};
+use atoll_store::{BlobId, Storage, Store};
+use atoll_types::{
+    ApiError, ErrorCode, GroupId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
+};
+use atoll_world::{
+    ChannelChange, Decision, MapId, MapReleaseId, MapSelector, MapSource, MapStore, MemoryRuntime,
+    Roster, ValidationProfile,
+};
+use serde_json::json;
+
+const LOCAL: Boundary = Boundary::Installation;
+
+fn apply<C: Change>(store: &Store, scope: Boundary, change: C) -> Result<C::Output, ApiError> {
+    Ok(store.write(|tx| {
+        let prepared = change.preview(tx, store, scope, Timestamp::now())?;
+        Ok(prepared.commit(tx)?)
+    })?)
+}
+
+fn publish(store: &Store, map: MapId, revision: BlobId) -> MapReleaseId {
+    let maps = MapStore::new(store.clone());
+    store
+        .write(|tx| {
+            let candidate = maps
+                .submit(tx, "local", "builder", map, "main", revision)?
+                .commit(tx)?;
+            let key = candidate.key();
+            let evidence = maps
+                .validate_candidate(tx, "local", "builder", key)?
+                .commit(tx)?;
+            maps.review(tx, "local", "reviewer", key, Decision::Approve)?
+                .commit(tx)?;
+            Ok(maps
+                .publish(tx, "local", "publisher", key, evidence.digest)?
+                .commit(tx)?
+                .id)
+        })
+        .unwrap()
+}
+
+struct Scenario {
+    store: Store,
+    maps: MapStore,
+    map: MapId,
+    first: BlobId,
+    second: BlobId,
+    original: MapReleaseId,
+    next: MapReleaseId,
+    profile: ValidationProfile,
+    profile_digest: BlobId,
+    network_id: NetworkId,
+    node_id: NodeId,
+    token: TokenId,
+    template_id: TemplateId,
+    _temp: tempfile::TempDir,
+}
+
+impl Scenario {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let (first, profile) = fixture::arena(&store);
+        let (map, profile_digest) = store
+            .write(|tx| {
+                let map = maps.create(tx, "local", "Arena", None, &first)?.id;
+                let configured = maps
+                    .configure(tx, "local", "builder", map, None, &profile)?
+                    .commit(tx)?;
+                Ok((map, configured.digest))
+            })
+            .unwrap();
+        let original = publish(&store, map, first.id());
+        let mut metadata = maps.metadata(first.id()).unwrap();
+        metadata.spawns.get_mut("s1").unwrap().yaw = 120.0;
+        let second = maps
+            .update_metadata("local", map, "main", first.id(), &metadata)
+            .unwrap();
+        let next = publish(&store, map, second);
+        let budget = Resources {
+            cpu_millis: 4000,
+            memory_mib: 4096,
+        };
+        let network_id = apply(
+            &store,
+            LOCAL,
+            CreateNetwork {
+                name: "test".into(),
+                budget,
+                headroom: Resources::default(),
+            },
+        )
+        .unwrap()
+        .id;
+        apply(
+            &store,
+            LOCAL,
+            CreateEnvironment {
+                network_id,
+                name: "production".into(),
+                production: true,
+            },
+        )
+        .unwrap();
+        let token = TokenId::generate();
+        let node_id = apply(
+            &store,
+            LOCAL,
+            RegisterNode {
+                network_id,
+                name: "node".into(),
+                credential_id: token,
+                enrollment_id: None,
+                environment: Some("production".into()),
+                capacity: budget,
+                headroom: Resources::default(),
+                ports: vec![PortRange {
+                    first: 30001,
+                    last: 30004,
+                }],
+                monthly_cost_cents: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let template_id = apply(
+            &store,
+            LOCAL,
+            CreateTemplate {
+                network_id,
+                name: "arena".into(),
+            },
+        )
+        .unwrap()
+        .id;
+
+        let scenario = Self {
+            store,
+            maps,
+            map,
+            first: first.id(),
+            second,
+            original,
+            next,
+            profile,
+            profile_digest,
+            network_id,
+            node_id,
+            token,
+            template_id,
+            _temp: temp,
+        };
+        scenario.point("live", original, 0, false);
+        scenario
+    }
+
+    fn point(
+        &self,
+        channel: &str,
+        release: MapReleaseId,
+        expected_generation: u64,
+        rollback: bool,
+    ) {
+        let change = ChannelChange {
+            map: self.map,
+            channel: channel.into(),
+            release,
+            expected_generation,
+        };
+        self.store
+            .write(|tx| {
+                self.maps
+                    .move_channel(tx, "local", "publisher", &change, rollback)?
+                    .commit(tx)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn template(&self, selector: MapSelector) -> PublishMapTemplate {
+        PublishMapTemplate {
+            template: PublishTemplate {
+                network_id: self.network_id,
+                template_id: self.template_id,
+                manifest: serde_json::from_value(json!({
+                    "distro": "arena", "protocol": JAVA_PROTOCOL,
+                    "runtime_digest": self.profile.runtime_digest,
+                    "configuration": self.store.blobs().put(b"config").unwrap(),
+                    "capacity": {"players": 4},
+                    "resources": {
+                        "steady": {"cpu_millis": 200, "memory_mib": 128},
+                        "startup": {"cpu_millis": 300, "memory_mib": 256}
+                    }
+                }))
+                .unwrap(),
+            },
+            sources: vec![MapSource {
+                map: self.map,
+                selector,
+            }],
+            roster: Roster {
+                players: 4,
+                teams: Default::default(),
+                capabilities: Default::default(),
+            },
+        }
+    }
+
+    fn group(&self, name: &str, revision: u64, replicas: u32) -> GroupId {
+        apply(
+            &self.store,
+            LOCAL,
+            CreateGroup {
+                network_id: self.network_id,
+                name: name.into(),
+                environment: "production".into(),
+                kind: GroupKind::Arena,
+                template_id: self.template_id,
+                revision,
+                policy: Policy::Fixed { replicas },
+                capacity: None,
+            },
+        )
+        .unwrap()
+        .id
+    }
+}
+
+#[test]
+fn raw_digest_publication_cannot_bypass_review() {
+    let s = Scenario::new();
+    let mut raw = s.template(MapSelector::Release(s.original)).template;
+    raw.manifest.map = Some(s.first);
+    assert_eq!(
+        apply(&s.store, LOCAL, raw).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    let mut legacy = s.template(MapSelector::Release(s.original)).template;
+    legacy.manifest.map = Some(s.store.blobs().put(b"opaque snapshot").unwrap());
+    apply(&s.store, LOCAL, legacy).unwrap();
+}
+
+#[test]
+fn channel_preflight_accepts_a_compatible_fallback_and_rejects_stranded_groups() {
+    let s = Scenario::new();
+    s.point("backup", s.original, 0, false);
+    let Scenario {
+        ref store,
+        ref maps,
+        map,
+        profile_digest,
+        ref profile,
+        second,
+        next,
+        ..
+    } = s;
+    let live = apply(
+        store,
+        LOCAL,
+        s.template(MapSelector::Channel("live".into())),
+    )
+    .unwrap();
+    let group_id = s.group("live", live.template.revision, 1);
+    let mut alternatives = s.template(MapSelector::Channel("backup".into()));
+    alternatives.sources.push(MapSource {
+        map,
+        selector: MapSelector::Release(next),
+    });
+    let fallback = apply(store, LOCAL, alternatives).unwrap();
+    let backup_id = s.group("backup", fallback.template.revision, 0);
+
+    // A runtime change would strand the live group, but the backup group
+    // has another compatible source. Check even groups scaled down to zero.
+    let mut changed = profile.clone();
+    changed.runtime_digest = store.blobs().put(b"other runtime").unwrap();
+    store
+        .write(|tx| {
+            maps.configure(tx, "local", "builder", map, Some(profile_digest), &changed)?
+                .commit(tx)?;
+            Ok(())
+        })
+        .unwrap();
+    let incompatible = publish(store, map, second);
+    let preflight = |channel: &str, release| {
+        store.read(|tx| {
+            Ok(affected_groups(
+                tx,
+                store,
+                "local",
+                &ChannelChange {
+                    map,
+                    channel: channel.into(),
+                    release,
+                    expected_generation: 1,
+                },
+            )?)
+        })
+    };
+    assert!(preflight("live", incompatible).is_err());
+    assert_eq!(preflight("live", next).unwrap(), [(group_id, true)]);
+    assert_eq!(
+        preflight("backup", incompatible).unwrap(),
+        [(backup_id, true)]
+    );
+}
+
+#[test]
+fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instance_pin() {
+    let s = Scenario::new();
+    let Scenario {
+        ref store,
+        ref maps,
+        original,
+        next,
+        first,
+        second,
+        network_id,
+        node_id,
+        template_id,
+        token,
+        ..
+    } = s;
+    let live = apply(
+        store,
+        LOCAL,
+        s.template(MapSelector::Channel("live".into())),
+    )
+    .unwrap();
+    let fixed = apply(store, LOCAL, s.template(MapSelector::Release(original))).unwrap();
+    let lookup = MapTemplateRef {
+        network_id,
+        template_id,
+        revision: live.template.revision,
+    };
+    let resolve = || {
+        store
+            .read(|tx| Ok(lookup.resolve(tx, store, LOCAL)?))
+            .unwrap()
+    };
+    assert_eq!(resolve().release, original);
+    assert_eq!(store.read(|tx| Ok(lookup.query(tx, LOCAL)?)).unwrap(), live);
+    assert!(
+        store
+            .read(|tx| Ok(lookup.query(tx, Boundary::Network(network_id))?))
+            .is_err()
+    );
+
+    let group_id = s.group("live", live.template.revision, 1);
+    let node = Boundary::Node(network_id, token);
+    let poll = || {
+        store
+            .read(|tx| {
+                Ok(Poll {
+                    network_id,
+                    node_id,
+                    after: 0,
+                }
+                .query(tx, node)?
+                .assignments)
+            })
+            .unwrap()
+    };
+    let first_work = poll().pop().unwrap();
+    let instance_id = first_work.assignment.id;
+    let generation = first_work.assignment.generation;
+    let ready_sample = || {
+        let heartbeat: Heartbeat = serde_json::from_value(json!({
+            "network_id": network_id, "node_id": node_id, "generation": 1,
+            "labels": [], "architecture": "test", "logical_cpus": 1,
+            "total_memory_bytes": 100, "available_memory_bytes": 50,
+            "cpu_millis": 10, "cached_digests": [],
+            "instances": [{
+                "instance_id": instance_id, "generation": generation, "ready": true,
+                "live": true, "cpu_millis": 10, "rss_bytes": 20, "attempts": 1,
+                "limits_enforced": false
+            }]
+        }))
+        .unwrap();
+        apply(store, node, heartbeat)
+    };
+    let report = |phase, restart| {
+        apply(
+            store,
+            node,
+            Report {
+                network_id,
+                node_id,
+                instance_id,
+                generation,
+                phase,
+                reason: "test".into(),
+                capacity: None,
+                restart,
+            },
+        )
+    };
+    report(Phase::Preparing, false).unwrap();
+    report(Phase::Starting, false).unwrap();
+    assert_eq!(ready_sample().unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(
+        report(Phase::Ready, false).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    maps.prepare_instance(instance_id, generation, &mut MemoryRuntime::default())
+        .unwrap();
+    ready_sample().unwrap();
+    report(Phase::Ready, false).unwrap();
+    report(Phase::Allocated, false).unwrap();
+
+    let scale = |replicas| {
+        apply(
+            store,
+            LOCAL,
+            ScaleGroup {
+                network_id,
+                group_id,
+                replicas,
+                expires_at: None,
+            },
+        )
+        .unwrap()
+    };
+    s.point("live", next, 1, false);
+    assert_eq!(resolve().release, next);
+    scale(2);
+    let fixed_group = s.group("fixed", fixed.template.revision, 1);
+    let work = poll();
+    let second_work = work
+        .iter()
+        .find(|w| w.assignment.id != instance_id && w.assignment.group_id == group_id)
+        .unwrap();
+    assert_eq!(second_work.manifest.map, Some(second));
+    assert_eq!(
+        work.iter()
+            .find(|w| w.assignment.group_id == fixed_group)
+            .unwrap()
+            .manifest
+            .map,
+        Some(first)
+    );
+    let artifact = |digest| {
+        FetchArtifact {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            digest,
+        }
+        .fetch(store, node)
+    };
+    assert_eq!(BlobId::digest(&artifact(first).unwrap()), first);
+    assert_eq!(artifact(second).unwrap_err().code, ErrorCode::Forbidden);
+    s.point("live", original, 2, true);
+    assert_eq!(resolve().release, original);
+    scale(3);
+    let work = poll();
+    assert_eq!(work.len(), 4);
+    for w in work {
+        let expected = if w.assignment.id == second_work.assignment.id {
+            second
+        } else {
+            first
+        };
+        assert_eq!(w.manifest.map, Some(expected));
+    }
+
+    s.point("live", next, 3, false);
+    report(Phase::Failed, true).unwrap();
+    assert!(
+        store
+            .read(|tx| Ok(MapStore::instance_pin(tx, instance_id, generation)?))
+            .unwrap()
+            .is_none()
+    );
+    let restarted = poll()
+        .into_iter()
+        .find(|w| w.assignment.id == instance_id)
+        .unwrap();
+    assert_eq!(restarted.assignment.generation, generation + 1);
+    assert_eq!(restarted.manifest.map, Some(second));
+    assert!(artifact(first).is_err());
+}
