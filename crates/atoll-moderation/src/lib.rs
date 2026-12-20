@@ -1,4 +1,9 @@
-//! Player reports, cases, sanctions, appeals, chat filtering, evidence, live support conversations
-//! and a registry for privacy exports and erasure.
+//! Network-scoped sanction decisions and local enforcement.
 //!
-//! Roadmap steps 81–90.
+//! Management clients use the operation registry. Trusted edge adapters use
+//! [feed] and [edge] to replicate player-facing restrictions without case notes.
+
+pub mod decisions;
+pub mod edge;
+pub mod feed;
+pub mod policy;

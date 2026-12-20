@@ -1,23 +1,23 @@
-use std::{collections::HashMap, net::SocketAddr};
+use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
-    decode_login, decode_play, edge, exchange, serverbound,
+    decode_login, decode_play, edge, exchange, serverbound, switch,
 };
 use tokio::{
-    io::BufReader,
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncRead, AsyncWrite, BufReader, DuplexStream, split},
+    net::TcpStream,
     sync::{broadcast, mpsc, oneshot, watch},
+    time::timeout,
 };
 use uuid::Uuid;
 
 use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
 
-type Reader = FrameReader<BufReader<OwnedReadHalf>>;
-type Writer = FrameWriter<OwnedWriteHalf>;
+type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
+type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
+type Reader = FrameReader<BufReader<Input>>;
+type Writer = FrameWriter<Output>;
 
 async fn encrypt(
     reader: &mut Reader,
@@ -131,35 +131,29 @@ pub(super) async fn connect(
     addr: SocketAddr,
     options: &BotOptions,
     join: Option<impl FnOnce(&str)>,
+    embedded: Option<DuplexStream>,
 ) -> Result<Bot, BotError> {
-    let stream = TcpStream::connect(addr).await.map_err(WireError::from)?;
-    stream.set_nodelay(true).map_err(WireError::from)?;
-    let (read, stream) = stream.into_split();
+    let (read, stream): (Input, Output) = if let Some(transport) = embedded {
+        let (reader, writer) = split(transport);
+        (Box::new(reader), Box::new(writer))
+    } else {
+        let stream = TcpStream::connect(addr).await.map_err(WireError::from)?;
+        stream.set_nodelay(true).map_err(WireError::from)?;
+        let (reader, writer) = stream.into_split();
+        (Box::new(reader), Box::new(writer))
+    };
     let mut reader = Reader::new(BufReader::new(read));
     let mut writer = Writer::new(stream);
     let (uuid, compression) = login(addr, options, &mut reader, &mut writer, join).await?;
-    configure(&mut reader, &mut writer).await?;
-
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
-    let mut login_id = None;
-    let entity_id = loop {
-        let frame = reader.read().await?;
-        match decode_play(&frame)? {
-            PlayPacket::Login { entity_id } => login_id = Some(entity_id),
-            packet => play.receive(packet).await?,
-        }
-        if let Some(id) = login_id
-            && play.loaded
-        {
-            break id;
-        }
-    };
+    let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
     let (actions, requests) = mpsc::channel(16);
+    let deadline = options.connect_timeout;
     let task = tokio::spawn(async move {
-        let result = play.run(reader, requests).await;
+        let result = play.run(reader, requests, identity, deadline).await;
         if let Err(error) = &result {
             let reason = match error {
                 BotError::Disconnected(reason) => reason.clone(),
@@ -224,29 +218,78 @@ impl Play {
         let _ = self.updates.send(event);
     }
 
+    // The writer is exclusively owned here until the new play login and first
+    // teleport. Queued actions must never use configuration packet IDs.
+    async fn join_world(&mut self, reader: &mut Reader) -> Result<i32, BotError> {
+        loop {
+            self.loaded = false;
+            self.players.clear();
+            (self.yaw, self.pitch) = (0.0, 0.0);
+            configure(reader, &mut self.writer).await?;
+            let mut login_id = None;
+            loop {
+                match decode_play(&reader.read().await?)? {
+                    PlayPacket::Login { entity_id } if login_id.is_none() => {
+                        login_id = Some(entity_id);
+                    }
+                    // A destination can fail before sending the first position.
+                    PlayPacket::StartConfiguration => {
+                        self.writer
+                            .write(switch::configuration_acknowledged()?)
+                            .await?;
+                        break;
+                    }
+                    packet @ PlayPacket::PositionSync(_) => {
+                        let id =
+                            login_id.ok_or(WireError::Invalid("position before play login"))?;
+                        self.receive(packet).await?;
+                        return Ok(id);
+                    }
+                    packet => self.receive(packet).await?,
+                }
+            }
+        }
+    }
+
     async fn run(
         &mut self,
         mut reader: Reader,
         mut requests: mpsc::Receiver<Action>,
+        identity: watch::Sender<i32>,
+        deadline: Duration,
     ) -> Result<(), BotError> {
         loop {
-            // Frame reads are not cancellation-safe. Keep the same future alive
-            // across writes, even when only part of its length prefix has arrived.
-            let frame = reader.read();
-            tokio::pin!(frame);
-            let bytes = loop {
-                tokio::select! {
-                    packet = &mut frame => break packet?,
-                    request = requests.recv() => {
-                        let Some(action) = request else {
-                            self.writer.shutdown().await?;
-                            return Ok(());
-                        };
-                        self.act(action).await?;
+            let bytes = {
+                // Frame reads are not cancellation-safe. Keep the same future alive
+                // across writes, even when only part of its length prefix has arrived.
+                let frame = reader.read();
+                tokio::pin!(frame);
+                loop {
+                    tokio::select! {
+                        packet = &mut frame => break packet?,
+                        request = requests.recv() => {
+                            let Some(action) = request else {
+                                self.writer.shutdown().await?;
+                                return Ok(());
+                            };
+                            self.act(action).await?;
+                        }
                     }
                 }
             };
-            self.receive(decode_play(&bytes)?).await?;
+            match decode_play(&bytes)? {
+                PlayPacket::StartConfiguration => {
+                    self.writer
+                        .write(switch::configuration_acknowledged()?)
+                        .await?;
+                    let entity_id = timeout(deadline, self.join_world(&mut reader))
+                        .await
+                        .map_err(|_| BotError::Timeout(deadline))??;
+                    identity.send_replace(entity_id);
+                    self.emit(BotEvent::Reconfigured { entity_id });
+                }
+                packet => self.receive(packet).await?,
+            }
         }
     }
 
@@ -274,7 +317,10 @@ impl Play {
 
     async fn receive(&mut self, packet: PlayPacket) -> Result<(), BotError> {
         match packet {
-            PlayPacket::KeepAlive(id) => self.writer.write(serverbound::keep_alive(id)?).await?,
+            PlayPacket::KeepAlive(id) => {
+                self.writer.write(serverbound::keep_alive(id)?).await?;
+                self.emit(BotEvent::KeepAlive);
+            }
             PlayPacket::Ping(id) => self.writer.write(serverbound::pong(id)?).await?,
             PlayPacket::ChunkBatchFinished => {
                 self.writer
@@ -283,8 +329,12 @@ impl Play {
                 self.emit(BotEvent::ChunkBatchFinished);
             }
             PlayPacket::PositionSync(sync) => {
-                let (position, yaw, pitch) =
-                    sync.resolve(*self.location.borrow(), self.yaw, self.pitch);
+                let origin = if self.loaded {
+                    *self.location.borrow()
+                } else {
+                    [0.0; 3]
+                };
+                let (position, yaw, pitch) = sync.resolve(origin, self.yaw, self.pitch);
                 self.writer
                     .write(serverbound::confirm_teleport(
                         sync.teleport_id,
@@ -334,7 +384,10 @@ impl Play {
                     self.players.remove(&id);
                 }
             }
-            PlayPacket::Login { .. } | PlayPacket::Other => (),
+            PlayPacket::Login { .. } | PlayPacket::StartConfiguration => {
+                return Err(WireError::Invalid("unexpected play transition").into());
+            }
+            PlayPacket::Other => (),
         }
         Ok(())
     }
@@ -368,7 +421,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let mut peer = TcpStream::connect(listener.local_addr()?).await?;
         let (client, _) = listener.accept().await?;
-        let mut writer = Writer::new(client.into_split().1);
+        let mut writer = Writer::new(Box::new(client.into_split().1));
         writer.set_compression(256);
         let (updates, _events) = broadcast::channel(1);
         let (location, _) = watch::channel([4.0, 64.0, 0.0]);

@@ -104,7 +104,11 @@ pub enum ConfigPacket {
 pub fn decode_config(mut input: &[u8]) -> Result<ConfigPacket, WireError> {
     let packet = match PacketId(read_varint(&mut input)?) {
         config::SELECT_KNOWN_PACKS => {
-            for _ in 0..count(&mut input)? {
+            let packs = count(&mut input)?;
+            if packs > 64 {
+                return Err(WireError::Invalid("too many known packs"));
+            }
+            for _ in 0..packs {
                 let _namespace = input.get_str_borrowed().map_err(WireError::codec)?;
                 let _id = input.get_str_borrowed().map_err(WireError::codec)?;
                 let _version = input.get_str_borrowed().map_err(WireError::codec)?;

@@ -1,18 +1,20 @@
 //! Independently hosted Pumpkin instances with tick-boundary commands and telemetry.
 
+mod arrival;
 mod capabilities;
 mod checkpoint;
 mod config;
 mod instance;
 mod storage;
 mod tick;
+mod transport;
 mod world;
 
 use std::{
     io,
     net::SocketAddr,
     path,
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -27,6 +29,7 @@ use pumpkin_core::{
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
+pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
@@ -138,6 +141,8 @@ impl Engine {
         // the directory lock until the ticker and storage have been shut down.
         let (ready, started) = oneshot::channel();
         let active_storage = Arc::downgrade(&storage);
+        let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
+        let local_clients = Arc::clone(&next_local_client);
         let task = tokio::spawn(async move {
             let startup = match pumpkin.start_ticker(hooks) {
                 Ok(first_tick) => first_tick.wait().await,
@@ -154,6 +159,7 @@ impl Engine {
                 .serve()
                 .await
                 .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
+            transport::verify_disconnects(&pumpkin.server, &local_clients)?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {
@@ -166,6 +172,7 @@ impl Engine {
         let mut engine = RunningEngine {
             address,
             server,
+            next_local_client,
             ticks,
             storage: active_storage,
             outcome: None,
@@ -205,6 +212,7 @@ pub struct OnlinePlayer {
 pub struct RunningEngine {
     address: SocketAddr,
     server: Arc<Server>,
+    next_local_client: Arc<AtomicU64>,
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     outcome: Option<SaveOutcome>,
@@ -293,16 +301,35 @@ impl RunningEngine {
         }
     }
 
-    /// Reject new sessions, allow existing players to leave, then force a stop
-    /// at the deadline and wait for a verified final save or discard.
-    pub async fn drain(mut self, grace: Duration) -> Result<SaveOutcome, EngineError> {
+    /// Close this instance's admission gate. Concurrent joins are either
+    /// already in a world or refused when this method returns.
+    pub fn close_admission(&self) {
         self.server.close_admission();
+    }
+
+    /// Request immediate shutdown of just this instance. Repeated requests are
+    /// safe. Await [`Self::wait`] to check the final save and release storage.
+    pub fn request_stop(&self) {
+        self.close_admission();
+        self.server.stop();
+    }
+
+    /// Wait for current players to leave after closing admission. Idempotent
+    /// and safe to cancel. The instance continues ticking until stopped.
+    pub async fn wait_for_departures(&self, grace: Duration) {
+        self.close_admission();
         let _ = tokio::time::timeout(grace, async {
             while self.server.get_player_count() > 0 && !self.server.stop_token.is_cancelled() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await;
+    }
+
+    /// Reject new sessions, allow existing players to leave, then force a stop
+    /// at the deadline and wait for a verified final save or discard.
+    pub async fn drain(mut self, grace: Duration) -> Result<SaveOutcome, EngineError> {
+        self.wait_for_departures(grace).await;
         self.server.stop();
         self.wait().await?;
         self.outcome

@@ -350,6 +350,19 @@ impl Fixture {
                 .iter()
                 .any(|entry| entry["draft"] == json!(self.draft) && entry["role"] == "author")
         );
+        let mutations: Vec<_> = sections["kraken"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["role"] == "mutation_actor")
+            .collect();
+        // Only creation and submission belong to the subject. The review
+        // came from a different account and must not enter this archive.
+        assert_eq!(mutations.len(), 2);
+        for event in mutations {
+            assert!(event["at"].is_string());
+            assert_eq!(event.as_object().unwrap().len(), 2);
+        }
         let encoded = data.to_string();
         for marker in [
             "OtherPerson",

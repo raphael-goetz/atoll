@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 atoll-content.workspace = true
+atoll-types.workspace = true
 base64.workspace = true
 png.workspace = true
 schemars.workspace = true
@@ -22,3 +23,11 @@ blake3.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "rig"
+harness = false
+
+[[test]]
+name = "rig_trace"
+harness = false

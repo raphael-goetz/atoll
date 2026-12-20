@@ -22,6 +22,7 @@ contact Mojang's session service over HTTPS. Offline mode is for local tests.
 - [Architecture](docs/architecture/) and the [crate map](docs/architecture/crate-map.md) identify where each feature belongs.
 - [Architecture decisions](docs/adr/README.md) record the reasons behind the design.
 - [Studio style guide](docs/style-guide/README.md) covers the interface and design tokens.
+- [Run Studio](docs/api/README.md#open-studio) builds the browser app and serves it with the API.
 - [Requirements](docs/requirements/) describe the behavior to verify in each domain.
 
 ## Planned pillars

@@ -1,0 +1,390 @@
+use super::*;
+use crate::{ContentKey, ListFilter, builtin, index, schema::EditorMetadata};
+use atoll_types::{Cursor, Page};
+
+// Every authoring append increments this table row's storage version. A
+// continuation cannot silently skip entries after a rename or a text edit.
+pub(crate) const SEARCH_VERSION: Table<NetworkId, ()> = Table::new("kraken.search_version", 1);
+
+pub(super) fn limit(value: Option<usize>) -> Result<usize> {
+    let n = value.unwrap_or(10);
+    if !(1..=32).contains(&n) {
+        return Err(invalid("choose a page size from 1 to 32"));
+    }
+    Ok(n)
+}
+
+pub(super) fn binding(data: impl Serialize) -> Result<BlobId> {
+    Ok(BlobId::digest(
+        &serde_json::to_vec(&data).map_err(atoll_store::Error::from)?,
+    ))
+}
+
+pub(super) fn decode<T: DeserializeOwned + Default>(
+    cursor: Option<&Cursor>,
+    key: BlobId,
+) -> Result<T> {
+    let Some(cursor) = cursor else {
+        return Ok(T::default());
+    };
+    let (version, position): (BlobId, T) =
+        serde_json::from_str(cursor.as_str()).map_err(|_| invalid("invalid continuation"))?;
+    if version != key {
+        return Err(release::conflict("result changed, restart the query"));
+    }
+    Ok(position)
+}
+
+pub(super) fn encode(key: BlobId, pos: impl Serialize) -> Result<Cursor> {
+    Ok(Cursor::new(
+        serde_json::to_string(&(key, pos)).map_err(atoll_store::Error::from)?,
+    ))
+}
+
+pub(super) fn page<T>(
+    values: impl Iterator<Item = T>,
+    size: Option<usize>,
+    cursor: Option<&Cursor>,
+    version: impl Serialize,
+) -> Result<Page<T>> {
+    let limit = limit(size)?;
+    let key = binding(version)?;
+    let start: usize = decode(cursor, key)?;
+    let mut values = values.skip(start);
+    let items = values.by_ref().take(limit).collect();
+    let next_cursor = if values.next().is_some() {
+        Some(encode(
+            key,
+            start
+                .checked_add(limit)
+                .ok_or_else(|| invalid("invalid offset"))?,
+        )?)
+    } else {
+        None
+    };
+    Ok(Page { items, next_cursor })
+}
+
+/// List immutable schema families and their versions in sorted order.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListSchemas {
+    limit: Option<usize>,
+    cursor: Option<Cursor>,
+}
+
+/// Exact lookup key for a schema or its editor description.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetSchema {
+    schema: String,
+    version: u32,
+}
+
+impl Query for ListSchemas {
+    type Output = Page<GetSchema>;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Self::Output> {
+        authoring(grant)?;
+        let catalog = tx.get(CATALOG, &cms.network)?;
+        let version = catalog.as_ref().map(|r| r.version);
+        let rows = catalog
+            .into_iter()
+            .flat_map(|r| r.value)
+            .map(|(schema, version)| GetSchema { schema, version });
+        page(
+            rows,
+            self.limit,
+            self.cursor.as_ref(),
+            (cms.network, version),
+        )
+    }
+}
+
+impl Query for GetSchema {
+    type Output = Schema;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Schema> {
+        authoring(grant)?;
+        schema(tx, cms.network, &self.schema, self.version)
+    }
+}
+
+/// Describe editor hints, declared references, migrations and renderer bindings.
+#[derive(Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct DescribeSchema(GetSchema);
+
+/// Human-facing schema guidance without the full validation document.
+#[derive(Serialize, JsonSchema)]
+pub struct Description {
+    schema: String,
+    version: u32,
+    editor: EditorMetadata,
+    references: BTreeMap<String, String>,
+    migrations: BTreeMap<u32, String>,
+    bindings: Option<BTreeMap<String, builtin::Kind>>,
+}
+
+impl Query for DescribeSchema {
+    type Output = Description;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Description> {
+        let def = self.0.query(tx, cms, grant)?;
+        let bindings = def
+            .json_schema
+            .get("x-atoll-bindings")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        Ok(Description {
+            schema: def.id,
+            version: def.version,
+            editor: def.editor,
+            references: def.references,
+            migrations: def.migrations,
+            bindings,
+        })
+    }
+}
+
+/// Search live entries. Combine an exact type, key substring, text substring
+/// and referenced ID. Text matches string values only, after projection.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Search {
+    schema: Option<String>,
+    key: Option<String>,
+    text: Option<String>,
+    references: Option<ContentId>,
+    limit: Option<usize>,
+    cursor: Option<Cursor>,
+}
+
+/// Compact immutable pin without payload, dependencies or private metadata.
+#[derive(Serialize, JsonSchema)]
+pub struct EntrySummary {
+    id: ContentId,
+    key: ContentKey,
+    schema: String,
+    schema_version: u32,
+    revision: u64,
+    digest: String,
+    tombstone: bool,
+}
+
+impl<P> From<&crate::ContentRevision<P>> for EntrySummary {
+    fn from(row: &crate::ContentRevision<P>) -> Self {
+        Self {
+            id: row.id,
+            key: row.key.clone(),
+            schema: row.schema.clone(),
+            schema_version: row.schema_version,
+            revision: row.revision,
+            digest: row.digest.to_string(),
+            tombstone: row.tombstone,
+        }
+    }
+}
+
+fn contains(value: &Value, query: &str) -> bool {
+    match value {
+        Value::String(s) => s.contains(query),
+        Value::Object(o) => o.values().any(|v| contains(v, query)),
+        Value::Array(a) => a.iter().any(|v| contains(v, query)),
+        _ => false,
+    }
+}
+
+impl Search {
+    fn matches<P>(&self, row: &crate::ContentRevision<P>) -> bool {
+        self.schema.as_ref().is_none_or(|s| *s == row.schema)
+            && self
+                .key
+                .as_ref()
+                .is_none_or(|k| row.key.as_str().contains(k))
+            && self
+                .references
+                .is_none_or(|id| row.dependencies.iter().any(|edge| edge.id == id))
+    }
+}
+
+impl Query for Search {
+    type Output = Page<EntrySummary>;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Self::Output> {
+        let size = limit(self.limit)?;
+        let n = cms.network;
+        let filter = (n, &self.schema, &self.key, &self.text, self.references);
+        if let Some(grant) = grant {
+            let Some((_, snapshot)) = projected(tx, cms, grant, None)? else {
+                return Ok(Page {
+                    items: vec![],
+                    next_cursor: None,
+                });
+            };
+            let hits = snapshot
+                .entries
+                .values()
+                .filter(|row| {
+                    self.matches(row)
+                        && self.text.as_ref().is_none_or(|s| contains(&row.payload, s))
+                })
+                .map(EntrySummary::from);
+            return page(
+                hits,
+                self.limit,
+                self.cursor.as_ref(),
+                (filter, snapshot.cursor),
+            );
+        }
+
+        let catalog = tx.get(CATALOG, &n)?;
+        let version = tx.get(SEARCH_VERSION, &n)?.map(|r| r.version);
+        let key = binding((filter, version, catalog.as_ref().map(|r| r.version)))?;
+        let (mut family, mut position): (usize, Option<Cursor>) =
+            decode(self.cursor.as_ref(), key)?;
+        let families = match &self.schema {
+            Some(schema) => vec![schema.clone()],
+            None => catalog
+                .into_iter()
+                .flat_map(|r| r.value)
+                .map(|(s, _)| s)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        let mut items = Vec::new();
+        // Sparse filters still have a bounded scan. An empty page can continue.
+        for _ in 0..128 {
+            let Some(schema) = families.get(family) else {
+                break;
+            };
+            let chunk = index::page(
+                tx,
+                n,
+                &ListFilter::Schema(schema.clone()),
+                1,
+                position.as_ref(),
+            )?;
+            position = chunk.next_cursor;
+            if position.is_none() {
+                family += 1;
+            }
+            let Some(id) = chunk.items.first() else {
+                continue;
+            };
+            let row = storage::lookup(tx, n, *id, None)?.ok_or_else(missing)?;
+            if self.matches(&row)
+                && match &self.text {
+                    Some(q) => contains(&cms.payload(row.digest)?, q),
+                    None => true,
+                }
+            {
+                items.push(EntrySummary::from(&row));
+                if items.len() == size {
+                    break;
+                }
+            }
+        }
+        let next_cursor = (family < families.len())
+            .then(|| encode(key, (family, position)))
+            .transpose()?;
+        Ok(Page { items, next_cursor })
+    }
+}
+
+/// Page backwards through this identity's append-only revisions.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    id: ContentId,
+    limit: Option<usize>,
+    cursor: Option<Cursor>,
+}
+
+impl Query for History {
+    type Output = Page<EntrySummary>;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Self::Output> {
+        authoring(grant)?;
+        let page = storage::history(
+            tx,
+            cms.network,
+            self.id,
+            limit(self.limit)?,
+            self.cursor.as_ref(),
+        )?;
+        Ok(Page {
+            items: page.items.iter().map(Into::into).collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+}
+
+/// Install the default presentation catalog on a fresh network.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallBuiltins {}
+
+/// Newly installed families. Existing identical versions are left in place.
+#[derive(Serialize, JsonSchema)]
+pub struct Installed {
+    added: Vec<String>,
+}
+
+impl Change for InstallBuiltins {
+    type Output = Installed;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Installed>> {
+        actor.require_staff()?;
+        let n = cms.network;
+        let schemas = builtin::BindingCatalog::default().schemas();
+        let mut added = Vec::new();
+        for def in &schemas {
+            def.check()?;
+            match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
+                Some(saved) if saved.value != *def => {
+                    return Err(release::conflict(
+                        "built-in schema or binding catalog differs",
+                    ));
+                }
+                Some(_) => (),
+                None => added.push(def.id.clone()),
+            }
+        }
+        let mut impact = impact(n, json!({"add":added, "version":builtin::VERSION}));
+        impact.recovery =
+            vec!["Installed versions are immutable. Use a new version for corrections.".into()];
+        Ok(Prepared::new(json!(schemas), impact, move |tx| {
+            crate::install(tx, n, &schemas, true)?;
+            Ok(Installed {
+                added: added.clone(),
+            })
+        })
+        .tracking(history::Resource::Catalog))
+    }
+}

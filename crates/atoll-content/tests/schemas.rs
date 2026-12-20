@@ -27,8 +27,6 @@ fn check_local_references(schema: &Value, value: &Value) {
 #[test]
 fn versioned_schemas_match_snapshots_and_resolve_standalone() {
     let exported = schemas();
-    let snapshot: Value = serde_json::from_str(include_str!("schemas.json")).unwrap();
-    let bodies = &snapshot["ContentSet"]["$defs"];
     let nested = [
         "Entry",
         "Definition",
@@ -48,6 +46,14 @@ fn versioned_schemas_match_snapshots_and_resolve_standalone() {
         "Menu",
         "Scene",
     ];
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/schemas.json");
+    if std::env::var("ATOLL_BLESS_CONTENT").as_deref() == Ok("1") {
+        let mut roots = exported.clone();
+        roots.retain(|name, _| !nested.contains(name));
+        std::fs::write(&path, serde_json::to_string_pretty(&roots).unwrap() + "\n").unwrap();
+    }
+    let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let bodies = &snapshot["ContentSet"]["$defs"];
     assert_eq!(
         exported.len(),
         snapshot.as_object().unwrap().len() + nested.len()

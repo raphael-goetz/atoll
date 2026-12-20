@@ -1,0 +1,445 @@
+//! Map previews are disposable products of a scoped revision. Bulk work is
+//! replayable. Only the fenced job publication makes an artifact readable.
+
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, LazyLock, Mutex, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use atoll_mapgen::{RenderConfig, RenderReport, VanillaSource, render_step};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ErrorCode};
+use atoll_world::{MapId, MapStore};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    Context, Impact, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
+    WriteServices, encode,
+    jobs::{self, JobOperation, JobRef, Step},
+    mutation::digest,
+};
+
+/// Trusted host policy for map jobs. Attach the same service with
+/// [Context::with_service] at admission and when restoring a worker context.
+/// The default is offline, with one render worker and a 512 MiB budget.
+#[derive(Clone, Default)]
+pub struct RenderService {
+    config: RenderConfig,
+    pressure: Arc<AtomicBool>,
+}
+
+impl RenderService {
+    /// Set operator policy outside the public operation input.
+    pub fn new(config: RenderConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    /// Pause subsequent work units under tick or memory pressure. Clearing
+    /// the signal lets queued renders resume from their durable checkpoint.
+    pub fn set_pressure(&self, active: bool) {
+        self.pressure.store(active, Ordering::Release);
+    }
+
+    fn from_context(ctx: &Context) -> &Self {
+        static DEFAULT: LazyLock<RenderService> = LazyLock::new(RenderService::default);
+        ctx.service::<Self>().unwrap_or(&DEFAULT)
+    }
+}
+
+// One process owns the embedded store. Even if it runs multiple job loops,
+// contending workers immediately yield their slots to unrelated operations.
+static PERMIT: Mutex<()> = Mutex::new(());
+
+// A digest is never authority to read a blob. Keep current and historical
+// builds associated with their exact scope, map and source revision.
+const BUILDS: Table<(String, MapId, BlobId), Vec<BlobId>> = Table::new("ops.map_builds", 1);
+const ROOTS: Table<(), Vec<BlobId>> = Table::new("ops.map_render_roots", 1);
+
+/// Include this callback among the non-world roots of [MapStore::collect].
+/// Defer collection on conflict while a render can publish staged or reused
+/// objects. The blob store does not renew the grace period on reuse.
+pub fn mark_render_roots(
+    store: &Store,
+    tx: &WriteTx,
+    live: &mut HashSet<BlobId>,
+) -> atoll_store::Result<()> {
+    if jobs::running(tx, Render::NAME)? {
+        return Err(ApiError::new(ErrorCode::Conflict, "Map rendering in progress").into());
+    }
+    if let Some(roots) = tx.get(ROOTS, &())? {
+        for id in roots.value {
+            let report: RenderReport = serde_json::from_slice(&store.blobs().get(id)?)?;
+            live.extend([id, report.thumbnail]);
+            live.extend(report.tiles.into_iter().map(|tile| tile.blob));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RenderInput {
+    map: MapId,
+    branch: String,
+    #[schemars(with = "String")]
+    revision: BlobId,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Checkpoint {
+    state: BlobId,
+    percent: u8,
+    config: String,
+}
+
+struct Render;
+
+impl Operation for Render {
+    type Input = RenderInput;
+    type Output = JobRef;
+    const NAME: &'static str = "map.render";
+    const SUMMARY: &'static str = "Render an immutable map revision in the background";
+    const DESCRIPTION: &'static str = "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.";
+    const CAPABILITY: &'static str = "maps.write";
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = false;
+}
+
+fn unavailable() -> ApiError {
+    ApiError::new(ErrorCode::Unavailable, "Map preview unavailable")
+}
+
+fn missing() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "Map preview not found")
+}
+
+fn conflict() -> ApiError {
+    ApiError::new(ErrorCode::Conflict, "Map revision or render policy changed")
+}
+
+impl JobOperation for Render {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &RenderInput,
+        _: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        // The catalog owns the scoped lookup. During admission and publication
+        // this read runs under the store's exclusive writer barrier.
+        let store = &ctx.service::<WriteServices>()?.store;
+        let map = MapStore::new(store.clone()).get(&ctx.principal.scope, input.map)?;
+        if map.revision(&input.branch)? != input.revision {
+            return Err(conflict());
+        }
+        let config = &RenderService::from_context(ctx).config;
+        let warnings = match &config.vanilla {
+            VanillaSource::Disabled => {
+                vec!["The server uses a flat-color palette for missing vanilla resources.".into()]
+            }
+            VanillaSource::Mojang {
+                accept_minecraft_eula: false,
+            } => {
+                return Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "The operator must accept the Minecraft EULA to enable client downloads",
+                ));
+            }
+            _ => Vec::new(),
+        };
+        Ok(Preview {
+            observed: encode((input.revision, digest(config)?))?,
+            impact: Impact {
+                resources: vec![input.map.to_string()],
+                changes: encode(input)?,
+                warnings,
+                cost: Some(format!(
+                    "One background worker, up to {} bytes of render memory",
+                    config.memory_bytes
+                )),
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn step(&self, ctx: &Context, input: &RenderInput, value: Value) -> Result<Step, ApiError> {
+        let service = RenderService::from_context(ctx);
+        let defer = || Step::Yield {
+            checkpoint: value.clone(),
+            retry_after: Duration::from_secs(1),
+        };
+        if service.pressure.load(Ordering::Acquire) {
+            return Ok(defer());
+        }
+        let _permit = match PERMIT.try_lock() {
+            Ok(permit) => permit,
+            Err(TryLockError::WouldBlock) => return Ok(defer()),
+            Err(TryLockError::Poisoned(_)) => return Err(unavailable()),
+        };
+        let previous: Option<Checkpoint> =
+            serde_json::from_value(value).map_err(|_| unavailable())?;
+        let config = digest(&service.config)?;
+        if previous.as_ref().is_some_and(|p| p.config != config) {
+            return Err(conflict());
+        }
+        let store = &ctx.service::<WriteServices>()?.store;
+        let (state, percent) = render_step(
+            store,
+            input.revision,
+            &service.config,
+            previous.as_ref().map(|p| p.state),
+        )
+        .map_err(|error| match error {
+            atoll_mapgen::Error::Budget => {
+                ApiError::new(ErrorCode::RateLimited, "Map render budget exceeded")
+            }
+            _ => unavailable(),
+        })?;
+        if percent == 100 {
+            return Ok(Step::Ready(encode(state)?));
+        }
+        let checkpoint = encode(Checkpoint {
+            state,
+            percent,
+            config,
+        })?;
+        if percent == previous.map_or(0, |p| p.percent) {
+            return Ok(Step::Yield {
+                checkpoint,
+                retry_after: Duration::ZERO,
+            });
+        }
+        Ok(Step::Progress {
+            percent,
+            checkpoint,
+        })
+    }
+
+    fn publish(
+        &self,
+        ctx: &Context,
+        input: &RenderInput,
+        ready: Value,
+        tx: &mut WriteTx,
+    ) -> Result<Option<BlobId>, ApiError> {
+        let report = serde_json::from_value(ready).map_err(|_| unavailable())?;
+        let key = (ctx.principal.scope.clone(), input.map, input.revision);
+        let mut builds = tx.get(BUILDS, &key)?.map(|r| r.value).unwrap_or_default();
+        builds.retain(|id| *id != report);
+        builds.push(report);
+        tx.put(BUILDS, &key, &builds, None)?;
+        let mut roots = tx.get(ROOTS, &())?.map(|r| r.value).unwrap_or_default();
+        if !roots.contains(&report) {
+            roots.push(report);
+            tx.put(ROOTS, &(), &roots, None)?;
+        }
+        Ok(Some(report))
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    map: MapId,
+    #[schemars(with = "String")]
+    revision: BlobId,
+    #[schemars(with = "Option<String>")]
+    report: Option<BlobId>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TileInput {
+    map: MapId,
+    #[schemars(with = "String")]
+    revision: BlobId,
+    #[schemars(with = "Option<String>")]
+    report: Option<BlobId>,
+    #[schemars(with = "String")]
+    key: BlobId,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Status {
+    #[schemars(with = "String")]
+    report: BlobId,
+    #[serde(flatten)]
+    data: RenderReport,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Artifact {
+    #[schemars(with = "String")]
+    key: BlobId,
+    #[schemars(with = "String")]
+    digest: BlobId,
+    media_type: &'static str,
+    data_base64: String,
+}
+
+fn artifact(
+    store: &Store,
+    key: BlobId,
+    digest: BlobId,
+    media_type: &'static str,
+) -> Result<Artifact, ApiError> {
+    let bytes = store.blobs().get(digest).map_err(|_| unavailable())?;
+    Ok(Artifact {
+        key,
+        digest,
+        media_type,
+        data_base64: STANDARD.encode(bytes),
+    })
+}
+
+async fn read<T: Send + 'static>(
+    ctx: &Context,
+    selection: Selection,
+    consume: impl FnOnce(&Store, Status) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    let scope = ctx.principal.scope.clone();
+    tokio::task::spawn_blocking(move || {
+        let key = (scope, selection.map, selection.revision);
+        let builds = store
+            .read(|tx| tx.get(BUILDS, &key))?
+            .ok_or_else(missing)?
+            .value;
+        let report = match selection.report {
+            Some(id) if builds.contains(&id) => id,
+            Some(_) => return Err(missing()),
+            None => builds.last().copied().ok_or_else(missing)?,
+        };
+        let bytes = store.blobs().get(report).map_err(|_| unavailable())?;
+        let data: RenderReport = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        if data.revision != selection.revision {
+            return Err(unavailable());
+        }
+        consume(&store, Status { report, data })
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+macro_rules! query {
+    ($handler:ident, $name:literal, $summary:literal, $input:ty, $output:ty) => {
+        struct $handler;
+        impl Operation for $handler {
+            type Input = $input;
+            type Output = $output;
+            const NAME: &'static str = $name;
+            const SUMMARY: &'static str = $summary;
+            const DESCRIPTION: &'static str =
+                "Select a published map revision. Omit report for its latest build, or pin an exact report digest.";
+            const CAPABILITY: &'static str = "maps.read";
+            const RISK: Risk = Risk::Read;
+            const IDEMPOTENT: bool = true;
+        }
+    };
+}
+
+query!(
+    Inspect,
+    "tiles.status",
+    "Read tile keys, coverage and render diagnostics",
+    Selection,
+    Status
+);
+query!(
+    Fetch,
+    "tiles.get",
+    "Read immutable tile bytes by dependency key as base64",
+    TileInput,
+    Artifact
+);
+query!(
+    Thumbnail,
+    "tiles.thumbnail",
+    "Read the overhead PNG as base64",
+    Selection,
+    Artifact
+);
+
+impl ReadOperation for Inspect {
+    async fn execute(&self, ctx: &Context, input: Selection) -> Result<Status, ApiError> {
+        read(ctx, input, |_, status| Ok(status)).await
+    }
+}
+
+impl ReadOperation for Fetch {
+    async fn execute(&self, ctx: &Context, input: TileInput) -> Result<Artifact, ApiError> {
+        let TileInput {
+            map,
+            revision,
+            report,
+            key,
+        } = input;
+        read(
+            ctx,
+            Selection {
+                map,
+                revision,
+                report,
+            },
+            move |store, status| {
+                let tile = status
+                    .data
+                    .tiles
+                    .iter()
+                    .find(|tile| tile.key == key)
+                    .ok_or_else(missing)?;
+                artifact(store, key, tile.blob, "application/octet-stream")
+            },
+        )
+        .await
+    }
+}
+
+impl ReadOperation for Thumbnail {
+    async fn execute(&self, ctx: &Context, input: Selection) -> Result<Artifact, ApiError> {
+        read(ctx, input, |store, status| {
+            let id = status.data.thumbnail;
+            artifact(store, id, id, "image/png")
+        })
+        .await
+    }
+}
+
+pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_job(Render)?;
+    registry.register_read(Inspect)?;
+    registry.register_read(Fetch)?;
+    registry.register_read(Thumbnail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_render_yields_its_lease_with_checkpoint_intact() {
+        let _busy = PERMIT.lock().unwrap();
+        let checkpoint = serde_json::json!({"state":BlobId::digest(b"staged"), "percent":37});
+        let input = RenderInput {
+            map: MapId::generate(),
+            branch: "main".into(),
+            revision: BlobId::digest(b"world"),
+        };
+        let step = Render
+            .step(&Context::local(), &input, checkpoint.clone())
+            .unwrap();
+        assert!(
+            matches!(step, Step::Yield { checkpoint: saved, retry_after }
+            if saved == checkpoint && !retry_after.is_zero())
+        );
+    }
+}

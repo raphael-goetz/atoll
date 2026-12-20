@@ -45,6 +45,21 @@ pub struct Preview {
     pub impact: Impact,
 }
 
+/// Additional authorization checks on a proposal, derived from trusted state.
+#[derive(Default)]
+pub struct ReviewRules {
+    /// Grants needed by both parties and to read the plan and retry receipt.
+    pub related_grants: Vec<String>,
+    /// Principals disqualified by their involvement in a previous decision.
+    pub excluded_reviewers: Vec<String>,
+}
+
+/// Only installed on the post-verification context passed to apply.
+pub(crate) struct VerifiedReview {
+    pub(crate) reviewer: String,
+    pub(crate) grants: Vec<String>,
+}
+
 /// A mutation with a side-effect-free preview and a short transactional commit.
 /// Both methods run on a blocking worker. Stage external work through the outbox.
 pub trait Mutation: Operation {
@@ -69,6 +84,18 @@ pub trait Mutation: Operation {
     /// Rechecked on later reads even if the primary grant is still valid.
     fn related_grants(_: &Self::Input, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
         Ok(Vec::new())
+    }
+
+    /// Scope-dependent grants and separation of duties. Recomputed at commit.
+    fn review_rules(
+        _: &Context,
+        input: &Self::Input,
+        state: &impl ReadTransaction,
+    ) -> Result<ReviewRules, ApiError> {
+        Ok(ReviewRules {
+            related_grants: Self::related_grants(input, state)?,
+            ..ReviewRules::default()
+        })
     }
 
     /// Stage expensive work outside the exclusive transaction on apply.
@@ -180,6 +207,7 @@ impl WriteServices {
         &self,
         ctx: &Context,
         op: &Descriptor,
+        target: Option<String>,
         reason: Option<ErrorCode>,
     ) -> Result<(), ApiError> {
         let mut row = AuditRow {
@@ -187,7 +215,7 @@ impl WriteServices {
             kind: ctx.principal.kind(),
             delegation: ctx.principal.credential().map(|id| id.to_string()),
             operation: op.name.into(),
-            target: op.name.into(),
+            target: target.unwrap_or_else(|| op.name.into()),
             scope: ctx.principal.scope.clone(),
             request_id: ctx.request_id,
             timestamp: Timestamp::now(),
@@ -416,8 +444,8 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         // A staff review contains a copy of the underlying proposal. Resolve
         // that proposal under its own grant instead of indexing the copy.
         if !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve" {
-            let grants = O::related_grants(&input, tx)?;
-            plans::remember::<O>(ctx, tx, &plan, grants)?;
+            let rules = O::review_rules(ctx, &input, tx)?;
+            plans::remember::<O>(ctx, tx, &plan, rules)?;
         }
         Ok(())
     })?;
@@ -474,13 +502,22 @@ impl WriteServices {
                     return Err(conflict().into());
                 }
                 plans::check_order(tx, plan_id)?;
-                let related_grants = O::related_grants(&input, tx)?;
+                let ReviewRules {
+                    related_grants,
+                    excluded_reviewers,
+                } = O::review_rules(ctx, &input, tx)?;
                 for grant in &related_grants {
                     ctx.principal.authorize(grant, Some(tx))?;
                 }
                 let approved_by = if ctx.approval.is_some() {
-                    let reviewer =
-                        check_approval::<O>(ctx, tx, plan_id, &pending.digest, &preview.impact)?;
+                    let reviewer = check_approval::<O>(
+                        ctx,
+                        tx,
+                        plan_id,
+                        &pending.digest,
+                        &preview.impact,
+                        &related_grants,
+                    )?;
                     if reviewer.is_some() {
                         plans::record_direct(ctx, tx, &pending.digest, pending.expires_at)?;
                     }
@@ -498,6 +535,19 @@ impl WriteServices {
 
                 ctx.check_deadline()?;
                 let mut committing = ctx.clone();
+                if let Some(reviewer) = &approved_by {
+                    if excluded_reviewers.contains(reviewer) {
+                        return Err(ApiError::new(
+                            ErrorCode::Forbidden,
+                            "Independent reviewer required",
+                        )
+                        .into());
+                    }
+                    committing = committing.with_service(VerifiedReview {
+                        reviewer: reviewer.clone(),
+                        grants: related_grants.clone(),
+                    });
+                }
                 committing.committing = Some((plan_id, pending.digest.clone()));
                 let output = op.apply(&committing, input, tx)?;
                 let event = AuditEvent {
@@ -566,6 +616,7 @@ fn check_approval<'a, O: Mutation>(
     plan_id: PlanId,
     digest: &str,
     impact: &Impact,
+    related_grants: &[String],
 ) -> Result<Option<&'a str>, ApiError> {
     if impact.approvals.is_empty() {
         return Ok(None);
@@ -581,6 +632,9 @@ fn check_approval<'a, O: Mutation>(
         return Err(denied());
     }
     reviewer.authorize(O::CAPABILITY, Some(tx))?;
+    for grant in related_grants {
+        reviewer.authorize(grant, Some(tx))?;
+    }
     for requirement in &impact.approvals {
         match requirement.as_str() {
             "ops.production" => reviewer.authorize("ops.production", Some(tx))?,

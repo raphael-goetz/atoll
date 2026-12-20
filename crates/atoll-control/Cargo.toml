@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 atoll-kraken.workspace = true
+atoll-observe.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 blake3.workspace = true

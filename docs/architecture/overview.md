@@ -56,7 +56,7 @@ A domain authorizes changes to its own records. `atoll-store` supplies the share
 | Identities, capabilities, credentials, sessions and audit | `atoll-auth` | Callers receive scoped access. Revocation also stops affected event streams. |
 | Cases, evidence, sanctions, appeals and support conversations | `atoll-moderation` | Enforcement uses the effective restriction. Evidence reads require separate authority. Each data owner registers privacy handlers here. |
 | Authored schemas, revisions, reviews, game definitions and environment heads | `atoll-kraken` | Compilers consume frozen inputs. Servers and proxies cache authorized released snapshots. |
-| World snapshots, metadata and working edits | `atoll-world` owns immutable snapshots. `atoll-build` journals edits in a writable workspace. | `atoll-mapgen` derives replaceable tiles. A persistent world has one active writer. |
+| World snapshots, metadata and working edits | `atoll-world` owns immutable snapshots. `atoll-build` journals edits in a writable workspace. | [Map preview jobs](map-preview-jobs.md) use `atoll-mapgen` to derive replaceable [tiles and thumbnails](map-tiles.md). A persistent world has one active writer. |
 | Live match state and guest resources | `atoll-game-host` | A guest uses scoped handles. The host checks ownership and roster before accepting a result. |
 | Player profiles, progress and rewards | The player registry links identities and profiles. The host validates settlement through typed persistence operations. | Commit the result, statistics, grants and receipt together. Retrying a result cannot grant a second reward. |
 

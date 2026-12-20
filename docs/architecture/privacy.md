@@ -89,6 +89,45 @@ the current authority before serving a restored snapshot. Full backup
 execution and restore verification belong to roadmap step 97. Restoring an
 older database alone also restores its outdated privacy state.
 
+## Kraken attribution and content retention
+
+The [Kraken history guide](../development/kraken-history.md) describes the
+separate collection plan and offline backup format. The two retention
+mechanisms share the store writer and have different responsibilities.
+
+| Owner | What it changes | What it preserves |
+| --- | --- | --- |
+| Privacy erasure and the audit-age sweep | Account, delegation and approval fields in drafts, reviews, release and mutation audits, author briefs and recovery authorizations | Mutation sequences, change digests, release links, rollout gates and immutable content |
+| Kraken collection | Unpinned manifests, revisions, candidates, closed proposal overlays and network blob roots under a reviewed reachability plan | Identity inventory, tombstones, generation links, audit evidence, live pins and recovery baselines |
+
+Privacy scans the attribution tables across networks directly, including
+closed drafts and collected generations absent from live lists. The inventory
+contains content IDs, draft IDs and candidate digests. Retired content and
+collected-release tombstones have no account fields. Custom items use this
+same revision and mutation history. The player archive includes the subject's
+roles and times, never item payloads, briefs, comments, other participants,
+credential references or consumer identities. The `item.give` preview stores
+no recipient in Kraken.
+
+Expiry preserves the original author on a retained release so an author
+cannot approve their own promotion. Once Kraken marks the release collected,
+the next due privacy sweep clears that last field, even if its other fields
+expired earlier. Active votes remain effective until closure. Erasure severs
+authorship immediately, discards the erased author's open drafts and removes
+their briefs and delegated credentials. It withdraws approvals while keeping
+other authors' blocked work blocked. Only Kraken collection can reclaim
+abandoned submission bytes. A pending recovery keeps its approved baseline
+and threshold with an unassigned authorizer. Undated legacy discards and
+guard decisions lose attribution on the first sweep.
+
+An offline `HistoryArchive` is a copy held by its custodian. Current exports
+reflect completed sweeps and erasures. For a backup taken before either,
+use `Kraken::import_history_with_privacy` with the erased account IDs from
+the current erasure authority and the current audit cutoff. It verifies
+the original archive, then installs and sanitizes records in one transaction
+before recovery becomes visible. Never infer decisions from the older copy.
+The custodian must still expire that copy on schedule.
+
 ## Configure and enforce retention
 
 The following defaults are operator choices. Review them before deployment.
@@ -131,8 +170,9 @@ free text and archive bodies out of logs, diagnostics and metric labels.
 ## Register a data owner
 
 The built-in inventory covers player tables and indexes, accounts and
-passwords, interactive and delegated credentials, audit rows, Kraken drafts
-and release attribution, privacy files and expiry metadata, and operation
+passwords, interactive and delegated credentials, audit rows, Kraken drafts,
+briefs, release and mutation history, rollout attribution, privacy files
+and expiry metadata, and operation
 plans, receipts and jobs. Declare each new table in the owning domain,
 including indexes and caches. Keep the table list independent of handler
 registration. The host can extend the inventory before it installs auth.

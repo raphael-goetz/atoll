@@ -6,10 +6,15 @@
 
 mod auth;
 mod config;
+mod configuration;
+mod control;
 mod directory;
 mod forwarding;
 mod metrics;
+mod placement;
+mod session;
 mod transport;
+mod waiting;
 
 use std::{
     collections::HashMap,
@@ -26,10 +31,9 @@ use std::{
 
 use atoll_observe::{MetricError, Registry};
 use atoll_wire::{
-    LoginPacket, PROTOCOL_VERSION, WireError, decode_login,
+    PROTOCOL_VERSION, WireError,
     edge::{self, Intent},
     exchange::SessionExchange,
-    serverbound,
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -42,10 +46,12 @@ use uuid::Uuid;
 use auth::RsaKeys;
 pub use auth::{AuthError, MojangVerifier, Profile, Property, SessionVerifier, Verification};
 pub use config::ProxyConfig;
+pub use control::{SwitchError, SwitchHandle};
 pub use directory::{
     Backend, BackendDirectory, DirectoryPublisher, LiveDirectory, Snapshot, StaticDirectory,
 };
 use metrics::Metrics;
+use session::Session;
 use transport::{Link, Phase, Side};
 
 /// Proxy setup and connection failures. Peer-facing errors are deliberately generic.
@@ -69,6 +75,9 @@ pub enum ProxyError {
     /// No eligible backend, or it failed the forwarding exchange.
     #[error("backend unavailable")]
     Backend,
+    /// A backend refused this login. The reason is for the client only.
+    #[error("backend refused login")]
+    Refused(String),
     /// The effective admission policy refused this connection.
     #[error("admission denied")]
     Denied,
@@ -93,6 +102,12 @@ pub type Admission<'a> = Pin<Box<dyn Future<Output = watch::Receiver<bool>> + Se
 pub trait AdmissionPolicy: Send + Sync {
     /// Subscribe to this player's effective access for the selected generation.
     fn subscribe<'a>(&'a self, player: Uuid, backend: &'a Backend) -> Admission<'a>;
+
+    /// Opt in to admission without a backend. Existing policies fail closed
+    /// until they can provide an effective network decision for limbo.
+    fn subscribe_limbo(&self, _player: Uuid) -> Option<Admission<'_>> {
+        None
+    }
 }
 
 /// One listener's state. Dropping its [`Proxy::serve`] future cancels its connections.
@@ -105,6 +120,8 @@ pub struct Proxy {
     rsa: Option<RsaKeys>,
     metrics: Metrics,
     online: AtomicU32,
+    switches: SwitchHandle,
+    waiting: Mutex<Vec<Uuid>>,
     // Local pressure only. Cross-proxy reservations belong to atoll-routing.
     assigned: Mutex<HashMap<(String, u64), u32>>,
 }
@@ -112,20 +129,19 @@ pub struct Proxy {
 struct Assignment<'a> {
     proxy: &'a Proxy,
     backend: Backend,
-    admitted: bool,
+    index: usize,
 }
 
-struct Session<'a> {
-    backend: Link<'a>,
-    assignment: Assignment<'a>,
-    admission: Option<watch::Receiver<bool>>,
+struct Online<'a>(&'a AtomicU32);
+
+impl Drop for Online<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 impl Drop for Assignment<'_> {
     fn drop(&mut self) {
-        if self.admitted {
-            self.proxy.online.fetch_sub(1, Relaxed);
-        }
         let mut assigned = self
             .proxy
             .assigned
@@ -166,6 +182,8 @@ impl Proxy {
             rsa,
             metrics: Metrics::new()?,
             online: AtomicU32::new(0),
+            switches: SwitchHandle::default(),
+            waiting: Mutex::default(),
             assigned: Mutex::default(),
         })
     }
@@ -175,6 +193,11 @@ impl Proxy {
     pub fn with_policy(mut self, policy: Arc<dyn AdmissionPolicy>) -> Self {
         self.policy = Some(policy);
         self
+    }
+
+    /// Obtain the listener's trusted control handle before starting it.
+    pub fn switches(&self) -> SwitchHandle {
+        self.switches.clone()
     }
 
     /// Local counters and latency histogram for a protected metrics endpoint.
@@ -231,13 +254,27 @@ impl Proxy {
         }
     }
 
-    fn assign(&self) -> Result<Assignment<'_>, ProxyError> {
+    fn assign(&self, eligible: impl Fn(&Backend) -> bool) -> Result<Assignment<'_>, ProxyError> {
+        self.assign_from(0, eligible)
+    }
+
+    fn assign_from(
+        &self,
+        start: usize,
+        eligible: impl Fn(&Backend) -> bool,
+    ) -> Result<Assignment<'_>, ProxyError> {
         let view = self.directory.snapshot();
+        let entries = view.backends();
+        let start = start.min(entries.len());
         let mut assigned = self
             .assigned
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for b in view.backends() {
+        for index in (start..entries.len()).chain(0..start) {
+            let b = &entries[index];
+            if !eligible(b) {
+                continue;
+            }
             let key = (b.replica.clone(), b.generation);
             let count = assigned.get(&key).copied().unwrap_or_default();
             if b.available(count) {
@@ -245,7 +282,7 @@ impl Proxy {
                 return Ok(Assignment {
                     proxy: self,
                     backend: b.clone(),
-                    admitted: false,
+                    index,
                 });
             }
         }
@@ -265,29 +302,26 @@ impl Proxy {
             b.replica == selected.replica
                 && b.generation == selected.generation
                 && b.endpoint == selected.endpoint
+                && b.lobby == selected.lobby
+                && b.release == selected.release
                 && b.available(others)
         })
     }
 
     async fn connection(&self, socket: TcpStream, ip: IpAddr) -> Result<(), ProxyError> {
         let started = Instant::now();
-        let mut client = Link::new(socket, Side::Client, &self.metrics.client)?;
+        let client = Link::new(socket, Side::Client, &self.metrics.client)?;
         let limit = Duration::from_millis(self.config.login_timeout_ms);
-        let Some(mut session) = timeout(limit, self.login(&mut client, ip))
+        let Some(session) = timeout(limit, self.login(client, ip))
             .await
             .map_err(|_| ProxyError::Timeout)??
         else {
             return Ok(());
         };
         self.online.fetch_add(1, Relaxed);
-        session.assignment.admitted = true;
+        let _online = Online(&self.online);
         self.metrics.joined(started.elapsed());
-        let result = tokio::select! {
-            biased;
-            () = revoked(&mut session.admission) => Err(ProxyError::Denied),
-            result = transport::play(&mut client, &mut session.backend) => result,
-        };
-        match result {
+        match session.run().await {
             Err(ProxyError::Wire(WireError::Io(e))) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 Ok(())
             }
@@ -297,7 +331,7 @@ impl Proxy {
 
     async fn login<'a>(
         &'a self,
-        client: &mut Link<'a>,
+        mut client: Link,
         ip: IpAddr,
     ) -> Result<Option<Session<'a>>, ProxyError> {
         match edge::handshake(&client.receive().await?)? {
@@ -323,7 +357,7 @@ impl Proxy {
             }
         }
 
-        let profile = match self.authenticate(client).await {
+        let profile = match self.authenticate(&mut client).await {
             Ok(profile) => profile,
             Err(error) => {
                 client
@@ -332,36 +366,42 @@ impl Proxy {
                 return Err(error);
             }
         };
-        let (mut session, success) = match self.attach(&profile, ip).await {
+        let prepared = async {
+            let registration = self.switches.register(&profile)?;
+            let target = self.initial(&profile, ip).await?;
+            Ok::<_, ProxyError>((registration, target))
+        }
+        .await;
+        let (registration, (mut target, success)) = match prepared {
             Ok(active) => active,
             Err(error) => {
-                let reason = if matches!(error, ProxyError::Denied) {
-                    "Access denied"
-                } else {
-                    "Backend unavailable"
+                let reason = match &error {
+                    ProxyError::Denied => "Access denied",
+                    ProxyError::Refused(reason) => reason,
+                    _ => "Backend unavailable",
                 };
                 client.send(edge::login_disconnect(reason)?).await?;
                 return Err(error);
             }
         };
-
-        tokio::select! {
+        let client = tokio::select! {
             biased;
-            () = revoked(&mut session.admission) => return Err(ProxyError::Denied),
+            () = revoked(&mut target.admission) => return Err(ProxyError::Denied),
             result = async {
                 let threshold = self.config.compression_threshold;
                 if threshold >= 0 {
                     client.send(edge::set_compression(threshold)?).await?;
                 }
                 client.send(success).await?;
-                client.acknowledge(usize::try_from(threshold).ok()).await?;
-                transport::configure(client, &mut session.backend, || self.current(&session.assignment.backend)).await
+                client.acknowledge(usize::try_from(threshold).ok()).await
             } => result?,
-        }
-        Ok(Some(session))
+        };
+        Ok(Some(
+            Session::start(self, client, profile, ip, registration, target).await?,
+        ))
     }
 
-    async fn authenticate(&self, client: &mut Link<'_>) -> Result<Profile, ProxyError> {
+    async fn authenticate(&self, client: &mut Link) -> Result<Profile, ProxyError> {
         let name = edge::login_name(&client.receive().await?)?;
         if !self.config.online_mode {
             return Ok(Profile::offline(&name));
@@ -396,95 +436,6 @@ impl Proxy {
         }
         client.encrypt(&keys)?;
         Ok(profile)
-    }
-
-    async fn attach(
-        &self,
-        profile: &Profile,
-        ip: IpAddr,
-    ) -> Result<(Session<'_>, Vec<u8>), ProxyError> {
-        let assignment = self.assign()?;
-        let selected = &assignment.backend;
-        let mut admission = match &self.policy {
-            None => None,
-            Some(policy) => {
-                let allowed = policy.subscribe(profile.id, selected).await;
-                if !*allowed.borrow() || allowed.has_changed().is_err() {
-                    return Err(ProxyError::Denied);
-                }
-                Some(allowed)
-            }
-        };
-        let (backend, success) = tokio::select! {
-            biased;
-            () = revoked(&mut admission) => return Err(ProxyError::Denied),
-            result = self.forward(selected, profile, ip) => result.map_err(|_| ProxyError::Backend)?,
-        };
-        Ok((
-            Session {
-                backend,
-                assignment,
-                admission,
-            },
-            success,
-        ))
-    }
-
-    async fn forward(
-        &self,
-        selected: &Backend,
-        profile: &Profile,
-        ip: IpAddr,
-    ) -> Result<(Link<'_>, Vec<u8>), ProxyError> {
-        if !self.current(selected) {
-            return Err(ProxyError::Backend);
-        }
-        let endpoint = selected.endpoint;
-        let socket = TcpStream::connect(endpoint).await?;
-        let mut backend = Link::new(socket, Side::Backend, &self.metrics.backend)?;
-        backend
-            .send(serverbound::login_handshake(
-                &endpoint.ip().to_string(),
-                endpoint.port(),
-                PROTOCOL_VERSION,
-            )?)
-            .await?;
-        backend.transition(Phase::Login)?;
-        backend
-            .send(serverbound::login_start(&profile.name, profile.id)?)
-            .await?;
-        let query = backend.receive().await?;
-        if !self.current(selected) {
-            return Err(ProxyError::Backend);
-        }
-        backend
-            .send(forwarding::answer(
-                &query,
-                profile,
-                ip,
-                self.secret.as_bytes(),
-            )?)
-            .await?;
-
-        let mut success = backend.receive().await?;
-        let compression = if let LoginPacket::SetCompression(size) = decode_login(&success)? {
-            success = backend.receive().await?;
-            Some(size)
-        } else {
-            None
-        };
-        edge::adapt_login_success(
-            &mut success,
-            profile.id,
-            &profile.name,
-            compression.is_some(),
-            self.config.compression_threshold >= 0,
-        )?;
-        if !self.current(selected) {
-            return Err(ProxyError::Backend);
-        }
-        backend.acknowledge(compression).await?;
-        Ok((backend, success))
     }
 }
 

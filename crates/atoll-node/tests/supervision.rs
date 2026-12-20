@@ -26,6 +26,10 @@ use tokio::time::sleep;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+// Allow an ordinary child to complete all three shutdown exchanges under
+// concurrent build load. The stalled child must survive this entire interval.
+const STOP_DEADLINE_MS: u64 = 2_000;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result {
     let args: Vec<_> = env::args_os().collect();
@@ -214,7 +218,7 @@ async fn acceptance() -> Result {
         environment = "dev"
         labels = ["fixture"]
         [supervision]
-        grace_ms = 450
+        grace_ms = {STOP_DEADLINE_MS}
         startup_ms = 5000
         backoff_ms = 200
         restart_limit = 2
@@ -281,7 +285,26 @@ async fn acceptance() -> Result {
     };
     let both_ready =
         |items: &[Instance]| items.len() == 2 && items.iter().all(|i| i.phase == Phase::Ready);
+    let assignments = host.instances().await?;
+    let unready = host.dir(&assignments[0]);
+    let unreachable = host.dir(&assignments[1]);
+    for (dir, flag) in [(&unready, "defer-ready"), (&unreachable, "defer-bind")] {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join(flag), [])?;
+    }
     drop(sockets);
+    host.until(&mut agent, |items| {
+        items.iter().all(|i| i.phase == Phase::Starting)
+            && unready.join("listening").exists()
+            && status(&unreachable).is_ok_and(|s| s["runtime"]["phase"] == "ready")
+    })
+    .await?;
+    for dir in [&unready, &unreachable] {
+        assert_eq!(status(dir)?["ready"], false);
+    }
+    assert_eq!(status(&unready)?["runtime"]["phase"], "preparing");
+    fs::remove_file(unready.join("defer-ready"))?;
+    fs::remove_file(unreachable.join("defer-bind"))?;
     let ready = host.until(&mut agent, both_ready).await?;
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
     let a = &ready[0];
@@ -395,8 +418,9 @@ async fn acceptance() -> Result {
     let stopped = host
         .until(&mut agent, |items| items[1].phase == Phase::Stopped)
         .await?;
-    assert!(forced.elapsed() >= Duration::from_millis(450));
+    assert!(forced.elapsed() >= Duration::from_millis(STOP_DEADLINE_MS));
     assert!(sibling.join("term").exists());
+    assert_eq!(status(&sibling)?["runtime"]["connections"], 1);
     assert_eq!(
         stopped[1].transitions.last().map(|t| t.reason.as_str()),
         Some("forced_stop")
@@ -408,10 +432,17 @@ async fn acceptance() -> Result {
             items.iter().all(|i| i.phase == Phase::Stopped)
         })
         .await?;
-    assert!(recovered_dir.join("term").exists());
     assert_eq!(
         stopped[0].transitions.last().map(|t| t.reason.as_str()),
         Some("graceful_stop")
+    );
+    assert!(recovered_dir.join("term").exists());
+    assert_eq!(
+        stopped[0]
+            .transitions
+            .last()
+            .and_then(|t| t.outcome.as_ref()),
+        Some(&atoll_control::RuntimeOutcome::Discarded)
     );
     for port in ports {
         let _released = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;

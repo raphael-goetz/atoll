@@ -1,7 +1,12 @@
+mod runtime;
+
 use std::{
     num::NonZeroU16,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
 };
 
 use atoll_observe::{Counter, LATENCY_BUCKETS_SECONDS, Registry};
@@ -17,6 +22,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{EngineError, RunningEngine};
+use runtime::{RuntimeSampler, TickWindow};
 
 /// Short-lived access to this instance at the start of a tick.
 pub struct TickContext<'a> {
@@ -77,6 +83,7 @@ impl<T> CommandReceipt<T> {
 pub struct CommandQueue {
     sender: TickCommands,
     rejected: Counter,
+    content_ns: Arc<AtomicU64>,
 }
 
 impl CommandQueue {
@@ -104,6 +111,21 @@ impl CommandQueue {
             })?;
         Ok(CommandReceipt(receive))
     }
+
+    /// Submit content work through the same bounded queue and account its
+    /// execution time separately within the pre-tick command phase.
+    pub fn try_enqueue_content<T: Send + 'static>(
+        &self,
+        command: impl FnOnce(&TickContext<'_>) -> T + Send + 'static,
+    ) -> Result<CommandReceipt<T>, CommandError> {
+        let content_ns = Arc::clone(&self.content_ns);
+        self.try_enqueue(move |ctx| {
+            let start = Instant::now();
+            let result = command(ctx);
+            content_ns.fetch_add(runtime::nanos(start.elapsed()), Relaxed);
+            result
+        })
+    }
 }
 
 /// Latest completed tick for a single engine. Counts span all its loaded worlds.
@@ -115,6 +137,8 @@ pub struct TickMetrics {
     pub duration: Duration,
     /// Time spent draining the pre-tick queue.
     pub command_duration: Duration,
+    /// Subset of command work submitted through [`CommandQueue::try_enqueue_content`].
+    pub content_duration: Duration,
     /// Time inside simulation, including player and network updates.
     pub simulation_duration: Duration,
     /// Time spent delivering the final tick event.
@@ -136,11 +160,12 @@ pub struct TickMetrics {
 }
 
 impl TickMetrics {
-    fn from_sample(sample: TickSample) -> Self {
+    fn from_sample(sample: TickSample, content_duration: Duration) -> Self {
         Self {
             tick_count: sample.tick_count,
             duration: sample.duration,
             command_duration: sample.command_duration,
+            content_duration,
             simulation_duration: sample.simulation_duration,
             end_event_duration: sample.end_event_duration,
             scheduling_delay: sample.scheduling_delay,
@@ -156,7 +181,8 @@ impl TickMetrics {
 
 pub(crate) struct Ticks {
     commands: CommandQueue,
-    latest: Arc<Mutex<TickMetrics>>,
+    latest: Arc<Mutex<TickWindow>>,
+    sampler: Arc<RuntimeSampler>,
     registry: Registry,
 }
 
@@ -168,22 +194,65 @@ impl Ticks {
         let rejected = registry
             .counter("atoll_tick_queue_full_total")
             .map_err(setup)?;
-        let duration = registry
-            .histogram("atoll_tick_seconds", LATENCY_BUCKETS_SECONDS)
+        let mut latency = |name| {
+            registry
+                .histogram(name, LATENCY_BUCKETS_SECONDS)
+                .map_err(setup)
+        };
+        let total = latency("atoll_tick_seconds")?;
+        let commands = latency("atoll_tick_commands_seconds")?;
+        let content = latency("atoll_tick_content_seconds")?;
+        let simulation = latency("atoll_tick_simulation_seconds")?;
+        let end_event = latency("atoll_tick_end_event_seconds")?;
+        let delay = latency("atoll_tick_scheduling_delay_seconds")?;
+        let missed = registry
+            .counter("atoll_tick_missed_deadlines_total")
             .map_err(setup)?;
-        let latest = Arc::new(Mutex::new(TickMetrics::default()));
+        let players = registry.gauge("atoll_players").map_err(setup)?;
+        let entities = registry.gauge("atoll_entities").map_err(setup)?;
+        let chunks = registry.gauge("atoll_loaded_chunks").map_err(setup)?;
+        let queue_depth = registry.gauge("atoll_tick_queue_depth").map_err(setup)?;
+        let sampler = Arc::new(RuntimeSampler::new(&mut registry).map_err(setup)?);
+        let latest = Arc::new(Mutex::new(TickWindow::default()));
         let snapshot = Arc::clone(&latest);
+        let content_ns = Arc::new(AtomicU64::default());
+        let content_time = Arc::clone(&content_ns);
         hooks.observe(move |sample| {
-            if let Err(error) = duration.observe(sample.duration.as_secs_f64()) {
-                tracing::warn!(%error, "Could not record tick duration");
+            let tick = TickMetrics::from_sample(
+                sample,
+                Duration::from_nanos(content_time.swap(0, Relaxed)),
+            );
+            for (histogram, duration) in [
+                (&total, tick.duration),
+                (&commands, tick.command_duration),
+                (&content, tick.content_duration),
+                (&simulation, tick.simulation_duration),
+                (&end_event, tick.end_event_duration),
+                (&delay, tick.scheduling_delay),
+            ] {
+                if let Err(error) = histogram.observe(duration.as_secs_f64()) {
+                    tracing::warn!(%error, "Could not record tick duration");
+                }
             }
-            *snapshot.lock().unwrap_or_else(PoisonError::into_inner) =
-                TickMetrics::from_sample(sample);
+            missed.increment(u64::from(tick.missed_deadline));
+            players.set(tick.players_online as f64);
+            entities.set(tick.entities as f64);
+            chunks.set(tick.loaded_chunks as f64);
+            queue_depth.set(tick.queue_depth as f64);
+            snapshot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .record(tick, Instant::now());
         });
         Ok((
             Self {
-                commands: CommandQueue { sender, rejected },
+                commands: CommandQueue {
+                    sender,
+                    rejected,
+                    content_ns,
+                },
                 latest,
+                sampler,
                 registry,
             },
             hooks,
@@ -199,14 +268,15 @@ impl RunningEngine {
 
     /// Copy the most recent completed tick without retaining a lock.
     pub fn metrics(&self) -> TickMetrics {
-        *self
-            .ticks
+        self.ticks
             .latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .latest
     }
 
-    /// Per-instance tick-duration histogram in seconds and queue overload counter.
+    /// Per-instance fixed-bucket tick histograms, counters and gauges. Process
+    /// and network gauges refresh on [`Self::sample_runtime_metrics`].
     pub fn tick_registry(&self) -> &Registry {
         &self.ticks.registry
     }
@@ -249,15 +319,35 @@ mod tests {
         );
         let observed = tokio::time::timeout(Duration::from_secs(5), async {
             let queue = engine.commands();
+            queue
+                .try_enqueue_content(|_| std::thread::sleep(Duration::from_millis(2)))?
+                .wait()
+                .await?;
             queue.try_enqueue(|_| ())?.wait().await?;
-            queue.try_enqueue(|_| ())?.wait().await?;
-            Ok::<_, CommandError>(engine.metrics())
+            engine.sample_runtime_metrics().await
         })
         .await;
+        let rendered = engine.tick_registry().render_prometheus();
         engine.shutdown().await?;
         let sample = observed??;
-        assert!(sample.end_event_duration >= Duration::from_millis(9));
-        assert!(sample.duration >= sample.end_event_duration);
+        assert!(sample.end_event_ns >= 9_000_000);
+        assert!(sample.tick_ns >= sample.end_event_ns);
+        assert!(sample.tick_count >= 2 && sample.tps_milli > 0);
+        assert_eq!((sample.players, sample.participants), (0, 0));
+        assert_eq!(sample.pending_chunks, Some(0));
+        assert_eq!(sample.outbound_queue_bytes, 0);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(sample.rss_bytes > 0);
+        assert!(rendered.contains(&format!(
+            "atoll_process_resident_memory_bytes {}\n",
+            sample.rss_bytes
+        )));
+        let content: f64 = rendered
+            .lines()
+            .find_map(|line| line.strip_prefix("atoll_tick_content_seconds_sum "))
+            .ok_or("missing content histogram")?
+            .parse()?;
+        assert!(content >= 0.001);
         Ok(())
     }
 }

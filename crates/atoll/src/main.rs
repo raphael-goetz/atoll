@@ -6,6 +6,7 @@ mod mcp;
 mod node;
 mod remote;
 mod serve;
+mod studio;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};

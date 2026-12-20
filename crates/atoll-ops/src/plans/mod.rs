@@ -45,6 +45,8 @@ struct Review {
     capability: String,
     private: bool,
     related_grants: Vec<String>,
+    #[serde(default)]
+    excluded_reviewers: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -184,7 +186,14 @@ pub(crate) fn erase_derived(
     let mut plans = Vec::new();
     tx.visit(REVIEWS, |id, row| {
         let impact = row.value.view.plan.impact;
-        if impact.resources.iter().any(|key| ids.matches(key)) || ids.referenced(&impact.changes) {
+        if impact.resources.iter().any(|key| ids.matches(key))
+            || ids.referenced(&impact.changes)
+            || row
+                .value
+                .excluded_reviewers
+                .iter()
+                .any(|id| ids.matches(id))
+        {
             plans.push((id, row.value.subject));
         }
         Ok(())
@@ -213,8 +222,12 @@ pub(super) fn remember<O: Mutation>(
     ctx: &Context,
     tx: &mut WriteTx,
     plan: &Plan,
-    related_grants: Vec<String>,
+    rules: crate::ReviewRules,
 ) -> Result<(), ApiError> {
+    let crate::ReviewRules {
+        related_grants,
+        excluded_reviewers,
+    } = rules;
     for grant in &related_grants {
         ctx.principal.authorize(grant, Some(tx))?;
     }
@@ -243,6 +256,7 @@ pub(super) fn remember<O: Mutation>(
         capability: O::CAPABILITY.into(),
         private: O::PRIVATE_REVIEW,
         related_grants,
+        excluded_reviewers,
         view: View {
             operation: O::NAME.into(),
             risk: O::RISK,
@@ -443,7 +457,7 @@ pub(crate) fn verify_consent(
         return Err(denied());
     }
     let authority = ctx.service::<Arc<dyn ReviewerAuthority>>()?;
-    let check = |grant| {
+    let check = |grant: &str| {
         authority.verify(
             tx,
             &proof.reviewer,
@@ -454,6 +468,11 @@ pub(crate) fn verify_consent(
         )
     };
     check(capability)?;
+    if let Some(review) = tx.get(REVIEWS, &plan_id)? {
+        for grant in &review.value.related_grants {
+            check(grant)?;
+        }
+    }
     if proof.separate_review {
         check(Approve::CAPABILITY)?;
     }
@@ -501,6 +520,9 @@ impl Mutation for Approve {
             return Err(denied());
         }
         let review = load(ctx, state, input.plan_id, true)?;
+        if review.excluded_reviewers.contains(&ctx.principal.id) {
+            return Err(denied());
+        }
         let view = review.view;
         if view.plan.digest != input.digest
             || view.plan.impact.approvals.is_empty()
@@ -524,6 +546,9 @@ impl Mutation for Approve {
     fn apply(&self, ctx: &Context, input: Confirm, tx: &mut WriteTx) -> Result<PlanId, ApiError> {
         let review = load(ctx, tx, input.plan_id, true)?;
         ctx.principal.authorize(&review.capability, Some(tx))?;
+        for grant in &review.related_grants {
+            ctx.principal.authorize(grant, Some(tx))?;
+        }
         let approval = ctx.approval.as_ref().ok_or_else(denied)?;
         if approval.reviewer.credential() != ctx.principal.credential() {
             return Err(denied());

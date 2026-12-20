@@ -147,6 +147,19 @@ async fn read_only_keeps_published_bytes_through_play_unload_and_drain() -> Resu
     assert_eq!(hash_tree(&source)?, before);
 
     let mut resident = join(&server).await?;
+    // A spectator still holds a connection and must be included in the drain
+    // grace period even though the participant counter has reached zero.
+    resident.command("gamemode spectator").await?;
+    timeout(WAIT, async {
+        loop {
+            let sample = server.sample_runtime_metrics().await?;
+            if (sample.players, sample.participants) == (1, 0) {
+                return Ok::<(), EngineError>(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
     let address = server.local_addr();
     let queue = server.commands();
     let drain = server.drain(Duration::from_secs(2));

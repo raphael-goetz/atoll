@@ -18,9 +18,11 @@ uuid.workspace = true
 [dev-dependencies]
 atoll-observe.workspace = true
 atoll-proxy.workspace = true
+atoll-types.workspace = true
 blake3.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+sysinfo.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

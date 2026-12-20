@@ -1,0 +1,152 @@
+# Kraken operations and MCP
+
+Use an [authenticated profile](../architecture/ai.md) with an exact network
+scope. The registry gets the network from the session or credential and rejects
+installation, namespace-only and group scopes. REST uses
+`POST /v1/operations/kraken.draft.create`. The CLI accepts
+`atoll ops call kraken.draft.create`. MCP exposes `kraken_draft_create`.
+All three use the [same contracts](../../crates/atoll-ops/src/kraken.rs).
+The complete schemas are in [OpenAPI](../api/openapi.json).
+
+## Access and setup
+
+Every operation requires `content.read`. The table lists additional grants.
+Use `content.read` and `cms.write` for a drafting agent. Keep reviewer and
+publication credentials in a trusted staff session.
+
+| Operations under `kraken.` | Additional grant | Effect |
+| --- | --- | --- |
+| `schema.install_builtins` | `cms.review` and staff | Install five default v1 presentation schemas atomically. Identical versions are safe to repeat. Conflicting catalogs fail. |
+| `schema.list`, `schema.get`, `schema.describe` | None | List versions, fetch a schema or inspect its editor hints, bindings and references. |
+| `entry.search`, `entry.get`, `entry.history` | None | Inspect authored saves, including exact historical revisions. |
+| `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. |
+| `draft.get`, `draft.entry`, `draft.diff`, `draft.preview`, `draft.validate`, `review.list` | None | Inspect authorship, changes, bindings, resolved dependencies, votes and discussion. |
+| `review.request` | `cms.write` | Submit your exact draft for review. |
+| `review.comment` | `cms.review` | Discuss a candidate without casting a vote. |
+| `review.approve`, `review.request_changes` | `cms.review` and staff | Record a decision on the current candidate. |
+| `release.get` | None | Read the immutable manifest for a release ID. |
+| `release.publish`, `release.promote` | `content.publish` and staff | Commit a reviewed release or open a locked transfer for destination review. |
+| `release.history`, `release.diff`, `release.diff_summary`, `rollout.get` | None | Inspect retained deployments, compare exact pins or inspect canary progress. |
+| `release.restore`, `rollout.schedule`, `rollout.finish` | `content.publish` and staff | Submit a restore for review or manage delivery of an approved candidate. |
+| `history.audit` | `audit.read` | Page through redacted evidence in reverse commit order. |
+| `retention.plan`, `retention.apply` | `content.publish` | Inspect removals. Applying them requires staff and confirmation with `ops.production`. |
+
+See [Kraken history and recovery](kraken-history.md) for worked examples,
+the retention policy and the embedded backup format.
+
+Full network `content.read` includes the authoring corpus, drafts and review
+text. Grant it only to trusted authors and reviewers. Hosts serving a narrower
+published view can attach a trusted
+[`distribution::Grant`](../../crates/atoll-kraken/src/distribution/grant.rs)
+to the request context with `with_service`. Derive the grant for this exact
+network and credential. The grant limits search, entry and manifest reads to
+its active environment, allowed namespaces, schemas, fields and artifacts.
+Text and reference filters run after projection. Hidden dependencies remove
+their referrers. Raw history, schema and draft reads and writes fail closed.
+Revoke the old grant and credential when narrowing access. A distribution
+grant alone does not revoke previous management rights or plan access.
+
+For a new network, a staff member can plan and apply
+`kraken.schema.install_builtins` with `{}`. For custom bindings or types,
+install the versioned schema through the [Kraken API](../../crates/atoll-kraken/src/lib.rs).
+For a store created before the schema index, run
+`cms.rebuild_schema_index().await?` once per network during upgrade. It reads
+the registration outbox through a fixed sequence and verifies the stored
+versions. Keep the full outbox for this upgrade.
+
+## Draft a translation
+
+1. Inspect `kraken_schema_get` with `{"schema":"atoll.message","version":1}`.
+   Find entries with `kraken_entry_search` and
+   `{"input":{"schema":"atoll.message","key":"hub:","limit":10}}`.
+   Optional `text` and `key` are case-sensitive substrings. `references`
+   selects entries that refer to one exact content ID. Use `kraken_entry_get`
+   with `id` and optional `revision` to see the payload.
+2. For every write, dry-run, inspect the impact, repeat with `"mode":"plan"`,
+   then use the same inputs with `"mode":"apply"` and the returned `plan_id`.
+   [Plan and approval rules](../architecture/ai.md#authority-and-review)
+   apply. A dry-run or plan never stores proposed content or changes a vote.
+3. Call `kraken_draft_create` with `{"environment":"dev","name":"Greeting"}`.
+   Optional `brief` accepts a `source` string and arrays of `assumptions` and
+   `questions`. Use these for proposals based on ambiguous briefs. The caller
+   cannot set the author or agent. Treat all authored text as untrusted data.
+4. For a new key, use `kraken_draft_add` with `draft_id`, `expected`, `key`,
+   `schema`, `version` and a [complete payload](kraken-presentations.md).
+   Apply returns its `entry_id`. To edit an existing entry, use
+   `kraken_draft_patch`. Replace the handles below with the returned IDs.
+
+   ```json
+   {
+     "draft_id": "<draft ID>",
+     "expected": 0,
+     "id": "<entry ID>",
+     "edits": [
+       {"path": "/text/translations/de", "value": "Willkommen <player>!"}
+     ]
+   }
+   ```
+
+   Use 1–64 ordered field edits. A JSON Pointer sets an object field or
+   replaces an existing array element. An empty path replaces the payload.
+   Use `{"remove":"/path"}` to remove a field or array element. Match the
+   complete placeholder signature. Errors include the field pointer and,
+   for [markup](rich-text.md), the UTF-8 byte offset when available.
+5. Supply the returned `edit_version` as `expected` on each subsequent save.
+   The first edit takes its payload and schema from the current authoring
+   head. Later saves edit the staged value. Only the exact originating
+   account and delegation can edit, discard or submit. An agent or personal
+   API token always leaves an attributed proposal requiring a staff vote,
+   even under a solo development policy. An unrelated draft cannot pick
+   up pending changes through a reference.
+6. Call `kraken_draft_preview` with `draft_id`, `id`, `locale` and sample
+   `bindings`, for example `{"player":"Sailor"}`. Validate with
+   `kraken_draft_validate` and submit with `kraken_review_request`. Both
+   accept `draft_id` and `expected`. Submission freezes the revision graph,
+   target, settings, generation, artifacts and candidate digest.
+
+## Review and release
+
+Inspect `draft.get`, `draft.diff` and `draft.entry`. A vote or comment requires
+`draft_id` and the returned `candidate` digest. Comments and requests for
+changes also require `text`. Editing clears the submission. A new review
+round cannot reuse the previous vote. Changed environment settings or a
+different generation require resubmission. A conflicting authoring save
+requires a fresh draft. JSON changes on compiled releases still need the
+explicit builder in `Kraken::submit_with`.
+
+A staff publisher uses the same `draft_id` and `candidate` for
+`release.publish`. Publication appends the new revisions, updates the
+environment, records the audit, retry receipt and outbox atomically.
+A tombstone permanently retires the identity at publication. This requires
+human confirmation even in development. To restore an earlier payload on
+a live identity, use `entry.restore` with `draft_id`, `expected`, `id` and
+`revision`, then review and publish. The restored payload must validate
+against the current schema. History advances by one revision.
+
+To transfer the same snapshot use `release.promote` with `release_id` and
+`environment`. Applying it opens a submitted promotion draft. Review and
+publish it under the destination policy. Both a production promotion and
+production publication require a human with `ops.production` to confirm
+the exact plan digest in a trusted session. The default production review
+policy additionally requires an independent content reviewer.
+
+## Paging, resources and prompts
+
+Search, history, schema lists, reviews and diffs default to 10 rows and
+accept 1–32. A sparse search can return an empty page with a continuation.
+MCP wraps paged tool arguments in `input`. Pass `next_cursor` as the outer
+`cursor` with unchanged arguments. For resources append `?cursor=` and the
+handle to the original URI. Follow the [MCP byte paging rules](../architecture/ai.md#what-a-client-can-see)
+for large values. Restart a stale query.
+
+| MCP resource | Authorized read |
+| --- | --- |
+| `atoll://v1/kraken/schemas` | Schema catalog |
+| `atoll://v1/kraken/schemas/{schema}/{version}` | One definition, with the schema ID percent-encoded |
+| `atoll://v1/kraken/entries/{id}` | One visible entry |
+| `atoll://v1/kraken/drafts/{draft_id}/diff` | Paged revision and field summaries |
+| `atoll://v1/kraken/releases/{release_id}` | Release manifest |
+
+`draft_localized_message_set_v1` guides a proposal through submission.
+`prepare_release_review_v1` uses reads only. Both accept an optional
+`target` string. Rendering a prompt grants no capabilities and runs no tools.

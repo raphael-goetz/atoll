@@ -209,7 +209,11 @@ pub(crate) const CSS: &str = r#"
     padding:var(--space-half) var(--space-1h); min-block-size:var(--space-5); border-radius:var(--radius-sm);
     overflow-wrap:anywhere; vertical-align:middle
 }
-.ui-status-pill {min-block-size:var(--space-6); padding-inline:var(--space-2); border-radius:var(--radius-pill); color:var(--muted)}
+.ui-status-pill {
+    min-block-size:var(--space-6); padding-inline:var(--space-2); border-radius:var(--radius-pill); color:var(--muted);
+    overflow-wrap:normal; word-break:normal; min-inline-size:min-content
+}
+.ui-data-scroll .ui-status-pill {white-space:nowrap; min-inline-size:max-content}
 .ui-status-pill[data-tone=success] {background:var(--success-soft); color:var(--success)}
 .ui-status-pill[data-tone=warning] {background:var(--warning-soft); color:var(--warning)}
 .ui-status-pill[data-tone=danger] {background:var(--danger-soft); color:var(--danger)}

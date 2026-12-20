@@ -1,0 +1,313 @@
+use super::*;
+use crate::{Candidate, ReleaseKind, ReviewDecision, publish};
+use atoll_types::ReleaseId;
+
+/// Inspect the edit version and resolve its complete release graph.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Submission {
+    draft_id: DraftId,
+    expected: u64,
+}
+
+/// Pinned deployment summary. The digest covers all entries and build outputs.
+#[derive(Serialize, JsonSchema)]
+pub struct Validation {
+    environment: String,
+    parent: Option<ReleaseId>,
+    generation: u64,
+    settings_version: u64,
+    digest: String,
+    entries: usize,
+    artifacts: usize,
+}
+
+impl From<&Candidate> for Validation {
+    fn from(proposal: &Candidate) -> Self {
+        let m = &proposal.manifest;
+        Self {
+            environment: m.environment.clone(),
+            parent: m.parent,
+            generation: m.generation,
+            settings_version: proposal.settings_version,
+            digest: m.digest.to_string(),
+            entries: m.content.len(),
+            artifacts: m.artifacts.len(),
+        }
+    }
+}
+
+fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
+    let m = &proposal.manifest;
+    let before = m
+        .parent
+        .map(|id| release::release(tx, n, id))
+        .transpose()?
+        .map(|r| r.content)
+        .unwrap_or_default();
+    let mut added = 0;
+    let mut updated = 0;
+    for (id, row) in &m.content {
+        match before.get(id) {
+            None => added += 1,
+            Some(old) if old != row => updated += 1,
+            Some(_) => (),
+        }
+    }
+    let removed = before
+        .keys()
+        .filter(|id| !m.content.contains_key(id))
+        .count();
+    Ok(json!({"added":added,"updated":updated,"removed":removed}))
+}
+
+impl Query for Submission {
+    type Output = Validation;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Validation> {
+        authoring(grant)?;
+        let item = draft::draft(tx, cms.network, self.draft_id)?;
+        item.check_version(self.expected)?;
+        let candidate = if let Some(digest) = item.candidate {
+            // Validate what the reviewer will see, including the exact pinned
+            // dependencies, even after a new authoring revision is available.
+            let frozen = publish::candidate(tx, cms.network, digest)?;
+            let env = release::environment(tx, cms.network, &item.environment)?;
+            publish::check_submission(tx, cms.network, &item, &frozen, &env)?;
+            frozen
+        } else {
+            let rows = pending(tx, cms.network, item.id)?;
+            publish::submission(tx, cms.network, &item, self.expected, &rows)?
+        };
+        cms.verify(&candidate.manifest)?;
+        Ok(Validation::from(&candidate))
+    }
+}
+
+impl Change for Submission {
+    type Output = DraftSummary;
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<DraftSummary>> {
+        let item = draft::draft(tx, cms.network, self.draft_id)?;
+        actor.owns(&item)?;
+        item.check_version(self.expected)?;
+        if item.kind == ReleaseKind::Changes && item.changes.is_empty() {
+            return Err(invalid("add a draft change before requesting review"));
+        }
+        prepare_submission(tx, cms, item, false)
+    }
+}
+
+/// Transfer an immutable source into a review under the destination's policy.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Promote {
+    release_id: ReleaseId,
+    environment: String,
+}
+
+impl Change for Promote {
+    type Output = DraftSummary;
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<DraftSummary>> {
+        actor.require_staff()?;
+        let item = draft::open(
+            tx,
+            cms.network,
+            &self.environment,
+            "Promotion",
+            actor.account,
+            None,
+            ReleaseKind::Promotion(self.release_id),
+        )?;
+        prepare_submission(tx, cms, item, true)
+    }
+}
+
+pub(super) fn prepare_submission(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    item: Draft,
+    promotion: bool,
+) -> Result<Prepared<DraftSummary>> {
+    let n = cms.network;
+    let env = release::environment(tx, n, &item.environment)?;
+    let rows = pending(tx, n, item.id)?;
+    let proposal = publish::submission(tx, n, &item, item.edit_version, &rows)?;
+    cms.verify(&proposal.manifest)?;
+    // The new deployment and promotion draft IDs are minted on apply. Bind
+    // their complete deterministic inputs, including the verified snapshot.
+    let summary = Validation::from(&proposal);
+    let observed = json!((
+        &env,
+        &summary,
+        &rows,
+        (!promotion).then_some(&item),
+        item.kind,
+        item.content_author
+    ));
+    let mut impact = impact(
+        &env.name,
+        json!({
+            "draft_id": (!promotion).then_some(item.id), "kind": item.kind,
+            "review": item.policy(env.settings.review), "proposal": summary,
+            "entries": effects(tx, n, &proposal)?,
+        }),
+    );
+    if promotion && env.name == "production" {
+        impact.approvals.push("ops.production".into());
+    }
+    let id = item.id;
+    Ok(Prepared::new(observed, impact, move |tx| {
+        if promotion {
+            draft::insert(tx, n, &item)?;
+        }
+        Ok(DraftSummary::from(&publish::submit(
+            tx, n, &item, &proposal,
+        )?))
+    })
+    .tracking(history::Resource::Draft(id)))
+}
+
+macro_rules! decisions {
+    ($($(#[$attr:meta])* $name:ident { $($text:ident: String)? } |$input:ident| $decision:expr;)*) => {$(
+        $(#[$attr])*
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            draft_id: DraftId,
+            #[schemars(with = "String")]
+            candidate: BlobId,
+            $($text: String,)?
+        }
+        impl Change for $name {
+            type Output = DraftSummary;
+            fn preview(&self, tx: &impl ReadTransaction, cms: &Kraken, actor: Actor) -> Result<Prepared<DraftSummary>> {
+                let $input = self;
+                decide(tx, cms.network, actor, self.draft_id, self.candidate, $decision)
+            }
+        }
+    )*};
+}
+
+decisions! {
+    /// Append discussion without changing a vote.
+    Comment { text: String } |i| ReviewDecision::Comment(i.text.clone());
+    /// Block the candidate pending a revision or a changed vote.
+    RequestChanges { text: String } |i| ReviewDecision::RequestChanges(i.text.clone());
+    /// Cast an authenticated human vote for an exact candidate.
+    Approve {} |_input| ReviewDecision::Approve;
+}
+
+fn decide(
+    tx: &impl ReadTransaction,
+    n: NetworkId,
+    actor: Actor,
+    id: DraftId,
+    digest: BlobId,
+    decision: ReviewDecision,
+) -> Result<Prepared<DraftSummary>> {
+    // A delegated comment is an audit event, never a vote as the issuer.
+    if !matches!(decision, ReviewDecision::Comment(_)) {
+        actor.require_staff()?;
+    }
+    if let ReviewDecision::Comment(s) | ReviewDecision::RequestChanges(s) = &decision
+        && s.len() > 2048
+    {
+        return Err(invalid("limit review text to 2048 bytes"));
+    }
+    let item = draft::draft(tx, n, id)?;
+    let reviewed = publish::reviewed(tx, n, &item, digest, actor.account, actor.agent, decision)?;
+    let impact = impact(
+        id,
+        json!({"candidate":digest,"from":item.status,"to":reviewed.status,"environment":item.environment}),
+    );
+    Ok(Prepared::new(json!(item), impact, move |tx| {
+        tx.put(draft::DRAFTS, &(n, id), &reviewed, None)?;
+        Ok(DraftSummary::from(&reviewed))
+    })
+    .tracking(history::Resource::Draft(id)))
+}
+
+/// Deploy exactly the submitted and approved digest.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Publish {
+    draft_id: DraftId,
+    #[schemars(with = "String")]
+    candidate: BlobId,
+}
+
+/// Receipt for a committed publication. Read the immutable manifest separately.
+#[derive(Serialize, JsonSchema)]
+pub struct Publication {
+    release_id: ReleaseId,
+    environment: String,
+    generation: u64,
+    digest: String,
+}
+
+impl Change for Publish {
+    type Output = Publication;
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Publication>> {
+        actor.require_staff()?;
+        let n = cms.network;
+        let item = draft::draft(tx, n, self.draft_id)?;
+        let proposal = publish::approved(tx, n, &item, self.candidate)?;
+        let rows = pending(tx, n, item.id)?;
+        cms.verify(&proposal.manifest)?;
+        let retirements = rows
+            .values()
+            .filter(|r| r.tombstone)
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
+        let mut impact = impact(
+            &item.environment,
+            json!({
+                "draft_id":item.id, "candidate":self.candidate, "publish":Validation::from(&proposal),
+                "release_id": proposal.manifest.release, "retirements":retirements,
+                "entries": effects(tx, n, &proposal)?,
+            }),
+        );
+        impact.affected_players = None;
+        impact
+            .warnings
+            .push("Consumers activate this generation at their next safe boundary.".into());
+        impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
+        if item.environment == "production" || !retirements.is_empty() {
+            impact.approvals.push("ops.production".into());
+        }
+        let name = item.environment.clone();
+        let gate = crate::distribution::rollout::Policy::load(tx, &(n, name.clone()))?;
+        Ok(
+            Prepared::new(json!((&item, &proposal, rows, gate)), impact, move |tx| {
+                publish::commit(tx, n, &item, &proposal, actor.account)?;
+                let m = &proposal.manifest;
+                Ok(Publication {
+                    release_id: m.release,
+                    environment: m.environment.clone(),
+                    generation: m.generation,
+                    digest: m.digest.to_string(),
+                })
+            })
+            .tracking(history::Resource::Environment(name)),
+        )
+    }
+}

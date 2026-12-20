@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{Dependency, Result};
 
 /// Editor guidance for one field, separate from validation constraints.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct FieldHint {
     /// Display name.
@@ -20,7 +20,7 @@ pub struct FieldHint {
 }
 
 /// Presentation metadata pinned to a schema version.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct EditorMetadata {
     /// Human-readable name of the type.
@@ -32,7 +32,7 @@ pub struct EditorMetadata {
 }
 
 /// An immutable, network-local definition of one version of a content type.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Schema {
     /// Stable family name, common to every version.
     pub id: String,
@@ -154,8 +154,7 @@ impl Schema {
             error.details["id"] = json!(id);
             error
         })?;
-        crate::builtin::validate(self, id, payload)?;
-        let mut edges = Vec::new();
+        let mut edges = crate::builtin::validate(self, id, payload)?;
         for (pointer, schema) in &self.references {
             let Some(field) = payload.pointer(pointer) else {
                 continue;
@@ -200,7 +199,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn valid_pointer(pointer: &str) -> bool {
+pub(crate) fn valid_pointer(pointer: &str) -> bool {
     (pointer.is_empty() || pointer.starts_with('/'))
         && pointer
             .split('~')

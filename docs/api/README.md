@@ -25,6 +25,99 @@ proxy differs from the listener. Serve Studio and the API on the same origin.
 The host ignores forwarding headers for login throttling. With `--json`,
 the readiness line contains the bound port and a TLS boolean.
 
+## Open Studio
+
+From the repository root, build the bundle, bootstrap the owner **once**
+while the control process is stopped, then start the host.
+
+```sh
+cargo xtask studio
+cargo run -p atoll -- auth bootstrap
+cargo run -p atoll -- api serve --origin http://localhost:8080
+```
+
+Open [Studio on localhost](http://localhost:8080/) and sign in with the
+default handle `owner` and the password you entered at the hidden prompt.
+For an existing installation skip bootstrap. To isolate a test installation,
+pass the same `--data-dir` to bootstrap and serve. The sign-in page always
+includes first-run instructions. The anonymous API does not expose whether an
+owner exists. Account creation stays outside Studio.
+
+The [Rust builder](../../xtask/src/studio.rs) checks the token
+projection and builds `atoll-studio` for `wasm32-unknown-unknown` in release
+mode. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
+into `~/.cargo/bin` when needed. The generated self-starting ES module,
+interpreter modules, CSS and WASM have content-hashed filenames. No separate
+JavaScript runtime or development server is needed.
+
+The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
+working directory at startup. Rebuild and restart after changes. Pass
+`--studio-dir <directory>` to load a different bundle. With no default bundle
+the development host continues to serve the API alone. For a self-contained
+executable, build in this order and distribute the resulting `atoll` binary.
+
+```sh
+cargo xtask studio
+cargo build --locked --release -p atoll --features embed-studio
+```
+
+An embedded host serves its compiled assets from any working directory.
+An explicit `--studio-dir` overrides them. Use the same `atoll api serve`
+arguments as above. Serve the root, route links, assets and `/v1` on the
+configured origin. Allow WebSocket upgrades through any terminating proxy.
+The host sends a revalidating index, immutable hashed assets and a policy
+allowing same-origin scripts and WebAssembly compilation without inline
+scripts or JavaScript string evaluation.
+
+The default **System** theme follows the device, including changes while
+Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
+first-party preference cookie. The host varies the index by cookie so the
+stylesheet can apply the chosen palette before the app loads. A blocked
+preference cookie leaves the choice active for the current page.
+
+### Verify the live view
+
+1. On **Overview**, check control uptime, build, operation count, stream
+   status and the UTC update time. The activity table shows committed
+   operations by outbox cursor, including replay. It keeps 50 rows and
+   follows up to four authorized mutations at once, listed above the table.
+   Only Overview opens event streams. Returning from the console resumes
+   each stream from its last cursor.
+2. Pause updates. In **Operations**, choose `role.create` on a disposable
+   installation. Supply a new role name and a JSON array of grants such as
+   `["system.read"]`. Try **Dry run**, then **Plan change**. Inspect the
+   network, environment (the current API host), resources, effects, expiry
+   and digest. Cancel to leave the store unchanged, or explicitly apply to
+   create the role. Return to Overview and resume to see the committed row.
+3. Stop the host. Once refresh or reconnect fails, the last confirmed
+   readings stay visible with a stale indication. Restart the same host
+   and retry. A revoked or expired session returns to sign-in.
+4. Open **This installation** to choose a network by name from
+   `network.list` or enter its ID. Switching scope keeps the destination,
+   requests a new scoped catalog and discards pending reviews.
+   The route carries only the operation name and optional network ID.
+   Player queries require an exact network scope and the appropriate grants.
+   Opening `/operations/player.lookup` without a network offers a picker or
+   setup guidance. Unknown operations show a message inside the console.
+   With both `player.lookup` and `player.sessions`, look up a player by
+   current name. Studio follows the returned reference, refreshing the last
+   confirmed session every 15 seconds until you pause or leave Overview.
+5. On Overview, compare desired replicas with running instances from
+   `group.list` and `instance.list`. Running counts ready or allocated
+   instances that still have run intent. The state breakdown includes
+   starting, draining, stopped and failed instances. The installation view
+   reads up to four networks per page. Player totals and tick rate await
+   reports from connected servers.
+6. Check keyboard navigation, the command palette, all three theme choices,
+   reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
+   session on the host. Reload to verify that the cookie no longer grants
+   access.
+
+Run `cargo test -p atoll --features embed-studio --test studio` after
+building the bundle to exercise both serving paths on a temporary listener,
+including the browser login exchange. The default test uses a small fixture
+for directory serving so native tests can run before a browser build.
+
 ## Authenticate
 
 Use one identity per request. A delegated API credential goes in the
@@ -42,7 +135,7 @@ exact network in `X-Atoll-Scope`. Bind the non-secret credential IDs with
 The host rejects node bearers on all other HTTP routes, including discovery.
 Operators inspect samples with `node.health` under `network.read`.
 
-Only `POST /v1/operations/auth.login` accepts an anonymous invocation.
+Only `POST /v1/operations/auth.login` accepts an anonymous management invocation.
 Plan with the handle, password and optional second factor in `input`, then
 apply with the identical input and the returned plan ID. For native callers
 without Origin, the applied result contains a one-time session secret.
@@ -102,6 +195,69 @@ The default request budget is 256 KiB of JSON, 240 requests per minute
 with continuous refill and 16 concurrent requests or streams per subject.
 Discovery and top-level lists default to 100 items per page. Hosts can
 override these defaults with `Api::with_limits`.
+
+Each discovery descriptor includes full input and output JSON Schemas.
+The [discovery regression test](../../crates/atoll-api/tests/operations.rs)
+requires every default-size `GET /v1/operations` page for an owner to stay
+under **512 KiB (524,288 bytes)** of uncompressed JSON, including the
+envelope and cursor. This per-page budget leaves room for richer schemas
+as the catalog grows across pages. Only CI enforces this budget.
+Run `cargo test -p atoll-api --test operations discover -- --nocapture`
+to see page sizes and separate totals for input and output schemas.
+
+## Publish and download packs
+
+The [build worker](../../crates/atoll-pack/README.md#build-and-stage) stages
+a verified stack in the publisher's scope. Use the normal operation envelope
+for these [registry calls](../../crates/atoll-ops/src/packs.rs). A selection
+contains `release` (a typed release ID) and optional `target` (defaults to
+`java-26.4.1`). The `java-1.21.4` fixture is a compiler target only.
+
+| Operation | Grant | Input and result |
+| --- | --- | --- |
+| `pack.publish` | `content.publish` | Plan and apply a selection. The reviewed ZIPs become public together. Manifest and registry bytes remain private. |
+| `pack.list` | `content.read` | Pass `{}` for published packs grouped by release and target in this scope. |
+| `pack.delivery` | `content.read` | Pass a selection for ordered URLs, lengths, BLAKE3 digests, Java SHA-1 hashes, dependencies, required flags and fresh per-push UUIDs. |
+
+Java clients fetch `GET /packs/{digest}.zip` without credentials. A digest
+is 64 lowercase hexadecimal digits. Only published ZIPs resolve. Responses
+use `application/zip`, a strong quoted ETag and one year of public immutable
+caching. `HEAD` returns metadata. `If-None-Match` can return 304. A single
+byte range supports closed, open-ended and suffix requests with 206 or 416.
+Multipart requests and stale `If-Range` validators get the complete ZIP.
+
+The [API host](../../crates/atoll-api/src/lib.rs) advertises its configured
+origin by default. Set `Api::with_pack_host` with a parsed `PublicBaseUrl`
+and `packs::PackLimits` to override it. A reverse proxy must strip any
+configured path prefix before routing to `/packs/`. Use a reachable HTTP(S)
+base without credentials, query or fragment. The default local base is
+`http://localhost:8080`. No request header selects a download host.
+
+The public host allows 16 concurrent lookups or streams and 120 requests per
+minute per socket peer, with continuous refill. Saturation returns 503 and
+peer throttling returns 429. Supply socket connect info on the listener.
+Clients behind the same reverse proxy share its budget. Listeners without
+connect info share one budget across all peers.
+
+## Inspect custom items and plan a give
+
+These [item operations](../../crates/atoll-ops/src/items.rs) take a published
+`release` in the same scope as the pack. They use the pinned Java target.
+Staged builds, unpublished drafts and restricted Kraken projections cannot
+supply item definitions. Use permanent content IDs for `id`.
+
+| Operation | Grant | Additional input and result |
+| --- | --- | --- |
+| `item.list` | `content.read` | List active IDs, keys, materials and model selectors in ID order. |
+| `item.get` | `content.read` | Pass `id` for the definition, model selector and compiled patch. |
+| `item.preview` | `content.read` | Pass `id` and `locale` for Java name and lore components and the model reference. |
+| `item.give` | `content.write` | Pass `player` (non-nil UUID), `id`, `count` and `locale` for a proposed canonical stack and recipient. |
+| `item.lookup` | `content.read` | Pass a complete `stack` and its `locale` to validate it and retrieve its definition. |
+
+`item.give` is a read-only planning call in every mode. It leaves inventory
+unchanged and issues no execution credential. The engine must authorize
+delivery separately and verify the active release, recipient and inventory.
+See the [item definition and pre-write contract](../development/custom-items.md).
 
 ## Follow a job
 

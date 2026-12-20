@@ -1,19 +1,216 @@
-//! Studio web application built with Dioxus for client-side WebAssembly and served as static
-//! assets by `atoll`.
-//!
-//! Roadmap steps 19, 69, 71–74, 79, 80, 86, 87 and 96.
+//! Atoll Studio. The browser owns the staff cookie. Every workspace is bound
+//! to one exact API scope for the lifetime of its requests and subscriptions.
 
-use std::process::ExitCode;
+mod auth;
+mod console;
+mod control;
+mod live;
+mod networks;
+mod overview;
+mod player;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod route_tests;
+mod theme;
+mod workspace;
 
-fn main() -> ExitCode {
-    if std::env::args_os().skip(1).eq(["--version"]) {
+use atoll_client::Client;
+use atoll_types::{NetworkId, Scope};
+use atoll_ui::{Button, EmptyKind, EmptyState};
+use dioxus::prelude::*;
+use theme::Palette;
+
+fn main() {
+    if cfg!(target_arch = "wasm32") {
+        dioxus::launch(App);
+    } else if std::env::args_os().skip(1).eq(["--version"]) {
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
+    } else {
+        eprintln!("Build the browser app with cargo xtask studio, then run atoll api serve.");
+    }
+}
+
+/// Preserve an unknown segment for the console's not-found state. Only a
+/// descriptor from the authorized catalog can become an actual request.
+#[derive(Clone, Debug, PartialEq)]
+struct OperationName(String);
+
+impl std::str::FromStr for OperationName {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        if !matches!(name, "" | "." | "..")
+            && !name.contains(['/', '?', '#', '\\'])
+            && !name.chars().any(char::is_control)
+        {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err("Invalid operation name")
+        }
+    }
+}
+
+impl std::fmt::Display for OperationName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Routable)]
+enum Route {
+    #[layout(Installation)]
+    #[redirect("/?:network", |network: Option<String>| Route::Overview { network })]
+    #[redirect("/index.html?:network", |network: Option<String>| Route::Overview { network })]
+    #[route("/overview?:network")]
+    Overview { network: Option<String> },
+    #[route("/operations?:network")]
+    Operations { network: Option<String> },
+    #[route("/operations/:name?:network")]
+    Operation {
+        name: OperationName,
+        network: Option<String>,
+    },
+}
+
+impl Route {
+    fn network(&self) -> Result<Option<NetworkId>, atoll_types::ParseIdError> {
+        match self {
+            Self::Overview { network }
+            | Self::Operations { network }
+            | Self::Operation { network, .. } => network.as_deref().map(str::parse).transpose(),
+        }
     }
 
-    eprintln!(
-        "{} is a stub. Only --version is available.",
-        env!("CARGO_PKG_NAME")
-    );
-    ExitCode::FAILURE
+    fn overview(id: Option<NetworkId>) -> Self {
+        Self::Overview {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+
+    fn with_network(&self, id: Option<NetworkId>) -> Self {
+        match self {
+            Self::Overview { .. } => Self::overview(id),
+            Self::Operations { .. } => Self::operations(id, String::new()),
+            Self::Operation { name, .. } => Self::operations(id, name.0.clone()),
+        }
+    }
+
+    fn operations(id: Option<NetworkId>, name: String) -> Self {
+        let network = id.map(|id| id.to_string());
+        if name.is_empty() {
+            Self::Operations { network }
+        } else {
+            Self::Operation {
+                network,
+                name: OperationName(name),
+            }
+        }
+    }
+}
+
+#[component]
+fn App() -> Element {
+    theme::use_preference();
+    rsx! { Router::<Route> {} }
+}
+
+fn origin_client() -> Option<Client> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let origin = web_sys::window()?.location().origin().ok()?;
+        Client::new(&origin).ok()
+    }
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    {
+        try_consume_context::<Client>()
+    }
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    None
+}
+
+#[component]
+fn Installation() -> Element {
+    let route = use_route::<Route>();
+    let nav = use_navigator();
+    #[cfg(target_arch = "wasm32")]
+    let version = auth::use_session_version();
+    #[cfg(not(target_arch = "wasm32"))]
+    let version = 0;
+    let Ok(network) = route.network() else {
+        // An invalid scope must never quietly become global administration.
+        return rsx! {
+            main {
+                EmptyState { title: "Unknown network ID", kind: EmptyKind::Unavailable,
+                    guidance: "Check the link or open the installation to select a network.",
+                    action: rsx! { Button { label: "Open installation", on_press: move |_| {
+                        nav.replace(Route::overview(None));
+                    } } }
+                }
+            }
+        };
+    };
+    let key = network.map(|id| id.to_string()).unwrap_or_default();
+    // A keyed fragment remounts every scope-owned hook, including draft
+    // state, the client's immutable scope, outstanding reads and sockets.
+    rsx! { for network in [network] { Session { key: "{version}/{key}", network } } }
+}
+
+#[component]
+fn Session(network: Option<NetworkId>) -> Element {
+    let Some(base) = use_hook(origin_client) else {
+        return rsx! { main {
+            EmptyState { kind: EmptyKind::Unavailable, title: "Cannot connect to Studio",
+                guidance: "Open Studio on the API’s HTTPS origin or on localhost." }
+        } };
+    };
+    let installation = use_signal(|| base.clone());
+    let client = use_signal(|| match network {
+        Some(id) => base.with_scope(Scope::Network(id)),
+        None => base,
+    });
+    rsx! { auth::Gate { client, installation, network } }
+}
+
+#[component]
+fn Overview(network: Option<String>) -> Element {
+    rsx! { overview::OverviewScreen {} }
+}
+
+#[component]
+fn Operations(network: Option<String>) -> Element {
+    rsx! { workspace::OperationsScreen { selected: String::new() } }
+}
+
+#[component]
+fn Operation(name: OperationName, network: Option<String>) -> Element {
+    rsx! { workspace::OperationsScreen { selected: name.0 } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_preserve_the_exact_scope_and_fail_closed_on_invalid_ids() {
+        let id = NetworkId::generate();
+        for route in [
+            Route::overview(Some(id)),
+            Route::operations(Some(id), "player.lookup".into()),
+            Route::operations(None, String::new()),
+        ] {
+            let parsed = route.to_string().parse::<Route>().unwrap();
+            assert_eq!(parsed, route);
+        }
+        assert!(
+            "/operations/role.assign?network=invalid"
+                .parse::<Route>()
+                .unwrap()
+                .network()
+                .is_err()
+        );
+        assert_eq!("/".parse::<Route>().unwrap(), Route::overview(None));
+        assert_eq!(
+            format!("/?network={id}").parse::<Route>().unwrap(),
+            Route::overview(Some(id))
+        );
+    }
 }

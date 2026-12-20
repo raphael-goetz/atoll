@@ -62,11 +62,12 @@ pub struct CompiledMotd {
 }
 
 /// One resolved two-line description.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct MotdPreview {
     /// Interval between evaluations.
     pub refresh_ticks: u16,
     /// First and second lines with independent style roots.
+    #[schemars(with = "[super::RenderedSchema; 2]")]
     pub lines: [Rendered; 2],
 }
 
@@ -221,7 +222,7 @@ pub struct CompiledServerList {
 }
 
 /// Displayed player counts. The real count may exceed the advertised maximum.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct DisplayedPlayers {
     /// Current count from the selected provider.
     pub online: u32,
@@ -230,7 +231,7 @@ pub struct DisplayedPlayers {
 }
 
 /// The fields a status adapter needs, without any admission configuration.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ServerListPreview {
     /// Resolved description and refresh interval.
     pub motd: MotdPreview,
@@ -239,6 +240,7 @@ pub struct ServerListPreview {
     /// Absent if the count is hidden.
     pub players: Option<DisplayedPlayers>,
     /// Resolved rich text for editor inspection.
+    #[schemars(with = "super::RenderedSchema")]
     pub version: Rendered,
     /// Section-formatted string for Java's string-only `version.name`.
     pub version_name: String,

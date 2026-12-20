@@ -10,7 +10,9 @@ use serde_json::Value;
 /// The namespace and each slash-separated path component consist of lowercase
 /// ASCII letters, digits, dots, underscores or hyphens. Empty components and
 /// the special components `.` and `..` are forbidden.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(try_from = "String")]
 pub struct ContentKey(String);
 
@@ -65,7 +67,19 @@ impl fmt::Display for ContentKey {
 }
 
 /// A network-local pin for a draft or immutable release manifest.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 pub struct RevisionRef {
     /// Permanent identity, independent of the current lookup key.
     pub id: ContentId,
@@ -74,7 +88,7 @@ pub struct RevisionRef {
 }
 
 /// A typed edge in an authored revision. A release resolves it to a specific pin.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Dependency {
     /// JSON Pointer to this occurrence in the payload, including any array index.
     pub path: String,
@@ -85,7 +99,7 @@ pub struct Dependency {
 }
 
 /// One immutable save. The default type includes the canonical JSON payload.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContentRevision<P = Value> {
     /// Permanent identity.
     pub id: ContentId,
@@ -104,6 +118,7 @@ pub struct ContentRevision<P = Value> {
     /// References extracted from declared fields in deterministic order.
     pub dependencies: Vec<Dependency>,
     /// BLAKE3 address of the canonical payload bytes alone.
+    #[schemars(with = "String")]
     pub digest: BlobId,
     /// True for the terminal retirement revision, which retains the last payload.
     pub tombstone: bool,

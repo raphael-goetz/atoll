@@ -1,19 +1,22 @@
 use std::{collections::BTreeSet, num::NonZeroU32, time::Duration};
 
-use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction};
-use atoll_types::{NetworkId, Timestamp};
+use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction};
+use atoll_types::{AccountId, NetworkId, OperationId, ReleaseId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::{Acknowledgement, Grant, Hub, Phase, grant::denied};
 use crate::{
-    Result,
-    release::{conflict, environment},
-    schema::invalid,
+    Candidate, ReleaseManifest, Result, draft,
+    history::{self, Attribution},
+    publish,
+    release::{GENERATIONS, conflict, environment, release},
+    schema::{invalid, valid_id},
 };
 
 /// Gate the next committed generation. A schedule and group filter can be
-/// combined. Later releases wait behind the gate until [Hub::finish_rollout].
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// combined. Use [Hub::schedule_guarded] for automatic forward recovery.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Rollout {
     /// Must be the environment's next generation when scheduled.
     pub generation: u64,
@@ -25,6 +28,22 @@ pub struct Rollout {
     pub reject_at: NonZeroU32,
 }
 
+/// A staff decision restricted to this reviewed candidate and its exact parent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Recovery {
+    /// Approved deployment digest.
+    pub candidate: BlobId,
+    /// Prior compatible release.
+    pub baseline: ReleaseId,
+    /// Account authorizing recovery when scheduling the canary.
+    pub authorized_by: AccountId,
+    /// Decision time for attribution retention. Older gates may lack a date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_at: Option<Timestamp>,
+    /// New generation committed atomically with the threshold rejection.
+    pub restored: Option<ReleaseId>,
+}
+
 /// Current gate and rejection evidence, durable across hub restarts.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RolloutStatus {
@@ -32,12 +51,19 @@ pub struct RolloutStatus {
     pub plan: Rollout,
     /// Consumers rejecting this exact generation, deduplicated across retries.
     pub rejected: BTreeSet<String>,
+    /// Absent for the original halt-only policy.
+    #[serde(default)]
+    pub recovery: Option<Recovery>,
 }
 
 impl RolloutStatus {
     /// No new consumer can receive this candidate once the threshold is met.
     pub fn halted(&self) -> bool {
         self.rejected.len() >= self.plan.reject_at.get() as usize
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovery.as_ref().is_some_and(|r| r.restored.is_some())
     }
 }
 
@@ -55,17 +81,21 @@ pub struct ConsumerStatus {
     pub active: Option<Acknowledgement>,
     /// Latest failure, including its generation, time and redacted reason.
     pub rejected: Option<Acknowledgement>,
+    /// First generation in an ongoing replay or unacknowledged installation.
+    #[serde(default)]
+    pub pending_from: Option<u64>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Policy {
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Policy {
     floor: u64,
-    rollout: Option<RolloutStatus>,
+    pub(crate) rollout: Option<RolloutStatus>,
 }
 
-type Scope = (NetworkId, String);
-const POLICY: Table<Scope, Policy> = Table::new("kraken.distribution", 1);
+pub(crate) type Scope = (NetworkId, String);
+pub(crate) const POLICY: Table<Scope, Policy> = Table::new("kraken.distribution", 1);
 const STATUS: Table<(Scope, String), ConsumerStatus> = Table::new("kraken.consumers", 1);
+const CONSUMERS: Table<Scope, BTreeSet<String>> = Table::new("kraken.consumer_index", 1);
 
 pub(super) struct Window {
     pub(super) desired: u64,
@@ -74,78 +104,371 @@ pub(super) struct Window {
     pub(super) wake: Option<Duration>,
 }
 
+impl Policy {
+    pub(crate) fn load(tx: &impl ReadTransaction, scope: &Scope) -> atoll_store::Result<Self> {
+        Ok(tx
+            .get(POLICY, scope)?
+            .map(|row| row.value)
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn save(
+        &self,
+        tx: &mut impl WriteTransaction,
+        scope: &Scope,
+    ) -> atoll_store::Result<()> {
+        tx.put(POLICY, scope, self, None)?;
+        tx.append("kraken.distribution.changed", scope)?;
+        Ok(())
+    }
+
+    fn schedule(&mut self, head: u64, plan: Rollout, recovery: Option<Recovery>) -> Result<()> {
+        if self.rollout.as_ref().is_some_and(|r| !r.recovered())
+            || head.checked_add(1) != Some(plan.generation)
+        {
+            return Err(conflict("schedule an ungated next generation"));
+        }
+        if plan.groups.len() > 100 || plan.groups.iter().any(|g| g.len() > 128 || !valid_id(g)) {
+            return Err(invalid(
+                "provide up to 100 rollout groups of at most 128 bytes",
+            ));
+        }
+        self.rollout = Some(RolloutStatus {
+            plan,
+            rejected: BTreeSet::new(),
+            recovery,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn guard(
+        &mut self,
+        tx: &impl ReadTransaction,
+        scope: &Scope,
+        plan: Rollout,
+        candidate: BlobId,
+        actor: AccountId,
+    ) -> Result<ReleaseManifest> {
+        let n = scope.0;
+        let env = environment(tx, n, &scope.1)?;
+        let proposal = publish::candidate(tx, n, candidate)?;
+        let item = draft::draft(tx, n, proposal.draft)?;
+        if item.environment != scope.1 {
+            return Err(conflict(
+                "rollout candidate targets a different environment",
+            ));
+        }
+        let proposal = publish::approved(tx, n, &item, candidate)?;
+        let id = env
+            .active
+            .ok_or_else(|| invalid("automatic recovery needs a published baseline"))?;
+        let baseline = release(tx, n, id)?;
+        env.check(&baseline.compatibility)?;
+        crate::restore::compatible(tx, n, &baseline, &proposal.manifest)?;
+        self.schedule(
+            env.generation,
+            plan,
+            Some(Recovery {
+                candidate,
+                baseline: id,
+                authorized_by: actor,
+                authorized_at: Some(Timestamp::now()),
+                restored: None,
+            }),
+        )?;
+        Ok(baseline)
+    }
+
+    pub(crate) fn finish(&mut self, generation: u64, head: u64) -> Result<()> {
+        let gate = self
+            .rollout
+            .take()
+            .filter(|r| r.plan.generation == generation)
+            .ok_or_else(|| conflict("rollout changed"))?;
+        if gate.halted() {
+            if head <= generation {
+                return Err(conflict("supersede the halted release before resuming"));
+            }
+            self.floor = self.floor.max(generation + 1);
+        } else if head >= generation && gate.plan.start_at.is_some_and(|at| at > Timestamp::now()) {
+            return Err(conflict(
+                "wait until the scheduled start before expanding the rollout",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// No competing draft can consume an authorized canary's generation. When
+/// verification failed at the threshold, allow a reviewed manual replacement.
+pub(crate) fn check_rollout(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    proposal: &Candidate,
+) -> Result<()> {
+    let scope = (network, proposal.manifest.environment.clone());
+    let mut policy = Policy::load(tx, &scope)?;
+    if let Some(gate) = &policy.rollout
+        && let Some(recovery) = &gate.recovery
+    {
+        if gate.recovered() {
+            policy.rollout = None;
+            policy.save(tx, &scope)?;
+        } else if !gate.halted() && recovery.candidate != proposal.digest {
+            return Err(conflict(
+                "finish the guarded rollout before publishing another candidate",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_settings(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    name: &str,
+) -> Result<()> {
+    if Policy::load(tx, &(network, name.to_owned()))?
+        .rollout
+        .is_some_and(|gate| gate.recovery.is_some() && !gate.halted())
+    {
+        return Err(conflict(
+            "finish the guarded rollout before changing settings",
+        ));
+    }
+    Ok(())
+}
+
+// Consumer identities and live deployment state stay out of editorial backups.
+// An unresolved canary must not turn into a general release on import.
+pub(crate) fn check_backup(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    name: &str,
+) -> atoll_store::Result<()> {
+    if Policy::load(tx, &(network, name.to_owned()))?
+        .rollout
+        .is_some_and(|gate| !gate.recovered())
+    {
+        return Err(conflict("resolve the rollout before exporting this network").into());
+    }
+    Ok(())
+}
+
+/// Keep the baseline, the gated candidate and every installation between the
+/// last activation and the assigned head. This includes in-flight replay.
+pub(crate) fn retained_generations(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    name: &str,
+) -> atoll_store::Result<BTreeSet<u64>> {
+    let scope = (network, name.to_owned());
+    let mut pins = BTreeSet::new();
+    if let Some(gate) = Policy::load(tx, &scope)?.rollout {
+        pins.insert(gate.plan.generation - 1);
+        if gate.plan.generation <= environment(tx, network, name)?.generation {
+            pins.insert(gate.plan.generation);
+        }
+    }
+    if let Some(consumers) = tx.get(CONSUMERS, &scope)? {
+        for consumer in consumers.value {
+            let status = tx
+                .get(STATUS, &(scope.clone(), consumer))?
+                .ok_or_else(|| invalid("incomplete consumer index"))?
+                .value;
+            let active = status.active.map_or(0, |ack| ack.generation);
+            pins.extend([active, status.desired]);
+            if let Some(first) = status.pending_from {
+                pins.extend(first..=status.desired);
+            }
+            for ack in [status.downloaded, status.staged].into_iter().flatten() {
+                if ack.generation > active {
+                    pins.insert(ack.generation);
+                }
+            }
+        }
+    }
+    pins.remove(&0);
+    Ok(pins)
+}
+
+pub(crate) fn raise_floor(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    name: &str,
+    floor: u64,
+) -> atoll_store::Result<()> {
+    let scope = (network, name.to_owned());
+    let mut policy = Policy::load(tx, &scope)?;
+    if floor > policy.floor {
+        policy.floor = floor;
+        policy.save(tx, &scope)?;
+    }
+    Ok(())
+}
+
+fn window_in(
+    tx: &impl ReadTransaction,
+    scope: &Scope,
+    grant: &Grant,
+) -> atoll_store::Result<Window> {
+    let policy = Policy::load(tx, scope)?;
+    let head = environment(tx, scope.0, &scope.1)?.generation;
+    let mut desired = head;
+    let mut wake = None;
+    if let Some(gate) = policy.rollout
+        && head >= gate.plan.generation
+    {
+        let plan = &gate.plan;
+        let assigned = gate.halted()
+            && tx
+                .get(STATUS, &(scope.clone(), grant.consumer.clone()))?
+                .is_some_and(|s| s.value.desired >= plan.generation);
+        if gate.recovered() {
+            // Untouched consumers stay on the original baseline. Only consumers
+            // that received the canary need the new recovery generation.
+            if !assigned {
+                desired = plan.generation - 1;
+            }
+        } else {
+            wake = plan
+                .start_at
+                .and_then(|t| t.duration_since(Timestamp::now()))
+                .filter(|d| !d.is_zero());
+            let eligible = plan.groups.is_empty() || !plan.groups.is_disjoint(&grant.groups);
+            desired = if eligible && wake.is_none() && (!gate.halted() || assigned) {
+                plan.generation
+            } else {
+                plan.generation - 1
+            };
+        }
+    }
+    Ok(Window {
+        desired,
+        floor: policy.floor.min(desired),
+        tail: tx.outbox_tail()?,
+        wake,
+    })
+}
+
+/// Grant-restricted management reads must use the same gate as subscriptions.
+pub(crate) fn projected_release(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    grant: &Grant,
+) -> Result<Option<ReleaseId>> {
+    let scope = (network, grant.environment.clone());
+    let desired = window_in(tx, &scope, grant)?.desired;
+    let env = environment(tx, network, &scope.1)?;
+    if desired == env.generation {
+        return Ok(env.active);
+    }
+    if desired == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        tx.get(GENERATIONS, &(network, scope.1, desired))?
+            .ok_or_else(|| invalid("missing rollout generation"))?
+            .value,
+    ))
+}
+
 impl<S: Storage> Hub<S> {
     fn scope(&self) -> Scope {
         (self.cms.network, self.environment.clone())
     }
 
-    fn policy(&self, tx: &impl ReadTransaction) -> atoll_store::Result<Policy> {
-        Ok(tx
-            .get(POLICY, &self.scope())?
-            .map(|row| row.value)
-            .unwrap_or_default())
-    }
-
-    fn save(&self, tx: &mut impl WriteTransaction, policy: Policy) -> atoll_store::Result<()> {
-        tx.put(POLICY, &self.scope(), &policy, None)?;
-        tx.append("kraken.distribution.changed", self.scope())?;
-        Ok(())
+    // The operation registry supplies its own authenticated audit context.
+    // These direct administrative calls record the same changes locally.
+    fn edit_policy(
+        &self,
+        actor: Attribution,
+        action: &'static str,
+        edit: impl FnOnce(&S::Writer, &mut Policy) -> Result<()>,
+    ) -> Result<()> {
+        let scope = self.scope();
+        Ok(self.cms.store.write(|tx| {
+            let before = Policy::load(tx, &scope)?;
+            let mut after = before.clone();
+            edit(tx, &mut after)?;
+            after.save(tx, &scope)?;
+            history::record(tx, scope.0, actor, action, &scope.1, &before, &after)?;
+            Ok(())
+        })?)
     }
 
     /// Retire cursors strictly below this generation without deleting any
     /// releases, audit history or other outbox subscribers' events.
     pub fn compact(&self, floor: u64) -> Result<()> {
-        Ok(self.cms.store.write(|tx| {
-            let mut policy = self.policy(tx)?;
-            let head = environment(tx, self.cms.network, &self.environment)?.generation;
-            if floor < policy.floor || floor > head {
-                return Err(invalid("invalid replay floor").into());
-            }
-            policy.floor = floor;
-            self.save(tx, policy)
-        })?)
+        self.edit_policy(
+            self.cms.attribution.clone(),
+            "kraken.rollout.compact",
+            |tx, policy| {
+                let head = environment(tx, self.cms.network, &self.environment)?.generation;
+                if floor < policy.floor || floor > head {
+                    return Err(invalid("invalid replay floor"));
+                }
+                policy.floor = floor;
+                Ok(())
+            },
+        )
     }
 
-    /// Install a gate atomically with respect to concurrent publication.
+    /// Install a halt-only gate for the next generation.
     pub fn schedule(&self, plan: Rollout) -> Result<()> {
-        Ok(self.cms.store.write(|tx| {
-            let mut policy = self.policy(tx)?;
-            let head = environment(tx, self.cms.network, &self.environment)?.generation;
-            if policy.rollout.is_some() || head.checked_add(1) != Some(plan.generation) {
-                return Err(conflict("schedule an ungated next generation").into());
-            }
-            policy.rollout = Some(RolloutStatus {
-                plan,
-                rejected: BTreeSet::new(),
-            });
-            self.save(tx, policy)
-        })?)
+        self.edit_policy(
+            self.cms.attribution.clone(),
+            "kraken.rollout.schedule",
+            |tx, policy| {
+                let head = environment(tx, self.cms.network, &self.environment)?.generation;
+                policy.schedule(head, plan, None)
+            },
+        )
+    }
+
+    /// Preauthorize recovery to the current head for one approved candidate.
+    /// Publish that candidate through the ordinary review and publication path.
+    pub fn schedule_guarded(
+        &self,
+        plan: Rollout,
+        candidate: BlobId,
+        actor: AccountId,
+    ) -> Result<()> {
+        let scope = self.scope();
+        let base = self.cms.store.read(|tx| {
+            let mut policy = Policy::load(tx, &scope)?;
+            Ok(policy.guard(tx, &scope, plan.clone(), candidate, actor)?)
+        })?;
+        self.cms.verify(&base)?;
+        self.edit_policy(
+            self.cms.attribution.by(actor),
+            "kraken.rollout.schedule",
+            |tx, policy| {
+                policy.guard(tx, &scope, plan, candidate, actor)?;
+                Ok(())
+            },
+        )
     }
 
     /// Inspect the current gate.
     pub fn rollout(&self) -> Result<Option<RolloutStatus>> {
-        Ok(self.cms.store.read(|tx| Ok(self.policy(tx)?.rollout))?)
+        Ok(self
+            .cms
+            .store
+            .read(|tx| Ok(Policy::load(tx, &self.scope())?.rollout))?)
     }
 
-    /// Expand a successful canary. A halted candidate can only be cleared
-    /// after a superseding release, forcing a fresh snapshot past the failure.
+    /// Expand a successful canary, cancel an unpublished gate or acknowledge
+    /// recovery. Never replay a failed generation when widening delivery.
     pub fn finish_rollout(&self, generation: u64) -> Result<()> {
-        Ok(self.cms.store.write(|tx| {
-            let mut policy = self.policy(tx)?;
-            let gate = policy
-                .rollout
-                .take()
-                .filter(|r| r.plan.generation == generation)
-                .ok_or_else(|| conflict("rollout changed"))?;
-            let head = environment(tx, self.cms.network, &self.environment)?.generation;
-            if gate.halted() {
-                if head <= generation {
-                    return Err(conflict("supersede the halted release before resuming").into());
-                }
-                policy.floor = policy.floor.max(generation + 1);
-            }
-            self.save(tx, policy)
-        })?)
+        self.edit_policy(
+            self.cms.attribution.clone(),
+            "kraken.rollout.finish",
+            |tx, policy| {
+                let head = environment(tx, self.cms.network, &self.environment)?.generation;
+                policy.finish(generation, head)
+            },
+        )
     }
 
     /// Look up the latest desired, downloaded, staged, active and rejected
@@ -158,56 +481,49 @@ impl<S: Storage> Hub<S> {
             .map(|r| r.value))
     }
 
-    fn window_in(&self, tx: &impl ReadTransaction, grant: &Grant) -> atoll_store::Result<Window> {
-        let policy = self.policy(tx)?;
-        let head = environment(tx, self.cms.network, &self.environment)?.generation;
-        let mut desired = head;
-        let mut wake = None;
-        if let Some(gate) = policy.rollout
-            && head >= gate.plan.generation
-        {
-            let plan = &gate.plan;
-            wake = plan
-                .start_at
-                .and_then(|t| t.duration_since(Timestamp::now()))
-                .filter(|d| !d.is_zero());
-            let eligible = plan.groups.is_empty() || !plan.groups.is_disjoint(&grant.groups);
-            // After a halt, never issue this generation to an untouched consumer.
-            let assigned = gate.halted()
-                && tx
-                    .get(STATUS, &(self.scope(), grant.consumer.clone()))?
-                    .is_some_and(|s| s.value.desired >= plan.generation);
-            desired = if eligible && wake.is_none() && (!gate.halted() || assigned) {
-                plan.generation
-            } else {
-                plan.generation - 1
-            };
-        }
-        Ok(Window {
-            desired,
-            floor: policy.floor.min(desired),
-            tail: tx.outbox_tail()?,
-            wake,
-        })
-    }
-
     pub(super) fn window(&self, grant: &Grant) -> Result<Window> {
         grant.check()?;
-        Ok(self.cms.store.read(|tx| self.window_in(tx, grant))?)
+        Ok(self
+            .cms
+            .store
+            .read(|tx| window_in(tx, &self.scope(), grant))?)
     }
 
-    // Repeat the eligibility check under the writer so a racing rejection
-    // cannot admit another canary after the threshold has been reached.
-    pub(super) fn assign(&self, grant: &Grant, generation: u64) -> Result<()> {
-        let key = (self.scope(), grant.consumer.clone());
+    // Recheck the delivered generation under the writer so a racing recovery
+    // or compaction cannot leak a skipped candidate or a reclaimed generation.
+    pub(super) fn assign(&self, grant: &Grant, desired: u64, delivered: u64) -> Result<()> {
+        let scope = self.scope();
+        let key = (scope.clone(), grant.consumer.clone());
         self.cms.store.write(|tx| {
             grant.check()?;
-            if self.window_in(tx, grant)?.desired < generation {
+            let window = window_in(tx, &scope, grant)?;
+            if window.desired < desired || delivered < window.floor {
                 return Err(denied().into());
             }
-            let mut status = tx.get(STATUS, &key)?.map(|s| s.value).unwrap_or_default();
-            status.desired = status.desired.max(generation);
-            tx.put(STATUS, &key, &status, None)?;
+            let before = tx.get(STATUS, &key)?.map(|row| row.value);
+            if before.is_none() {
+                let mut consumers = tx
+                    .get(CONSUMERS, &scope)?
+                    .map(|r| r.value)
+                    .unwrap_or_default();
+                consumers.insert(grant.consumer.clone());
+                tx.put(CONSUMERS, &scope, &consumers, None)?;
+            }
+            let mut status = before.clone().unwrap_or_default();
+            status.desired = status.desired.max(desired);
+            status.pending_from = Some(status.pending_from.map_or(delivered, |g| g.min(delivered)));
+            if before.as_ref() != Some(&status) {
+                tx.put(STATUS, &key, &status, None)?;
+                history::record(
+                    tx,
+                    scope.0,
+                    delivery(grant),
+                    "kraken.rollout.assign",
+                    &key,
+                    &before,
+                    &status,
+                )?;
+            }
             Ok(())
         })?;
         Ok(())
@@ -222,25 +538,38 @@ impl<S: Storage> Hub<S> {
         {
             return Err(denied());
         }
+        let scope = self.scope();
+        // Verify retained bytes outside the writer. A failed verification must
+        // still persist the rejection and halt delivery for manual recovery.
+        let verified = if matches!(ack.phase, Phase::Rejected(_)) {
+            self.rollout()?
+                .filter(|gate| {
+                    gate.plan.generation == ack.generation
+                        && !gate.halted()
+                        && !gate.rejected.contains(&ack.consumer)
+                })
+                .and_then(|gate| gate.recovery)
+                .map(|recovery| self.cms.release(recovery.baseline))
+                .transpose()?
+                .filter(|base| self.cms.verify(base).is_ok())
+        } else {
+            None
+        };
         self.cms.store.write(|tx| {
             grant.check()?;
-            let key = (self.scope(), grant.consumer.clone());
-            let mut status = tx.get(STATUS, &key)?.ok_or_else(denied)?.value;
+            let key = (scope.clone(), grant.consumer.clone());
+            let before = tx.get(STATUS, &key)?.ok_or_else(denied)?.value;
+            let mut status = before.clone();
             if ack.generation > status.desired {
                 return Err(denied().into());
             }
+            let correlation = OperationId::generate();
             let slot = match ack.phase {
                 Phase::Downloaded => &mut status.downloaded,
                 Phase::Staged => &mut status.staged,
                 Phase::Activated => &mut status.active,
                 Phase::Rejected(_) => {
-                    let mut policy = self.policy(tx)?;
-                    if let Some(gate) = &mut policy.rollout
-                        && gate.plan.generation == ack.generation
-                        && gate.rejected.insert(ack.consumer.clone())
-                    {
-                        self.save(tx, policy)?;
-                    }
+                    reject(tx, &scope, &ack, verified.as_ref(), correlation)?;
                     &mut status.rejected
                 }
             };
@@ -248,11 +577,96 @@ impl<S: Storage> Hub<S> {
                 old.generation < ack.generation
                     || (old.generation == ack.generation && old.at < ack.at)
             }) {
+                let activated = matches!(ack.phase, Phase::Activated);
+                let generation = ack.generation;
                 *slot = Some(ack);
+                if activated {
+                    status.pending_from = (generation < status.desired).then(|| generation + 1);
+                }
                 tx.put(STATUS, &key, &status, None)?;
+                history::record(
+                    tx,
+                    scope.0,
+                    Attribution {
+                        correlation: Some(correlation),
+                        ..delivery(grant)
+                    },
+                    "kraken.rollout.acknowledge",
+                    &key,
+                    &before,
+                    &status,
+                )?;
             }
             Ok(())
         })?;
         Ok(())
     }
+}
+
+fn delivery(grant: &Grant) -> Attribution {
+    Attribution {
+        actor: history::Subject::Consumer(BlobId::digest(grant.consumer.as_bytes())),
+        reason: history::Reason::Delivery,
+        ..Attribution::system()
+    }
+}
+
+fn reject(
+    tx: &mut impl WriteTransaction,
+    scope: &Scope,
+    ack: &Acknowledgement,
+    verified: Option<&ReleaseManifest>,
+    correlation: OperationId,
+) -> atoll_store::Result<()> {
+    let before = Policy::load(tx, scope)?;
+    let mut policy = before.clone();
+    let Some(gate) = &mut policy.rollout else {
+        return Ok(());
+    };
+    if gate.plan.generation != ack.generation
+        || gate.halted()
+        || !gate.rejected.insert(ack.consumer.clone())
+    {
+        return Ok(());
+    }
+    let mut action = "kraken.rollout.reject";
+    if gate.halted()
+        && let Some(recovery) = &mut gate.recovery
+    {
+        if let Some(base) = verified.filter(|m| m.release == recovery.baseline) {
+            let env = environment(tx, scope.0, &scope.1)?;
+            let id = env
+                .active
+                .filter(|_| env.generation == ack.generation)
+                .ok_or_else(|| conflict("rollout generation changed"))?;
+            let failed = release(tx, scope.0, id)?;
+            let restored = crate::restore::automatic(
+                tx,
+                scope.0,
+                &failed,
+                base,
+                recovery.authorized_by,
+                gate.rejected.len(),
+                correlation,
+            )?;
+            policy.floor = policy.floor.max(restored.generation);
+            recovery.restored = Some(restored.release);
+        } else {
+            action = "kraken.rollout.recovery_blocked";
+        }
+    }
+    policy.save(tx, scope)?;
+    history::record(
+        tx,
+        scope.0,
+        Attribution {
+            correlation: Some(correlation),
+            ..Attribution::system()
+        },
+        action,
+        &scope.1,
+        &before,
+        &policy,
+    )?;
+    Ok(())
 }

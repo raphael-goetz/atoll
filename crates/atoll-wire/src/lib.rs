@@ -15,9 +15,11 @@ pub mod edge;
 pub mod exchange;
 mod frame;
 mod join;
+pub mod limbo;
 mod play;
 pub mod serverbound;
 mod status;
+pub mod switch;
 
 pub use frame::{FrameReader, FrameWriter, read_frame, write_frame};
 pub use join::{ConfigPacket, LoginPacket, decode_config, decode_login};

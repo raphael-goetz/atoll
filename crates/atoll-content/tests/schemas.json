@@ -520,6 +520,47 @@
           }
         ]
       },
+      "Consumable": {
+        "description": "Simple consumption without potion effects or arbitrary payloads.",
+        "type": "object",
+        "properties": {
+          "animation": {
+            "description": "Client use animation and matching generic sound.",
+            "$ref": "#/$defs/ConsumeAnimation"
+          },
+          "consume_particles": {
+            "description": "Show particles during use.",
+            "type": "boolean"
+          },
+          "consume_seconds": {
+            "description": "Time until the action completes.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "consume_seconds",
+          "animation",
+          "consume_particles"
+        ]
+      },
+      "ConsumeAnimation": {
+        "description": "Supported consumption actions.",
+        "oneOf": [
+          {
+            "description": "Ordinary food.",
+            "type": "string",
+            "const": "eat"
+          },
+          {
+            "description": "Drinking from a container.",
+            "type": "string",
+            "const": "drink"
+          }
+        ]
+      },
       "ContentId": {
         "type": "string",
         "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
@@ -631,6 +672,47 @@
           "tick",
           "value"
         ]
+      },
+      "CustomModelData": {
+        "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
+        "type": "object",
+        "properties": {
+          "colors": {
+            "description": "Packed color values.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "flags": {
+            "description": "Boolean conditions.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "boolean"
+            }
+          },
+          "floats": {
+            "description": "Numeric values, in selector index order.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "strings": {
+            "description": "String selectors.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "Definition": {
         "description": "A kind tag and its corresponding authored payload.",
@@ -1285,12 +1367,17 @@
             "$ref": "#/$defs/ItemComponents",
             "default": {
               "attribute_modifiers": [],
+              "consumable": null,
+              "custom_model_data": null,
               "durability": null,
               "enchantable": null,
+              "enchantment_glint_override": null,
               "equippable": null,
               "food": null,
               "max_stack_size": null,
+              "rarity": null,
               "tool": null,
+              "unbreakable": false,
               "use_cooldown": null,
               "use_remainder": null
             }
@@ -1300,7 +1387,19 @@
             "type": "array",
             "items": {
               "$ref": "#/$defs/TextSpan"
-            }
+            },
+            "minItems": 1
+          },
+          "fallback": {
+            "description": "Readable presentation when the optional base pack is unavailable.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ItemFallback"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lore": {
             "description": "Tooltip lines in display order.",
@@ -1311,15 +1410,34 @@
               "items": {
                 "$ref": "#/$defs/TextSpan"
               }
-            }
+            },
+            "maxItems": 256
           },
           "material": {
             "description": "Base item from the vanilla registry.",
             "$ref": "#/$defs/Key"
           },
           "model": {
-            "description": "Source model for the pack compiler.",
+            "description": "Static Java model or rigid Blockbench project for the pack compiler.",
             "$ref": "#/$defs/AssetRef"
+          },
+          "tags": {
+            "description": "Distinct server-side classification keys.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/Key"
+            },
+            "uniqueItems": true
+          },
+          "translations": {
+            "description": "Complete tooltip overrides by canonical locale, such as de or de-AT.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/ItemTooltip"
+            },
+            "default": {},
+            "maxProperties": 64
           }
         },
         "additionalProperties": false,
@@ -1341,6 +1459,30 @@
               "$ref": "#/$defs/AttributeModifier"
             }
           },
+          "consumable": {
+            "description": "Eating or drinking action. Food defaults to ordinary eating.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Consumable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "custom_model_data": {
+            "description": "Optional tint, condition or dispatch inputs for the selected model.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CustomModelData"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "durability": {
             "description": "Maximum damage the item can sustain.",
             "type": [
@@ -1360,6 +1502,14 @@
             "format": "int32",
             "default": null,
             "minimum": 1
+          },
+          "enchantment_glint_override": {
+            "description": "Force the enchanted shimmer on or off.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
           },
           "equippable": {
             "description": "Equipment slot and sound.",
@@ -1396,6 +1546,18 @@
             "maximum": 99,
             "minimum": 1
           },
+          "rarity": {
+            "description": "Tooltip rarity override.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Rarity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "tool": {
             "description": "Mining behavior.",
             "anyOf": [
@@ -1407,6 +1569,11 @@
               }
             ],
             "default": null
+          },
+          "unbreakable": {
+            "description": "Prevent loss of durability.",
+            "type": "boolean",
+            "default": false
           },
           "use_cooldown": {
             "description": "Delay before reuse.",
@@ -1451,6 +1618,57 @@
             }
           }
         }
+      },
+      "ItemFallback": {
+        "description": "Client-only presentation requiring no downloaded resources.",
+        "type": "object",
+        "properties": {
+          "label": {
+            "description": "Readable plain-text label of at most 256 UTF-8 bytes.",
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "material": {
+            "description": "Vanilla item to show.",
+            "$ref": "#/$defs/Key"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "material",
+          "label"
+        ]
+      },
+      "ItemTooltip": {
+        "description": "One localized name and ordered lore, selected together.",
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "description": "Localized, styled name.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TextSpan"
+            },
+            "minItems": 1
+          },
+          "lore": {
+            "description": "Localized tooltip lines.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TextSpan"
+              }
+            },
+            "maxItems": 256
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "display_name"
+        ]
       },
       "Key": {
         "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
@@ -1695,6 +1913,31 @@
           "particle",
           "position",
           "count"
+        ]
+      },
+      "Rarity": {
+        "description": "Vanilla tooltip rarity.",
+        "oneOf": [
+          {
+            "description": "Ordinary item.",
+            "type": "string",
+            "const": "common"
+          },
+          {
+            "description": "Uncommon item.",
+            "type": "string",
+            "const": "uncommon"
+          },
+          {
+            "description": "Rare item.",
+            "type": "string",
+            "const": "rare"
+          },
+          {
+            "description": "Epic item.",
+            "type": "string",
+            "const": "epic"
+          }
         ]
       },
       "Rig": {

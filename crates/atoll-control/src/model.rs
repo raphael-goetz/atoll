@@ -243,6 +243,9 @@ pub struct Transition {
     pub at: Timestamp,
     /// Short diagnostic without logs or credential material.
     pub reason: String,
+    /// Final engine acknowledgement, absent when no receipt was delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<crate::RuntimeOutcome>,
 }
 
 /// Current observations indexed separately from desired assignments.

@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use atoll_observe::{Counter, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
+use atoll_observe::{Counter, Gauge, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
 
 use crate::ProxyError;
 
@@ -15,6 +15,11 @@ pub(crate) struct Metrics {
     pub(crate) backend: Traffic,
     pub(crate) connections: Counter,
     pub(crate) logins: Counter,
+    pub(crate) switches: Counter,
+    pub(crate) switch_failures: Counter,
+    pub(crate) fallbacks: Counter,
+    pub(crate) limbo: Gauge,
+    pub(crate) retries: Counter,
     latency: Histogram,
     version: Counter,
     auth: Counter,
@@ -29,7 +34,14 @@ pub(crate) struct Metrics {
 impl Metrics {
     pub(crate) fn new() -> Result<Self, MetricError> {
         let mut registry = Registry::default();
+        let limbo = registry.gauge("atoll_proxy_limbo_players")?;
+        limbo.set(0.0);
         Ok(Self {
+            switches: registry.counter("atoll_proxy_switches_total")?,
+            switch_failures: registry.counter("atoll_proxy_switch_failures_total")?,
+            fallbacks: registry.counter("atoll_proxy_fallbacks_total")?,
+            retries: registry.counter("atoll_proxy_limbo_retries_total")?,
+            limbo,
             client: Traffic {
                 inbound: registry.counter("atoll_proxy_client_bytes_in_total")?,
                 outbound: registry.counter("atoll_proxy_client_bytes_out_total")?,
@@ -68,7 +80,7 @@ impl Metrics {
             ProxyError::Backend => (&self.unavailable, "backend"),
             ProxyError::Timeout => (&self.timeout, "timeout"),
             ProxyError::Limit => (&self.overload, "limit"),
-            ProxyError::Denied => (&self.denied, "denied"),
+            ProxyError::Refused(_) | ProxyError::Denied => (&self.denied, "denied"),
             ProxyError::Io(_) | ProxyError::Wire(atoll_wire::WireError::Io(_)) => (&self.io, "io"),
             _ => (&self.protocol, "protocol"),
         };

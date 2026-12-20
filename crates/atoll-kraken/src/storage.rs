@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use atoll_store::{BlobId, ReadTransaction, Result, Table, WriteTransaction};
 use atoll_types::{ApiError, ContentId, Cursor, ErrorCode, NetworkId, Page};
@@ -11,10 +11,11 @@ use crate::{
 
 pub(crate) const SCHEMAS: Table<(NetworkId, String, u32), Schema> = Table::new("kraken.schemas", 1);
 pub(crate) const KEYS: Table<(NetworkId, ContentKey), ContentId> = Table::new("kraken.keys", 1);
-const HEADS: Table<(NetworkId, ContentId), u64> = Table::new("kraken.heads", 1);
-const REVISIONS: Table<(NetworkId, ContentId, u64), RevisionMetadata> =
+pub(crate) const HEADS: Table<(NetworkId, ContentId), u64> = Table::new("kraken.heads", 1);
+pub(crate) const REVISIONS: Table<(NetworkId, ContentId, u64), RevisionMetadata> =
     Table::new("kraken.revisions", 1);
-const BLOBS: Table<(NetworkId, Option<BlobId>), Option<BlobId>> = Table::new("kraken.blobs", 1);
+pub(crate) const BLOBS: Table<(NetworkId, Option<BlobId>), Option<BlobId>> =
+    Table::new("kraken.blobs", 1);
 
 pub(crate) enum Change {
     Created,
@@ -87,8 +88,17 @@ pub(crate) fn history(
         next = number;
     }
     let mut items = Vec::with_capacity(limit);
-    while next > 0 && items.len() < limit {
-        items.push(lookup(tx, network, id, Some(next))?.ok_or_else(missing_revision)?);
+    // Collection can leave gaps between older retained pins. Advance the
+    // cursor to the next existing row without rewriting immutable parents.
+    while next > 0 {
+        if let Some(row) = lookup(tx, network, id, Some(next))? {
+            if items.len() == limit {
+                break;
+            }
+            items.push(row);
+        } else if next == head {
+            return Err(missing_revision().into());
+        }
         next -= 1;
     }
     let next_cursor = if next > 0 {
@@ -110,10 +120,11 @@ pub(crate) fn check_expected(expected: u64, actual: u64) -> crate::Result<()> {
 
 // The existing graph is acyclic. Only an edge back to the proposed identity
 // can create a cycle. Inspect each reachable subgraph once, without recursion.
-fn check_dependencies(
+pub(crate) fn check_dependencies(
     tx: &impl ReadTransaction,
     network: NetworkId,
     entry: &RevisionMetadata,
+    proposed: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<()> {
     let mut visited = HashMap::new();
     for edge in &entry.dependencies {
@@ -126,10 +137,13 @@ fn check_dependencies(
             let live_schema = match visited.entry(id) {
                 Entry::Occupied(slot) => slot.into_mut(),
                 Entry::Vacant(slot) => {
-                    let target = lookup(tx, network, id, None)?
-                        .ok_or_else(|| error("reference an existing entry in this network"))?;
+                    let target = match proposed.get(&id) {
+                        Some(row) => Some(row.clone()),
+                        None => lookup(tx, network, id, None)?,
+                    }
+                    .ok_or_else(|| error("reference an existing entry in this network"))?;
                     // A newly minted ID cannot already have incoming edges.
-                    if entry.parent.is_some() && !target.tombstone {
+                    if (entry.parent.is_some() || !proposed.is_empty()) && !target.tombstone {
                         pending.extend(target.dependencies.into_iter().map(|d| d.id));
                     }
                     slot.insert((!target.tombstone).then_some(target.schema))
@@ -188,14 +202,34 @@ pub(crate) fn append(
     entry: &RevisionMetadata,
     change: Change,
 ) -> Result<()> {
+    append_proposed(tx, network, entry, change, &BTreeMap::new())
+}
+
+/// Check a group of new revisions against its final graph independent of
+/// insertion order, including references between newly proposed entries.
+pub(crate) fn append_proposed(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    entry: &RevisionMetadata,
+    change: Change,
+    proposed: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<()> {
+    crate::builtin::check_key(entry)?;
     let id = entry.id;
     let head = tx.get(HEADS, &(network, id))?;
     check_expected(
         entry.parent.unwrap_or(0),
         head.as_ref().map_or(0, |row| row.value),
     )?;
-    if matches!(change, Change::Created | Change::Updated) {
-        check_dependencies(tx, network, entry)?;
+    if head.is_none() {
+        crate::retention::track(tx, network, crate::retention::Item::Content(id))?;
+    } else if lookup(tx, network, id, None)?.is_some_and(|row| row.tombstone) {
+        return Err(ApiError::new(ErrorCode::Conflict, "content is retired").into());
+    }
+    if matches!(change, Change::Created | Change::Updated)
+        || (!entry.tombstone && !proposed.is_empty())
+    {
+        check_dependencies(tx, network, entry, proposed)?;
         retain(tx, network, entry.digest)?;
     }
 
@@ -226,6 +260,7 @@ pub(crate) fn append(
         }
     };
     tx.put(REVISIONS, &(network, id, entry.revision), entry, Some(0))?;
+    tx.put(crate::operations::SEARCH_VERSION, &network, &(), None)?;
     tx.put(
         HEADS,
         &(network, id),

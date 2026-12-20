@@ -68,6 +68,84 @@ fn file(key: &Key, folder: &str, suffix: &str) -> String {
 }
 
 #[test]
+fn blockbench_items_flatten_static_groups_and_reject_display_only_geometry() {
+    let mut source = project();
+    source["meta"]["model_format"] = json!("java_block");
+    source["outliner"][0]["rotation"] = json!([0, 0, 0]);
+    source["outliner"][0]["children"][0]["rotation"] = json!([0, 0, 0]);
+    source["elements"][0]["from"] = json!([0, 7, 0]);
+    source["elements"][0]["to"] = json!([12, 9, 1]);
+    source["elements"][1]["rotation"] = json!([0, 45, 0]);
+    let build = |source: &Value, target| {
+        let (mut set, blobs) = fixture(source);
+        let model = json!(set.entries[0])["definition"]["data"]["model"].clone();
+        set.entries =
+            vec![serde_json::from_value(json!({
+            "id":id(1), "key":"demo:tool", "schema_version":1,
+            "definition":{"kind":"item","data":{
+                "model":model, "material":"minecraft:paper", "display_name":[{"text":"Tool"}]
+            }}
+        })).unwrap()];
+        compile(&set, &blobs, CompileOptions::new(target))
+    };
+    for target in TARGETS {
+        let pack = build(&source, target).unwrap();
+        pack.verify().unwrap();
+        let manifest = &pack.manifest;
+        assert!(manifest.rigs.is_empty());
+        assert!(manifest.allocations.part_models.is_empty());
+        assert_eq!(
+            manifest.allocations.item_models[&id(1)].as_str(),
+            "demo:tool"
+        );
+        let mut zip = ZipArchive::new(Cursor::new(&pack.zip)).unwrap();
+        let mut read =
+            |name: &str| serde_json::from_reader::<_, Value>(zip.by_name(name).unwrap()).unwrap();
+        let item = read("assets/demo/items/tool.json");
+        let model = serde_json::from_value(item["model"]["model"].clone()).unwrap();
+        let model = read(&file(&model, "models", ".json"));
+        let elements = model["elements"].as_array().unwrap();
+        assert_eq!(elements.len(), 2);
+        let beam = elements
+            .iter()
+            .find(|e| e["faces"]["north"].is_object())
+            .unwrap();
+        assert_eq!(beam["from"], json!([-1., 6., -1.]));
+        assert_eq!(beam["to"], json!([13., 10., 2.]));
+        let hinge = elements
+            .iter()
+            .find(|e| e["faces"]["south"].is_object())
+            .unwrap();
+        assert_eq!(hinge["rotation"]["origin"], json!([14., 8., -2.]));
+        let sprite: Key = serde_json::from_value(model["textures"]["t0"].clone()).unwrap();
+        assert!(
+            manifest
+                .files
+                .contains_key(&file(&sprite, "textures", ".png"))
+        );
+    }
+
+    for change in 0..3 {
+        let mut invalid = source.clone();
+        match change {
+            0 => invalid["outliner"][0]["rotation"] = json!([0, 30, 0]),
+            1 => invalid["elements"][0]["to"] = json!([64, 9, 1]),
+            _ => invalid["elements"][1]["rotation"] = json!([15, -60, 5]),
+        }
+        let error = build(&invalid, Target::Java1_21_4).unwrap_err();
+        assert_eq!(
+            error.diagnostics[0].code,
+            DiagnosticCode::UnsupportedFeature
+        );
+        assert!(
+            error.diagnostics[0]
+                .path
+                .starts_with("/entries/0/definition/data/model")
+        );
+    }
+}
+
+#[test]
 fn nested_displays_resolve_to_scaled_textured_geometry_in_the_target_atlas() {
     let (set, blobs) = fixture(&project());
     for target in TARGETS {

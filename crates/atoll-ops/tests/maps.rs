@@ -23,7 +23,7 @@ impl AuditSink for Audit {
     fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
         // Admission and publication share the initiating request ID.
         let log = match event.operation {
-            "map.import" | "job.publish" => {
+            "map.import" | "map.render" | "job.publish" => {
                 assert!(event.target.parse::<JobId>().is_ok());
                 if event.operation == "job.publish" {
                     PUBLICATIONS
@@ -163,7 +163,7 @@ impl Fixture {
     }
 
     async fn finish(&self, worker: &Context, job: JobRef) -> Job {
-        // Each checkpoint must advance at least one percentage point.
+        // More than enough leases for these small fixture jobs.
         for _ in 0..100 {
             assert!(
                 self.registry
@@ -175,7 +175,7 @@ impl Fixture {
                 return status;
             }
         }
-        panic!("import did not reach a terminal state");
+        panic!("map job did not reach a terminal state");
     }
 }
 
@@ -528,4 +528,204 @@ async fn revocation_before_the_audit_transaction_withholds_map_reads() {
         );
         assert_eq!(f.audit(&ctx), name);
     }
+}
+
+#[tokio::test]
+async fn rendering_pauses_cancels_and_publishes_only_scoped_immutable_outputs() {
+    use atoll_mapgen::RenderConfig;
+    use atoll_ops::{RenderService, mark_render_roots};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::{fs, time::Duration};
+
+    // One uncompressed chunk with one solid, uniform section at Y=0.
+    let mut f = Fixture::new();
+    let source = tempfile::tempdir().unwrap();
+    fs::write(
+        source.path().join("level.dat"),
+        b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
+    )
+    .unwrap();
+    let chunk = b"\x0a\0\0\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\0\
+        \x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01\
+        \x08\0\x04Name\0\x0fminecraft:stone\0\0\0\0";
+    let mut region = vec![0; 8192];
+    region[..4].copy_from_slice(&[0, 0, 2, 1]);
+    region.extend((chunk.len() as u32 + 1).to_be_bytes());
+    region.push(3);
+    region.extend(chunk);
+    region.resize(12288, 0);
+    fs::create_dir(source.path().join("region")).unwrap();
+    fs::write(source.path().join("region/r.0.0.mca"), region).unwrap();
+    let maps = MapStore::new(f.store.clone());
+    let prepared = maps.stage_directory(source.path()).unwrap();
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, "local", "Preview", None, &prepared)?))
+        .unwrap();
+    let input = json!({"map":map.id,"branch":"main","revision":prepared.id()});
+    let selection = json!({"map":map.id,"revision":prepared.id()});
+    let mut foreign = f.ctx.fresh();
+    foreign.principal.scope = "second".into();
+    assert_eq!(
+        f.dispatch(&foreign, "map.render", input.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound,
+    );
+    let mut stale = input.clone();
+    stale["revision"] = json!(BlobId::digest(b"unrelated"));
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "map.render", stale)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let mut injected = input.clone();
+    injected["vanilla"] = json!({"source":"mojang","accept_minecraft_eula":true});
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "map.render", injected)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+    let disabled = f.ctx.fresh().with_service(RenderService::new(RenderConfig {
+        vanilla: atoll_mapgen::VanillaSource::Mojang {
+            accept_minecraft_eula: false,
+        },
+        ..RenderConfig::default()
+    }));
+    let refusal = f
+        .dispatch(&disabled, "map.render", input.clone())
+        .await
+        .unwrap_err();
+    assert!(refusal.message.contains("EULA"));
+
+    let service = RenderService::default();
+    service.set_pressure(true);
+    f.ctx = f.ctx.clone().with_service(service.clone());
+    let call = f.plan("map.render", input.clone()).await;
+    let receipt = f
+        .registry
+        .dispatch(&f.ctx.fresh(), "map.render", call)
+        .await
+        .unwrap();
+    let job = serde_json::from_value(receipt.clone()).unwrap();
+    assert!(
+        f.registry
+            .run_job_step(&f.store, |_| Ok(f.ctx.fresh()))
+            .unwrap()
+    );
+    assert_eq!(f.job(job).await.state, State::Running);
+    assert_eq!(f.job(job).await.progress, 0);
+    assert!(matches!(
+        maps.collect(Duration::ZERO, |tx, live| mark_render_roots(
+            &f.store, tx, live
+        )),
+        Err(WorldError::Conflict)
+    ));
+    let cancel = f.plan("job.cancel", receipt).await;
+    f.registry
+        .dispatch(&f.ctx.fresh(), "job.cancel", cancel)
+        .await
+        .unwrap();
+    assert_eq!(f.job(job).await.state, State::Cancelled);
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "tiles.status", selection.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+
+    let original = f.ctx.clone();
+    let tiny = RenderConfig {
+        memory_bytes: 1,
+        ..RenderConfig::default()
+    };
+    f.ctx = f.ctx.clone().with_service(RenderService::new(tiny));
+    let call = f.plan("map.render", input.clone()).await;
+    let receipt = f
+        .registry
+        .dispatch(&f.ctx.fresh(), "map.render", call)
+        .await
+        .unwrap();
+    let failed = f
+        .finish(&f.ctx, serde_json::from_value(receipt).unwrap())
+        .await;
+    assert_eq!(failed.state, State::Failed);
+    assert_eq!(failed.diagnostic.unwrap().code, ErrorCode::RateLimited);
+
+    service.set_pressure(false);
+    f.ctx = original;
+    let call = f.plan("map.render", input).await;
+    let receipt = f
+        .registry
+        .dispatch(&f.ctx.fresh(), "map.render", call)
+        .await
+        .unwrap();
+    let job = serde_json::from_value(receipt).unwrap();
+    assert!(
+        Registry::standard()
+            .unwrap()
+            .run_job_step(&f.store, |_| Ok(f.ctx.fresh()))
+            .unwrap()
+    );
+    let current = f.job(job).await;
+    assert_eq!(current.state, State::Running);
+    let done = f.finish(&f.ctx, job).await;
+    assert_eq!(done.state, State::Committed);
+    maps.collect(Duration::ZERO, |tx, live| {
+        mark_render_roots(&f.store, tx, live)
+    })
+    .unwrap();
+    let status = f
+        .dispatch(&f.ctx.fresh(), "tiles.status", selection.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        done.result_ref,
+        Some(format!("blake3:{}", status["report"].as_str().unwrap()))
+    );
+    assert_eq!(status["revision"], prepared.id().to_string());
+    assert_eq!(status["tiles"][0]["coverage"]["occupied"], 256);
+    let mut query = selection.clone();
+    query["report"] = status["report"].clone();
+    let thumbnail = f
+        .dispatch(&f.ctx.fresh(), "tiles.thumbnail", query.clone())
+        .await
+        .unwrap();
+    let bytes = STANDARD
+        .decode(thumbnail["data_base64"].as_str().unwrap())
+        .unwrap();
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(status["thumbnail"], BlobId::digest(&bytes).to_string());
+    query["key"] = status["tiles"][0]["key"].clone();
+    let tile = f
+        .dispatch(&f.ctx.fresh(), "tiles.get", query.clone())
+        .await
+        .unwrap();
+    let bytes = STANDARD
+        .decode(tile["data_base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(tile["key"], query["key"]);
+    assert_eq!(tile["digest"], BlobId::digest(&bytes).to_string());
+    assert_eq!(tile["digest"], status["tiles"][0]["blob"]);
+    assert_eq!(
+        f.dispatch(&foreign.fresh(), "tiles.get", query.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    query["key"] = json!(prepared.id());
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "tiles.get", query)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }
