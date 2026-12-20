@@ -307,6 +307,7 @@ dependencies = [
  "atoll-types",
  "blake3",
  "getrandom 0.4.4",
+ "schemars",
  "serde",
  "serde_json",
  "subtle",
