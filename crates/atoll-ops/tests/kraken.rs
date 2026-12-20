@@ -1,0 +1,359 @@
+//! Kraken lifecycle invariants across the operation registry's plan and apply boundary.
+#![cfg(test)]
+
+use atoll_kraken::{Kraken, Schema};
+use atoll_ops::{
+    AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
+    Registry, WriteServices,
+};
+use atoll_store::{Store, WriteTx};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, TokenId};
+use serde_json::{Value, json};
+
+struct TestHost;
+
+impl Authority for TestHost {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+impl AuditSink for TestHost {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+struct Fixture {
+    ops: Registry,
+    store: Store,
+    network: NetworkId,
+    cms: Kraken,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        let mut schema = Schema::new("card", 1, json!({"type":"object"}));
+        schema.references.insert("/target".into(), "card".into());
+        cms.register_schema(schema).unwrap();
+        Self {
+            ops: Registry::standard().unwrap(),
+            store,
+            network,
+            cms,
+            _dir: dir,
+        }
+    }
+
+    fn client(&self, account: AccountId, kind: PrincipalKind) -> Client<'_> {
+        let mut principal = Principal::new(
+            account.to_string(),
+            [
+                "content.read",
+                "cms.write",
+                "cms.review",
+                "content.publish",
+                "ops.production",
+            ],
+        )
+        .authenticated(kind, TokenId::generate(), TestHost);
+        principal.scope = format!("network:{}", self.network);
+        Client {
+            ops: &self.ops,
+            ctx: Context::new(principal)
+                .with_service(WriteServices::new(self.store.clone(), TestHost)),
+        }
+    }
+}
+
+struct Client<'a> {
+    ops: &'a Registry,
+    ctx: Context,
+}
+
+impl Client<'_> {
+    async fn inspect(&self, name: &str, input: Value) -> Result<Value, ApiError> {
+        self.ops
+            .dispatch(
+                &self.ctx.fresh(),
+                name,
+                Call {
+                    input,
+                    ..Call::default()
+                },
+            )
+            .await
+    }
+
+    async fn plan(&self, name: &str, input: Value) -> (Plan, Call) {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let plan: Plan = serde_json::from_value(
+            self.ops
+                .dispatch(&self.ctx.fresh(), name, call)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let apply = Call {
+            mode: Mode::Apply,
+            input,
+            plan_id: Some(plan.plan_id),
+        };
+        (plan, apply)
+    }
+
+    async fn change(&self, name: &str, input: Value) -> Value {
+        let (_, apply) = self.plan(name, input).await;
+        self.ops
+            .dispatch(&self.ctx.fresh(), name, apply)
+            .await
+            .unwrap()
+    }
+
+    async fn submit(&self, id: &Value, expected: u64) -> Value {
+        let result = self
+            .change(
+                "kraken.review.request",
+                json!({"draft_id":id, "expected":expected}),
+            )
+            .await;
+        json!({"draft_id":id,"candidate":result["candidate"]})
+    }
+}
+
+#[tokio::test]
+async fn review_discussion_and_rename_preserve_draft_local_references() {
+    let f = Fixture::new();
+    let author = f.client(AccountId::generate(), PrincipalKind::Agent);
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    let brief =
+        json!({"source":"menu brief","assumptions":["Two cards"],"questions":["Which icon?"]});
+    let draft = author
+        .change(
+            "kraken.draft.create",
+            json!({
+                "environment":"dev", "name":"Menu", "brief":brief
+            }),
+        )
+        .await;
+    let id = &draft["draft_id"];
+    let details = staff
+        .inspect("kraken.draft.get", json!({"draft_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(details["brief"], brief);
+    let leaf = author.change("kraken.draft.add", json!({
+        "draft_id":id, "expected":0, "key":"hub:leaf", "schema":"card", "version":1, "payload":{}
+    })).await;
+    let target = &leaf["entry_id"];
+    let menu = author
+        .change(
+            "kraken.draft.add",
+            json!({
+                "draft_id":id, "expected":1, "key":"hub:menu", "schema":"card", "version":1,
+                "payload":{"target":target}
+            }),
+        )
+        .await;
+    let filter = json!({"references":target,"key":"hub:menu"});
+    let hits = staff
+        .inspect("kraken.entry.search", filter.clone())
+        .await
+        .unwrap();
+    assert_eq!(hits["items"], json!([]));
+    let first = author.submit(id, 2).await;
+    let page = staff
+        .inspect("kraken.draft.diff", json!({"draft_id":id, "limit":1}))
+        .await
+        .unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(page["next_cursor"].is_string());
+    let next = json!({"draft_id":id, "limit":1, "cursor":page["next_cursor"]});
+    let last = staff
+        .inspect("kraken.draft.diff", next.clone())
+        .await
+        .unwrap();
+    assert_ne!(last["items"][0]["id"], page["items"][0]["id"]);
+    assert!(last["next_cursor"].is_null());
+    let mut discussion = first.clone();
+    discussion["text"] = json!("Check the new link");
+    let comment = author
+        .change("kraken.review.comment", discussion.clone())
+        .await;
+    assert_eq!(comment["status"], "in_review");
+    discussion["text"] = json!("Use a descriptive key");
+    let blocked = staff
+        .change("kraken.review.request_changes", discussion)
+        .await;
+    assert_eq!(blocked["status"], "changes_requested");
+    let reviews = staff
+        .inspect("kraken.review.list", json!({"draft_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(reviews["items"][0]["agent"], draft["agent"]);
+    assert_eq!(
+        reviews["items"][1]["decision"]["request_changes"],
+        "Use a descriptive key"
+    );
+    let skipped = author
+        .inspect("kraken.review.request", json!({"draft_id":id,"expected":2}))
+        .await;
+    assert_eq!(skipped.unwrap_err().code, ErrorCode::Conflict);
+    author
+        .change(
+            "kraken.draft.rename",
+            json!({
+                "draft_id":id,"expected":2,"id":target,"key":"hub:details"
+            }),
+        )
+        .await;
+    let old = staff.inspect("kraken.review.approve", first).await;
+    assert_eq!(old.unwrap_err().code, ErrorCode::Conflict);
+    let stale = staff.inspect("kraken.draft.diff", next).await;
+    assert_eq!(stale.unwrap_err().code, ErrorCode::Conflict);
+    let current = author.submit(id, 3).await;
+    staff.change("kraken.review.approve", current.clone()).await;
+    staff.change("kraken.release.publish", current).await;
+    let hits = staff.inspect("kraken.entry.search", filter).await.unwrap();
+    assert_eq!(hits["items"].as_array().unwrap().len(), 1);
+    assert_eq!(hits["items"][0]["id"], menu["entry_id"]);
+    let renamed = staff
+        .inspect("kraken.entry.get", json!({"id":target}))
+        .await
+        .unwrap();
+    assert_eq!(renamed["key"], "hub:details");
+}
+
+#[tokio::test]
+async fn discard_is_terminal_and_retirement_requires_confirmation_even_in_dev() {
+    let f = Fixture::new();
+    let entry = f
+        .cms
+        .create("hub:old".parse().unwrap(), "card", 1, json!({}))
+        .unwrap();
+    let issuer = AccountId::generate();
+    let author = f.client(issuer, PrincipalKind::Agent);
+    let sibling = f.client(issuer, PrincipalKind::Agent);
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    let input = json!({"name":"Retire card","environment":"dev"});
+    let draft = author.change("kraken.draft.create", input.clone()).await;
+    let retire = |draft: &Value| json!({"draft_id":draft["draft_id"],"id":entry.id,"expected":0});
+    let denied = sibling
+        .inspect("kraken.draft.tombstone", retire(&draft))
+        .await;
+    assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
+    author
+        .change("kraken.draft.tombstone", retire(&draft))
+        .await;
+    let version = json!({"draft_id":draft["draft_id"],"expected":1});
+    let closed = author.change("kraken.draft.discard", version.clone()).await;
+    assert_eq!(closed["status"], "discarded");
+    let rejected = author.inspect("kraken.review.request", version).await;
+    assert_eq!(rejected.unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(f.cms.get(entry.id, None).unwrap(), Some(entry.clone()));
+
+    let draft = author.change("kraken.draft.create", input).await;
+    author
+        .change("kraken.draft.tombstone", retire(&draft))
+        .await;
+    let decision = author.submit(&draft["draft_id"], 1).await;
+    staff
+        .change("kraken.review.approve", decision.clone())
+        .await;
+    let name = "kraken.release.publish";
+    let (plan, apply) = staff.plan(name, decision).await;
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
+    assert_eq!(plan.impact.changes["retirements"], json!([entry.id]));
+    let denied = f
+        .ops
+        .dispatch(&staff.ctx.fresh(), name, apply.clone())
+        .await;
+    assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
+    assert!(!f.cms.get(entry.id, None).unwrap().unwrap().tombstone);
+    let confirmed = staff.ctx.fresh().with_approval(&plan, &staff.ctx.principal);
+    f.ops.dispatch(&confirmed, name, apply).await.unwrap();
+    assert!(f.cms.get(entry.id, None).unwrap().unwrap().tombstone);
+    assert!(
+        f.cms
+            .active_release("dev")
+            .unwrap()
+            .unwrap()
+            .content
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewed_graph() {
+    let f = Fixture::new();
+    let account = AccountId::generate();
+    let staff = f.client(account, PrincipalKind::Staff);
+    let api = f.client(account, PrincipalKind::Api);
+    let leaf = f
+        .cms
+        .create(
+            "hub:leaf".parse().unwrap(),
+            "card",
+            1,
+            json!({"title":"original"}),
+        )
+        .unwrap();
+    let menu = f
+        .cms
+        .create(
+            "hub:menu".parse().unwrap(),
+            "card",
+            1,
+            json!({"target":leaf.id}),
+        )
+        .unwrap();
+    let open = json!({"name":"Copy", "environment":"dev"});
+    let personal = staff.change("kraken.draft.create", open.clone()).await;
+    let patch = |draft: &Value| {
+        json!({"draft_id":draft["draft_id"],"id":menu.id,"expected":0,
+        "edits":[{"path":"/title","value":"New title"}]})
+    };
+    let denied = api.inspect("kraken.draft.patch", patch(&personal)).await;
+    assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
+
+    let draft = api.change("kraken.draft.create", open).await;
+    assert_eq!(
+        draft["agent"],
+        json!(api.ctx.principal.credential().unwrap())
+    );
+    api.change("kraken.draft.patch", patch(&draft)).await;
+    let inspect = json!({"draft_id":draft["draft_id"],"expected":1});
+    let decision = api.submit(&draft["draft_id"], 1).await;
+    let before = staff
+        .inspect("kraken.draft.validate", inspect.clone())
+        .await
+        .unwrap();
+    let blocked = staff
+        .inspect("kraken.release.publish", decision.clone())
+        .await;
+    assert_eq!(blocked.unwrap_err().code, ErrorCode::Conflict);
+    f.cms
+        .update(leaf.id, 1, 1, json!({"title":"newer"}))
+        .unwrap();
+    let after = staff
+        .inspect("kraken.draft.validate", inspect)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    staff
+        .change("kraken.review.approve", decision.clone())
+        .await;
+    staff.change("kraken.release.publish", decision).await;
+    let live = f.cms.active_release("dev").unwrap().unwrap();
+    assert_eq!(live.content[&leaf.id].reference(), leaf.reference());
+    assert_eq!(json!(live.digest), before["digest"]);
+}

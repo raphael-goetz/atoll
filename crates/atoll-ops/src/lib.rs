@@ -10,6 +10,7 @@ pub mod auth;
 mod context;
 pub mod control;
 pub mod jobs;
+mod kraken;
 mod mutation;
 pub(crate) mod plans;
 mod system;
@@ -162,6 +163,7 @@ impl Registry {
         })?;
         jobs::register(&mut registry)?;
         plans::register(&mut registry)?;
+        kraken::register(&mut registry)?;
         Ok(registry)
     }
 
