@@ -33,7 +33,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ✅ |
 | 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ✅ |
 | 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ✅ |
-| 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | 🔄 |
+| 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | ✅ |
 | 20 | M2 demo | `atoll up` starts control, node, proxy, a lobby, Studio and MCP; an end-to-end test sees a bot join through the proxy and appear in Studio and over MCP | 11–19 | ⬜ |
 
 ## Phase 3: Distros and engine hooks (M3 "lean servers")
@@ -103,7 +103,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 61 | Kraken core | Schemas, content identity, append-only revisions, canonical digests | 9 | ✅ |
 | 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ✅ |
 | 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ✅ |
-| 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |
+| 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ✅ |
 | 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ✅ |
 | 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ⬜ |
 | 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ⬜ |
@@ -121,8 +121,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ⬜ |
 | 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
-| 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ⬜ |
-| 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ⬜ |
+| 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
+| 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ✅ |
 | 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | ⬜ |
 | 80 | Map diffs | Revision comparison overlays, thumbnails, share links | 79 | ⬜ |
 
