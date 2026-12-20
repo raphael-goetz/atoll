@@ -40,7 +40,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ⬜ |
+| 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ✅ |
 | 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ⬜ |
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ⬜ |
 | 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ⬜ |
@@ -130,7 +130,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ⬜ |
+| 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
 | 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ⬜ |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | ⬜ |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |

@@ -122,6 +122,20 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
+async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -> RecvChunk {
+    let pos = ChunkPos::new(chunk.x, chunk.z);
+    let worker_level = level.clone();
+    let work = move || process_loaded_chunk(chunk, &worker_level);
+    match run_cpu(&level.executors, work).await {
+        Ok(processed) => RecvChunk::IO(processed),
+        Err(err) => RecvChunk::GenerationFailure {
+            pos,
+            stage: StagedChunkEnum::Empty,
+            error: err.to_string(),
+        },
+    }
+}
+
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -175,16 +189,7 @@ pub async fn io_read_work(
             match data {
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
-                    let level = level.clone();
-                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
-                    let received = match result {
-                        Ok(processed) => RecvChunk::IO(processed),
-                        Err(err) => RecvChunk::GenerationFailure {
-                            pos,
-                            stage: StagedChunkEnum::Empty,
-                            error: err.to_string(),
-                        },
-                    };
+                    let received = decode_chunk(&level, chunk).await;
                     if send.send((pos, received)).is_err() {
                         break;
                     }
@@ -288,7 +293,7 @@ pub async fn io_write_work(
         // debug!("io write thread receive chunks size {}", data.len());
         let positions = data.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
         let level_for_upgrade = level.clone();
-        let upgrade_result = run_cpu(move || {
+        let upgrade_result = run_cpu(&level.executors, move || {
             let mut vec = Vec::with_capacity(data.len());
             for (pos, chunk) in data {
                 match chunk {

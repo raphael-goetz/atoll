@@ -6,9 +6,11 @@ use crate::{
     chunk::{
         ChunkData, ChunkEntityData, ChunkReadingError,
         io::{
-            Dirtiable, FileIO, LoadedData,
-            converter::{ChunkConversionError, RegionFormat, convert_folder},
-            file_manager::{ChunkFileManager, LevelFileIO},
+            ChunkExecutors, Dirtiable, FileIO, LoadedData,
+            converter::{
+                ChunkConversionError, RegionFormat, convert_folder, parse_region_file_name,
+            },
+            file_manager::LevelFileIO,
         },
         palette::has_random_ticking_fluid,
     },
@@ -66,6 +68,35 @@ pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
+/// Host-provided settings applied before opening storage or starting workers.
+#[derive(Clone, Default)]
+pub struct LevelOptions {
+    pub executors: ChunkExecutors,
+    pub capabilities: SubsystemCapabilities,
+}
+
+/// Host limits shared by every dimension of an instance. Game rules and
+/// commands can pause enabled systems, but cannot enable an omitted system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubsystemCapabilities {
+    /// Persist chunk and entity regions, POIs and dependent dimension data.
+    pub chunk_saving: bool,
+    /// Advance the day clock automatically, independently of world age.
+    pub daylight_cycle: bool,
+    /// Advance the rain and thunder timers.
+    pub weather_cycle: bool,
+}
+
+impl Default for SubsystemCapabilities {
+    fn default() -> Self {
+        Self {
+            chunk_saving: true,
+            daylight_cycle: true,
+            weather_cycle: true,
+        }
+    }
+}
+
 /// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
 ///
 /// Key features include:
@@ -76,6 +107,8 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 ///
 /// For more details on world generation, refer to the `WorldGenerator` module.
 pub struct Level {
+    pub capabilities: SubsystemCapabilities,
+    pub(crate) executors: ChunkExecutors,
     pub seed: Seed,
     biome_zoom_seed: i64,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
@@ -173,6 +206,20 @@ impl LevelFolder {
         dimension: &Dimension,
         chunk_config: &ChunkConfig,
     ) -> Result<Self, ChunkConversionError> {
+        Self::open_with_capabilities(
+            root_folder,
+            dimension,
+            chunk_config,
+            SubsystemCapabilities::default(),
+        )
+    }
+
+    pub fn open_with_capabilities(
+        root_folder: PathBuf,
+        dimension: &Dimension,
+        chunk_config: &ChunkConfig,
+        capabilities: SubsystemCapabilities,
+    ) -> Result<Self, ChunkConversionError> {
         let dim_folder = Level::dimension_folder(&root_folder, dimension);
         let region_folder = dim_folder.join("region");
         let entities_folder = dim_folder.join("entities");
@@ -184,6 +231,23 @@ impl LevelFolder {
 
         let target_format = RegionFormat::from_config(chunk_config);
         for folder in [&region_folder, &entities_folder] {
+            if !capabilities.chunk_saving {
+                // Conversion can delete source regions. Refuse an incompatible
+                // world instead of treating its existing chunks as missing.
+                for entry in std::fs::read_dir(folder)? {
+                    if let Some((_, format)) =
+                        entry?.file_name().to_str().and_then(parse_region_file_name)
+                        && format != target_format
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Region conversion requires chunk saving",
+                        )
+                        .into());
+                    }
+                }
+                continue;
+            }
             let stats = convert_folder(folder, chunk_config, true).inspect_err(|err| {
                 error!(
                     "Failed converting region files in {} to {} format: {err}",
@@ -236,16 +300,39 @@ impl Level {
         seed: i64,
         dimension: Dimension,
     ) -> std::io::Result<Arc<Self>> {
+        Self::from_root_folder_with_options(
+            level_config,
+            root_folder,
+            seed,
+            dimension,
+            &LevelOptions::default(),
+        )
+    }
+
+    pub fn from_root_folder_with_options(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        options: &LevelOptions,
+    ) -> std::io::Result<Arc<Self>> {
         let settings = read_world_gen_settings(&root_folder);
         let generator = settings
             .as_ref()
             .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
             .map(|settings| &settings.generator);
-        Self::from_root_folder_with_generator(level_config, root_folder, seed, dimension, generator)
-            .map_err(|err| match err {
-                ChunkConversionError::Io(err) => err,
-                other => std::io::Error::other(other),
-            })
+        Self::from_root_folder_with_generator_and_options(
+            level_config,
+            root_folder,
+            seed,
+            dimension,
+            generator,
+            options,
+        )
+        .map_err(|err| match err {
+            ChunkConversionError::Io(err) => err,
+            other => std::io::Error::other(other),
+        })
     }
 
     /// Opens a level with the generator selected by the caller.
@@ -256,12 +343,38 @@ impl Level {
         dimension: Dimension,
         generator: Option<&Generator>,
     ) -> Result<Arc<Self>, ChunkConversionError> {
+        Self::from_root_folder_with_generator_and_options(
+            level_config,
+            root_folder,
+            seed,
+            dimension,
+            generator,
+            &LevelOptions::default(),
+        )
+    }
+
+    pub fn from_root_folder_with_generator_and_options(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+        options: &LevelOptions,
+    ) -> Result<Arc<Self>, ChunkConversionError> {
         let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
-        let folder = LevelFolder::open(root_folder, world_gen.dimension(), &level_config.chunk)?;
-        Ok(Self::from_folder_with_world_generator(
+        let folder = options.executors.install_io(|| {
+            LevelFolder::open_with_capabilities(
+                root_folder,
+                world_gen.dimension(),
+                &level_config.chunk,
+                options.capabilities,
+            )
+        })?;
+        Ok(Self::from_folder_with_world_generator_and_options(
             level_config,
             folder,
             world_gen,
+            options,
         ))
     }
 
@@ -354,28 +467,38 @@ impl Level {
         folder: LevelFolder,
         world_gen: Arc<WorldGenerator>,
     ) -> Arc<Self> {
+        Self::from_folder_with_world_generator_and_options(
+            level_config,
+            folder,
+            world_gen,
+            &LevelOptions::default(),
+        )
+    }
+
+    #[must_use]
+    pub fn from_folder_with_world_generator_and_options(
+        level_config: &LevelConfig,
+        folder: LevelFolder,
+        world_gen: Arc<WorldGenerator>,
+        options: &LevelOptions,
+    ) -> Arc<Self> {
         let seed = Seed(world_gen.seed());
-        crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
+        let executors = &options.executors;
+        if executors.chunk_io.is_none() {
+            crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
+        }
         let level_folder = Arc::new(folder);
 
         if let Some(cache) = world_gen.global_structure_cache() {
-            cache.ensure_strongholds_generated();
+            if let Some(pool) = &executors.generation {
+                cache.prepare_strongholds_on(pool);
+            } else {
+                cache.ensure_strongholds_generated();
+            }
         }
 
-        let chunk_saver = match &level_config.chunk {
-            ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
-            ChunkConfig::Anvil(config) => {
-                Arc::new(ChunkSaver::Anvil(ChunkFileManager::new(config.clone())))
-            }
-            ChunkConfig::Pump => Arc::new(ChunkSaver::Pump(ChunkFileManager::new(()))),
-        };
-        let entity_saver = match &level_config.chunk {
-            ChunkConfig::Linear => Arc::new(EntitySaver::Linear(ChunkFileManager::new(()))),
-            ChunkConfig::Anvil(config) => {
-                Arc::new(EntitySaver::Anvil(ChunkFileManager::new(config.clone())))
-            }
-            ChunkConfig::Pump => Arc::new(EntitySaver::Pump(ChunkFileManager::new(()))),
-        };
+        let chunk_saver = Arc::new(ChunkSaver::new(&level_config.chunk, executors));
+        let entity_saver = Arc::new(EntitySaver::new(&level_config.chunk, executors));
 
         let pending_entity_generations = Arc::new(DashMap::new());
         let level_channel = Arc::new(LevelChannel::new());
@@ -387,6 +510,8 @@ impl Level {
         }
 
         let level_ref = Arc::new(Self {
+            executors: executors.clone(),
+            capabilities: options.capabilities,
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
@@ -414,7 +539,11 @@ impl Level {
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
-            autosave_ticks: level_config.autosave_ticks,
+            autosave_ticks: if options.capabilities.chunk_saving {
+                level_config.autosave_ticks
+            } else {
+                0
+            },
             pending_entity_generations,
             level_channel: level_channel.clone(),
             thread_tracker,
@@ -687,7 +816,7 @@ impl Level {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if loading.ticket.contains_key(&pos)
                     || saved_chunk.live.load(Ordering::Acquire)
-                    || saved_chunk.is_dirty()
+                    || (level.capabilities.chunk_saving && saved_chunk.is_dirty())
                 {
                     continue;
                 }
@@ -877,9 +1006,9 @@ impl Level {
     }
 
     /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
-    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+    /// Returns `false` when saving is disabled or the chunk is loaded or absent.
     pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) {
+        if !self.capabilities.chunk_saving || self.is_chunk_loaded(&pos) {
             return false;
         }
         let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
@@ -1115,6 +1244,11 @@ impl Level {
         &self,
         positions: &[Vector2<i32>],
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if !self.capabilities.chunk_saving {
+            return Err(crate::chunk::ChunkWritingError::IoError(
+                std::io::Error::new(std::io::ErrorKind::Unsupported, "Chunk saving is disabled"),
+            ));
+        }
         let hook = self.chunk_save_hook();
         let mut terrain = Vec::new();
         let mut entities = Vec::new();
@@ -1158,7 +1292,7 @@ impl Level {
     }
 
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
-        if chunks_to_write.is_empty() {
+        if !self.capabilities.chunk_saving || chunks_to_write.is_empty() {
             return;
         }
 
@@ -1175,7 +1309,7 @@ impl Level {
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if chunks_to_write.is_empty() {
+        if !self.capabilities.chunk_saving || chunks_to_write.is_empty() {
             return;
         }
 

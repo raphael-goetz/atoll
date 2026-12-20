@@ -153,16 +153,19 @@ impl GenerationSchedule {
             io_lock.clone(),
         ));
 
-        let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let gen_threads = (cpus / 2).clamp(2, 16);
-        let generation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(gen_threads)
-                .thread_name(|i| format!("ChunkGen-{i}"))
-                .build()
-                .expect("Failed to build Chunk Generation ThreadPool"),
-        );
-        let max_in_flight = (gen_threads * 2) as u16;
+        // A host budget applies to the whole instance, including later dimensions.
+        let generation_pool = level.executors.generation.clone().unwrap_or_else(|| {
+            let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            Arc::new(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads((cpus / 2).clamp(2, 16))
+                    .thread_name(|i| format!("ChunkGen-{i}"))
+                    .build()
+                    .expect("Failed to build Chunk Generation ThreadPool"),
+            )
+        });
+        let max_in_flight =
+            u16::try_from(generation_pool.current_num_threads() * 2).unwrap_or(u16::MAX);
 
         let level_sched = level;
         let lighting_config = level_sched.lighting_config;
@@ -1036,7 +1039,9 @@ impl GenerationSchedule {
                         !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
                     }
                 };
-                if dirty {
+                // Run the unload hook above even when discarding changes. It
+                // also removes block entities from the live world.
+                if dirty && level.capabilities.chunk_saving {
                     chunks.push((pos, chunk));
                 } else {
                     clean.push(pos);
@@ -1062,6 +1067,9 @@ impl GenerationSchedule {
     }
 
     fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
+        if !level.capabilities.chunk_saving {
+            return;
+        }
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
         let hook = level.chunk_save_hook();
 

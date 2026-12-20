@@ -661,13 +661,22 @@ pub fn anonymize_player_uuid(player_salt: &[u8; 32], player_uuid: uuid::Uuid) ->
     hex::encode(&digest[..16])
 }
 
+// Only the legacy standalone layout should search the working directory.
+fn instance_identity_key(server: &Server) -> SigningKey {
+    let directory = &server.paths.data;
+    if directory == Path::new("data") {
+        return resolve_identity_key();
+    }
+    get_or_create_identity_key(&directory.join(IDENTITY_KEY_PATH))
+}
+
 /// Builds the telemetry heartbeat payload from current server and runtime state.
 #[must_use]
 pub fn build_heartbeat_payload(
     server: &Server,
     telemetry_config: &TelemetryConfig,
 ) -> HeartbeatPayload {
-    let salt = derive_player_telemetry_salt(&resolve_identity_key());
+    let salt = derive_player_telemetry_salt(&instance_identity_key(server));
     build_heartbeat_payload_with_salt(server, telemetry_config, &salt)
 }
 
@@ -891,7 +900,7 @@ pub fn start_telemetry_with_config(server: Arc<Server>, config: &TelemetryConfig
         }
     };
 
-    let signing_key = resolve_identity_key();
+    let signing_key = instance_identity_key(&server);
     let player_salt = derive_player_telemetry_salt(&signing_key);
     let telemetry_client = Arc::new(TelemetryClient::new(
         signing_key,

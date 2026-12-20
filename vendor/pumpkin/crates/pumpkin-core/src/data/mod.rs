@@ -1,4 +1,8 @@
-use std::{env, fs, path::Path, sync::RwLock};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::RwLock,
+};
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, warn};
@@ -28,12 +32,18 @@ pub struct VanillaData {
 impl VanillaData {
     #[must_use]
     pub fn load() -> Self {
+        Self::load_from(Path::new(DATA_FOLDER))
+    }
+
+    /// Keep the storage location with each list, including saves triggered by expiry.
+    #[must_use]
+    pub fn load_from(directory: &Path) -> Self {
         Self {
-            banned_ip_list: RwLock::new(banned_ip::BannedIpList::load()),
-            banned_player_list: RwLock::new(banned_player::BannedPlayerList::load()),
-            operator_config: RwLock::new(op::OperatorConfig::load()),
-            user_cache: RwLock::new(usercache::UserCache::load()),
-            whitelist_config: RwLock::new(whitelist::WhitelistConfig::load()),
+            banned_ip_list: RwLock::new(banned_ip::BannedIpList::load_from(directory)),
+            banned_player_list: RwLock::new(banned_player::BannedPlayerList::load_from(directory)),
+            operator_config: RwLock::new(op::OperatorConfig::load_from(directory)),
+            user_cache: RwLock::new(usercache::UserCache::load_from(directory)),
+            whitelist_config: RwLock::new(whitelist::WhitelistConfig::load_from(directory)),
         }
     }
 }
@@ -44,15 +54,23 @@ pub trait LoadJSONConfiguration {
     where
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
-        let exe_dir = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let data_dir = exe_dir.join(DATA_FOLDER);
+        Self::load_from(Path::new(DATA_FOLDER))
+    }
+
+    #[must_use]
+    fn load_from(data_dir: &Path) -> Self
+    where
+        Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
+    {
         if !data_dir.exists() {
             debug!("creating new data root folder");
-            let _ = fs::create_dir(&data_dir);
+            if let Err(err) = fs::create_dir_all(data_dir) {
+                error!(%err, "Could not create data directory");
+            }
         }
         let path = data_dir.join(Self::get_path());
 
-        let config = if path.exists() {
+        let mut config = if path.exists() {
             let file_content = match fs::read_to_string(&path) {
                 Ok(c) => c,
                 Err(err) => {
@@ -60,7 +78,9 @@ pub trait LoadJSONConfiguration {
                         "Couldn't read configuration file at {}: {err}",
                         path.display()
                     );
-                    return Self::default();
+                    let mut config = Self::default();
+                    config.set_directory(data_dir.to_owned());
+                    return config;
                 }
             };
 
@@ -77,18 +97,25 @@ pub trait LoadJSONConfiguration {
         } else {
             let content = Self::default();
 
-            if let Ok(json_str) = serde_json::to_string_pretty(&content) {
-                let _ = fs::write(&path, json_str);
+            if let Ok(json_str) = serde_json::to_string_pretty(&content)
+                && let Err(err) = fs::write(&path, json_str)
+            {
+                error!(%err, "Could not initialize access list");
             }
 
             content
         };
 
+        config.set_directory(data_dir.to_owned());
         config.validate();
         config
     }
 
     fn get_path() -> &'static Path;
+
+    fn set_directory(&mut self, directory: PathBuf);
+
+    fn directory(&self) -> &Path;
 
     fn validate(&self);
 }
@@ -98,11 +125,10 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
     where
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
-        let exe_dir = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let data_dir = exe_dir.join(DATA_FOLDER);
-        if !data_dir.exists() {
-            debug!("creating new data root folder");
-            let _ = fs::create_dir(&data_dir);
+        let data_dir = self.directory();
+        if let Err(err) = fs::create_dir_all(data_dir) {
+            warn!(%err, "Could not create data directory");
+            return;
         }
         let path = data_dir.join(Self::get_path());
 

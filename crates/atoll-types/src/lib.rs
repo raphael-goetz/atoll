@@ -6,6 +6,7 @@
 mod error;
 mod id;
 mod operations;
+pub mod players;
 mod time;
 
 pub use error::{ApiError, ErrorCode};

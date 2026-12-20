@@ -328,6 +328,7 @@ dependencies = [
  "atoll-types",
  "blake3",
  "getrandom 0.4.4",
+ "schemars",
  "serde",
  "serde_json",
  "subtle",
@@ -499,8 +500,10 @@ version = "0.0.0"
 name = "atoll-pumpkin"
 version = "0.0.0"
 dependencies = [
+ "atoll-observe",
  "pumpkin-config",
  "pumpkin-core",
+ "pumpkin-util",
  "pumpkin-world",
  "serde",
  "tempfile",

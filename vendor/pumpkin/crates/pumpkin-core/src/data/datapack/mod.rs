@@ -1122,7 +1122,7 @@ impl DatapackManager {
         if Self::is_embedded_pack(pack) {
             return Some(Vec::new());
         }
-        let available = available_packs(&server.basic_config.get_world_path(), false);
+        let available = available_packs(&server.paths.world, false);
         let pack = available.iter().find(|available| available.id == pack)?;
         Some(missing_flags(
             &pack.requested_features,
@@ -1476,7 +1476,7 @@ impl DatapackManager {
                 .map(|name| (*name).to_owned())
                 .collect();
 
-        for pack in available_packs(&server.basic_config.get_world_path(), false) {
+        for pack in available_packs(&server.paths.world, false) {
             if !packs.contains(&pack.id) {
                 packs.push(pack.id);
             }
@@ -1494,7 +1494,7 @@ impl DatapackManager {
                 .collect();
 
         // Zip packs stay in `level.dat` for vanilla, but Pumpkin can't load them.
-        let world_path = server.basic_config.get_world_path();
+        let world_path = server.paths.world.clone();
         for pack in &server.level_info.load().data_packs.enabled {
             if !is_world_archive_pack(&world_path, pack)
                 && !packs.iter().any(|existing| existing == pack)
@@ -1510,7 +1510,7 @@ impl DatapackManager {
         let enabled = Self::get_enabled_packs(server);
         let level_info = server.level_info.load();
         // Vanilla lists only packs this world's features allow.
-        available_packs(&server.basic_config.get_world_path(), false)
+        available_packs(&server.paths.world, false)
             .into_iter()
             .filter(|pack| {
                 !enabled.contains(&pack.id)
@@ -1597,11 +1597,7 @@ impl DatapackManager {
                 pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
-            let pack_path = server
-                .basic_config
-                .get_world_path()
-                .join("datapacks")
-                .join(stripped);
+            let pack_path = server.paths.world.join("datapacks").join(stripped);
             let (desc, format, _) = read_pack_mcmeta(&pack_path);
             (resolved_name.to_owned(), stripped.to_string(), desc, format)
         } else {

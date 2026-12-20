@@ -31,6 +31,7 @@ unwrap_used = "deny"
 
 [workspace.dependencies]
 # Shared foundations. Each runtime selects its own Tokio features.
+atoll-observe = { path = "crates/atoll-observe" }
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-ops = { path = "crates/atoll-ops" }
