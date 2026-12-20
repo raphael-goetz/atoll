@@ -11,6 +11,7 @@ mod context;
 pub mod control;
 pub mod jobs;
 mod kraken;
+mod maps;
 mod mutation;
 pub(crate) mod plans;
 mod system;
@@ -162,6 +163,7 @@ impl Registry {
             started: Instant::now(),
         })?;
         jobs::register(&mut registry)?;
+        maps::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;
         Ok(registry)

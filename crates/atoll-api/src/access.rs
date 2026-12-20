@@ -10,7 +10,7 @@ use std::{
 use atoll_ops::{
     Context, PrincipalKind,
     auth::{Contract, Login},
-    control::{NODE_ASSIGNMENTS, NODE_REPORT},
+    control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
 };
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope};
 use axum::{
@@ -128,7 +128,10 @@ pub(super) fn origin(api: &Api, headers: &HeaderMap, required: bool) -> Result<(
 }
 
 pub(super) fn node_operation(name: &str) -> bool {
-    matches!(name, NODE_ASSIGNMENTS | NODE_REPORT)
+    matches!(
+        name,
+        NODE_ASSIGNMENTS | NODE_REPORT | NODE_HEARTBEAT | NODE_ENROLL | NODE_ARTIFACT
+    )
 }
 
 async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiError> {

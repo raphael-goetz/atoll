@@ -29,7 +29,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 12 | Auth and RBAC | Staff accounts, capabilities, scoped tokens and the audit log; every operation checks permissions | 10 | ✅ |
 | 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ✅ |
 | 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ✅ |
-| 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ⬜ |
+| 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ✅ |
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
 | 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ✅ |
 | 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ⬜ |
@@ -119,7 +119,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 72 | Content editor UI | Items, blocks and furniture with live 3D preview using the shared model crate in WASM | 35, 37 | ⬜ |
 | 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ⬜ |
-| 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ⬜ |
+| 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ⬜ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ⬜ |

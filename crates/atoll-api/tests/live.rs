@@ -349,7 +349,7 @@ async fn bearer_discovery_openapi_and_direct_denial_use_the_same_live_grants() {
 }
 
 #[tokio::test]
-async fn node_bearers_are_bound_to_the_registered_node_and_the_two_agent_operations() {
+async fn node_bearers_are_bound_to_the_registered_node_and_the_agent_operations() {
     let host = Host::new(Limits::default()).await;
     let network = host
         .approved(

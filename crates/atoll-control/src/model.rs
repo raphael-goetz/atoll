@@ -49,6 +49,12 @@ pub struct Node {
     pub name: String,
     /// Non-secret reference to this agent's delegated credential.
     pub credential_id: TokenId,
+    /// Bootstrap credential. Until redeemed, no placements or polls are allowed.
+    #[serde(default)]
+    pub enrollment_id: Option<TokenId>,
+    /// Restrict this agent to a single deployment environment.
+    #[serde(default)]
+    pub environment: Option<String>,
     /// Total resources.
     pub capacity: Resources,
     /// Reserved host resources.
@@ -157,6 +163,9 @@ pub struct Assignment {
     pub node_id: NodeId,
     /// One-based process lifetime.
     pub generation: u64,
+    /// Consecutive automatic replacements since the last operator reconciliation.
+    #[serde(default)]
+    pub restarts: u32,
     /// Exclusive port reservation for this lifetime.
     pub port: u16,
     /// Current instruction.

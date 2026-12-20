@@ -155,6 +155,10 @@ pub struct RegisterNode {
     pub name: String,
     /// Non-secret delegated node token ID.
     pub credential_id: TokenId,
+    /// Optional one-use bootstrap credential, distinct from the node identity.
+    pub enrollment_id: Option<TokenId>,
+    /// Required for bootstrap enrollment. Legacy pre-bound hosts may omit it.
+    pub environment: Option<String>,
     /// Total host budget.
     pub capacity: Resources,
     /// Reserve resources for the host itself.
@@ -191,11 +195,28 @@ impl Change for RegisterNode {
             ));
         }
         let mut s = Snapshot::load(tx, self.network_id)?;
-        if s.desired
-            .nodes
-            .values()
-            .any(|n| n.credential_id == self.credential_id)
+        if self.environment.is_none()
+            && (self.enrollment_id.is_some() || s.desired.environments.len() > 1)
         {
+            return Err(invalid("environment", "Enroll the node in one environment"));
+        }
+        if let Some(environment) = &self.environment
+            && !s.desired.environments.contains_key(environment)
+        {
+            return Err(missing("Unknown environment"));
+        }
+        if self.enrollment_id == Some(self.credential_id) {
+            return Err(invalid(
+                "enrollment_id",
+                "Supply a distinct bootstrap credential",
+            ));
+        }
+        if s.desired.nodes.values().any(|n| {
+            [Some(n.credential_id), n.enrollment_id]
+                .into_iter()
+                .flatten()
+                .any(|id| id == self.credential_id || Some(id) == self.enrollment_id)
+        }) {
             return Err(conflict("Credential already belongs to a node"));
         }
         let id = NodeId::from_ulid(
@@ -205,6 +226,11 @@ impl Change for RegisterNode {
             id,
             name: self.name.clone(),
             credential_id: self.credential_id,
+            enrollment_id: self.enrollment_id,
+            environment: self
+                .environment
+                .clone()
+                .or_else(|| s.desired.environments.keys().next().cloned()),
             capacity: self.capacity,
             headroom: self.headroom,
             ports,
@@ -217,6 +243,43 @@ impl Change for RegisterNode {
         s.dirty = true;
         let effects = impact(id, &node);
         Ok(s.prepare(node, effects))
+    }
+}
+
+/// Activate a pre-authorized host once using its bootstrap identity.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Enroll {
+    /// Network containing the registration.
+    pub network_id: NetworkId,
+    /// Only this host's bootstrap credential can activate it.
+    pub node_id: NodeId,
+}
+
+impl Change for Enroll {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        let token = scope.agent(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let node = s
+            .desired
+            .nodes
+            .get_mut(&self.node_id)
+            .filter(|node| node.enrollment_id == Some(token))
+            .ok_or_else(forbidden)?;
+        node.enrollment_id = None;
+        let output = node.clone();
+        s.dirty = true;
+        let mut prepared = s.prepare(output, impact(self.node_id, json!({"activate": true})));
+        prepared.observed = json!({"node": self.node_id, "enrollment": token});
+        Ok(prepared)
     }
 }
 
@@ -622,6 +685,9 @@ pub struct Report {
     pub reason: String,
     /// If supplied by the runtime, limits must match the published revision.
     pub capacity: Option<Capacity>,
+    /// Request a fresh generation after confirmed abnormal exit.
+    #[serde(default)]
+    pub restart: bool,
 }
 
 impl Change for Report {
@@ -663,10 +729,31 @@ impl Change for Report {
                 .validate_group(group.kind, capacity)?;
         }
         let phase = a.phase(&s.observed);
+        if self.restart
+            && (self.phase != Phase::Failed || a.intent != Intent::Run || phase.terminal())
+        {
+            return Err(conflict("Only a failed running assignment may restart"));
+        }
+        let replacement = if self.restart
+            && a.restarts < MAX_RESTARTS
+            && crate::planner::can_restart(&s.desired, &s.observed, a)?
+        {
+            Some(Assignment {
+                generation: a
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(|| conflict("Instance generation exhausted"))?,
+                restarts: a.restarts + 1,
+                ..a.clone()
+            })
+        } else {
+            None
+        };
         let effects = impact(
             self.instance_id,
             json!({
                 "generation": self.generation, "before": phase, "after": self.phase, "reason": self.reason,
+                "replacement": replacement,
             }),
         );
         // A report depends only on this assignment and its last observation.
@@ -698,8 +785,30 @@ impl Change for Report {
             s.record(self.instance_id, transition.clone());
             transition
         };
+        if let Some(next) = replacement {
+            for (phase, reason) in [
+                (Phase::Pending, "restart_requested"),
+                (Phase::Assigned, "restart_backoff"),
+            ] {
+                s.record(
+                    next.id,
+                    Transition {
+                        generation: next.generation,
+                        node_id: next.node_id,
+                        phase,
+                        at: now,
+                        reason: reason.into(),
+                    },
+                );
+            }
+            s.desired.assignments.insert(next.id, next);
+            s.dirty = true;
+        }
         let mut prepared = s.prepare(output, effects);
         prepared.observed = observed;
         Ok(prepared)
     }
 }
+
+/// Safety ceiling for automatic retries before an operator must reconcile.
+pub const MAX_RESTARTS: u32 = 8;

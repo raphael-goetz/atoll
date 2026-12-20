@@ -730,6 +730,104 @@ async fn agent_plan_requires_live_staff_approval_and_revocation_cancels_pending_
 }
 
 #[tokio::test]
+async fn delegated_map_changes_respect_scope_and_live_agent_policy() {
+    let f = Fixture::new();
+    let scope = Scope::Namespace("build".into());
+    let issued = f
+        .change(
+            &f.owner,
+            "token.create",
+            json!({
+                "kind":"agent", "label":"builder", "scope":scope, "expires_at":future(),
+                "capabilities":["maps.read","maps.write"]
+            }),
+        )
+        .await
+        .unwrap();
+    let connect = || {
+        f.auth.context(
+            f.auth
+                .authenticate_agent(issued["token"].as_str().unwrap(), scope.clone())
+                .unwrap(),
+        )
+    };
+    let agent = connect();
+    let job_owner = atoll_ops::jobs::JobOwner::from(&agent.principal);
+    let restored = f.auth.job_context(&job_owner).unwrap();
+    assert!(restored.principal.allows("maps.write"));
+    assert_eq!(restored.principal.scope, agent.principal.scope);
+    let input = json!({"generator":"void","name":"Arena"});
+    let plan = f.plan(&agent, "map.create", &input).await.unwrap();
+    let map = f
+        .registry
+        .dispatch(&agent.fresh(), "map.create", apply_call(&plan, input))
+        .await
+        .unwrap();
+    let rows = f
+        .read(
+            "audit.query",
+            json!({"operation":"map.create","outcome":"success"}),
+        )
+        .await;
+    assert_eq!(rows["items"][0]["delegation"], issued["id"]);
+    assert_eq!(rows["items"][0]["target"], map["id"]);
+    assert_eq!(f.read("map.list", json!({})).await, json!([]));
+    let metadata = Call {
+        input: json!({"map":map["id"], "branch":"main"}),
+        ..Call::default()
+    };
+    let elsewhere = f
+        .registry
+        .dispatch(&f.owner.fresh(), "map.metadata", metadata.clone())
+        .await;
+    assert!(matches!(elsewhere, Err(e) if e.code == ErrorCode::NotFound));
+
+    let rename = json!({"map":map["id"],"name":"Updated"});
+    let pending = f.plan(&agent, "map.rename", &rename).await.unwrap();
+    f.change(
+        &f.owner,
+        "agent.policy.set",
+        json!({"scope":scope,"rules":{"allow":["maps.read"]}}),
+    )
+    .await
+    .unwrap();
+    let rejected = f
+        .registry
+        .dispatch(
+            &agent.fresh(),
+            "map.rename",
+            apply_call(&pending, rename.clone()),
+        )
+        .await;
+    assert!(matches!(rejected, Err(e) if e.code == ErrorCode::Forbidden));
+    assert!(f.auth.job_context(&job_owner).is_err());
+
+    let reader = connect();
+    let visible: Vec<_> = f
+        .registry
+        .descriptors(&reader.principal)
+        .map(|d| d.name)
+        .filter(|name| name.starts_with("map."))
+        .collect();
+    assert_eq!(visible, ["map.list", "map.metadata"]);
+    let denied = f.plan(&reader, "map.rename", &rename).await;
+    assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
+    let view = f
+        .registry
+        .dispatch(&reader.fresh(), "map.metadata", metadata)
+        .await
+        .unwrap();
+    assert_eq!(view["revision"], map["branches"]["main"]);
+    assert_eq!(
+        f.registry
+            .dispatch(&reader, "map.list", Call::default())
+            .await
+            .unwrap(),
+        json!([map])
+    );
+}
+
+#[tokio::test]
 async fn project_policy_limits_delegation_and_invalidates_an_unchanged_pending_action() {
     let mut f = Fixture::new();
     f.registry.register_mutation(Deploy).unwrap();
