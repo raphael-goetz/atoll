@@ -104,8 +104,18 @@ impl Schema {
             })
     }
 
-    pub(crate) fn validate(&self, id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
-        self.validator()?.validate(payload).map_err(|error| {
+    pub(crate) fn validate_shape(&self, payload: &Value) -> Result<()> {
+        self.validator()?.validate(payload).map_err(|failure| {
+            // Optional records are emitted as anyOf(record, null). Prefer
+            // the failing field inside the supplied record to the wrapper.
+            let mut error = &failure;
+            while let ValidationErrorKind::AnyOf { context } = error.kind()
+                && let Some(nested) = context.iter().flatten().find(|child| {
+                    child.instance_path().as_str().len() > error.instance_path().as_str().len()
+                })
+            {
+                error = nested;
+            }
             let mut path = error.instance_path().to_string();
             let property = match error.kind() {
                 ValidationErrorKind::Required {
@@ -119,12 +129,32 @@ impl Schema {
                 path.push('/');
                 path.push_str(&name.replace('~', "~0").replace('/', "~1"));
             }
-            let mut failure = field_error(id, &path, "correct the field to satisfy the schema");
-            failure.details["keyword"] = json!(error.kind().keyword());
-            failure.details["schema_path"] = json!(error.schema_path().as_str());
+            if matches!(error.kind(), ValidationErrorKind::UniqueItems)
+                && let Some(items) = error.instance().as_array()
+            {
+                let mut seen = std::collections::BTreeSet::new();
+                if let Some(index) = items
+                    .iter()
+                    .position(|v| v.as_str().is_some_and(|s| !seen.insert(s)))
+                {
+                    path.push_str(&format!("/{index}"));
+                }
+            }
+            let mut failure = invalid("correct the field to satisfy the schema");
+            failure.details = json!({
+                "path": path, "keyword": error.kind().keyword(),
+                "schema_path": error.schema_path().as_str(),
+            });
             failure
-        })?;
+        })
+    }
 
+    pub(crate) fn validate(&self, id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
+        self.validate_shape(payload).map_err(|mut error| {
+            error.details["id"] = json!(id);
+            error
+        })?;
+        crate::builtin::validate(self, id, payload)?;
         let mut edges = Vec::new();
         for (pointer, schema) in &self.references {
             let Some(field) = payload.pointer(pointer) else {

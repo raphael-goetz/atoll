@@ -104,7 +104,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ✅ |
 | 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ✅ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |
-| 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ⬜ |
+| 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ✅ |
 | 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ⬜ |
 | 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ⬜ |
 | 68 | Octopus importer | Read-only migration from Octopus with a reconciliation report | 62 | ⬜ |
@@ -119,7 +119,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 72 | Content editor UI | Items, blocks and furniture with live 3D preview using the shared model crate in WASM | 35, 37 | ⬜ |
 | 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ⬜ |
-| 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ⬜ |
+| 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ⬜ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ⬜ |

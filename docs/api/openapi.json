@@ -5144,6 +5144,1225 @@
         "title": "Array_of_Job",
         "type": "array"
       },
+      "map.archive.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.archive.Input/$defs/MapId"
+          }
+        },
+        "required": [
+          "map",
+          "archived"
+        ],
+        "title": "Archive",
+        "type": "object"
+      },
+      "map.archive.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A map's mutable catalog entry. Branches point to immutable manifests.\nArchived entries stay readable and retain their history.",
+        "properties": {
+          "archived": {
+            "description": "An archived map cannot be edited or leased.",
+            "type": "boolean"
+          },
+          "branches": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Branch names and their current BLAKE3 revision IDs.",
+            "type": "object"
+          },
+          "category": {
+            "description": "Optional grouping in the map browser.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/map.archive.Output/$defs/MapId",
+            "description": "Stable identity independent of display name."
+          },
+          "name": {
+            "description": "Builder-facing name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "archived",
+          "branches"
+        ],
+        "title": "MapRecord",
+        "type": "object"
+      },
+      "map.branch.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.branch.Input/$defs/MapId"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "branch",
+          "name"
+        ],
+        "title": "Branch",
+        "type": "object"
+      },
+      "map.branch.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A map's mutable catalog entry. Branches point to immutable manifests.\nArchived entries stay readable and retain their history.",
+        "properties": {
+          "archived": {
+            "description": "An archived map cannot be edited or leased.",
+            "type": "boolean"
+          },
+          "branches": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Branch names and their current BLAKE3 revision IDs.",
+            "type": "object"
+          },
+          "category": {
+            "description": "Optional grouping in the map browser.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/map.branch.Output/$defs/MapId",
+            "description": "Stable identity independent of display name."
+          },
+          "name": {
+            "description": "Builder-facing name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "archived",
+          "branches"
+        ],
+        "title": "MapRecord",
+        "type": "object"
+      },
+      "map.clone.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.clone.Input/$defs/MapId"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "branch",
+          "name"
+        ],
+        "title": "CloneMap",
+        "type": "object"
+      },
+      "map.clone.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A map's mutable catalog entry. Branches point to immutable manifests.\nArchived entries stay readable and retain their history.",
+        "properties": {
+          "archived": {
+            "description": "An archived map cannot be edited or leased.",
+            "type": "boolean"
+          },
+          "branches": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Branch names and their current BLAKE3 revision IDs.",
+            "type": "object"
+          },
+          "category": {
+            "description": "Optional grouping in the map browser.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/map.clone.Output/$defs/MapId",
+            "description": "Stable identity independent of display name."
+          },
+          "name": {
+            "description": "Builder-facing name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "archived",
+          "branches"
+        ],
+        "title": "MapRecord",
+        "type": "object"
+      },
+      "map.create.Input": {
+        "$defs": {
+          "Generator": {
+            "description": "Initial terrain policy, materialized by the engine on first writable open.",
+            "oneOf": [
+              {
+                "const": "void",
+                "description": "Air at all heights.",
+                "type": "string"
+              },
+              {
+                "const": "flat",
+                "description": "The standard flat plains preset.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generator": {
+            "$ref": "#/components/schemas/map.create.Input/$defs/Generator"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "generator"
+        ],
+        "title": "Create",
+        "type": "object"
+      },
+      "map.create.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A map's mutable catalog entry. Branches point to immutable manifests.\nArchived entries stay readable and retain their history.",
+        "properties": {
+          "archived": {
+            "description": "An archived map cannot be edited or leased.",
+            "type": "boolean"
+          },
+          "branches": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Branch names and their current BLAKE3 revision IDs.",
+            "type": "object"
+          },
+          "category": {
+            "description": "Optional grouping in the map browser.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/map.create.Output/$defs/MapId",
+            "description": "Stable identity independent of display name."
+          },
+          "name": {
+            "description": "Builder-facing name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "archived",
+          "branches"
+        ],
+        "title": "MapRecord",
+        "type": "object"
+      },
+      "map.import.Input": {
+        "$defs": {
+          "UploadId": {
+            "pattern": "^upl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/map.import.Input/$defs/UploadId"
+          }
+        },
+        "required": [
+          "name",
+          "upload"
+        ],
+        "title": "Import",
+        "type": "object"
+      },
+      "map.import.Output": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/map.import.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "map.list.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "include_archived": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "title": "List",
+        "type": "object"
+      },
+      "map.list.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapRecord": {
+            "description": "A map's mutable catalog entry. Branches point to immutable manifests.\nArchived entries stay readable and retain their history.",
+            "properties": {
+              "archived": {
+                "description": "An archived map cannot be edited or leased.",
+                "type": "boolean"
+              },
+              "branches": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Branch names and their current BLAKE3 revision IDs.",
+                "type": "object"
+              },
+              "category": {
+                "description": "Optional grouping in the map browser.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "$ref": "#/components/schemas/map.list.Output/$defs/MapId",
+                "description": "Stable identity independent of display name."
+              },
+              "name": {
+                "description": "Builder-facing name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "category",
+              "archived",
+              "branches"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/map.list.Output/$defs/MapRecord"
+        },
+        "title": "Array_of_MapRecord",
+        "type": "array"
+      },
+      "map.metadata.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.metadata.Input/$defs/MapId"
+          }
+        },
+        "required": [
+          "map",
+          "branch"
+        ],
+        "title": "Metadata",
+        "type": "object"
+      },
+      "map.metadata.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Dimension": {
+            "additionalProperties": false,
+            "description": "Per-dimension settings. An imported dimension can start without play limits.",
+            "properties": {
+              "bounds": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/map.metadata.Output/$defs/MapBounds"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional playable block volume."
+              }
+            },
+            "required": [
+              "bounds"
+            ],
+            "type": "object"
+          },
+          "GameField": {
+            "description": "A typed game parameter. Each reference resolves in its own ID namespace.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A switch.",
+                "properties": {
+                  "type": {
+                    "const": "boolean",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An exact count.",
+                "properties": {
+                  "type": {
+                    "const": "integer",
+                    "type": "string"
+                  },
+                  "value": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A finite scalar.",
+                "properties": {
+                  "type": {
+                    "const": "number",
+                    "type": "string"
+                  },
+                  "value": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Literal text.",
+                "properties": {
+                  "type": {
+                    "const": "text",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Spawn ID.",
+                "properties": {
+                  "type": {
+                    "const": "spawn",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Team ID.",
+                "properties": {
+                  "type": {
+                    "const": "team",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Protected region ID.",
+                "properties": {
+                  "type": {
+                    "const": "region",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Objective ID.",
+                "properties": {
+                  "type": {
+                    "const": "objective",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Route ID.",
+                "properties": {
+                  "type": {
+                    "const": "path",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Marker ID.",
+                "properties": {
+                  "type": {
+                    "const": "marker",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Model placement ID.",
+                "properties": {
+                  "type": {
+                    "const": "placement",
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "MapBounds": {
+            "additionalProperties": false,
+            "description": "An inclusive block cuboid. Fractional points belong to their floored block.",
+            "properties": {
+              "max": {
+                "description": "Maximum X, Y, Z.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "min": {
+                "description": "Minimum X, Y, Z.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "MapMetadata": {
+            "additionalProperties": false,
+            "description": "A complete gameplay document stored alongside the world's own NBT metadata.",
+            "properties": {
+              "dimensions": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/Dimension"
+                },
+                "description": "Playable areas keyed by namespaced dimension ID.",
+                "minProperties": 1,
+                "type": "object"
+              },
+              "fields": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/GameField"
+                },
+                "default": {},
+                "description": "Game-defined parameters and references.",
+                "type": "object"
+              },
+              "markers": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/Marker"
+                },
+                "default": {},
+                "description": "Named points of interest keyed by stable marker ID.",
+                "type": "object"
+              },
+              "objectives": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/Objective"
+                },
+                "default": {},
+                "description": "Game-specific targets keyed by stable objective ID.",
+                "type": "object"
+              },
+              "paths": {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/components/schemas/map.metadata.Output/$defs/Position"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "Routes keyed by stable path ID, each in traversal order.",
+                "type": "object"
+              },
+              "placements": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/Placement"
+                },
+                "default": {},
+                "description": "Display records keyed by permanent placement ID.",
+                "type": "object"
+              },
+              "players": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/PlayerLimits",
+                "description": "Supported number of simultaneous players."
+              },
+              "regions": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/ProtectedRegion"
+                },
+                "default": {},
+                "description": "Protected volumes keyed by stable region ID.",
+                "type": "object"
+              },
+              "spawns": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/Spawn"
+                },
+                "default": {},
+                "description": "Entry points keyed by stable spawn ID.",
+                "type": "object"
+              },
+              "teams": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/Team"
+                },
+                "default": {},
+                "description": "Teams keyed by stable team ID.",
+                "type": "object"
+              },
+              "version": {
+                "const": 1,
+                "description": "Format discriminator. Unknown formats must be migrated explicitly.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "version",
+              "dimensions",
+              "players",
+              "spawns",
+              "teams",
+              "regions",
+              "objectives",
+              "paths",
+              "markers",
+              "placements",
+              "fields"
+            ],
+            "type": "object"
+          },
+          "Marker": {
+            "additionalProperties": false,
+            "description": "Labeled map point.",
+            "properties": {
+              "label": {
+                "description": "Text shown to the viewer.",
+                "type": "string"
+              },
+              "position": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/Position",
+                "description": "Location of the marker."
+              },
+              "public": {
+                "description": "Whether players can see this marker outside the editor.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "position",
+              "label",
+              "public"
+            ],
+            "type": "object"
+          },
+          "Objective": {
+            "additionalProperties": false,
+            "description": "A game-defined objective, optionally owned by a team.",
+            "properties": {
+              "fields": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/GameField"
+                },
+                "default": {},
+                "description": "Game parameters, including area and path references.",
+                "type": "object"
+              },
+              "kind": {
+                "description": "Objective type in the game's schema.",
+                "type": "string"
+              },
+              "position": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/Position",
+                "description": "Anchor of the objective."
+              },
+              "team": {
+                "description": "Optional team ID.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "team",
+              "fields"
+            ],
+            "type": "object"
+          },
+          "Placement": {
+            "additionalProperties": false,
+            "description": "A placed display independent of the runtime's entity serialization.",
+            "properties": {
+              "asset": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/ContentId",
+                "description": "Stable content identity of the placed model."
+              },
+              "item": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/ContentId",
+                "description": "Represented item in the snapshot's pinned content registry."
+              },
+              "position": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/Position",
+                "description": "Anchor point in the world."
+              },
+              "revision": {
+                "description": "Exact model bytes, independent of later catalog revisions.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "transform": {
+                "description": "Three rows of an affine 4×4 display transform relative to the anchor.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "position",
+              "asset",
+              "revision",
+              "item",
+              "transform"
+            ],
+            "type": "object"
+          },
+          "PlayerLimits": {
+            "additionalProperties": false,
+            "description": "The minimum and maximum player counts are both inclusive.",
+            "properties": {
+              "max": {
+                "description": "Largest supported group.",
+                "format": "uint32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "min": {
+                "description": "Fewest players needed to start.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "Position": {
+            "additionalProperties": false,
+            "description": "World-space coordinates in blocks.",
+            "properties": {
+              "dimension": {
+                "description": "Key in [MapMetadata::dimensions].",
+                "type": "string"
+              },
+              "xyz": {
+                "description": "X, Y, Z, with sub-block precision.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "dimension",
+              "xyz"
+            ],
+            "type": "object"
+          },
+          "ProtectedRegion": {
+            "additionalProperties": false,
+            "description": "Gameplay protection in one dimension.",
+            "properties": {
+              "dimension": {
+                "description": "Key in [MapMetadata::dimensions].",
+                "type": "string"
+              },
+              "priority": {
+                "description": "Higher priority wins for overlaps.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "rules": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/map.metadata.Output/$defs/GameField"
+                },
+                "default": {},
+                "description": "Typed rule parameters.",
+                "type": "object"
+              },
+              "shape": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/RegionShape",
+                "description": "Protected block volume."
+              }
+            },
+            "required": [
+              "dimension",
+              "shape",
+              "priority",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "RegionShape": {
+            "description": "Block-aligned volumes for protection and area objectives.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Inclusive axis-aligned box.",
+                "properties": {
+                  "bounds": {
+                    "$ref": "#/components/schemas/map.metadata.Output/$defs/MapBounds",
+                    "description": "Protected blocks."
+                  },
+                  "kind": {
+                    "const": "cuboid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "bounds"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A simple polygon extruded along the Y axis.",
+                "properties": {
+                  "kind": {
+                    "const": "polygon",
+                    "type": "string"
+                  },
+                  "max_y": {
+                    "description": "Highest protected Y, inclusive.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "min_y": {
+                    "description": "Lowest protected Y, inclusive.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "vertices": {
+                    "description": "Ordered X, Z vertices. The closing edge is implicit.",
+                    "items": {
+                      "items": {
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    "maxItems": 512,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "vertices",
+                  "min_y",
+                  "max_y"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Spawn": {
+            "additionalProperties": false,
+            "description": "A player entry point.",
+            "properties": {
+              "pitch": {
+                "description": "Vertical rotation in degrees, positive down.",
+                "format": "float",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "position": {
+                "$ref": "#/components/schemas/map.metadata.Output/$defs/Position",
+                "description": "Player's feet."
+              },
+              "purpose": {
+                "description": "Game-defined role, such as spectator or respawn.",
+                "type": "string"
+              },
+              "team": {
+                "description": "Optional owning team ID.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yaw": {
+                "description": "Horizontal rotation in degrees.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "position",
+              "yaw",
+              "pitch",
+              "purpose",
+              "team"
+            ],
+            "type": "object"
+          },
+          "Team": {
+            "additionalProperties": false,
+            "description": "A team. Its spawns point back to its ID, so there is one source of membership.",
+            "properties": {
+              "capacity": {
+                "description": "Maximum players on this team.",
+                "format": "uint32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "label": {
+                "description": "Editable display name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "capacity"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "metadata": {
+            "$ref": "#/components/schemas/map.metadata.Output/$defs/MapMetadata"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "metadata"
+        ],
+        "title": "MetadataView",
+        "type": "object"
+      },
+      "map.rename.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.rename.Input/$defs/MapId"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "name"
+        ],
+        "title": "Rename",
+        "type": "object"
+      },
+      "map.rename.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A map's mutable catalog entry. Branches point to immutable manifests.\nArchived entries stay readable and retain their history.",
+        "properties": {
+          "archived": {
+            "description": "An archived map cannot be edited or leased.",
+            "type": "boolean"
+          },
+          "branches": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Branch names and their current BLAKE3 revision IDs.",
+            "type": "object"
+          },
+          "category": {
+            "description": "Optional grouping in the map browser.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/map.rename.Output/$defs/MapId",
+            "description": "Stable identity independent of display name."
+          },
+          "name": {
+            "description": "Builder-facing name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "archived",
+          "branches"
+        ],
+        "title": "MapRecord",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -12557,6 +13776,955 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.archive": {
+      "post": {
+        "description": "Archive or restore a map while retaining all revisions",
+        "operationId": "map.archive",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.archive.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.archive.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Archive or restore a map while retaining all revisions",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.branch": {
+      "post": {
+        "description": "Start a new branch at the selected branch head",
+        "operationId": "map.branch",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.branch.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.branch.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Start a new branch at the selected branch head",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.clone": {
+      "post": {
+        "description": "Copy a branch into a new independent map",
+        "operationId": "map.clone",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.clone.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.clone.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Copy a branch into a new independent map",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.create": {
+      "post": {
+        "description": "Create a void or flat map with a main branch",
+        "operationId": "map.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.create.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.create.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create a void or flat map with a main branch",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.import": {
+      "post": {
+        "description": "Poll job.get for the published revision. The upload is consumed only on success.",
+        "operationId": "map.import",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.import.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.import.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue verification and import of a scoped Anvil upload",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 2
+      }
+    },
+    "/v1/operations/map.list": {
+      "post": {
+        "description": "Include archived maps only when requested.",
+        "operationId": "map.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/map.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/map.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List maps and branch heads in the current scope",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.metadata": {
+      "post": {
+        "description": "Return the metadata pinned by one branch head.",
+        "operationId": "map.metadata",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/map.metadata.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/map.metadata.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read map metadata and the revision it describes",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.rename": {
+      "post": {
+        "description": "Rename a map and optionally change its category",
+        "operationId": "map.rename",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.rename.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.rename.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Rename a map and optionally change its category",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
