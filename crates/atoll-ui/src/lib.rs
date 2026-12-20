@@ -12,6 +12,8 @@ mod game;
 mod forms;
 mod icons;
 mod network;
+mod media;
+mod motion;
 mod overlay;
 mod palette;
 mod panes;
@@ -31,6 +33,8 @@ pub use game::*;
 pub use forms::*;
 pub use icons::*;
 pub use network::*;
+pub use media::*;
+pub use motion::*;
 pub use overlay::*;
 pub use palette::*;
 pub use panes::*;
@@ -92,6 +96,8 @@ pub fn stylesheet() -> String {
         &sections::stylesheet(),
         &game::stylesheet(),
         &comms::stylesheet(),
+        &motion::stylesheet(),
+        &media::stylesheet(),
     ]
     .join("\n")
 }

@@ -1,18 +1,20 @@
 use dioxus::prelude::*;
 
-use crate::{Glyph, Icon};
+use crate::{Glyph, Icon, Reveal};
 
 /// A continuously moving strip of static, ID-free content such as logos or quotes.
 ///
 /// Reserve a unique `id` and its `-pause` suffix. The second copy is inert.
 /// Checking the native pause control or requesting reduced motion displays every
 /// original item in reading order, including those outside the moving window.
+/// Set `reveal: false` on nested sections so the strip enters as a single unit.
 #[component]
 pub fn Marquee(
     id: String,
     label: String,
     #[props(default)] vertical: bool,
     #[props(default)] reverse: bool,
+    #[props(default = true)] reveal: bool,
     children: Element,
 ) -> Element {
     let axis = if vertical { "vertical" } else { "horizontal" };
@@ -20,18 +22,20 @@ pub fn Marquee(
         div {
             class: "ui-marquee", id: "{id}", role: "group", aria_label: "{label}",
             "data-axis": axis, "data-reverse": "{reverse}",
-            input {
-                class: "ui-marquee-pause ui-sr-only", id: "{id}-pause", r#type: "checkbox",
-                aria_label: "Pause motion for {label}",
-            }
-            label { class: "ui-marquee-label", r#for: "{id}-pause",
-                span { Icon { glyph: Glyph::Check } }
-                "Pause motion"
-            }
-            div { class: "ui-marquee-frame",
-                div { class: "ui-marquee-set", {children.clone()} }
-                div { class: "ui-marquee-set ui-marquee-copy", aria_hidden: "true", inert: true,
-                    {children}
+            Reveal { enabled: reveal,
+                input {
+                    class: "ui-marquee-pause ui-sr-only", id: "{id}-pause", r#type: "checkbox",
+                    aria_label: "Pause motion for {label}",
+                }
+                label { class: "ui-marquee-label", r#for: "{id}-pause",
+                    span { Icon { glyph: Glyph::Check } }
+                    "Pause motion"
+                }
+                div { class: "ui-marquee-frame",
+                    div { class: "ui-marquee-set", {children.clone()} }
+                    div { class: "ui-marquee-set ui-marquee-copy", aria_hidden: "true", inert: true,
+                        {children}
+                    }
                 }
             }
         }

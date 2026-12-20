@@ -19,6 +19,7 @@ Start with the task the user needs to complete. These pages describe the compone
 | [Support and moderation](components/comms.md) | Conversations, ticket queues, reports, sanctions and notifications | `#comms` |
 | [Page sections](components/sections.md) | Heroes, feature rows, grids, marquees, media and page footers | `#sections` |
 | [Game maker](components/game.md) | Inventories, chat, HUD previews, player heads and game asset cards | `#game` |
+| [Motion and media](components/motion-and-media.md) | Reveals, edge blur, links, transitions, carousels, image inspection and video | `#motion` |
 
 ## Gallery
 
