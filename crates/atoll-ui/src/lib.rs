@@ -58,6 +58,7 @@ pub fn stylesheet() -> String {
         theme::CSS,
         toast::CSS,
         overlay::CSS,
+        overlay::MENU_CSS,
         palette::CSS,
         shell::CSS,
         controls::CSS,

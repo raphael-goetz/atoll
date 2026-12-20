@@ -211,6 +211,7 @@ fn Catalog() -> Element {
                     }
                 }
                 section { class:"ui-stack", id:"dialogs", h2 { "Dialogs and drawers" } Dialogs {} }
+                OverlaysGallery {}
                 section { class:"ui-stack", id:"feedback", h2 { "Feedback" } Feedback {} }
                 section { class:"ui-stack", id:"operations", h2 { "Code, console and live logs" } PanesGallery {} }
                 section { class:"ui-stack", id:"icons", h2 { "Icon set" }

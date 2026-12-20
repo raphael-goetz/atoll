@@ -1,5 +1,6 @@
 use crate::{Button, ButtonVariant, Glyph, Icon, Review, overlay::Panel};
 use dioxus::prelude::*;
+use std::ops::Range;
 
 /// Palette choices can navigate or request approval. They cannot execute writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,13 +31,13 @@ pub struct Command {
     pub intent: CommandIntent,
 }
 
-fn matches<'a>(commands: &'a [Command], query: &str) -> Vec<&'a Command> {
-    let query = query.trim().to_lowercase();
+fn matches<'a>(commands: &'a [Command], needle: &str) -> Vec<&'a Command> {
     let mut groups: Vec<(&str, Vec<&Command>)> = Vec::new();
     for cmd in commands {
-        if ![&cmd.group, &cmd.label, &cmd.context]
-            .iter()
-            .any(|s| s.to_lowercase().contains(&query))
+        if !needle.is_empty()
+            && ![&cmd.group, &cmd.label, &cmd.context]
+                .iter()
+                .any(|s| s.to_lowercase().contains(needle))
         {
             continue;
         }
@@ -49,8 +50,58 @@ fn matches<'a>(commands: &'a [Command], query: &str) -> Vec<&'a Command> {
     groups.into_iter().flat_map(|(_, group)| group).collect()
 }
 
+// Lowercasing can change the number of bytes and even expand a character.
+// Map matches back to whole source characters so we never slice a label at
+// an offset taken from a different string.
+fn match_ranges(text: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let lower = text.to_lowercase();
+    let mut hits = lower.match_indices(needle).peekable();
+    let mut ranges = Vec::new();
+    let mut bytes = 0;
+    let mut start = None;
+    for (offset, ch) in text.char_indices() {
+        let Some(&(index, hit)) = hits.peek() else {
+            break;
+        };
+        bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if index < bytes {
+            let from = *start.get_or_insert(offset);
+            if index + hit.len() <= bytes {
+                ranges.push(from..offset + ch.len_utf8());
+                hits.next();
+                start = None;
+            }
+        }
+    }
+    ranges
+}
+
+fn marked_text(text: &str, needle: &str) -> Element {
+    let mut end = 0;
+    let mut parts = Vec::new();
+    for range in match_ranges(text, needle) {
+        let prefix = &text[end..range.start];
+        end = range.end;
+        parts.push((prefix, &text[range]));
+    }
+    let tail = &text[end..];
+    rsx! {
+        for (prefix, hit) in parts {
+            "{prefix}"
+            mark { "{hit}" }
+        }
+        "{tail}"
+    }
+}
+
 /// Search permitted commands, grouping matches without changing their order
 /// within a group. Mount on demand, remove after either callback.
+/// Set `pending` while refreshing permissions, or supply safe guidance in
+/// `error` on failure. Both hide previous results and retain the search field
+/// and query. An error takes precedence over a pending refresh.
 #[component]
 pub fn CommandPalette(
     id: String,
@@ -58,10 +109,19 @@ pub fn CommandPalette(
     on_select: EventHandler<CommandIntent>,
     on_dismiss: EventHandler<()>,
     #[props(default)] initial_query: String,
+    #[props(default)] pending: bool,
+    error: Option<String>,
 ) -> Element {
     let mut query = use_signal(|| initial_query);
     let mut highlighted = use_signal(|| None::<String>);
-    let items = matches(&commands, &query());
+    let needle = query.read().trim().to_lowercase();
+    let loading = pending && error.is_none();
+    let unavailable = loading || error.is_some();
+    let items = if unavailable {
+        Vec::new()
+    } else {
+        matches(&commands, &needle)
+    };
     let count = items.len();
     let index = items
         .iter()
@@ -81,6 +141,7 @@ pub fn CommandPalette(
         {
             let options = web_sys::ScrollIntoViewOptions::new();
             options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            options.set_inline(web_sys::ScrollLogicalPosition::Nearest);
             el.scroll_into_view_with_scroll_into_view_options(&options);
         }
     }));
@@ -93,10 +154,13 @@ pub fn CommandPalette(
             input {
                 id: field_id, role: "combobox", aria_label: "Search commands and groups", aria_controls: "{id}-results",
                 aria_expanded: "true", aria_autocomplete: "list", aria_activedescendant: active,
+                aria_describedby: unavailable.then(|| format!("{id}-notice")),
+                readonly: error.is_some(),
                 autocomplete: "off", placeholder: "Search commands and groups", value: "{query}",
                 oninput: move |e| { query.set(e.value()); highlighted.set(None); },
                 onkeydown: move |event| {
-                    if event.is_composing() || !event.default_action_enabled() || count == 0 {return;}
+                    if event.is_composing() || !event.default_action_enabled()
+                        || !event.modifiers().is_empty() || count == 0 {return;}
                     let next = match event.key() {
                         Key::ArrowUp => (index + count - 1) % count,
                         Key::ArrowDown => (index + 1) % count,
@@ -111,10 +175,10 @@ pub fn CommandPalette(
                     highlighted.set(Some(choices[next].0.clone()));
                 }
             }
-            div { id: "{id}-results", role: "listbox", aria_label: "Commands",
+            div { id: "{id}-results", role: "listbox", aria_label: "Commands", aria_busy: loading.then_some("true"),
                 for (i, cmd) in items.iter().enumerate() {
                     if i == 0 || items[i-1].group != cmd.group {
-                        div { role: "presentation", class: "ui-eyebrow", "{cmd.group}" }
+                        div { role: "presentation", class: "ui-eyebrow", {marked_text(&cmd.group, &needle)} }
                     }
                     {
                         let intent = cmd.intent.clone();
@@ -124,8 +188,8 @@ pub fn CommandPalette(
                                 onmousedown: move |event| event.prevent_default(),
                                 onclick: move |_| on_select.call(intent.clone()),
                                 Icon { glyph: cmd.icon }
-                                strong { "{cmd.label}" }
-                                span { class: "ui-caption", "{cmd.context}" }
+                                strong { {marked_text(&cmd.label, &needle)} }
+                                span { class: "ui-caption", {marked_text(&cmd.context, &needle)} }
                                 if let Some(hint) = &cmd.shortcut { kbd { "{hint}" } }
                                 if i == index { Icon { glyph: Glyph::ArrowRight } }
                             }
@@ -134,12 +198,17 @@ pub fn CommandPalette(
                 }
             }
             div { class: "ui-row",
-                span { role: "status",
-                    if count == 0 { "No commands found" }
-                    else if count == 1 { "1 command" }
-                    else { "{count} commands" }
+                if let Some(message) = &error {
+                    span { id: "{id}-notice", role: "alert", "{message}" }
+                } else {
+                    span { role: "status", id: loading.then(|| format!("{id}-notice")),
+                        if loading { "Loading commands" }
+                        else if count == 0 { "No commands found" }
+                        else if count == 1 { "1 command" }
+                        else { "{count} commands" }
+                    }
                 }
-                if count == 0 {
+                if !unavailable && count == 0 && !needle.is_empty() {
                     Button { label: "Clear", on_press: move |_| {
                         query.set(String::new());
                         highlighted.set(None);
@@ -147,21 +216,181 @@ pub fn CommandPalette(
                     } }
                 }
             }
-            footer { class: "ui-caption", "↑ ↓ Move · Enter Choose · Esc Close" }
+            footer { class: "ui-caption",
+                if count == 0 {
+                    span { kbd { "Esc" } "Close" }
+                } else if commands.len() == 1 {
+                    "↑ ↓ Move · Enter Choose · Esc Close"
+                } else {
+                    if count > 1 {
+                        span { kbd { "↑" } kbd { "↓" } "Move" }
+                    }
+                    span { kbd { "Enter" } "Choose" }
+                    span { kbd { "Esc" } "Close" }
+                }
+            }
         }
     }
 }
 
 pub(crate) const CSS: &str = r#"
-.ui dialog.ui-palette { gap: var(--space-3); max-block-size: min(560px,80dvh) }
-.ui-palette input { min-block-size: var(--size-lg); padding-inline: var(--space-4); background: var(--canvas); border: 1px solid var(--edge); border-radius: var(--radius-control) }
-.ui-palette input:hover { border-color: var(--accent) }
-.ui-palette [role=listbox] { overflow: auto; min-block-size: var(--space-10) }
-.ui-palette .ui-eyebrow { padding: var(--space-2) var(--space-3) }
+.ui dialog.ui-palette { gap: var(--space-3) }
+@media (width >= 768px) { .ui dialog.ui-palette { max-block-size: min(560px,80dvh) } }
+.ui-palette input { flex: none; min-block-size: var(--size-lg); padding: var(--space-2) var(--space-3);
+  background: var(--canvas); border: var(--stroke-strong,2px) solid var(--edge); border-radius: 0 }
+.ui-palette input:hover,.ui-force-hover .ui-palette input { border-color: var(--edge-strong,var(--text)) }
+.ui-palette input:read-only { color: var(--muted); border-color: var(--border) }
+.ui-palette [role=alert] { color: var(--danger) }
+.ui-force-focus .ui-palette input { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
+.ui-palette [role=listbox] { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; min-block-size: var(--space-10) }
+.ui-palette [role=listbox]:empty { min-block-size: 0; flex: none }
+.ui-palette .ui-eyebrow { padding: var(--space-2) var(--space-3); font: 400 1rem/1.25 var(--font-pixel,ui-monospace);
+  letter-spacing: normal; color: var(--muted); text-transform: uppercase }
+.ui-palette [role=option] + .ui-eyebrow { margin-block-start: var(--space-2); border-block-start: 1px solid var(--card-edge,var(--border)) }
 .ui-palette [role=option] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); cursor: pointer;
-  min-block-size: max(var(--ui-target),var(--space-10)); padding: var(--space-1) var(--space-3); border-radius: var(--radius-control) }
-.ui-palette [role=option]:hover { background: var(--raised) }
-.ui-palette [role=option][aria-selected=true] { background: var(--selected); color: var(--accent) }
-.ui-palette .ui-caption { margin-inline-end: auto }
-.ui-palette footer { display: flex; align-items: center; min-block-size: var(--size-md) }
+  min-block-size: max(var(--ui-target),var(--space-10)); padding: var(--space-1) var(--space-3);
+  border: var(--stroke-strong,2px) solid transparent; border-radius: 0 }
+.ui-palette [role=option]:hover,.ui-force-hover .ui-palette [role=option]:last-child {
+  background: var(--raised); border-color: var(--card-edge-hover,var(--edge)) }
+.ui-palette [role=option][aria-selected=true] { background: var(--selected); border-inline-start-color: var(--focus); color: var(--text) }
+.ui-palette [role=option] strong { font: 600 0.9375rem/1.4 var(--font-body,system-ui) }
+.ui-palette [role=option] .ui-caption { margin-inline-end: auto; font: var(--type-body) }
+.ui-palette [role=option][aria-selected=true] .ui-caption { color: inherit }
+.ui-palette mark { background: var(--tag-yellow,var(--action)); color: var(--on-tag-yellow,var(--on-action));
+  text-decoration: underline; text-underline-offset: 0.1em }
+.ui-palette > .ui-row { justify-content: space-between }
+.ui-palette footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-block-size: var(--size-md);
+  padding-block-start: var(--space-3); border-block-start: 1px solid var(--card-edge,var(--border)); font: var(--type-body) }
+.ui-palette footer > span { display: inline-flex; gap: var(--space-1h); align-items: center }
+.ui .ui-palette kbd,.ui-palette footer:not(:has(span)) { background: var(--canvas); color: var(--text); border-radius: 0;
+  border: 1px solid var(--edge); border-block-end-width: var(--stroke-strong,2px); padding: var(--space-half) var(--space-1h);
+  font: 400 1rem/1.25 var(--font-pixel,ui-monospace); letter-spacing: normal; text-transform: uppercase }
+.ui-palette footer:not(:has(span)) { align-self: flex-start }
 "#;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn commands() -> Vec<Command> {
+        [
+            ("logs", "Recent", "View <Logs>", "Lobby", Some("L")),
+            ("archive", "Logs", "Open archive", "Network", None),
+            ("audit", "Recent", "Review changes", "Audit logs", None),
+        ]
+        .map(|(id, group, label, context, hint)| Command {
+            id: id.into(),
+            group: group.into(),
+            label: label.into(),
+            context: context.into(),
+            shortcut: hint.map(String::from),
+            icon: Glyph::Terminal,
+            intent: CommandIntent::Navigate(id.into()),
+        })
+        .into()
+    }
+
+    fn render(root: fn() -> Element) -> String {
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        dioxus::ssr::render(&dom)
+    }
+
+    #[test]
+    fn marks_all_original_characters_even_when_lowercase_changes_width() {
+        for (text, query, expected) in [
+            ("Log log LOG", "log", vec!["Log", "log", "LOG"]),
+            ("İtem → Item", "i", vec!["İ", "I"]),
+            ("İtem → Item", "tem", vec!["tem", "tem"]),
+            ("界 Kiosk", "kio", vec!["Kio"]),
+            ("Kiosk", "", vec![]),
+        ] {
+            let hits: Vec<_> = match_ranges(text, query)
+                .into_iter()
+                .map(|range| &text[range])
+                .collect();
+            assert_eq!(hits, expected);
+        }
+    }
+
+    #[test]
+    fn palette_preserves_groups_and_names_while_marking_the_search_terms() {
+        let html = render(|| {
+            rsx! {
+                CommandPalette { id: "jump", commands: commands(), initial_query: "  lOgS ",
+                    on_select: |_| {}, on_dismiss: |_| {} }
+            }
+        });
+        for part in [
+            r#"class="ui-palette""#,
+            r#"role="dialog""#,
+            r#"aria-modal="true""#,
+            r#"aria-labelledby="jump-title""#,
+            r#"role="combobox""#,
+            r#"aria-expanded="true""#,
+            r#"aria-controls="jump-results""#,
+            r#"aria-activedescendant="jump-option-logs""#,
+            r#"id="jump-results" role="listbox""#,
+            r#"id="jump-option-logs" role="option" aria-selected="true""#,
+            r#"class="ui-eyebrow"><mark>Logs</mark>"#,
+            "View &#60;<mark>Logs</mark>&#62;",
+            "Audit <mark>logs</mark>",
+            "<kbd>L</kbd>",
+            "<kbd>Enter</kbd>",
+            "<kbd>Esc</kbd>",
+            "3 commands",
+        ] {
+            assert!(html.contains(part), "missing {part} in {html}");
+        }
+        assert_eq!(html.matches("aria-selected=\"true\"").count(), 1);
+        assert_eq!(html.matches("<mark>").count(), 3);
+        assert!(
+            html.find("jump-option-audit").unwrap() < html.find("jump-option-archive").unwrap()
+        );
+    }
+
+    #[test]
+    fn empty_palette_has_clear_and_no_dangling_active_descendant() {
+        let html = render(|| {
+            rsx! {
+                CommandPalette { id: "empty", commands: commands(), initial_query: "Cove",
+                    on_select: |_| {}, on_dismiss: |_| {} }
+            }
+        });
+        assert!(html.contains(r#"role="status">No commands found"#));
+        assert!(html.contains("Clear"));
+        assert!(!html.contains("aria-activedescendant"));
+        assert!(!html.contains(r#"role="option""#));
+        assert!(!html.contains("<mark>"));
+    }
+
+    #[test]
+    fn pending_and_failed_queries_never_offer_outdated_commands() {
+        let html = render(|| {
+            rsx! {
+                CommandPalette { id: "busy", commands: commands(), pending: true,
+                    on_select: |_| {}, on_dismiss: |_| {} }
+                CommandPalette { id: "failed", commands: commands(), error: "Reconnect and try again.",
+                    on_select: |_| {}, on_dismiss: |_| {} }
+            }
+        });
+        for part in [
+            r#"aria-describedby="busy-notice""#,
+            r#"aria-busy="true""#,
+            r#"id="busy-notice">Loading commands"#,
+            r#"aria-describedby="failed-notice""#,
+            r#"id="failed-notice" role="alert">Reconnect and try again."#,
+            "readonly",
+        ] {
+            assert!(html.contains(part), "missing {part} in {html}");
+        }
+        for part in [
+            "aria-activedescendant",
+            r#"role="option""#,
+            "Clear",
+            "disabled",
+        ] {
+            assert!(!html.contains(part), "unexpected {part} in {html}");
+        }
+    }
+}
