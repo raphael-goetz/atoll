@@ -1,0 +1,131 @@
+{
+  "api_error": {
+    "$defs": {
+      "ErrorCode": {
+        "description": "Stable, transport-independent failure categories.",
+        "oneOf": [
+          {
+            "const": "not_found",
+            "description": "The requested resource does not exist.",
+            "type": "string"
+          },
+          {
+            "const": "conflict",
+            "description": "The current state conflicts with the request or expected revision.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_input",
+            "description": "The request failed validation.",
+            "type": "string"
+          },
+          {
+            "const": "unauthorized",
+            "description": "Authentication is required or failed.",
+            "type": "string"
+          },
+          {
+            "const": "forbidden",
+            "description": "The principal lacks the required capability.",
+            "type": "string"
+          },
+          {
+            "const": "rate_limited",
+            "description": "A request quota was exceeded.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "A required service is unavailable.",
+            "type": "string"
+          },
+          {
+            "const": "internal",
+            "description": "An unexpected internal failure prevented completion.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Shared failure response for every operation surface.",
+    "properties": {
+      "code": {
+        "$ref": "#/$defs/ErrorCode",
+        "description": "Stable category for programmatic handling."
+      },
+      "details": {
+        "description": "Operation-specific, redacted diagnostic data, or `null` if absent."
+      },
+      "message": {
+        "description": "A human-readable explanation safe to disclose to the caller.",
+        "type": "string"
+      },
+      "retryable": {
+        "description": "Whether retrying the same request may succeed.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "details",
+      "retryable"
+    ],
+    "title": "ApiError",
+    "type": "object"
+  },
+  "page": {
+    "$defs": {
+      "Cursor": {
+        "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+        "type": "string"
+      },
+      "GroupId": {
+        "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A batch of results and an optional continuation for the same query.",
+    "properties": {
+      "items": {
+        "description": "Results in the order defined by the operation.",
+        "items": {
+          "$ref": "#/$defs/GroupId"
+        },
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Cursor"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Continuation token, or `null` when this is the last page."
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "title": "Page",
+    "type": "object"
+  },
+  "player_id": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+    "format": "uuid",
+    "title": "PlayerId",
+    "type": "string"
+  },
+  "timestamp": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+    "format": "date-time",
+    "title": "Timestamp",
+    "type": "string"
+  }
+}
