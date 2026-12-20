@@ -326,12 +326,15 @@ pub(crate) const CSS: &str = r#"
 .ui-empty-island {block-size:auto}
 .ui-skeleton {
     display:block; min-block-size:1em; background:var(--raised); position:relative; overflow:hidden
+}
 .ui-skeleton::after {
     content:""; position:absolute; inset:0; background:linear-gradient(100deg, transparent 20%, var(--border), transparent 80%);
     animation:ui-skeleton-shimmer calc(6 * var(--motion-slow)) ease-in-out infinite
+}
 @keyframes ui-skeleton-shimmer {from {transform:translateX(-100%)} to {transform:translateX(100%)}}
 @media (prefers-reduced-motion: reduce) {
     .ui-skeleton::after {animation:none; content:none}
+}
 .ui-data-examples {display:grid; min-inline-size:0; inline-size:100%; gap:var(--ui-gap,var(--space-4)); grid-template-columns:minmax(0,1fr)}
 @media (width >= 768px) {
     .ui-data-examples {grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
