@@ -59,7 +59,7 @@ fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
 ) -> (Vec<NavGroup>, Vec<Command>) {
-    let links = vec![
+    let mut links = vec![
         Destination {
             name: "Overview".into(),
             href: Route::overview(network).to_string(),
@@ -73,6 +73,14 @@ fn destinations(
             count: None,
         },
     ];
+    if catalog.iter().any(|op| op.name == "map.list") {
+        links.push(Destination {
+            name: "Maps".into(),
+            href: Route::maps(network).to_string(),
+            icon: Glyph::Map,
+            count: None,
+        });
+    }
     let mut commands: Vec<_> = links
         .iter()
         .map(|link| Command {
@@ -160,6 +168,7 @@ pub(super) fn Workspace(
     use_context_provider(|| ShellNavigation(navigate));
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
+        Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         _ => (
             "Operations console",
             Route::operations(network, String::new()),

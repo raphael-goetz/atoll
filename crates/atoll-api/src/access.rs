@@ -214,9 +214,20 @@ pub(super) async fn guard(
     }
     .await;
     let mut response = result.unwrap_or_else(|e| Failure::new(trace, e).into_response());
+    // Only the authenticated immutable artifact adapter opts into private
+    // caching. Errors and all other management responses remain no-store.
+    let cache = if response
+        .extensions()
+        .get::<crate::tiles::Immutable>()
+        .is_some()
+    {
+        "private, no-cache, immutable"
+    } else {
+        "no-store"
+    };
     response
         .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
     if !response.headers().contains_key("x-trace-id") {
         crate::trace_header(&mut response, trace);
     }

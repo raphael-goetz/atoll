@@ -122,6 +122,15 @@ fn filtered_documents_exclude_restricted_paths_and_schema_components() {
     assert!(doc["paths"]["/v1/operations/account.create"].is_null());
     assert!(doc["components"]["schemas"]["account.create.Input"].is_null());
     assert!(doc["components"]["securitySchemes"]["node"].is_null());
+    let tile = "/v1/maps/{map}/{revision}/tiles/{report}/{key}";
+    let thumbnail = "/v1/maps/{map}/{revision}/thumbnail";
+    assert!(doc["paths"][tile].is_null() && doc["paths"][thumbnail].is_null());
+    let reader = Principal::new("reader", ["maps.read"]);
+    let maps = document(registry.descriptors(&reader));
+    assert!(maps["paths"][tile]["get"]["responses"]["304"].is_object());
+    assert!(
+        maps["paths"][thumbnail]["get"]["responses"]["200"]["content"]["image/png"].is_object()
+    );
     assert!(!doc.to_string().contains("auth.admin"));
     check_references(&doc, &doc);
 }

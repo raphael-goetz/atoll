@@ -16,6 +16,7 @@ atoll-store.workspace = true
 atoll-types.workspace = true
 axum = { workspace = true, features = ["json", "ws", "query", "http1", "tokio"] }
 blake3.workspace = true
+base64.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true

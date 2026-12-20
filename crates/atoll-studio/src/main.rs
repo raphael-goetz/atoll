@@ -5,6 +5,7 @@ mod auth;
 mod console;
 mod control;
 mod live;
+mod maps;
 mod networks;
 mod overview;
 mod player;
@@ -17,6 +18,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use maps::{MapViewer, Maps};
 use theme::Palette;
 
 fn main() {
@@ -62,6 +64,16 @@ enum Route {
     #[redirect("/index.html?:network", |network: Option<String>| Route::Overview { network })]
     #[route("/overview?:network")]
     Overview { network: Option<String> },
+    #[route("/maps?:network")]
+    Maps { network: Option<String> },
+    #[route("/maps/:map/:branch/:revision?:network&:camera")]
+    MapViewer {
+        map: maps::Segment,
+        branch: maps::Segment,
+        revision: maps::Segment,
+        network: Option<String>,
+        camera: Option<String>,
+    },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
     #[route("/operations/:name?:network")]
@@ -75,6 +87,8 @@ impl Route {
     fn network(&self) -> Result<Option<NetworkId>, atoll_types::ParseIdError> {
         match self {
             Self::Overview { network }
+            | Self::Maps { network }
+            | Self::MapViewer { network, .. }
             | Self::Operations { network }
             | Self::Operation { network, .. } => network.as_deref().map(str::parse).transpose(),
         }
@@ -89,6 +103,7 @@ impl Route {
     fn with_network(&self, id: Option<NetworkId>) -> Self {
         match self {
             Self::Overview { .. } => Self::overview(id),
+            Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Operations { .. } => Self::operations(id, String::new()),
             Self::Operation { name, .. } => Self::operations(id, name.0.clone()),
         }

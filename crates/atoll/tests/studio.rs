@@ -173,6 +173,8 @@ async fn check_assets(http: &Client, base: &str) {
         "/",
         "/index.html",
         "/overview",
+        "/maps",
+        "/maps/example/main/revision",
         "/operations",
         "/operations/system.info",
         "/operations/player.lookup",

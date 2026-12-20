@@ -922,9 +922,23 @@ async fn rate_and_live_concurrency_are_per_subject() {
         ..Default::default()
     })
     .await;
-    quota.owner.discover().await.unwrap();
+    // Discovery may now need several pages. Consume exactly one HTTP slot.
+    quota.owner.discover_page(None).await.unwrap();
     assert_eq!(
         quota.owner.discover().await.unwrap_err().code,
         ErrorCode::RateLimited
     );
+    // An immutable tile URL must still go through the management quota.
+    let response = quota
+        .http
+        .get(format!(
+            "{}/v1/maps/example/revision/tiles/report/key",
+            quota.url
+        ))
+        .header("cookie", quota.cookie())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["cache-control"], "no-store");
 }
