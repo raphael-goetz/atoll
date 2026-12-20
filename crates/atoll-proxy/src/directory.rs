@@ -7,6 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use atoll_types::{GroupId, InstanceId};
 use serde::Deserialize;
 use tokio::sync::watch;
 
@@ -18,6 +19,10 @@ use crate::ProxyError;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
+    /// Trusted routing group. Required for moderated placements.
+    pub group: Option<GroupId>,
+    /// Control-plane instance identifier. Required for moderated placements.
+    pub instance: Option<InstanceId>,
     /// Stable replica identifier.
     pub replica: String,
     /// Monotonic lifetime number for this replica.
@@ -67,6 +72,8 @@ impl Backend {
     /// A ready, empty static destination.
     pub fn ready(replica: &str, generation: u64, endpoint: SocketAddr, capacity: u32) -> Self {
         Self {
+            group: None,
+            instance: None,
             replica: replica.into(),
             generation,
             endpoint,
@@ -127,6 +134,7 @@ impl Snapshot {
                     || b.generation == 0
                     || b.endpoint.port() == 0
                     || b.endpoint.ip().is_unspecified()
+                    || b.group.is_some() != b.instance.is_some()
             })
         {
             return Err(ProxyError::Config("invalid or duplicate backend"));

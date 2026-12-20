@@ -303,8 +303,8 @@ pub(super) async fn run(
             .and_then(|root| root.get_attribute("data-theme"));
         let light = match theme.as_deref() {
             Some("light") => true,
-            Some("dark") => false,
-            _ => system.as_ref().is_some_and(|m| m.matches()),
+            Some("system") => system.as_ref().is_some_and(|m| m.matches()),
+            _ => false,
         };
         let w = f64::from(canvas.client_width()).max(1.);
         let h = f64::from(canvas.client_height()).max(1.);

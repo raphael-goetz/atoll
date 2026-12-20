@@ -9,6 +9,29 @@ struct Search {
     highlight: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum KeyAction {
+    Highlight(Option<String>),
+    Cancel,
+    Commit(Option<String>),
+}
+
+fn key_action(key: Key, open: bool, enabled: &[String], active: Option<&str>) -> Option<KeyAction> {
+    match key {
+        // Opening with Down keeps a saved choice highlighted. Up starts at the end.
+        Key::ArrowDown if !open => Some(KeyAction::Highlight(None)),
+        Key::ArrowUp | Key::ArrowDown => {
+            let items = enabled.iter().map(String::as_str).collect::<Vec<_>>();
+            Some(KeyAction::Highlight(
+                step(&items, active, key == Key::ArrowDown).map(str::to_owned),
+            ))
+        }
+        Key::Escape if open => Some(KeyAction::Cancel),
+        Key::Enter if open => Some(KeyAction::Commit(active.map(str::to_owned))),
+        _ => None,
+    }
+}
+
 impl Search {
     fn matches<'a>(&self, options: &'a [Choice]) -> Vec<&'a Choice> {
         let term = self
@@ -97,6 +120,7 @@ pub fn ComboBox(
     on_retry: EventHandler<()>,
     #[props(default)] size: ControlSize,
     #[props(default)] disabled: bool,
+    #[props(default)] required: bool,
     #[props(default)] initially_open: bool,
     hint: Option<String>,
     error: Option<String>,
@@ -142,7 +166,8 @@ pub fn ComboBox(
     let keyboard_active = active.map(str::to_owned);
     let keyboard_items = enabled.into_iter().map(str::to_owned).collect::<Vec<_>>();
     let selection_id = id.clone();
-    let description = fields::described_by(&id, hint.is_some(), error.is_some(), false);
+    let invalid = error.is_some();
+    let description = fields::described_by(&id, hint.is_some(), invalid, false);
     let empty = matches.is_empty();
     let count = matches.len();
     let mut commit = move |key: String| {
@@ -152,19 +177,17 @@ pub fn ComboBox(
         }
     };
     rsx! {
-        div {
-            class: "ui-field", "data-size": size.token(), id: "{id}-combo",
-            onfocusout: move |event| {
-                if leaving(&event, &root) { search.set(Search::default()); }
-            },
-            label { r#for: "{id}", "{label}" }
-            div { class: "ui-field-box", "data-trailing": "true",
+        Field { id: id.clone(), label: label.clone(), size, required, hint, error,
+            div { class: "ui-field-box", "data-trailing": "true", id: "{id}-combo",
+                onfocusout: move |event| {
+                    if leaving(&event, &root) { search.set(Search::default()); }
+                },
                 input {
                     id: "{id}", role: "combobox", r#type: "text", autocomplete: "off",
-                    value: "{display}", disabled, readonly: unavailable,
+                    value: "{display}", disabled, required, readonly: unavailable,
                     aria_expanded: "{open}", aria_controls: "{id}-options", aria_autocomplete: "list",
                     aria_activedescendant: active_descendant, aria_busy: pending.then_some("true"),
-                    aria_invalid: error.is_some().then_some("true"), aria_describedby: description,
+                    aria_invalid: invalid.then_some("true"), aria_describedby: description,
                     onfocus: move |_| {
                         #[cfg(target_arch = "wasm32")]
                         {
@@ -188,24 +211,16 @@ pub fn ComboBox(
                     },
                     onkeydown: move |event| {
                         if !owns_key(&event) || disabled || unavailable { return; }
-                        match event.key() {
-                            Key::ArrowUp | Key::ArrowDown => {
-                                let forward = event.key() == Key::ArrowDown;
-                                let items = keyboard_items.iter().map(String::as_str).collect::<Vec<_>>();
-                                let next = if !open && forward {
-                                    None
-                                } else {
-                                    step(&items, keyboard_active.as_deref(), forward).map(str::to_owned)
-                                };
+                        match key_action(event.key(), open, &keyboard_items, keyboard_active.as_deref()) {
+                            Some(KeyAction::Highlight(next)) => {
                                 let mut state = search.write();
                                 state.open = true;
                                 state.highlight = next;
                             }
-                            Key::Escape if open => search.set(Search::default()),
-                            Key::Enter if open => {
-                                if let Some(key) = &keyboard_active { commit(key.clone()); }
-                            }
-                            _ => return,
+                            Some(KeyAction::Cancel) => search.set(Search::default()),
+                            Some(KeyAction::Commit(Some(key))) => commit(key),
+                            Some(KeyAction::Commit(None)) => {}
+                            None => return,
                         }
                         event.prevent_default();
                         event.stop_propagation();
@@ -213,7 +228,8 @@ pub fn ComboBox(
                 }
                 Icon { glyph: Glyph::ChevronDown }
                 div {
-                    class: "ui-combo-popup", hidden: !open, "data-above": "{above}", style: "--room:{room}px",
+                    class: "ui-combo-popup", hidden: !open, "data-above": "{above}",
+                    ..vec![Attribute::new("--room", format!("{room}px"), Some("style"), false)],
                     ul { id: "{id}-options", role: "listbox", aria_label: "{label}",
                         if open {
                             for item in matches {
@@ -265,7 +281,6 @@ pub fn ComboBox(
                     Button { label: "Retry", size: ControlSize::Small, disabled, on_press: on_retry }
                 }
             }
-            FieldHelp { id: id.clone(), hint, error: error.clone() }
         }
     }
 }
@@ -273,6 +288,36 @@ pub fn ComboBox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_preview_and_only_enter_commits_an_open_choice() {
+        let enabled = ["one".to_owned(), "three".to_owned()];
+        let press = |key, open, current| key_action(key, open, &enabled, current);
+        assert_eq!(
+            press(Key::ArrowDown, false, None),
+            Some(KeyAction::Highlight(None))
+        );
+        assert_eq!(
+            press(Key::ArrowUp, false, None),
+            Some(KeyAction::Highlight(Some("three".into())))
+        );
+        assert_eq!(
+            press(Key::ArrowDown, true, Some("one")),
+            Some(KeyAction::Highlight(Some("three".into())))
+        );
+        assert_eq!(
+            press(Key::Enter, true, Some("three")),
+            Some(KeyAction::Commit(Some("three".into())))
+        );
+        assert_eq!(press(Key::Enter, true, None), Some(KeyAction::Commit(None)));
+        assert_eq!(press(Key::Enter, false, None), None);
+        assert_eq!(
+            press(Key::Escape, true, Some("one")),
+            Some(KeyAction::Cancel)
+        );
+        assert_eq!(press(Key::Escape, false, None), None);
+        assert_eq!(press(Key::Tab, true, Some("one")), None);
+    }
 
     #[test]
     fn search_preserves_selection_and_skips_removed_keys() {

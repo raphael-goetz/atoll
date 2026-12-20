@@ -14,6 +14,7 @@ use atoll_control::{
     GroupKind, GroupRef, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange,
     PublishTemplate, RegisterNode, ResourceProfile, Resources, Revision, Template, WorldPolicy,
 };
+use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configuration, configure};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
 use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, TokenId};
@@ -47,8 +48,10 @@ pub(super) struct Seed {
     pub(super) group_id: GroupId,
     pub(super) node_id: NodeId,
     pub(super) node_dir: PathBuf,
+    pub(super) proxy_dir: PathBuf,
     pub(super) node_token: String,
     pub(super) forwarding: String,
+    pub(super) address_key: [u8; 32],
     pub(super) owner_exists: bool,
     pub(super) context: Context,
     pub(super) desired: u32,
@@ -58,7 +61,7 @@ pub(super) struct Seed {
 fn file_error(_: io::Error) -> ApiError {
     ApiError::new(
         ErrorCode::Unavailable,
-        "Cannot prepare private local node files",
+        "Cannot prepare private local service files",
     )
 }
 
@@ -87,7 +90,7 @@ fn private_directory(path: &Path) -> Result<(), ApiError> {
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(ApiError::new(
                 ErrorCode::InvalidInput,
-                "The node subdirectory must be private (mode 0700)",
+                "Local service subdirectories must be private (mode 0700)",
             ));
         }
     }
@@ -256,6 +259,8 @@ pub(super) async fn provision(
         ["network.read", "network.write", "network.scale"],
     ));
     let node_dir = data.join("node");
+    let proxy_dir = data.join("proxy");
+    private_directory(&proxy_dir)?;
     let networks: Vec<Network> = read(registry, &setup, "network.list", json!({})).await?;
     let existing = networks.into_iter().find(|n| n.name == "default");
     let (key, forwarding) = keys(&node_dir, existing.is_none())?;
@@ -276,6 +281,20 @@ pub(super) async fn provision(
         }
     };
     let network_id = network.id;
+    // The owner can be bootstrapped between runs. Never replace a reviewed
+    // staff directory or enable address-wide actions by default.
+    let owner = auth.bootstrap_owner()?;
+    if let Some(owner) = owner
+        && store
+            .read(|tx| Ok(configuration(tx, network_id)?))?
+            .is_none()
+    {
+        let policy = NetworkPolicy {
+            staff: [(owner, RoleLimits::network(1, u64::MAX))].into(),
+            ..NetworkPolicy::default()
+        };
+        store.write(|tx| Ok(configure(tx, network_id, &policy, 0)?))?;
+    }
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
     let node_id = local_node(registry, &setup, network_id, credential_id).await?;
     node_config(&node_dir, network_id, node_id)?;
@@ -290,9 +309,11 @@ pub(super) async fn provision(
         group_id: group.id,
         node_id,
         node_dir,
+        proxy_dir,
         node_token,
         forwarding,
-        owner_exists: auth.owner_exists()?,
+        address_key: *blake3::keyed_hash(&key, b"atoll local moderation addresses v1").as_bytes(),
+        owner_exists: owner.is_some(),
         context: auth.context(principal),
         desired: group.manual.map_or(replicas, |m| m.replicas),
         capacity: group.capacity.players,

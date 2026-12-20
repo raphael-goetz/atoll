@@ -1,4 +1,4 @@
-//! Original 24-unit line drawings. The island uses the project's specimen master.
+//! Studio's 24-unit line icons and single-ink pixel artwork.
 use dioxus::prelude::*;
 
 macro_rules! glyphs {
@@ -70,14 +70,115 @@ pub fn Icon(glyph: Glyph, #[props(default = 16)] size: u16) -> Element {
     }
 }
 
-/// Atoll's 32-unit island. The tiny silhouette omits the interior ripple.
+/// A palm above a stepped shore. Pair this decorative mark with a named link,
+/// visible text or [`AtollWordmark`]. The default size is 32 CSS pixels.
 #[component]
 pub fn IslandMark(#[props(default = 32)] size: u16) -> Element {
     rsx! {
-        svg { class: "ui-mark", "aria-hidden": "true", view_box: "0 0 32 32", width: "{size}", height: "{size}",
+        svg { class: "ui-mark", "aria-hidden": "true", view_box: "0 0 16 16", width: "{size}", height: "{size}",
             fill: "currentColor", shape_rendering: "crispEdges",
-            path { d: "M12 2h8v6h-8zM6 10h5v4H7v2H4v2h4v2h5v4H7v-2H3v-2H0v-6h3v-2h3zM21 10h5v2h3v2h3v6h-3v2h-4v2h-9v-4h8v-2h4v-2h-3v-2h-4zM8 26h15v3H8z" }
-            if size > 16 { path { d: "M12 14h8v2h-8z" } }
+            // Sun
+            rect { x: "2", y: "4", width: "2", height: "4" }
+            rect { x: "1", y: "5", width: "4", height: "2" }
+            // Palm
+            rect { x: "8", y: "0", width: "2", height: "1" }
+            rect { x: "13", y: "0", width: "2", height: "1" }
+            rect { x: "9", y: "1", width: "2", height: "1" }
+            rect { x: "12", y: "1", width: "2", height: "1" }
+            rect { x: "7", y: "2", width: "8", height: "1" }
+            rect { x: "6", y: "3", width: "2", height: "1" }
+            rect { x: "6", y: "4", width: "1", height: "1" }
+            rect { x: "14", y: "3", width: "2", height: "1" }
+            rect { x: "15", y: "4", width: "1", height: "1" }
+            rect { x: "10", y: "3", width: "2", height: "1" }
+            rect { x: "9", y: "4", width: "2", height: "1" }
+            rect { x: "8", y: "5", width: "2", height: "1" }
+            rect { x: "8", y: "6", width: "1", height: "1" }
+            rect { x: "11", y: "4", width: "2", height: "3" }
+            rect { x: "10", y: "7", width: "2", height: "1" }
+            // Shore and breaking waves
+            rect { x: "6", y: "8", width: "5", height: "1" }
+            rect { x: "3", y: "9", width: "10", height: "1" }
+            rect { x: "1", y: "10", width: "14", height: "1" }
+            rect { x: "0", y: "11", width: "16", height: "1" }
+            rect { x: "0", y: "13", width: "4", height: "1" }
+            rect { x: "6", y: "13", width: "4", height: "1" }
+            rect { x: "12", y: "13", width: "4", height: "1" }
+            rect { x: "4", y: "15", width: "8", height: "1" }
         }
+    }
+}
+
+/// Atoll lettering on an eight-row pixel grid. `size` sets the height in CSS
+/// pixels. Set `decorative` when nearby text already supplies the name.
+#[component]
+pub fn AtollWordmark(
+    #[props(default = 24)] size: u16,
+    #[props(default)] decorative: bool,
+) -> Element {
+    let width = f32::from(size) * 4.5;
+    rsx! {
+        svg { class: "ui-wordmark", view_box: "0 0 36 8", width: "{width}", height: "{size}",
+            fill: "currentColor", shape_rendering: "crispEdges",
+            role: (!decorative).then_some("img"),
+            "aria-label": (!decorative).then_some("Atoll"),
+            "aria-hidden": decorative.then_some("true"),
+            // A
+            rect { x: "1", y: "0", width: "6", height: "2" }
+            rect { x: "0", y: "1", width: "2", height: "7" }
+            rect { x: "5", y: "2", width: "2", height: "6" }
+            rect { x: "2", y: "4", width: "3", height: "2" }
+            // T
+            rect { x: "8", y: "0", width: "6", height: "2" }
+            rect { x: "10", y: "2", width: "2", height: "6" }
+            // O
+            rect { x: "15", y: "0", width: "6", height: "2" }
+            rect { x: "15", y: "2", width: "2", height: "5" }
+            rect { x: "20", y: "1", width: "2", height: "5" }
+            rect { x: "16", y: "6", width: "6", height: "2" }
+            // L L
+            rect { x: "23", y: "0", width: "2", height: "8" }
+            rect { x: "25", y: "6", width: "4", height: "2" }
+            rect { x: "30", y: "0", width: "2", height: "8" }
+            rect { x: "32", y: "6", width: "4", height: "2" }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brand_pair_scales_without_a_font_or_a_duplicate_name() {
+        for size in [16_u16, 24, 32, 48] {
+            let html = dioxus::ssr::render_element(rsx! {
+                IslandMark { size }
+                AtollWordmark { size }
+            });
+            let width = size * 9 / 2;
+            assert!(html.contains("class=\"ui-mark\" aria-hidden=\"true\""));
+            assert!(html.contains("class=\"ui-wordmark\""));
+            assert!(html.contains(&format!("width=\"{size}\" height=\"{size}\"")));
+            assert!(html.contains(&format!("width=\"{width}\" height=\"{size}\"")));
+            assert_eq!(html.matches("role=\"img\"").count(), 1);
+            assert_eq!(html.matches("aria-label=\"Atoll\"").count(), 1);
+            assert_eq!(html.matches("aria-hidden=\"true\"").count(), 1);
+            assert_eq!(html.matches("shape-rendering=\"crispEdges\"").count(), 2);
+            assert_eq!(html.matches("fill=\"currentColor\"").count(), 2);
+            assert!(!html.contains("<text"));
+            assert_eq!(
+                html.split("</svg>").filter(|s| s.contains("<rect")).count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn decorative_wordmark_leaves_naming_to_its_parent() {
+        let html = dioxus::ssr::render_element(rsx! { AtollWordmark { decorative: true } });
+        assert!(html.contains("aria-hidden=\"true\""));
+        assert!(!html.contains("aria-label="));
+        assert!(!html.contains("role="));
     }
 }

@@ -194,7 +194,7 @@ async fn check_assets(http: &Client, base: &str) {
     for (cookies, choice) in [
         ("other=1; atoll_theme=light", Some("light")),
         ("atoll_theme=dark; other=1", Some("dark")),
-        ("atoll_theme=system", None),
+        ("atoll_theme=system", Some("system")),
         ("atoll_theme=invalid", None),
         ("atoll_theme=dark; atoll_theme=light", None),
     ] {

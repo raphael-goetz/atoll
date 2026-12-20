@@ -6,6 +6,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use atoll_types::{
+    moderation::Check,
+    players::{PlayerRef, SessionEpoch},
+};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -29,11 +33,13 @@ pub enum SwitchError {
 }
 
 pub(crate) struct Request {
+    pub(crate) action: Check,
     pub(crate) replica: String,
     pub(crate) reply: oneshot::Sender<Result<(), SwitchError>>,
 }
 
 struct Entry {
+    identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
 }
@@ -54,15 +60,41 @@ impl SwitchHandle {
     /// Wait until the target sends its play login, or until the move fails.
     /// Dropping the caller does not cancel an already submitted move.
     pub async fn switch(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
-        self.submit(player, replica)?
+        self.request(player, replica, Check::Transfer).await
+    }
+
+    /// Direct join from the player's current server or the waiting room.
+    pub async fn quick_join(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::QuickJoin).await
+    }
+
+    /// Move an individual party member after the host authorizes the party move.
+    pub async fn party_move(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::PartyMove).await
+    }
+
+    /// Move a follower after the host resolves and authorizes the destination.
+    pub async fn follow(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::Follow).await
+    }
+
+    async fn request(&self, player: Uuid, replica: &str, action: Check) -> Result<(), SwitchError> {
+        self.submit(player, replica, action)?
             .await
             .map_err(|_| SwitchError::Offline)?
+    }
+
+    /// Last confirmed registry reference and epoch on this listener.
+    /// Callers must authorize access to session data separately.
+    pub fn identity(&self, player: Uuid) -> Option<(PlayerRef, SessionEpoch)> {
+        self.sessions().get(&player)?.identity
     }
 
     fn submit(
         &self,
         player: Uuid,
         replica: &str,
+        action: Check,
     ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
         if replica.is_empty() || replica.len() > 128 {
             return Err(SwitchError::Unavailable);
@@ -73,6 +105,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                action,
                 replica: replica.into(),
                 reply,
             })
@@ -112,11 +145,13 @@ impl SwitchHandle {
         let (Some(replica), None) = (words.next(), words.next()) else {
             return Some("Use /server <replica> or /send <player> <replica>");
         };
-        Some(if self.submit(target, replica).is_ok() {
-            "Switch requested"
-        } else {
-            "Switch unavailable"
-        })
+        Some(
+            if self.submit(target, replica, Check::StaffTransfer).is_ok() {
+                "Switch requested"
+            } else {
+                "Switch unavailable"
+            },
+        )
     }
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
@@ -128,11 +163,13 @@ impl SwitchHandle {
         sessions.insert(
             profile.id,
             Entry {
+                identity: None,
                 name: profile.name.clone(),
                 send,
             },
         );
         Ok(Registration {
+            identity: None,
             owner: self.clone(),
             id: profile.id,
             requests,
@@ -141,9 +178,18 @@ impl SwitchHandle {
 }
 
 pub(crate) struct Registration {
+    pub(crate) identity: Option<crate::sanctions::Identity>,
     owner: SwitchHandle,
     id: Uuid,
     pub(crate) requests: mpsc::Receiver<Request>,
+}
+
+impl Registration {
+    pub(crate) fn publish(&self, subject: PlayerRef, epoch: SessionEpoch) {
+        if let Some(entry) = self.owner.sessions().get_mut(&self.id) {
+            entry.identity = Some((subject, epoch));
+        }
+    }
 }
 
 impl Drop for Registration {
@@ -174,14 +220,14 @@ mod tests {
             Some("Switch requested")
         );
         assert!(matches!(
-            handle.submit(profile.id, "other"),
+            handle.submit(profile.id, "other", Check::Transfer),
             Err(SwitchError::Busy)
         ));
         assert_eq!(
             session.requests.recv().await.ok_or("no move")?.replica,
             "game"
         );
-        let reply = handle.submit(profile.id, "lobby")?;
+        let reply = handle.submit(profile.id, "lobby", Check::Transfer)?;
         drop(session);
         let mut newer = handle.register(&profile)?;
         assert!(reply.await.is_err());

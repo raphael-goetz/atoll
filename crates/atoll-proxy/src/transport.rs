@@ -180,6 +180,9 @@ impl Link {
 /// length prefix. Reserve before reading so even a stalled client can have
 /// at most one extra decoded frame waiting on each socket.
 pub(crate) struct Peer {
+    // A terminal live denial may cancel a pending write. In that case the
+    // only safe action is to close, never append to a partial frame.
+    interrupted: bool,
     frames: tokio::sync::mpsc::Receiver<Result<Vec<u8>, ProxyError>>,
     reader: tokio::task::JoinHandle<()>,
     output: Output,
@@ -207,6 +210,7 @@ impl Peer {
             }
         });
         Self {
+            interrupted: false,
             frames,
             reader,
             output,
@@ -236,7 +240,13 @@ impl Peer {
     }
 
     pub(crate) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
-        self.output.write(packet).await
+        if self.interrupted {
+            return Err(ProxyError::Denied);
+        }
+        self.interrupted = true;
+        self.output.write(packet).await?;
+        self.interrupted = false;
+        Ok(())
     }
 
     pub(crate) fn idle(&mut self) {

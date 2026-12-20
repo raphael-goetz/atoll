@@ -161,7 +161,8 @@ pub fn keep_alive(id: i64) -> Result<Vec<u8>, WireError> {
     encode(&CKeepAlive::new(id))
 }
 
-/// Display a local waiting-room notice without participating in player chat.
+/// Display a literal system notice in the normal chat box during play.
+/// This neither sends an action bar overlay nor participates in signed chat.
 pub fn status(text: &str) -> Result<Vec<u8>, WireError> {
     encode(&CSystemChatMessage::new(
         &TextComponent::text(text.to_owned()),
@@ -255,6 +256,30 @@ mod tests {
             }
         }
         assert_eq!((chunks, teleports), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn localized_notices_are_literal_in_each_phase() -> Result<(), WireError> {
+        let reason = "Gesperrt für „<red>“\n{\"translate\":\"test\"} /help";
+        assert_eq!(
+            decode_login(&crate::edge::login_disconnect(reason)?)?,
+            LoginPacket::Disconnect(reason.into())
+        );
+        assert_eq!(
+            decode_config(&config_disconnect(reason)?)?,
+            ConfigPacket::Disconnect(reason.into())
+        );
+        assert_eq!(
+            decode_play(&disconnect(reason)?)?,
+            PlayPacket::Disconnect(reason.into())
+        );
+        let notice = status(reason)?;
+        assert_eq!(
+            decode_play(&notice)?,
+            PlayPacket::SystemMessage(reason.into())
+        );
+        assert_eq!(notice.last(), Some(&0)); // Protocol 779's overlay flag.
         Ok(())
     }
 

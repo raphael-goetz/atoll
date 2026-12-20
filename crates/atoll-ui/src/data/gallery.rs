@@ -95,16 +95,51 @@ pub fn DataGallery() -> Element {
                     value:"1,284".into(), unit:String::new(), comparison:"+12.4% vs 24 hours ago".into(),
                     samples:[8.,10.,9.,12.,16.,12.,14.,13.,17.,19.,18.,22.].map(Some).into()
                 } }
-                StatTile { label:"Running servers", href:"#groups-link-survival", reading:Reading::Available {
+                StatTile { label:"Running servers", href:"#groups-link-survival", animate:true, reading:Reading::Available {
                     value:"12".into(), unit:"/ 12".into(), comparison:"−1 vs 24 hours ago".into(),
                     samples:[13.,13.,12.,12.,14.,14.,13.,13.,12.,12.].map(Some).into()
                 } }
                 StatTile { label:"Ticks per second", reading:Reading::Unavailable { last_updated:"15:47 UTC".into() } }
             }
+            div {class:"ui-data-examples",
+                Card { title:"Sessions this week", compact:true,
+                    div { class:"ui-row",
+                        AnimatedCounter { value: 32_708 }
+                        Sparkline { kind:ChartKind::Bar, slot:SeriesSlot::Square,
+                            samples:vec![Some(28.), Some(37.), None, Some(21.), Some(39.), Some(48.), Some(42.)] }
+                    }
+                }
+                Card { title:"Completed builds", compact:true,
+                    div { class:"ui-row",
+                        AnimatedCounter { value: 1_872, separator:" " }
+                        Sparkline { slot:SeriesSlot::Triangle, samples:series[2].values.clone() }
+                    }
+                }
+                Card { title:"Queued exports", compact:true,
+                    div { class:"ui-row",
+                        AnimatedCounter { value: 0 }
+                        span { class:"ui-caption", "Queue empty" }
+                    }
+                }
+            }
             Chart { title:"Players by group", period:"Last 8 hours", unit:"players", time_zone:"UTC",
                 timestamps:labels.to_vec(), series:groups, show_data:true }
-            Chart { title:"Lobby activity", period:"Last 8 hours", unit:"players", time_zone:"UTC",
-                timestamps:labels.to_vec(), series:vec![series[0].clone()], initial_sample:"11:00" }
+            div { class:"ui-data-examples",
+                div { class:"ui-data-hover",
+                    Chart { title:"Lobby activity", period:"Last 8 hours", unit:"players", time_zone:"UTC",
+                        timestamps:labels.to_vec(), series:vec![series[0].clone()], initial_sample:"11:00" }
+                }
+                div { class:"ui-data-focus",
+                    Chart { title:"Change in queue size", period:"Last 4 hours", unit:"players", time_zone:"UTC",
+                        kind:ChartKind::Bar, timestamps:labels[4..].to_vec(), initial_sample:"14:00",
+                        series:vec![
+                            ChartSeries { slot:SeriesSlot::Square, name:"Survival".into(),
+                                values:vec![Some(23.), Some(9.), Some(-12.), None, Some(16.)] },
+                            ChartSeries { slot:SeriesSlot::Triangle, name:"Minigames".into(),
+                                values:vec![Some(14.), Some(-9.), Some(15.), Some(7.), Some(0.)] },
+                        ] }
+                }
+            }
             Chart { title:"Queue history", period:"Last hour", unit:"players", time_zone:"UTC",
                 timestamps:vec![], series:vec![] }
             DataTable { id:"groups", title:"Server groups", primary:"Group", columns:columns(),
@@ -115,6 +150,30 @@ pub fn DataGallery() -> Element {
             DataTable { id:"last-groups", title:"Last known capacity", primary:"Group", columns:columns(),
                 rows:ReadState::Stale {data:records(), last_updated:"15:47 UTC".into()},
                 compact:true, selection:TableSelection::Single, initial_sort:TableSort::default(), on_intent:move |_| {} }
+            div { class:"ui-data-examples",
+                for (page, state, label) in [(0,"hover","Hover"),(1,"focus","Keyboard focus"),(2,"active","Pressed")] {
+                    div { key:"{state}", class:"ui-stack ui-data-{state}",
+                        h3 { "{label}" }
+                        StatTile { label:"Ready instances", href:"#groups-title",
+                            reading:Reading::Available {
+                                value:"6".into(), unit:"/ 6".into(), comparison:"Unchanged over 1 hour".into(),
+                                samples:vec![],
+                            }
+                        }
+                        DataTable {
+                            id:"instances-{state}", title:"Instances", primary:"Instance ID",
+                            columns:vec![TableColumn {label:"Players".into(),numeric:true,secondary:false}],
+                            compact:true, page, page_size:2, on_page_change: |_| {},
+                            initial_sort:TableSort::default(), on_intent: |_| {},
+                            rows:ReadState::Ready((1..=6).map(|i| TableRow {
+                                id:i.to_string(), label:format!("arena-{i:02}"), href:"#groups-title".into(),
+                                cells:vec![TableCell::Number(f64::from(i * 3), (i * 3).to_string())],
+                                selected:false, actions:vec![],
+                            }).collect())
+                        }
+                    }
+                }
+            }
             div {class:"ui-data-examples",
                 Card { title:"Deployment", action:rsx!{ Badge {label:"Preview"} }, footer:rsx!{StatusPill {status:Status::Saved}},
                     "Draft saved. Players still see version 8."
@@ -145,7 +204,8 @@ pub fn DataGallery() -> Element {
                 }
             }
             div { class:"ui-data-examples",
-                DataTable { id:"initial", title:"Loading maps", primary:"Map", columns:vec![], rows:ReadState::Loading, on_intent:move |_| {} }
+                DataTable { id:"initial", title:"Loading maps", primary:"Map", columns:vec![], selection:TableSelection::Multiple,
+                    rows:ReadState::Loading, on_intent:move |_| {} }
                 DataTable { id:"unused", title:"Releases", primary:"Version", columns:vec![], rows:ReadState::Empty, on_intent:move |_| {} }
                 DataTable { id:"filtered", title:"Filtered maps", primary:"Map", columns:vec![], rows:ReadState::Empty, filtered:true, on_intent:move |_| {} }
                 DataTable { id:"failure", title:"Build history", primary:"Build", columns:vec![], rows:ReadState::Failed {message:"Check the connection and try again.".into()}, on_intent:move |_| {} }
