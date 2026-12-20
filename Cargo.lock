@@ -319,6 +319,16 @@ version = "0.0.0"
 [[package]]
 name = "atoll-pack"
 version = "0.0.0"
+dependencies = [
+ "atoll-store",
+ "atoll-types",
+ "flate2",
+ "png",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "atoll-proxy"
