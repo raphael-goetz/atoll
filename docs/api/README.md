@@ -103,6 +103,15 @@ with continuous refill and 16 concurrent requests or streams per subject.
 Discovery and top-level lists default to 100 items per page. Hosts can
 override these defaults with `Api::with_limits`.
 
+Each discovery descriptor includes full input and output JSON Schemas.
+The [discovery regression test](../../crates/atoll-api/tests/operations.rs)
+requires every default-size `GET /v1/operations` page for an owner to stay
+under **512 KiB (524,288 bytes)** of uncompressed JSON, including the
+envelope and cursor. This per-page budget leaves room for richer schemas
+as the catalog grows across pages. Only CI enforces this budget.
+Run `cargo test -p atoll-api --test operations discover -- --nocapture`
+to see page sizes and separate totals for input and output schemas.
+
 ## Follow a job
 
 Applying a [long-running operation](../../crates/atoll-ops/src/jobs/worker.rs)
