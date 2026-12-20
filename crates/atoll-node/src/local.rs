@@ -255,6 +255,7 @@ impl Processes {
         }
         let child = command
             .env_clear()
+            .env("TOKIO_WORKER_THREADS", "1")
             .args(["node", "supervise", "--directory"])
             .arg(self.path(key))
             .stdin(Stdio::null())
@@ -276,6 +277,10 @@ impl Processes {
             self.helpers.remove(&key);
         }
         Ok(())
+    }
+
+    pub(super) fn reaped(&self) -> bool {
+        self.helpers.is_empty()
     }
 
     fn request_stop(&mut self, key: Key, claimed: bool) -> io::Result<()> {

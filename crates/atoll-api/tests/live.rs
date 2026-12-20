@@ -922,9 +922,10 @@ async fn rate_and_live_concurrency_are_per_subject() {
         ..Default::default()
     })
     .await;
-    quota.owner.discover().await.unwrap();
+    // The catalog can span multiple pages. Exercise one request per quota check.
+    quota.owner.discover_page(None).await.unwrap();
     assert_eq!(
-        quota.owner.discover().await.unwrap_err().code,
+        quota.owner.discover_page(None).await.unwrap_err().code,
         ErrorCode::RateLimited
     );
 }

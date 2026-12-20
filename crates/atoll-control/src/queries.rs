@@ -1,11 +1,13 @@
+use std::collections::btree_map::{BTreeMap, Entry};
+
 use atoll_store::{BlobError, BlobId, ReadTransaction, Storage, Store};
 use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Assignment, Boundary, Environment, Group, Manifest, Network, Node, Phase, Query, Template,
-    Transition, forbidden, invalid,
+    Assignment, Boundary, Environment, Group, Manifest, Network, Node, NodeHealth, Phase, Query,
+    RuntimeReport, Template, Transition, forbidden, invalid,
     repository::{HISTORY, NETWORKS, Snapshot},
 };
 
@@ -95,6 +97,12 @@ pub struct Instance {
     pub assignment: Assignment,
     /// Latest matching observation.
     pub phase: Phase,
+    /// Latest live server-link observation for this generation, including full servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeReport>,
+    /// Controller acceptance time of the runtime sample. Absent for stale observations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_at: Option<Timestamp>,
     /// Ordered transitions including earlier process generations.
     pub transitions: Vec<Transition>,
 }
@@ -122,16 +130,41 @@ impl Query for ListInstances {
             s.desired.group(id)?;
         }
         let mut instances = Vec::new();
+        let mut latest = BTreeMap::new();
+        let now = Timestamp::now();
         for a in s.desired.assignments.into_values() {
             if self.group_id.is_none_or(|id| id == a.group_id) {
-                instances.push(Instance {
+                let mut instance = Instance {
                     phase: a.phase(&s.observed),
+                    runtime: None,
+                    runtime_at: None,
                     transitions: tx
                         .get(HISTORY, &(self.network_id, a.id))?
                         .map(|row| row.value)
                         .unwrap_or_default(),
                     assignment: a,
-                });
+                };
+                if !instance.phase.terminal() {
+                    let node_id = instance.assignment.node_id;
+                    let sample = match latest.entry(node_id) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(
+                            NodeHealth {
+                                network_id: self.network_id,
+                                node_id,
+                            }
+                            .samples(tx)?
+                            .pop(),
+                        ),
+                    };
+                    if let Some(sample) = sample.as_ref()
+                        && let Some(runtime) = instance.current_runtime(sample, now)
+                    {
+                        instance.runtime = Some(runtime.clone());
+                        instance.runtime_at = Some(sample.at);
+                    }
+                }
+                instances.push(instance);
             }
         }
         Ok(instances)

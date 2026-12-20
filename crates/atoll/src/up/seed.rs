@@ -1,0 +1,489 @@
+//! First-run defaults. Each named resource is created through its normal
+//! operation, so a partially completed installation can resume on the next run.
+
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+};
+
+use atoll_auth::Authenticator;
+use atoll_control::{
+    Capacity, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, Environment, Group,
+    GroupKind, GroupRef, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange,
+    PublishTemplate, RegisterNode, ResourceProfile, Resources, Revision, Template, WorldPolicy,
+};
+use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
+use atoll_store::{Storage, Store};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, TokenId};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+
+const ENVIRONMENT: &str = "dev";
+const LOBBY: &str = "lobby";
+const BUDGET: Resources = Resources {
+    cpu_millis: 2_500,
+    memory_mib: 2_304,
+};
+const HEADROOM: Resources = Resources {
+    cpu_millis: 500,
+    memory_mib: 256,
+};
+const CONFIG: &[u8] = br#"[server]
+world = "flat"
+view_distance = 3
+simulation_distance = 2
+april_fools = false
+
+[server.forwarding]
+secret_file = "forwarding.secret"
+trusted_proxies = ["localhost"]
+"#;
+
+pub(super) struct Seed {
+    pub(super) network_id: NetworkId,
+    pub(super) group_id: GroupId,
+    pub(super) node_id: NodeId,
+    pub(super) node_dir: PathBuf,
+    pub(super) node_token: String,
+    pub(super) forwarding: String,
+    pub(super) owner_exists: bool,
+    pub(super) context: Context,
+    pub(super) desired: u32,
+    pub(super) capacity: u32,
+}
+
+fn file_error(_: io::Error) -> ApiError {
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "Cannot prepare private local node files",
+    )
+}
+
+fn conflicting_installation() -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        "Local keys or settings do not match the default network",
+    )
+}
+
+fn private_directory(path: &Path) -> Result<(), ApiError> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path).map_err(file_error)?;
+    let metadata = path.symlink_metadata().map_err(file_error)?;
+    if !metadata.is_dir() {
+        return Err(conflicting_installation());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "The node subdirectory must be private (mode 0700)",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Files become visible only after a complete, synced write. Do not silently
+// replace either an existing credential or an operator-edited node policy.
+fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(dir.join(name))?;
+    File::open(dir)?.sync_all()
+}
+
+fn keys(dir: &Path, new_network: bool) -> Result<([u8; 32], String), ApiError> {
+    private_directory(dir)?;
+    let path = dir.join("identity.key");
+    let key = if path.try_exists().map_err(file_error)? {
+        fs::read(&path)
+            .map_err(file_error)?
+            .try_into()
+            .map_err(|_| conflicting_installation())?
+    } else {
+        if !new_network {
+            return Err(conflicting_installation());
+        }
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Secure randomness unavailable"))?;
+        publish(dir, "identity.key", &bytes).map_err(file_error)?;
+        bytes
+    };
+    // The child receives only the forwarding key. Knowledge of that key
+    // cannot be used to authenticate as the node or an operator.
+    let forwarding = blake3::keyed_hash(&key, b"atoll local forwarding v1")
+        .to_hex()
+        .to_string();
+    let path = dir.join("forwarding.secret");
+    if !path.try_exists().map_err(file_error)? {
+        publish(dir, "forwarding.secret", forwarding.as_bytes()).map_err(file_error)?;
+    } else if fs::read(path).map_err(file_error)? != forwarding.as_bytes() {
+        return Err(conflicting_installation());
+    }
+    Ok((key, forwarding))
+}
+
+fn node_config(dir: &Path, network: NetworkId, node: NodeId) -> Result<(), ApiError> {
+    let path = dir.join("node.toml");
+    if path.try_exists().map_err(file_error)? {
+        let config: atoll_node::Config =
+            toml::from_str(&fs::read_to_string(path).map_err(file_error)?)
+                .map_err(|_| conflicting_installation())?;
+        if config.network_id != network
+            || config.node_id != node
+            || config.environment != ENVIRONMENT
+        {
+            return Err(conflicting_installation());
+        }
+    } else {
+        let config = format!(
+            "network_id = '{network}'\nnode_id = '{node}'\nenvironment = '{ENVIRONMENT}'\n\n[supervision]\ngrace_ms = 5000\n"
+        );
+        publish(dir, "node.toml", config.as_bytes()).map_err(file_error)?;
+    }
+    Ok(())
+}
+
+fn encoding_error(_: serde_json::Error) -> ApiError {
+    ApiError::new(ErrorCode::Internal, "Incompatible control operation data")
+}
+
+pub(super) async fn read<T: DeserializeOwned>(
+    registry: &Registry,
+    context: &Context,
+    operation: &str,
+    input: Value,
+) -> Result<T, ApiError> {
+    let call = Call {
+        input,
+        ..Call::default()
+    };
+    let output = registry.dispatch(&context.fresh(), operation, call).await?;
+    serde_json::from_value(output).map_err(encoding_error)
+}
+
+pub(super) async fn apply<T: DeserializeOwned>(
+    registry: &Registry,
+    context: &Context,
+    operation: &str,
+    input: impl Serialize,
+) -> Result<T, ApiError> {
+    let mut call = Call {
+        input: serde_json::to_value(input).map_err(encoding_error)?,
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan: Plan = serde_json::from_value(
+        registry
+            .dispatch(&context.fresh(), operation, call.clone())
+            .await?,
+    )
+    .map_err(encoding_error)?;
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let output = registry.dispatch(&context.fresh(), operation, call).await?;
+    serde_json::from_value(output).map_err(encoding_error)
+}
+
+fn manifest(store: &Store) -> Result<Manifest, ApiError> {
+    let pin = |bytes| store.blobs().put(bytes).map_err(atoll_store::Error::from);
+    Ok(Manifest {
+        runtime_digest: pin(atoll_node::LOCAL_RUNTIME)?,
+        configuration: pin(CONFIG)?,
+        protocol: JAVA_PROTOCOL,
+        distro: LOBBY.into(),
+        content_release: None,
+        game: None,
+        pack: None,
+        map: None,
+        world: WorldPolicy::ReadOnly,
+        required_capabilities: Default::default(),
+        resources: ResourceProfile {
+            steady: Resources {
+                cpu_millis: 500,
+                memory_mib: 512,
+            },
+            startup: Resources {
+                cpu_millis: 1_000,
+                memory_mib: 1_024,
+            },
+        },
+        capacity: Capacity {
+            players: 20,
+            ..Capacity::default()
+        },
+    })
+}
+
+// Probe both ports at once to avoid duplicate reservations. Control keeps the
+// exact choices across restarts. The agent rechecks each port before spawn.
+fn local_ports() -> io::Result<Vec<PortRange>> {
+    let probe = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+    let listeners = [probe()?, probe()?];
+    listeners
+        .iter()
+        .map(|listener| {
+            let port = listener.local_addr()?.port();
+            Ok(PortRange {
+                first: port,
+                last: port,
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn provision(
+    data: &Path,
+    store: &Store,
+    auth: &Authenticator,
+    registry: &Registry,
+) -> Result<Seed, ApiError> {
+    let setup = auth.context(Principal::new(
+        "local-setup",
+        ["network.read", "network.write", "network.scale"],
+    ));
+    let node_dir = data.join("node");
+    let networks: Vec<Network> = read(registry, &setup, "network.list", json!({})).await?;
+    let existing = networks.into_iter().find(|n| n.name == "default");
+    let (key, forwarding) = keys(&node_dir, existing.is_none())?;
+    let network = match existing {
+        Some(network) => network,
+        None => {
+            apply(
+                registry,
+                &setup,
+                "network.create",
+                CreateNetwork {
+                    name: "default".into(),
+                    budget: BUDGET,
+                    headroom: HEADROOM,
+                },
+            )
+            .await?
+        }
+    };
+    let network_id = network.id;
+    let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
+    let node_id = local_node(registry, &setup, network_id, credential_id).await?;
+    node_config(&node_dir, network_id, node_id)?;
+    let group = lobby(registry, &setup, store, network_id).await?;
+    let Policy::Fixed { replicas } = group.policy else {
+        return Err(conflicting_installation());
+    };
+    let mut principal = Principal::new("local-control", ["network.read", "network.scale"]);
+    principal.scope = format!("network:{network_id}");
+    Ok(Seed {
+        network_id,
+        group_id: group.id,
+        node_id,
+        node_dir,
+        node_token,
+        forwarding,
+        owner_exists: auth.owner_exists()?,
+        context: auth.context(principal),
+        desired: group.manual.map_or(replicas, |m| m.replicas),
+        capacity: group.capacity.players,
+    })
+}
+
+async fn local_node(
+    registry: &Registry,
+    setup: &Context,
+    network_id: NetworkId,
+    credential_id: TokenId,
+) -> Result<NodeId, ApiError> {
+    let scope = json!({"network_id": network_id});
+    let environments: Vec<Environment> =
+        read(registry, setup, "environment.list", scope.clone()).await?;
+    if !environments.iter().any(|e| e.name == ENVIRONMENT) {
+        apply::<Environment>(
+            registry,
+            setup,
+            "environment.create",
+            CreateEnvironment {
+                network_id,
+                name: ENVIRONMENT.into(),
+                production: false,
+            },
+        )
+        .await?;
+    }
+    let nodes: Vec<Node> = read(registry, setup, "node.list", scope).await?;
+    let node = match nodes.into_iter().find(|n| n.name == "local") {
+        Some(node)
+            if node.credential_id == credential_id
+                && node.environment.as_deref() == Some(ENVIRONMENT)
+                && node.enrollment_id.is_none() =>
+        {
+            node
+        }
+        Some(_) => return Err(conflicting_installation()),
+        None => {
+            apply(
+                registry,
+                setup,
+                "node.register",
+                RegisterNode {
+                    network_id,
+                    name: "local".into(),
+                    credential_id,
+                    enrollment_id: None,
+                    environment: Some(ENVIRONMENT.into()),
+                    capacity: BUDGET,
+                    headroom: HEADROOM,
+                    ports: local_ports().map_err(|_| {
+                        ApiError::new(ErrorCode::Unavailable, "Cannot allocate local game ports")
+                    })?,
+                    monthly_cost_cents: None,
+                },
+            )
+            .await?
+        }
+    };
+    Ok(node.id)
+}
+
+async fn lobby(
+    registry: &Registry,
+    setup: &Context,
+    store: &Store,
+    network_id: NetworkId,
+) -> Result<Group, ApiError> {
+    let scope = json!({"network_id": network_id});
+    let templates: Vec<Template> = read(registry, setup, "template.list", scope.clone()).await?;
+    let template = match templates.into_iter().find(|t| t.name == LOBBY) {
+        Some(template) => template,
+        None => {
+            apply(
+                registry,
+                setup,
+                "template.create",
+                CreateTemplate {
+                    network_id,
+                    name: LOBBY.into(),
+                },
+            )
+            .await?
+        }
+    };
+    if template.revisions.is_empty() {
+        apply::<Revision>(
+            registry,
+            setup,
+            "template.publish",
+            PublishTemplate {
+                network_id,
+                template_id: template.id,
+                manifest: manifest(store)?,
+            },
+        )
+        .await?;
+    }
+    let groups: Vec<Group> = read(registry, setup, "group.list", scope).await?;
+    match groups.into_iter().find(|g| g.name == LOBBY) {
+        Some(g)
+            if g.kind == GroupKind::Lobby
+                && g.environment == ENVIRONMENT
+                && g.template_id == template.id =>
+        {
+            apply(
+                registry,
+                setup,
+                "group.reconcile",
+                GroupRef {
+                    network_id,
+                    group_id: g.id,
+                },
+            )
+            .await
+        }
+        Some(_) => Err(conflicting_installation()),
+        None => {
+            apply(
+                registry,
+                setup,
+                "group.create",
+                CreateGroup {
+                    network_id,
+                    name: LOBBY.into(),
+                    environment: ENVIRONMENT.into(),
+                    kind: GroupKind::Lobby,
+                    template_id: template.id,
+                    revision: 1,
+                    policy: Policy::Fixed { replicas: 1 },
+                    capacity: None,
+                },
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_control::{Instance, Phase, ScaleGroup};
+
+    #[tokio::test]
+    async fn repeated_setup_keeps_the_node_pins_and_operator_policy() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let registry = atoll_auth::registry()?;
+        let auth = Authenticator::new(store.clone());
+        let first = provision(data.path(), &store, &auth, &registry).await?;
+        assert!(!first.owner_exists);
+        assert_eq!(first.desired, 1);
+        let scope = json!({"network_id":first.network_id});
+        let initial: Vec<Instance> =
+            read(&registry, &first.context, "instance.list", scope.clone()).await?;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].phase, Phase::Assigned);
+        apply::<Group>(
+            &registry,
+            &first.context,
+            "group.scale",
+            ScaleGroup {
+                network_id: first.network_id,
+                group_id: first.group_id,
+                replicas: 0,
+                expires_at: None,
+            },
+        )
+        .await?;
+        let restored = Authenticator::new(store.clone());
+        let next = provision(data.path(), &store, &restored, &registry).await?;
+        assert_eq!(next.desired, 0);
+        assert_eq!(next.network_id, first.network_id);
+        assert_eq!(next.node_id, first.node_id);
+        assert_eq!(next.group_id, first.group_id);
+        assert!(next.forwarding == first.forwarding && next.node_token == first.node_token);
+        let templates: Vec<Template> =
+            read(&registry, &next.context, "template.list", scope).await?;
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].revisions.len(), 1);
+        assert_eq!(templates[0].revisions[&1], manifest(&store)?);
+        fs::remove_file(first.node_dir.join("identity.key"))?;
+        let failed = provision(data.path(), &store, &restored, &registry).await;
+        assert!(matches!(
+            failed,
+            Err(ApiError {
+                code: ErrorCode::Conflict,
+                ..
+            })
+        ));
+        Ok(())
+    }
+}

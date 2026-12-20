@@ -8,7 +8,7 @@ use std::{
 };
 
 use atoll_control::{JAVA_PROTOCOL, Work, WorldPolicy};
-use atoll_store::{BlobError, BlobStore};
+use atoll_store::{BlobError, BlobId, BlobStore};
 use tempfile::NamedTempFile;
 use toml::{Table, Value};
 
@@ -16,6 +16,8 @@ use toml::{Table, Value};
 pub(crate) enum PrepareError {
     #[error("incompatible Java protocol")]
     Protocol,
+    #[error("runtime incompatible with node launch mode")]
+    Runtime,
     #[error("artifact verification failed")]
     Blob(#[from] BlobError),
     #[error("instance staging failed")]
@@ -30,6 +32,7 @@ impl PrepareError {
     pub(crate) fn reason(&self) -> &'static str {
         match self {
             Self::Protocol => "protocol_mismatch",
+            Self::Runtime => "incompatible_runtime",
             Self::Blob(BlobError::Corrupt) => "artifact_corrupt",
             Self::Blob(_) => "artifact_unavailable",
             Self::Io(_) => "staging_failed",
@@ -44,10 +47,16 @@ pub(crate) fn prepare(
     directory: &Path,
     work: &Work,
     grace_ms: u64,
+    local_forwarding: Option<&Path>,
 ) -> Result<PathBuf, PrepareError> {
     let manifest = &work.manifest;
     if manifest.protocol != JAVA_PROTOCOL {
         return Err(PrepareError::Protocol);
+    }
+    if local_forwarding.is_some()
+        != (manifest.runtime_digest == BlobId::digest(crate::LOCAL_RUNTIME))
+    {
+        return Err(PrepareError::Runtime);
     }
     let objects = BlobStore::open(cache)?;
     for pin in manifest.retained_blobs() {
@@ -60,13 +69,19 @@ pub(crate) fn prepare(
     let config = objects
         .with_max_bytes(1024 * 1024)
         .get(manifest.configuration)?;
-    let rendered = render(&config, work, grace_ms)?;
+    let rendered = render(&config, work, grace_ms, local_forwarding)?;
     let mut temporary = NamedTempFile::new_in(directory)?;
     temporary.write_all(rendered.as_bytes())?;
     temporary.as_file().sync_all()?;
     temporary
         .persist(directory.join("atoll.toml"))
         .map_err(|error| error.error)?;
+
+    if local_forwarding.is_some() {
+        // The authenticated monitor launches the same executable with its
+        // existing server arguments and one-time runtime bootstrap on stdin.
+        return Ok(std::env::current_exe()?);
+    }
 
     // The local BlobStore documents the sharded layout in crates/atoll-store/src/blob.rs.
     let digest = manifest.runtime_digest.to_string();
@@ -87,7 +102,12 @@ fn section<'a>(parent: &'a mut Table, name: &str) -> Result<&'a mut Table, Prepa
         .ok_or(PrepareError::Config)
 }
 
-fn render(bytes: &[u8], work: &Work, grace_ms: u64) -> Result<String, PrepareError> {
+fn render(
+    bytes: &[u8],
+    work: &Work,
+    grace_ms: u64,
+    local_forwarding: Option<&Path>,
+) -> Result<String, PrepareError> {
     let text = std::str::from_utf8(bytes).map_err(|_| PrepareError::Config)?;
     // Keep diagnostics independent of the pinned bytes. Parser errors can echo input.
     let mut config: Table = toml::from_str(text).map_err(|_| PrepareError::Config)?;
@@ -111,8 +131,13 @@ fn render(bytes: &[u8], work: &Work, grace_ms: u64) -> Result<String, PrepareErr
     let grace = (grace_ms / 1000).saturating_sub(1).min(u64::from(u32::MAX));
     server.insert("drain_grace_seconds".into(), (grace as u32).into());
     if server.contains_key("forwarding") {
-        section(server, "forwarding")?
-            .insert("secret_file".into(), "../data/forwarding.secret".into());
+        let secret = local_forwarding
+            .unwrap_or_else(|| Path::new("../data/forwarding.secret"))
+            .to_str()
+            .ok_or(PrepareError::Config)?;
+        section(server, "forwarding")?.insert("secret_file".into(), secret.into());
+    } else if local_forwarding.is_some() {
+        return Err(PrepareError::Config);
     }
 
     let cores = work.manifest.resources.steady.cpu_millis.div_ceil(1000);
@@ -147,7 +172,6 @@ fn render(bytes: &[u8], work: &Work, grace_ms: u64) -> Result<String, PrepareErr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_store::BlobId;
     use atoll_types::{GroupId, InstanceId, NodeId, TemplateId, Timestamp};
     use serde_json::json;
 
@@ -178,7 +202,7 @@ mod tests {
         let stage = BlobStore::open(cache.path())?;
         let mut job = work(stage.put(b"runtime")?, stage.put(b"[server]")?)?;
         let attempt = tempfile::tempdir()?;
-        let run = |job: &Work| prepare(cache.path(), attempt.path(), job, 5000);
+        let run = |job: &Work| prepare(cache.path(), attempt.path(), job, 5000, None);
         let path = run(&job)?;
         assert_eq!(path, run(&job)?);
 
@@ -198,12 +222,45 @@ mod tests {
     }
 
     #[test]
+    fn bundled_runtime_requires_local_mode_and_forwarding() -> TestResult {
+        let cache = tempfile::tempdir()?;
+        let stage = BlobStore::open(cache.path())?;
+        let mut job = work(stage.put(crate::LOCAL_RUNTIME)?, stage.put(b"[server]")?)?;
+        let attempt = tempfile::tempdir()?;
+        let secret = cache.path().join("forwarding.secret");
+        let run = |job: &Work, forwarding: Option<&Path>| {
+            prepare(cache.path(), attempt.path(), job, 5000, forwarding)
+        };
+        assert!(matches!(run(&job, None), Err(PrepareError::Runtime)));
+        assert!(matches!(
+            run(&job, Some(&secret)),
+            Err(PrepareError::Config)
+        ));
+        job.manifest.configuration = stage.put(
+            b"[server.forwarding]\nsecret_file = 'untrusted'\ntrusted_proxies = ['localhost']",
+        )?;
+        assert_eq!(run(&job, Some(&secret))?, std::env::current_exe()?);
+        let rendered: Table =
+            toml::from_str(&fs::read_to_string(attempt.path().join("atoll.toml"))?)?;
+        assert_eq!(
+            rendered["server"]["forwarding"]["secret_file"].as_str(),
+            secret.to_str()
+        );
+        job.manifest.runtime_digest = stage.put(b"other runtime")?;
+        assert!(matches!(
+            run(&job, Some(&secret)),
+            Err(PrepareError::Runtime)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn rejects_incompatible_inputs_before_config_publication() -> TestResult {
         let cache = tempfile::tempdir()?;
         let stage = BlobStore::open(cache.path())?;
         let attempt = tempfile::tempdir()?;
         let mut job = work(stage.put(b"runtime")?, stage.put(b"[server]")?)?;
-        let run = |job: &Work| prepare(cache.path(), attempt.path(), job, 5000);
+        let run = |job: &Work| prepare(cache.path(), attempt.path(), job, 5000, None);
         job.manifest.map = Some(stage.put(b"snapshot")?);
         assert!(matches!(run(&job), Err(PrepareError::Map)));
         job.manifest.map = None;
@@ -228,7 +285,7 @@ mod tests {
             [server.forwarding]
             secret_file = "../../elsewhere"
         "#;
-        let table: Table = toml::from_str(&render(config, &job, 5500)?)?;
+        let table: Table = toml::from_str(&render(config, &job, 5500, None)?)?;
         let server = &table["server"];
         assert_eq!(server["port"].as_integer(), Some(26001));
         assert_eq!(server["max_players"].as_integer(), Some(16));
@@ -248,7 +305,7 @@ mod tests {
         for pool in ["simulation", "compute", "generation", "chunk_io"] {
             assert_eq!(server["workers"][pool].as_integer(), Some(1));
         }
-        assert!(render(b"[server.workers]\ncompute = 0", &job, 5000).is_err());
+        assert!(render(b"[server.workers]\ncompute = 0", &job, 5000, None).is_err());
         Ok(())
     }
 
@@ -267,7 +324,7 @@ mod tests {
             [server.capabilities]
             chunk_saving = false
         "#;
-        let table: Table = toml::from_str(&render(config, &job, 5000)?)?;
+        let table: Table = toml::from_str(&render(config, &job, 5000, None)?)?;
         let server = &table["server"];
         assert_eq!(server["max_players"].as_integer(), Some(12));
         assert_eq!(server["capabilities"]["chunk_saving"].as_bool(), Some(true));

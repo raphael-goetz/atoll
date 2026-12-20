@@ -35,10 +35,15 @@ A server list ping needs no account or internet access.
   discard outcome and exits with an error on failure. Set `RUST_LOG` to
   change the tracing filter.
 
-See [crates/atoll-server/src/main.rs](src/main.rs) and
+See [crates/atoll-server/src/lib.rs](src/lib.rs) and
 [crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
 ## Managed launch
+
+`atoll up` launches a fresh copy of the running executable for each lobby.
+The [shared entry point](src/lib.rs) handles the same arguments, signals and
+runtime link as the standalone server. The child runs in its own generation
+directory, with no management credentials or control database handle.
 
 The [node monitor](../atoll-node/README.md) supplies a one-use registration
 through an inherited pipe. Running the CLI directly needs no monitor or

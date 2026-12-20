@@ -15,7 +15,7 @@ mod password;
 pub mod players;
 mod roles;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use atoll_ops::{
     AuditEvent, AuditSink, Context, Principal, PrincipalKind, RegistrationError, Registry, Risk,
@@ -66,6 +66,7 @@ pub struct Authenticator {
     previews: Arc<limiter::Limiter>,
     second_factor: Option<Arc<dyn SecondFactor>>,
     external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
+    local_node: Arc<OnceLock<credentials::LocalNode>>,
 }
 
 struct Source(String);
@@ -79,6 +80,7 @@ impl Authenticator {
             previews: Arc::default(),
             second_factor: None,
             external_verifier: None,
+            local_node: Arc::default(),
         }
     }
 

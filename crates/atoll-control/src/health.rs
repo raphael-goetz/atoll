@@ -111,6 +111,43 @@ impl HealthSample {
 }
 
 impl Instance {
+    /// Return a fresh, serving runtime, even when full. Check
+    /// [RuntimeReport::has_capacity] before admitting another player.
+    pub fn serving_runtime(&self, now: Timestamp) -> Option<&RuntimeReport> {
+        if now.duration_since(self.runtime_at?)? >= RUNTIME_LEASE {
+            return None;
+        }
+        self.serving(self.runtime.as_ref()?)
+    }
+
+    // Keep occupancy independent of admission. A full server must still be
+    // visible to operators, even though no more players may be routed to it.
+    pub(crate) fn current_runtime<'a>(
+        &self,
+        latest: &'a HealthSample,
+        now: Timestamp,
+    ) -> Option<&'a RuntimeReport> {
+        let a = &self.assignment;
+        let transition = self.transitions.last()?;
+        if latest.heartbeat.node_id != a.node_id
+            || transition.generation != a.generation
+            || transition.node_id != a.node_id
+            || transition.phase != self.phase
+            || latest.at < transition.at
+            || now.duration_since(latest.at)? >= RUNTIME_LEASE
+            || self.phase.terminal()
+        {
+            return None;
+        }
+        let health = latest
+            .heartbeat
+            .instances
+            .iter()
+            .find(|h| h.instance_id == a.id && h.generation == a.generation && h.live)?;
+        let runtime = health.runtime.as_ref()?;
+        (!runtime.phase.accepting() || health.ready).then_some(runtime)
+    }
+
     /// Look up this current assignment in the owner's newest health sample.
     ///
     /// Pass the history returned by [NodeHealth]. A lifecycle phase alone
@@ -122,34 +159,35 @@ impl Instance {
         now: Timestamp,
     ) -> Option<&'a RuntimeReport> {
         let a = &self.assignment;
-        if a.intent != Intent::Run || !matches!(self.phase, Phase::Ready | Phase::Allocated) {
-            return None;
-        }
         let latest = samples
             .iter()
             .filter(|s| s.heartbeat.node_id == a.node_id)
             .max_by_key(|s| s.at)?;
-        let transition = self.transitions.last()?;
-        if transition.generation != a.generation
-            || transition.node_id != a.node_id
-            || transition.phase != self.phase
-            || latest.at < transition.at
-            || now.duration_since(latest.at)? >= Duration::from_secs(30)
-        {
-            return None;
-        }
-        let health =
-            latest.heartbeat.instances.iter().find(|h| {
-                h.instance_id == a.id && h.generation == a.generation && h.live && h.ready
-            })?;
-        let runtime = health.runtime.as_ref()?;
-        (runtime.phase.accepting()
-            && runtime.metrics.tick_count >= 2
-            && runtime.connections? < runtime.connection_limit
-            && runtime.participants? < runtime.participant_limit)
+        self.serving(self.current_runtime(latest, now)?)
+            .filter(|r| r.has_capacity())
+    }
+
+    fn serving<'a>(&self, runtime: &'a RuntimeReport) -> Option<&'a RuntimeReport> {
+        (self.assignment.intent == Intent::Run
+            && matches!(self.phase, Phase::Ready | Phase::Allocated)
+            && runtime.phase.accepting()
+            && runtime.metrics.tick_count >= 2)
             .then_some(runtime)
     }
 }
+
+impl RuntimeReport {
+    /// Both connection and participant counts must be known and below their limits.
+    pub fn has_capacity(&self) -> bool {
+        self.connections.is_some_and(|n| n < self.connection_limit)
+            && self
+                .participants
+                .is_some_and(|n| n < self.participant_limit)
+    }
+}
+
+/// Maximum lifetime of an authenticated observation for routing or live counts.
+pub const RUNTIME_LEASE: Duration = Duration::from_secs(30);
 
 fn label(value: &str) -> bool {
     !value.is_empty()
@@ -290,6 +328,14 @@ impl Query for NodeHealth {
         if !state.desired.nodes.contains_key(&self.node_id) {
             return Err(missing("Unknown node"));
         }
+        self.samples(tx)
+    }
+}
+
+impl NodeHealth {
+    // Callers inside control have already authorized the network or group.
+    // A group query must return only the selected instances' runtime fields.
+    pub(crate) fn samples(&self, tx: &impl ReadTransaction) -> Result<Vec<HealthSample>, ApiError> {
         let mut samples = Vec::new();
         for slot in 0..SLOTS {
             if let Some(row) = tx.get(SAMPLES, &(self.network_id, self.node_id, slot))? {
@@ -339,6 +385,8 @@ mod tests {
         let now = Timestamp::now();
         let node_id = NodeId::generate();
         let mut instance = Instance {
+            runtime: None,
+            runtime_at: None,
             assignment: Assignment {
                 id: InstanceId::generate(),
                 group_id: GroupId::generate(),
@@ -410,6 +458,12 @@ mod tests {
             runtime.metrics.players = 9;
             history[0].heartbeat.instances[0].runtime = Some(runtime.clone());
             assert!(instance.routable_runtime(&history, now).is_none());
+            assert_eq!(instance.current_runtime(&history[0], now), Some(&runtime));
+            instance.runtime = Some(runtime.clone());
+            instance.runtime_at = Some(now);
+            assert_eq!(instance.serving_runtime(now), Some(&runtime));
+            assert!(instance.serving_runtime(expired).is_none());
+            assert!(!runtime.has_capacity());
         }
     }
 

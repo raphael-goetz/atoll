@@ -137,7 +137,7 @@ fn OverviewPanel(
             }
         }
         {groups}
-        div { class: "ui-grid studio-overview",
+        div { class: "studio-overview",
             Card { title: "Committed changes",
                 div { class: "ui-stack",
                     if topics.is_empty() {
@@ -170,18 +170,6 @@ fn OverviewPanel(
                                 }
                             }
                         }
-                    }
-                }
-            }
-            Card { title: "Network telemetry",
-                div { class: "ui-stack",
-                    for (label, glyph) in [("Players online", Glyph::Players), ("Tick rate", Glyph::Activity)] {
-                        div { key: "{label}", class: "ui-row studio-missing",
-                            Icon { glyph } "{label}" span { class: "ui-caption", "Unavailable" }
-                        }
-                    }
-                    p { class: "ui-caption",
-                        "Player counts and tick rates appear when servers report in."
                     }
                 }
             }
@@ -231,7 +219,7 @@ mod tests {
             "Last updated",
             "12:30 UTC",
             "1m 5s",
-            "Unavailable",
+            "Committed changes",
         ] {
             assert!(html.contains(cue), "{cue}");
         }

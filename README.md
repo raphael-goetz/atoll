@@ -1,6 +1,6 @@
 # Atoll
 
-**Private · Pre-alpha · Workspace skeleton**
+**Private · Pre-alpha**
 
 Atoll is a Rust game maker for Minecraft Java Edition servers and networks.
 The goal is for a small team to run a lobby and a game on one affordable machine, with embedded storage and no required paid services.
@@ -8,12 +8,40 @@ Teams will be able to add nodes when they outgrow that machine.
 
 Try `cargo run -p atoll -- system info` to call the first [registered operation](docs/architecture/operations.md).
 Use `atoll ops list` to inspect its schemas or `atoll mcp` to serve tools over stdio.
-Running a network with `atoll up` is the milestone for [step 20](docs/ROADMAP.md).
 
-To run a Java lobby now, follow the [proxy and server quickstart](crates/atoll-proxy/README.md).
-The [shared TOML example](crates/atoll-proxy/atoll.example.toml) keeps both
-listeners on loopback and requires signed Velocity forwarding. Online logins
-contact Mojang's session service over HTTPS. Offline mode is for local tests.
+## Run a network in one command
+
+With the [self-contained executable](docs/api/README.md#open-studio), run
+
+```sh
+atoll up
+```
+
+From source, run `cargo xtask studio` once, then `cargo run -p atoll -- up`
+from the repository root. The development build reads `target/studio`.
+
+1. Wait for the lobby to become ready. For the first Studio sign-in, press
+   Ctrl-C, run `atoll auth bootstrap`, enter a password at the hidden prompt
+   and restart `atoll up`. Bootstrap runs once with control stopped. Use the same
+   `--data-dir DIR` on all commands if you change the default `~/.atoll/control`.
+2. Open the printed Studio URL, sign in as `owner` and connect a **Java
+   26.4.1** client to `localhost:25565`. Watch the lobby and its player count
+   on **Overview**. Run `atoll status` in another terminal for live endpoints.
+3. Press Ctrl-C to drain and stop. Restarting reuses the network, template,
+   node and forwarding keys, and the saved lobby target. The default lobby
+   uses a fresh flat world each time. The proxy keeps players in limbo while
+   the lobby is unavailable.
+
+Management stays on loopback (port 8080). Use the printed origin with a
+[hosted MCP profile](docs/architecture/ai.md) and a network-scoped
+`network.read` grant for `instance_list`. HTTP MCP is at `/v1/mcp`.
+Only the Java listener can be exposed with `--listen-public ADDR`. By
+default the only external service contacted is Mojang's HTTPS session
+service during online login. For isolated tests, `atoll up --offline-dev`
+skips account verification and requires loopback. Keep the data directory
+private. No external database, container daemon or model provider is needed.
+
+See the [end-to-end test and idle memory measurement](docs/development/ci.md#one-command-network).
 
 ## Start here
 
@@ -23,6 +51,7 @@ contact Mojang's session service over HTTPS. Offline mode is for local tests.
 - [Architecture decisions](docs/adr/README.md) record the reasons behind the design.
 - [Studio style guide](docs/style-guide/README.md) covers the interface and design tokens.
 - [Run Studio](docs/api/README.md#open-studio) builds the browser app and serves it with the API.
+- [Standalone proxy and server](crates/atoll-proxy/README.md) explains signed Velocity forwarding and the [shared TOML example](crates/atoll-proxy/atoll.example.toml).
 - [Requirements](docs/requirements/) describe the behavior to verify in each domain.
 
 ## Planned pillars

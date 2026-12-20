@@ -112,6 +112,8 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate-flate
 atoll-pumpkin = { path = "crates/atoll-pumpkin" }
 atoll-wire = { path = "crates/atoll-wire" }
 atoll-proxy = { path = "crates/atoll-proxy" }
+atoll-server = { path = "crates/atoll-server" }
+atoll-testkit = { path = "crates/atoll-testkit" }
 aes = { version = "0.9.4", default-features = false }
 cfb8 = { version = "0.9.1", default-features = false }
 data-encoding = { version = "2.11.1", default-features = false, features = ["alloc"] }

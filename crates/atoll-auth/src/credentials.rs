@@ -1,5 +1,5 @@
 //! Store a hash index for lookup and a separate, fixed-length verifier. A
-//! credential record is always resolved against the live staff account.
+//! delegated credential is always resolved against the live staff account.
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -9,7 +9,7 @@ use atoll_ops::{
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, Timestamp, TokenId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -116,6 +116,51 @@ fn lookup(secret: &str) -> [u8; 32] {
 
 fn verifier(secret: &str) -> [u8; 32] {
     blake3::derive_key("atoll credential verifier v1", secret.as_bytes())
+}
+
+// The bundled agent must run before there is an owner. Only an authenticator
+// explicitly initialized by the local launcher recognizes this machine key.
+// Normal delegated node credentials still use the staff-backed proof below.
+#[derive(Clone, PartialEq)]
+pub(super) struct LocalNode {
+    network: NetworkId,
+    id: TokenId,
+    verifier: [u8; 32],
+}
+
+impl LocalNode {
+    fn principal(&self, scope: Option<&Scope>) -> Result<Principal, ApiError> {
+        if scope != Some(&Scope::Network(self.network)) {
+            return Err(forbidden());
+        }
+        let mut principal = Principal::new("local-node", [NODE_ASSIGNMENTS, NODE_REPORT]);
+        principal.scope = scope_key(scope);
+        Ok(principal.authenticated(PrincipalKind::Node, self.id, self.clone()))
+    }
+}
+
+impl Authority for LocalNode {
+    fn generation(&self) -> Option<String> {
+        Some(generation(&self.verifier))
+    }
+
+    fn check(
+        &self,
+        principal: &Principal,
+        capability: &str,
+        _: Option<&WriteTx>,
+    ) -> Result<(), ApiError> {
+        if principal.kind() == PrincipalKind::Node
+            && principal.credential() == Some(self.id)
+            && principal.id == "local-node"
+            && principal.scope == scope_key(Some(&Scope::Network(self.network)))
+            && node_grant(capability)
+        {
+            Ok(())
+        } else {
+            Err(forbidden())
+        }
+    }
 }
 
 impl Credential {
@@ -360,6 +405,30 @@ fn resolve(
 }
 
 impl Authenticator {
+    /// Bind one installation-owned agent to this authenticator and its clones.
+    /// The host supplies a private, persistent, randomly generated key. Only
+    /// the returned non-secret token ID belongs in the node registration.
+    pub fn bind_local_node(
+        &self,
+        network: NetworkId,
+        key: &[u8; 32],
+    ) -> Result<(TokenId, String), ApiError> {
+        let mut bytes = u128::from(network.into_ulid()).to_be_bytes();
+        let digest = blake3::keyed_hash(key, &bytes);
+        bytes[6..].copy_from_slice(&digest.as_bytes()[..10]);
+        let id = TokenId::from_ulid(u128::from_be_bytes(bytes).into());
+        let token = format!("atl_node_{}", blake3::keyed_hash(key, &bytes).to_hex());
+        let binding = LocalNode {
+            network,
+            id,
+            verifier: verifier(&token),
+        };
+        if self.local_node.get_or_init(|| binding.clone()) != &binding {
+            return Err(crate::conflict("A different local node is already bound"));
+        }
+        Ok((id, token))
+    }
+
     /// Resolve a bearer value or Studio session for a host-selected audience
     /// and resource. Successful session use slides the idle deadline up to 12h.
     pub fn authenticate(
@@ -379,6 +448,14 @@ impl Authenticator {
         mcp: bool,
     ) -> Result<Principal, ApiError> {
         validate_scope(scope.as_ref())?;
+        if kind == PrincipalKind::Node
+            && let Some(local) = self.local_node.get()
+            && bool::from(local.verifier.ct_eq(&verifier(credential)))
+        {
+            return local.principal(scope.as_ref()).map_err(|error| {
+                self.failure("auth.authenticate", OperationId::generate(), error)
+            });
+        }
         self.store
             .write(|tx| {
                 let mut row = resolve(tx, credential, kind)?;
@@ -776,6 +853,51 @@ impl Change<RevokeToken> for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_node_cannot_cross_networks_or_use_staff_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let network = NetworkId::generate();
+        let scope = Some(Scope::Network(network));
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).unwrap();
+        let (id, token) = auth.bind_local_node(network, &key).unwrap();
+        assert!(!auth.owner_exists().unwrap());
+        let mut principal = auth
+            .clone()
+            .authenticate(&token, PrincipalKind::Node, scope.clone())
+            .unwrap();
+        assert_eq!(principal.credential(), Some(id));
+        assert!(principal.allows(NODE_ASSIGNMENTS));
+        assert!(principal.allows(NODE_REPORT));
+        assert!(!principal.allows("network.write"));
+        principal.scope = "local".into();
+        assert!(!principal.allows(NODE_REPORT));
+        assert!(
+            auth.authenticate(&token, PrincipalKind::Node, None)
+                .is_err()
+        );
+        assert!(
+            auth.authenticate(&token, PrincipalKind::Api, scope.clone())
+                .is_err()
+        );
+        let other = NetworkId::generate();
+        assert!(
+            auth.authenticate(&token, PrincipalKind::Node, Some(Scope::Network(other)))
+                .is_err()
+        );
+        assert!(auth.bind_local_node(other, &key).is_err());
+        let standalone = Authenticator::new(store);
+        assert!(
+            standalone
+                .authenticate(&token, PrincipalKind::Node, scope)
+                .is_err()
+        );
+        let (restored, _) = standalone.bind_local_node(network, &key).unwrap();
+        assert_eq!(restored, id);
+    }
 
     #[test]
     fn idle_deadline_slides_only_for_sessions_and_never_past_the_absolute_limit() {

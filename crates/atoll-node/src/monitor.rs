@@ -386,11 +386,9 @@ impl Watch<'_> {
                 now,
             ) {
                 Ok(Some(report)) => {
-                    changed |= self
-                        .state
-                        .runtime
-                        .as_ref()
-                        .is_none_or(|old| old.phase != report.phase);
+                    changed |= self.state.runtime.as_ref().is_none_or(|old| {
+                        old.phase != report.phase || old.metrics.players != report.metrics.players
+                    });
                     if report.phase == RuntimePhase::Draining {
                         // A direct host signal can also initiate drain. Allow
                         // the full save deadline even without a control request.

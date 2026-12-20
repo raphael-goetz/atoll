@@ -1,0 +1,395 @@
+//! Single-installation host. Only this process opens the control store.
+//! Node and game lifetimes are independent of the public listener.
+
+mod agent;
+mod seed;
+mod status;
+
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use atoll_api::Api;
+use atoll_auth::Authenticator;
+use atoll_control::{
+    Assignment, Group, GroupRef, Instance, Intent, Phase, RUNTIME_LEASE, Shutdown,
+};
+use atoll_ops::Registry;
+use atoll_proxy::{Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot};
+use atoll_store::{EventStream, ReadTransaction, Storage, Subscription};
+use atoll_types::{ApiError, ErrorCode, GroupId, Timestamp};
+use clap::{ArgMatches, Command, arg, value_parser};
+use serde_json::json;
+use tokio::{
+    net::TcpListener,
+    time::{sleep, timeout},
+};
+
+use self::{agent::Node, seed::Seed, status::Status};
+pub(super) use self::{agent::local, status::status};
+use crate::{bootstrap, invalid, studio};
+
+pub(super) fn command() -> Command {
+    Command::new("up")
+        .about("Start control, Studio, MCP, a local node, the Java proxy and a lobby")
+        .arg(bootstrap::data_dir())
+        .arg(
+            arg!(--"listen-public" <ADDR> "Java listener (default loopback port 25565)")
+                .value_parser(socket),
+        )
+        .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
+        .arg(
+            arg!(--"listen-api" <ADDR> "Loopback Studio, API and MCP listener (default port 8080)")
+                .value_parser(socket),
+        )
+        .arg(
+            arg!(--"studio-dir" <PATH> "Use a specific Studio bundle")
+                .value_parser(value_parser!(PathBuf)),
+        )
+}
+
+fn socket(value: &str) -> Result<SocketAddr, &'static str> {
+    let invalid = "Use an IP address or localhost followed by a port";
+    if let Some(port) = value.strip_prefix("localhost:") {
+        return Ok((
+            Ipv4Addr::LOCALHOST,
+            port.parse::<u16>().map_err(|_| invalid)?,
+        )
+            .into());
+    }
+    value.parse().map_err(|_| invalid)
+}
+
+pub(super) fn status_command() -> Command {
+    Command::new("status")
+        .about("Show the running local network and its listeners")
+        .arg(bootstrap::data_dir())
+}
+
+fn unavailable(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Unavailable, message)
+}
+
+async fn listen(
+    address: SocketAddr,
+    message: &'static str,
+) -> Result<(TcpListener, SocketAddr), ApiError> {
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|_| unavailable(message))?;
+    let bound = listener.local_addr().map_err(|_| unavailable(message))?;
+    Ok((listener, bound))
+}
+
+fn proxy_error(error: atoll_proxy::ProxyError) -> ApiError {
+    ApiError::new(ErrorCode::Unavailable, error.to_string())
+}
+
+pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), ApiError> {
+    let address = |name, port| {
+        args.get_one::<SocketAddr>(name)
+            .copied()
+            .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+    };
+    let public = address("listen-public", 25565);
+    let api = address("listen-api", 8080);
+    let offline = args.get_flag("offline-dev");
+    if offline && !public.ip().is_loopback() {
+        return Err(invalid("--offline-dev requires a loopback Java listener"));
+    }
+    if !api.ip().is_loopback() {
+        return Err(invalid("--listen-api requires a loopback address"));
+    }
+    let _logs = atoll_observe::try_init(atoll_observe::ObserveConfig {
+        // MCP libraries log client-supplied metadata at info level.
+        filter: Some(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn,atoll=info".into())),
+        format: if args.get_flag("json") {
+            atoll_observe::LogFormat::Json
+        } else {
+            atoll_observe::LogFormat::Pretty
+        },
+        ..Default::default()
+    })
+    .map_err(|_| unavailable("Cannot initialize logging"))?;
+    let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
+    let (java, public) = listen(public, "Cannot bind Java proxy. Check --listen-public").await?;
+    let mut status = Status::new(args, api, public)?;
+    let store = bootstrap::open_store(args)?;
+    let auth = Authenticator::new(store.clone());
+    let registry = Arc::new(registry);
+    let origin = format!("http://{api}");
+    let service = Api::new(registry.clone(), store.clone())
+        .with_authenticator(auth.clone())
+        .with_origin(origin.clone())
+        .with_mcp(api, false)?;
+    let mut dir = args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path);
+    // API-only mode allows no bundle. All-in-one mode promises a usable Studio.
+    if !cfg!(feature = "embed-studio") && dir.is_none() {
+        dir = Some(Path::new("target/studio"));
+    }
+    let router = studio::router(service.router(), origin, dir)?
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    let (publisher, directory) =
+        DirectoryPublisher::new(Snapshot::new(0, vec![]).map_err(proxy_error)?);
+    let proxy = Proxy::new(
+        ProxyConfig {
+            listen: public,
+            online_mode: !offline,
+            max_players: seed.capacity,
+            ..ProxyConfig::default()
+        },
+        seed.forwarding.clone(),
+        Arc::new(directory),
+        Arc::new(
+            MojangVerifier::new()
+                .map_err(|_| unavailable("Cannot initialize Java authentication"))?,
+        ),
+    )
+    .await
+    .map_err(proxy_error)?;
+
+    #[cfg(unix)]
+    let signal = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let register =
+            |kind| signal(kind).map_err(|_| unavailable("Cannot register shutdown signals"));
+        let mut interrupt = register(SignalKind::interrupt())?;
+        let mut terminate = register(SignalKind::terminate())?;
+        async move {
+            tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => () }
+            Ok(())
+        }
+    };
+    #[cfg(not(unix))]
+    let signal = async {
+        tokio::signal::ctrl_c()
+            .await
+            .map_err(|_| unavailable("Cannot watch for shutdown"))
+    };
+
+    // Subscribe before the first snapshot so no concurrent heartbeat is missed.
+    let changes = store.subscribe_from(store.read(|tx| tx.outbox_tail())?);
+    let mut node = Node::start(&seed, api).await?;
+    let mut server = tokio::spawn(async move { axum::serve(http, router).await });
+    let outcome = tokio::select! {
+        result = signal => result,
+        _ = &mut server => Err(unavailable("Management listener stopped")),
+        result = proxy.serve(java) => result.map_err(proxy_error),
+        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
+        result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
+    };
+
+    // Dropping the proxy closes admissions and existing Java connections.
+    // Keep the API available while the agent acknowledges drain, save and exit.
+    drop(status);
+    let drained = timeout(Duration::from_secs(30), drain(&registry, &seed, &mut node))
+        .await
+        .unwrap_or_else(|_| Err(unavailable("Timed out waiting for instance exit reports")));
+    let stopped = node.stop().await;
+    if stopped.is_err() {
+        // A signal can race the restart of a crashed agent. Reclaim its
+        // private inventory under the normal node lease before exiting.
+        let mut recovery = atoll_node::Agent::open_local(
+            &format!("http://{api}"),
+            &seed.node_dir,
+            seed.node_token,
+        )
+        .map_err(|_| unavailable("Cannot reclaim local monitors during shutdown"))?;
+        recovery
+            .shutdown()
+            .await
+            .map_err(|_| unavailable("Cannot confirm local monitor exits"))?;
+    }
+    server.abort();
+    outcome.and(drained).and(stopped)
+}
+
+async fn instances(
+    registry: &Registry,
+    seed: &Seed,
+    group_id: Option<GroupId>,
+) -> Result<Vec<Instance>, ApiError> {
+    let input = json!({"network_id": seed.network_id, "group_id": group_id});
+    let list: Vec<Instance> = seed::read(registry, &seed.context, "instance.list", input).await?;
+    Ok(list
+        .into_iter()
+        .filter(|i| i.assignment.node_id == seed.node_id)
+        .collect())
+}
+
+fn backend(instance: &Instance, started: Timestamp, now: Timestamp) -> Backend {
+    let a = &instance.assignment;
+    let runtime = instance
+        .serving_runtime(now)
+        .filter(|r| r.capabilities.contains("velocity") && r.capabilities.contains("java"));
+    // Keep a temporarily unready lifetime in the feed. A removed generation
+    // cannot reappear in a DirectoryPublisher. Only this proxy owns sessions
+    // on the loopback lobby, so its local assignments already include every
+    // connected player. Charging the heartbeat count too would double count.
+    let mut backend = Backend::ready(
+        &a.id.to_string(),
+        a.generation,
+        (Ipv4Addr::LOCALHOST, a.port).into(),
+        runtime
+            .filter(|r| r.has_capacity())
+            .map_or(0, |r| r.connection_limit.min(r.participant_limit)),
+    );
+    backend.lease_until = instance
+        .runtime_at
+        .filter(|at| *at >= started)
+        .and_then(|at| at.checked_add(RUNTIME_LEASE))
+        .and_then(|at| u64::try_from(at.into_jiff().as_second()).ok());
+    backend.ready = runtime.is_some() && backend.lease_until.is_some();
+    backend.draining = a.intent != Intent::Run;
+    backend.release = runtime.and_then(|r| r.release).map(|id| id.to_string());
+    backend
+}
+
+async fn supervise(
+    registry: &Registry,
+    seed: &Seed,
+    node: &mut Node,
+    status: &mut Status,
+    mut publisher: DirectoryPublisher,
+    mut changes: Subscription,
+) -> Result<(), ApiError> {
+    let started = Timestamp::now();
+    let mut launched = Instant::now();
+    let startup = launched;
+    let mut failures = 0;
+    let mut announced = false;
+    let mut reconciled = false;
+    let mut revision = 0;
+    loop {
+        if node.exited()? {
+            if launched.elapsed() > Duration::from_secs(60) {
+                failures = 0;
+            }
+            if failures >= 3 {
+                return Err(unavailable("Local node repeatedly exited. Check node.toml"));
+            }
+            tracing::warn!("Restarting local node and adopting its existing monitors");
+            sleep(Duration::from_millis(250 << failures)).await;
+            *node = Node::start(seed, status.api).await?;
+            launched = Instant::now();
+            failures += 1;
+        }
+        let list = instances(registry, seed, Some(seed.group_id)).await?;
+        let now = Timestamp::now();
+        let backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
+        let ready = backends.iter().any(|b| b.ready);
+        revision += 1;
+        publisher
+            .replace(Snapshot::new(revision, backends).map_err(proxy_error)?)
+            .map_err(proxy_error)?;
+        status.update(seed, node.pid(), &list, ready)?;
+        if !announced {
+            if ready || seed.desired == 0 {
+                status.announce(seed)?;
+                announced = true;
+            } else if list
+                .iter()
+                .any(|i| i.phase == Phase::Failed && i.assignment.intent == Intent::Run)
+            {
+                return Err(unavailable(
+                    "Lobby startup failed. Inspect instance history and node logs",
+                ));
+            } else if startup.elapsed() > Duration::from_secs(90) {
+                return Err(unavailable(
+                    "No ready lobby. Check node status and instance logs",
+                ));
+            } else if !reconciled
+                && list
+                    .iter()
+                    .all(|i| matches!(i.phase, Phase::Stopped | Phase::Failed))
+            {
+                // A previous host may have stopped mid-drain. Wait for the
+                // acknowledgement before asking for the next generation.
+                seed::apply::<Group>(
+                    registry,
+                    &seed.context,
+                    "group.reconcile",
+                    GroupRef {
+                        network_id: seed.network_id,
+                        group_id: seed.group_id,
+                    },
+                )
+                .await?;
+                reconciled = true;
+            }
+        }
+        // A quiet network still needs to expire stale leases. Otherwise wait
+        // for committed changes instead of continuously auditing idle reads.
+        tokio::select! {
+            result = node.wait() => result?,
+            event = changes.recv() => {
+                event?.ok_or_else(|| unavailable("Control event stream stopped"))?;
+            }
+            () = sleep(Duration::from_secs(10)) => {}
+        }
+    }
+}
+
+async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), ApiError> {
+    loop {
+        if node.exited()? {
+            return Err(unavailable("Local node unavailable during shutdown"));
+        }
+        let list = instances(registry, seed, None).await?;
+        let mut waiting = false;
+        for instance in list {
+            if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
+                continue;
+            }
+            waiting = true;
+            let a = instance.assignment;
+            if a.intent == Intent::Run {
+                let request = Shutdown::<false> {
+                    network_id: seed.network_id,
+                    group_id: a.group_id,
+                    instance_id: a.id,
+                    generation: a.generation,
+                };
+                if let Err(error) =
+                    seed::apply::<Assignment>(registry, &seed.context, "instance.drain", request)
+                        .await
+                    && error.code != ErrorCode::Conflict
+                {
+                    return Err(error);
+                }
+            }
+        }
+        if !waiting {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn insecure_listeners_are_rejected_before_provisioning() -> anyhow::Result<()> {
+        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).to_string();
+        for flag in ["--listen-public", "--listen-api"] {
+            let args = command().try_get_matches_from(["up", "--offline-dev", flag, &any])?;
+            let result = run(atoll_auth::registry()?, &args).await;
+            assert!(matches!(
+                result,
+                Err(ApiError {
+                    code: ErrorCode::InvalidInput,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(socket("localhost:0"), Ok((Ipv4Addr::LOCALHOST, 0).into()));
+        assert!(socket("example.invalid:25565").is_err());
+        Ok(())
+    }
+}

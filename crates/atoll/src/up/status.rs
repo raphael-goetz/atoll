@@ -1,0 +1,167 @@
+//! A local, read-only snapshot for operators who own the data directory.
+//! The publisher locks the inode before making it visible. A stale snapshot
+//! left after a crash cannot be mistaken for a running installation.
+
+use std::{
+    fs::{File, TryLockError},
+    io::{self, Write},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::{Path, PathBuf},
+};
+
+use atoll_control::Instance;
+use atoll_types::{ApiError, ErrorCode};
+use clap::ArgMatches;
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+
+use super::{bootstrap, seed::Seed, unavailable};
+
+const FILE: &str = "up.json";
+
+pub(crate) fn status(args: &ArgMatches) -> Result<Value, ApiError> {
+    let path = bootstrap::directory(args)?.join(FILE);
+    let stopped = || {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            "Atoll is not running in this data directory",
+        )
+    };
+    let file = File::open(path).map_err(|_| stopped())?;
+    match file.try_lock_shared() {
+        Err(TryLockError::WouldBlock) => serde_json::from_reader(file).map_err(|_| stopped()),
+        Ok(()) => Err(stopped()),
+        Err(TryLockError::Error(_)) => Err(unavailable("Cannot check local status")),
+    }
+}
+
+pub(super) struct Status {
+    pub(super) api: SocketAddr,
+    pub(super) public: SocketAddr,
+    data: PathBuf,
+    custom_dir: bool,
+    json: bool,
+    offline: bool,
+    published: Option<(File, Value)>,
+}
+
+impl Status {
+    pub(super) fn new(
+        args: &ArgMatches,
+        api: SocketAddr,
+        public: SocketAddr,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            api,
+            public,
+            data: bootstrap::directory(args)?,
+            custom_dir: args.contains_id("data-dir"),
+            json: args.get_flag("json"),
+            offline: args.get_flag("offline-dev"),
+            published: None,
+        })
+    }
+
+    pub(super) fn update(
+        &mut self,
+        seed: &Seed,
+        node_pid: Option<u32>,
+        instances: &[Instance],
+        ready: bool,
+    ) -> Result<(), ApiError> {
+        let lobby: Vec<_> = instances
+            .iter()
+            .map(|instance| {
+                let a = &instance.assignment;
+                json!({
+                    "id": a.id, "generation": a.generation, "phase": instance.phase,
+                    "intent": a.intent, "port": a.port,
+                    "runtime": instance.runtime.as_ref().map(|r| r.phase),
+                    "players": instance.runtime.as_ref().and_then(|r| r.connections),
+                })
+            })
+            .collect();
+        let value = json!({
+            "api": self.api, "studio": format!("http://{}/", self.api),
+            "mcp": format!("http://{}/v1/mcp", self.api),
+            "public": self.public, "online_mode": !self.offline,
+            "control_pid": std::process::id(), "node_pid": node_pid,
+            "network_id": seed.network_id, "group_id": seed.group_id, "node_id": seed.node_id,
+            "owner_exists": seed.owner_exists, "lobby": lobby, "limbo": true, "ready": ready,
+        });
+        if self
+            .published
+            .as_ref()
+            .is_some_and(|(_, old)| *old == value)
+        {
+            return Ok(());
+        }
+        let file =
+            publish(&self.data, &value).map_err(|_| unavailable("Cannot publish local status"))?;
+        self.published = Some((file, value));
+        Ok(())
+    }
+
+    pub(super) fn announce(&self, seed: &Seed) -> Result<(), ApiError> {
+        let Some((_, value)) = &self.published else {
+            return Err(unavailable("Missing local status"));
+        };
+        let mut out = io::stdout().lock();
+        let failed = |_| unavailable("Cannot display network readiness");
+        if self.json {
+            writeln!(out, "{value}").map_err(failed)?;
+        } else {
+            writeln!(
+                out,
+                "Atoll is ready. The local node, proxy and limbo are running."
+            )
+            .map_err(failed)?;
+            if !seed.owner_exists {
+                writeln!(out, "Press Ctrl-C to set up the first owner. Run the following command and enter a password, then repeat your original up command.").map_err(failed)?;
+                if self.custom_dir {
+                    // Shell-quote the operator's directory, including spaces and apostrophes.
+                    let path = self.data.to_string_lossy().replace('\'', "'\\''");
+                    writeln!(out, "  atoll auth bootstrap --data-dir '{path}'").map_err(failed)?;
+                } else {
+                    writeln!(out, "  atoll auth bootstrap").map_err(failed)?;
+                }
+            }
+            writeln!(
+                out,
+                "Open Studio at http://{}/ and sign in. MCP is at http://{}/v1/mcp.",
+                self.api, self.api
+            )
+            .map_err(failed)?;
+            let mut java = self.public;
+            if java.ip().is_unspecified() {
+                java.set_ip(if java.is_ipv4() {
+                    Ipv4Addr::LOCALHOST.into()
+                } else {
+                    Ipv6Addr::LOCALHOST.into()
+                });
+            }
+            writeln!(
+                out,
+                "Connect with Minecraft Java {} at {}.",
+                atoll_wire::GAME_VERSION,
+                java
+            )
+            .map_err(failed)?;
+            if self.offline {
+                writeln!(
+                    out,
+                    "Offline development mode is active. Player identities are unverified."
+                )
+                .map_err(failed)?;
+            }
+        }
+        out.flush().map_err(failed)
+    }
+}
+
+fn publish(data: &Path, value: &Value) -> io::Result<File> {
+    let mut temporary = NamedTempFile::new_in(data)?;
+    serde_json::to_writer(&mut temporary, value)?;
+    temporary.as_file().try_lock()?;
+    Ok(temporary.persist(data.join(FILE))?)
+}
