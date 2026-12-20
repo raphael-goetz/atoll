@@ -3838,6 +3838,2178 @@
         "title": "BlockPreview",
         "type": "object"
       },
+      "chat.config.get.Input": {
+        "additionalProperties": false,
+        "title": "GetConfig",
+        "type": "object"
+      },
+      "chat.config.get.Output": {
+        "$defs": {
+          "Action": {
+            "description": "Staff-configured disposition of a matched message.",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "Permit unchanged text.",
+                "type": "string"
+              },
+              {
+                "const": "mask",
+                "description": "Replace the entire body. Folded offsets cannot safely index the original.",
+                "type": "string"
+              },
+              {
+                "const": "hold",
+                "description": "Withhold pending staff review.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse delivery with a fixed, player-facing explanation.",
+                "properties": {
+                  "reject": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "description": "Reviewed literal, never a substitution of chat text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reject"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AudienceRule": {
+            "description": "A channel's membership boundary.",
+            "oneOf": [
+              {
+                "const": "public",
+                "description": "Current public audience.",
+                "type": "string"
+              },
+              {
+                "const": "direct",
+                "description": "Exactly one direct conversation partner.",
+                "type": "string"
+              },
+              {
+                "const": "party",
+                "description": "Members of the specified party.",
+                "type": "string"
+              },
+              {
+                "const": "clan",
+                "description": "Members of the specified clan.",
+                "type": "string"
+              },
+              {
+                "const": "members",
+                "description": "Members of a registered custom channel.",
+                "type": "string"
+              }
+            ]
+          },
+          "Bucket": {
+            "additionalProperties": false,
+            "description": "A continuously replenished token bucket. Each attempt costs one token.",
+            "properties": {
+              "burst": {
+                "description": "Maximum accumulated tokens, at least one.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "refill_ms": {
+                "description": "Milliseconds to replenish one token, from 1 to 60,000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "burst",
+              "refill_ms"
+            ],
+            "type": "object"
+          },
+          "Channel": {
+            "additionalProperties": false,
+            "description": "A canonical channel, shared by every producer including commands.",
+            "properties": {
+              "audience": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/AudienceRule",
+                "description": "Who can send and receive."
+              },
+              "filter": {
+                "description": "Name of the active filter set.",
+                "type": "string"
+              },
+              "limits": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/RateLimits",
+                "description": "Player and channel quotas."
+              },
+              "name": {
+                "description": "Canonical dispatch key.",
+                "type": "string"
+              },
+              "retention": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/Retention",
+                "description": "Which capture policy applies."
+              }
+            },
+            "required": [
+              "name",
+              "audience",
+              "retention",
+              "filter",
+              "limits"
+            ],
+            "type": "object"
+          },
+          "FilterSet": {
+            "additionalProperties": false,
+            "description": "An immutable revision of a named profile. The first matching rule wins.\nNo match permits the original message.",
+            "properties": {
+              "name": {
+                "description": "Canonical profile name.",
+                "type": "string"
+              },
+              "revision": {
+                "description": "Positive revision within this profile.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rules": {
+                "description": "Ordered rules, including any explicit exceptions.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.config.get.Output/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "revision",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Matcher": {
+            "description": "Matching operates on Unicode scalars after normalization and folding.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Whole-message equality.",
+                "properties": {
+                  "exact": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "exact"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Literal substring, including across punctuation and whitespace.",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Substring within a bounded Levenshtein distance.",
+                "properties": {
+                  "fuzzy": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "distance": {
+                        "description": "One or two insertions, deletions or substitutions.",
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "description": "Three to 32 folded scalars, longer than twice the distance.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "distance"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fuzzy"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "RateLimits": {
+            "additionalProperties": false,
+            "description": "Quotas selected by the final canonical channel.",
+            "properties": {
+              "channel": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/Bucket",
+                "description": "Shared by all senders on this channel."
+              },
+              "duplicate_window_ms": {
+                "description": "Suppress repeated folded text by this player on this channel for 1 to\n60,000 ms. A player can have up to 64 unexpired distinct fingerprints.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "flood_per_second": {
+                "description": "Maximum charged attempts by one player in a rolling second, from 1 to 32.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "player": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/Bucket",
+                "description": "Each player carries their outstanding refill time across channels."
+              }
+            },
+            "required": [
+              "player",
+              "channel",
+              "flood_per_second",
+              "duplicate_window_ms"
+            ],
+            "type": "object"
+          },
+          "Retention": {
+            "description": "Private channels can opt into a separate, independently bounded capture.",
+            "oneOf": [
+              {
+                "const": "public",
+                "description": "Use the shared public buffer.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No private capture unless a window is explicitly specified.",
+                "properties": {
+                  "private": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/chat.config.get.Output/$defs/Window"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "private"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "One condition and its decision.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/Action",
+                "description": "Final decision on a match."
+              },
+              "matcher": {
+                "$ref": "#/components/schemas/chat.config.get.Output/$defs/Matcher",
+                "description": "Applied to the same folded form as the configured text."
+              }
+            },
+            "required": [
+              "matcher",
+              "action"
+            ],
+            "type": "object"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "Hard limits on one rolling buffer, including the space for its index.",
+            "properties": {
+              "bytes": {
+                "description": "Maximum retained bytes. Oversized entries are dropped whole.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seconds": {
+                "description": "Exclusive lifetime from trusted capture time.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "seconds",
+              "bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "An atomic, network-local configuration snapshot.",
+        "properties": {
+          "channels": {
+            "description": "Registered channels including the four built-in routes.",
+            "items": {
+              "$ref": "#/components/schemas/chat.config.get.Output/$defs/Channel"
+            },
+            "type": "array"
+          },
+          "filters": {
+            "description": "Current immutable versions of all named profiles.",
+            "items": {
+              "$ref": "#/components/schemas/chat.config.get.Output/$defs/FilterSet"
+            },
+            "type": "array"
+          },
+          "public_window": {
+            "$ref": "#/components/schemas/chat.config.get.Output/$defs/Window",
+            "description": "Public evidence limits."
+          },
+          "revision": {
+            "description": "Monotonic revision, initially zero.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "public_window",
+          "channels",
+          "filters"
+        ],
+        "title": "Configuration",
+        "type": "object"
+      },
+      "chat.config.update.Input": {
+        "$defs": {
+          "Action": {
+            "description": "Staff-configured disposition of a matched message.",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "Permit unchanged text.",
+                "type": "string"
+              },
+              {
+                "const": "mask",
+                "description": "Replace the entire body. Folded offsets cannot safely index the original.",
+                "type": "string"
+              },
+              {
+                "const": "hold",
+                "description": "Withhold pending staff review.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse delivery with a fixed, player-facing explanation.",
+                "properties": {
+                  "reject": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "description": "Reviewed literal, never a substitution of chat text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reject"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AudienceRule": {
+            "description": "A channel's membership boundary.",
+            "oneOf": [
+              {
+                "const": "public",
+                "description": "Current public audience.",
+                "type": "string"
+              },
+              {
+                "const": "direct",
+                "description": "Exactly one direct conversation partner.",
+                "type": "string"
+              },
+              {
+                "const": "party",
+                "description": "Members of the specified party.",
+                "type": "string"
+              },
+              {
+                "const": "clan",
+                "description": "Members of the specified clan.",
+                "type": "string"
+              },
+              {
+                "const": "members",
+                "description": "Members of a registered custom channel.",
+                "type": "string"
+              }
+            ]
+          },
+          "Bucket": {
+            "additionalProperties": false,
+            "description": "A continuously replenished token bucket. Each attempt costs one token.",
+            "properties": {
+              "burst": {
+                "description": "Maximum accumulated tokens, at least one.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "refill_ms": {
+                "description": "Milliseconds to replenish one token, from 1 to 60,000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "burst",
+              "refill_ms"
+            ],
+            "type": "object"
+          },
+          "Change": {
+            "description": "A single change to a network's chat policy.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Publish a new immutable version, assigning its revision on the authority.",
+                "properties": {
+                  "filter": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "description": "Canonical profile name.",
+                        "type": "string"
+                      },
+                      "rules": {
+                        "description": "Complete replacement rule list.",
+                        "items": {
+                          "$ref": "#/components/schemas/chat.config.update.Input/$defs/Rule"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "rules"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "filter"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retire an unused profile. Existing version references stay valid.",
+                "properties": {
+                  "remove_filter": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "remove_filter"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Add a registered channel or replace a descriptor.",
+                "properties": {
+                  "channel": {
+                    "$ref": "#/components/schemas/chat.config.update.Input/$defs/Channel"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Unregister a custom route.",
+                "properties": {
+                  "remove_channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "remove_channel"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Resize the public rolling buffer.",
+                "properties": {
+                  "public_window": {
+                    "$ref": "#/components/schemas/chat.config.update.Input/$defs/Window"
+                  }
+                },
+                "required": [
+                  "public_window"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Channel": {
+            "additionalProperties": false,
+            "description": "A canonical channel, shared by every producer including commands.",
+            "properties": {
+              "audience": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/AudienceRule",
+                "description": "Who can send and receive."
+              },
+              "filter": {
+                "description": "Name of the active filter set.",
+                "type": "string"
+              },
+              "limits": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/RateLimits",
+                "description": "Player and channel quotas."
+              },
+              "name": {
+                "description": "Canonical dispatch key.",
+                "type": "string"
+              },
+              "retention": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/Retention",
+                "description": "Which capture policy applies."
+              }
+            },
+            "required": [
+              "name",
+              "audience",
+              "retention",
+              "filter",
+              "limits"
+            ],
+            "type": "object"
+          },
+          "Matcher": {
+            "description": "Matching operates on Unicode scalars after normalization and folding.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Whole-message equality.",
+                "properties": {
+                  "exact": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "exact"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Literal substring, including across punctuation and whitespace.",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Substring within a bounded Levenshtein distance.",
+                "properties": {
+                  "fuzzy": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "distance": {
+                        "description": "One or two insertions, deletions or substitutions.",
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "description": "Three to 32 folded scalars, longer than twice the distance.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "distance"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fuzzy"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "RateLimits": {
+            "additionalProperties": false,
+            "description": "Quotas selected by the final canonical channel.",
+            "properties": {
+              "channel": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/Bucket",
+                "description": "Shared by all senders on this channel."
+              },
+              "duplicate_window_ms": {
+                "description": "Suppress repeated folded text by this player on this channel for 1 to\n60,000 ms. A player can have up to 64 unexpired distinct fingerprints.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "flood_per_second": {
+                "description": "Maximum charged attempts by one player in a rolling second, from 1 to 32.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "player": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/Bucket",
+                "description": "Each player carries their outstanding refill time across channels."
+              }
+            },
+            "required": [
+              "player",
+              "channel",
+              "flood_per_second",
+              "duplicate_window_ms"
+            ],
+            "type": "object"
+          },
+          "Retention": {
+            "description": "Private channels can opt into a separate, independently bounded capture.",
+            "oneOf": [
+              {
+                "const": "public",
+                "description": "Use the shared public buffer.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No private capture unless a window is explicitly specified.",
+                "properties": {
+                  "private": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/chat.config.update.Input/$defs/Window"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "private"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "One condition and its decision.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/Action",
+                "description": "Final decision on a match."
+              },
+              "matcher": {
+                "$ref": "#/components/schemas/chat.config.update.Input/$defs/Matcher",
+                "description": "Applied to the same folded form as the configured text."
+              }
+            },
+            "required": [
+              "matcher",
+              "action"
+            ],
+            "type": "object"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "Hard limits on one rolling buffer, including the space for its index.",
+            "properties": {
+              "bytes": {
+                "description": "Maximum retained bytes. Oversized entries are dropped whole.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seconds": {
+                "description": "Exclusive lifetime from trusted capture time.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "seconds",
+              "bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A revision-checked configuration change.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/chat.config.update.Input/$defs/Change",
+            "description": "Proposed policy change."
+          },
+          "expected_revision": {
+            "description": "Last observed configuration revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "change"
+        ],
+        "title": "Configure",
+        "type": "object"
+      },
+      "chat.config.update.Output": {
+        "format": "uint64",
+        "minimum": 0,
+        "title": "uint64",
+        "type": "integer"
+      },
+      "chat.delivery.list.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "List",
+        "type": "object"
+      },
+      "chat.delivery.list.Output": {
+        "$defs": {
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/chat.delivery.list.Output/$defs/DeliveryRecord"
+        },
+        "title": "Array_of_DeliveryRecord",
+        "type": "array"
+      },
+      "chat.evidence.investigate.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "$ref": "#/components/schemas/chat.evidence.investigate.Input/$defs/CaseId"
+          },
+          "id": {
+            "$ref": "#/components/schemas/chat.evidence.investigate.Input/$defs/MessageId"
+          }
+        },
+        "required": [
+          "id",
+          "case_id"
+        ],
+        "title": "CaseLookup",
+        "type": "object"
+      },
+      "chat.evidence.investigate.Output": {
+        "$defs": {
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Captured record including checked but withheld text for review.",
+        "properties": {
+          "dispatch": {
+            "$ref": "#/components/schemas/chat.evidence.investigate.Output/$defs/Dispatch",
+            "description": "Approved variants and actual delivery outcomes."
+          },
+          "held_text": {
+            "description": "Present only on a successful hold decision.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dispatch",
+          "held_text"
+        ],
+        "title": "Evidence",
+        "type": "object"
+      },
+      "chat.evidence.mine.Input": {
+        "$defs": {
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/chat.evidence.mine.Input/$defs/MessageId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "chat.evidence.mine.Output": {
+        "$defs": {
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/chat.evidence.mine.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Participant view excludes all other recipients and staff-only details.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/chat.evidence.mine.Output/$defs/Timestamp",
+            "description": "Capture time."
+          },
+          "channel": {
+            "description": "Canonical channel.",
+            "type": "string"
+          },
+          "displays": {
+            "description": "Only representations visible to this participant.",
+            "items": {
+              "$ref": "#/components/schemas/chat.evidence.mine.Output/$defs/Representation"
+            },
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/chat.evidence.mine.Output/$defs/MessageId",
+            "description": "Source reference."
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "channel",
+          "displays"
+        ],
+        "title": "ParticipantView",
+        "type": "object"
+      },
+      "chat.evidence.public.Input": {
+        "$defs": {
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/chat.evidence.public.Input/$defs/MessageId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "chat.evidence.public.Output": {
+        "$defs": {
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Captured record including checked but withheld text for review.",
+        "properties": {
+          "dispatch": {
+            "$ref": "#/components/schemas/chat.evidence.public.Output/$defs/Dispatch",
+            "description": "Approved variants and actual delivery outcomes."
+          },
+          "held_text": {
+            "description": "Present only on a successful hold decision.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dispatch",
+          "held_text"
+        ],
+        "title": "Evidence",
+        "type": "object"
+      },
+      "chat.filter.evaluate.Input": {
+        "$defs": {
+          "Action": {
+            "description": "Staff-configured disposition of a matched message.",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "Permit unchanged text.",
+                "type": "string"
+              },
+              {
+                "const": "mask",
+                "description": "Replace the entire body. Folded offsets cannot safely index the original.",
+                "type": "string"
+              },
+              {
+                "const": "hold",
+                "description": "Withhold pending staff review.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse delivery with a fixed, player-facing explanation.",
+                "properties": {
+                  "reject": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "description": "Reviewed literal, never a substitution of chat text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reject"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "FilterSet": {
+            "additionalProperties": false,
+            "description": "An immutable revision of a named profile. The first matching rule wins.\nNo match permits the original message.",
+            "properties": {
+              "name": {
+                "description": "Canonical profile name.",
+                "type": "string"
+              },
+              "revision": {
+                "description": "Positive revision within this profile.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rules": {
+                "description": "Ordered rules, including any explicit exceptions.",
+                "items": {
+                  "$ref": "#/components/schemas/chat.filter.evaluate.Input/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "revision",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Matcher": {
+            "description": "Matching operates on Unicode scalars after normalization and folding.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Whole-message equality.",
+                "properties": {
+                  "exact": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "exact"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Literal substring, including across punctuation and whitespace.",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Substring within a bounded Levenshtein distance.",
+                "properties": {
+                  "fuzzy": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "distance": {
+                        "description": "One or two insertions, deletions or substitutions.",
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "description": "Three to 32 folded scalars, longer than twice the distance.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "distance"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fuzzy"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "One condition and its decision.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/chat.filter.evaluate.Input/$defs/Action",
+                "description": "Final decision on a match."
+              },
+              "matcher": {
+                "$ref": "#/components/schemas/chat.filter.evaluate.Input/$defs/Matcher",
+                "description": "Applied to the same folded form as the configured text."
+              }
+            },
+            "required": [
+              "matcher",
+              "action"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/chat.filter.evaluate.Input/$defs/FilterSet"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "text"
+        ],
+        "title": "Evaluate",
+        "type": "object"
+      },
+      "chat.filter.evaluate.Output": {
+        "description": "Staff-configured disposition of a matched message.",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Permit unchanged text.",
+            "type": "string"
+          },
+          {
+            "const": "mask",
+            "description": "Replace the entire body. Folded offsets cannot safely index the original.",
+            "type": "string"
+          },
+          {
+            "const": "hold",
+            "description": "Withhold pending staff review.",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Refuse delivery with a fixed, player-facing explanation.",
+            "properties": {
+              "reject": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "description": "Reviewed literal, never a substitution of chat text.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "reject"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Action"
+      },
+      "chat.filter.get.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "revision"
+        ],
+        "title": "Version",
+        "type": "object"
+      },
+      "chat.filter.get.Output": {
+        "$defs": {
+          "Action": {
+            "description": "Staff-configured disposition of a matched message.",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "Permit unchanged text.",
+                "type": "string"
+              },
+              {
+                "const": "mask",
+                "description": "Replace the entire body. Folded offsets cannot safely index the original.",
+                "type": "string"
+              },
+              {
+                "const": "hold",
+                "description": "Withhold pending staff review.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse delivery with a fixed, player-facing explanation.",
+                "properties": {
+                  "reject": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "description": "Reviewed literal, never a substitution of chat text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reject"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Matcher": {
+            "description": "Matching operates on Unicode scalars after normalization and folding.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Whole-message equality.",
+                "properties": {
+                  "exact": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "exact"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Literal substring, including across punctuation and whitespace.",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Substring within a bounded Levenshtein distance.",
+                "properties": {
+                  "fuzzy": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "distance": {
+                        "description": "One or two insertions, deletions or substitutions.",
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "description": "Three to 32 folded scalars, longer than twice the distance.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "distance"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fuzzy"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "One condition and its decision.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/chat.filter.get.Output/$defs/Action",
+                "description": "Final decision on a match."
+              },
+              "matcher": {
+                "$ref": "#/components/schemas/chat.filter.get.Output/$defs/Matcher",
+                "description": "Applied to the same folded form as the configured text."
+              }
+            },
+            "required": [
+              "matcher",
+              "action"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "An immutable revision of a named profile. The first matching rule wins.\nNo match permits the original message.",
+        "properties": {
+          "name": {
+            "description": "Canonical profile name.",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Positive revision within this profile.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rules": {
+            "description": "Ordered rules, including any explicit exceptions.",
+            "items": {
+              "$ref": "#/components/schemas/chat.filter.get.Output/$defs/Rule"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "rules"
+        ],
+        "title": "FilterSet",
+        "type": "object"
+      },
       "environment.create.Input": {
         "$defs": {
           "NetworkId": {
@@ -35491,6 +37663,735 @@
         ],
         "summary": "Resolve a custom block appearance",
         "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.config.get": {
+      "post": {
+        "description": "Inspect active chat filters and channels",
+        "operationId": "chat.config.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.config.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.config.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect active chat filters and channels",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.config.update": {
+      "post": {
+        "description": "Validate all routes and limits. Requires human confirmation and the current revision. Private capture also requires evidence authority.",
+        "operationId": "chat.config.update",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/chat.config.update.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/chat.config.update.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Publish a chat filter, channel or retention change",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.delivery.list": {
+      "post": {
+        "description": "List recent public delivery outcomes without message bodies",
+        "operationId": "chat.delivery.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.delivery.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.delivery.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List recent public delivery outcomes without message bodies",
+        "x-capability": "moderation.evidence",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.evidence.investigate": {
+      "post": {
+        "description": "Read one private capture under a live case grant",
+        "operationId": "chat.evidence.investigate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.evidence.investigate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.evidence.investigate.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read one private capture under a live case grant",
+        "x-capability": "moderation.evidence",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.evidence.mine": {
+      "post": {
+        "description": "Read a private message as its authenticated participant",
+        "operationId": "chat.evidence.mine",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.evidence.mine.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.evidence.mine.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read a private message as its authenticated participant",
+        "x-capability": "privacy.export",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.evidence.public": {
+      "post": {
+        "description": "Inspect a public message and confirmed delivery variants",
+        "operationId": "chat.evidence.public",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.evidence.public.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.evidence.public.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect a public message and confirmed delivery variants",
+        "x-capability": "moderation.evidence",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.filter.evaluate": {
+      "post": {
+        "description": "Evaluate a proposed filter without dispatch, capture or quota changes",
+        "operationId": "chat.filter.evaluate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.filter.evaluate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.filter.evaluate.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Evaluate a proposed filter without dispatch, capture or quota changes",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/chat.filter.get": {
+      "post": {
+        "description": "Inspect an immutable filter revision referenced by a delivery record",
+        "operationId": "chat.filter.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.filter.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.filter.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect an immutable filter revision referenced by a delivery record",
+        "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

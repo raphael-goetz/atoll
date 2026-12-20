@@ -1,8 +1,10 @@
 //! Shared transport-independent values for Atoll clients and services.
 //!
 //! Resource identifiers carry their type prefix on the wire. Player identities
-//! retain Minecraft's UUID representation. Timestamps serialize in UTC.
+//! retain Minecraft's UUID representation. Chat and moderation refer to
+//! network-scoped opaque players. Timestamps serialize in UTC.
 
+pub mod chat;
 mod error;
 mod id;
 pub mod moderation;

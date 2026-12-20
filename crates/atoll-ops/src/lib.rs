@@ -8,6 +8,7 @@
 pub mod audit;
 pub mod auth;
 mod blocks;
+mod chat;
 mod context;
 pub mod control;
 mod items;
@@ -183,6 +184,7 @@ impl Registry {
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;
         sanctions::register(&mut registry)?;
+        chat::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -311,7 +313,8 @@ impl Registry {
         mut call: Call,
         resolve: impl FnOnce(&Descriptor, &mut Value) -> Result<(), ApiError>,
     ) -> Response {
-        let target = sanctions::audit_target(name, &call.input);
+        let target = sanctions::audit_target(name, &call.input)
+            .or_else(|| chat::audit_target(name, &call.input));
         let result = async {
             let entry = self
                 .entries
