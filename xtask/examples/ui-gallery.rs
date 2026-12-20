@@ -211,6 +211,41 @@ fn Catalog() -> Element {
                     nav { aria_label:"Gallery sections",
                         for Family(id, title, _, _) in FAMILIES {
                             a { href:"#{id}", "{title}" }
+                section { class:"ui-stack", id:"data",
+                    h2 { "Data and status" }
+                    DataGallery {}
+                }
+                section { class:"ui-stack", id:"controls", h2 { "Controls" } ControlsGallery {} }
+                section { class:"ui-stack", id:"navigation",
+                    h2 { "Navigation" }
+                    div { class:"ui-row",
+                        ThemeToggle {theme:Theme::Dark, on_change: |_| {}}
+                        ThemeToggle {theme:Theme::Light, on_change: |_| {}}
+                    }
+                    for connection in [Connection::Reconnecting {last_updated:"08:41 UTC".into()}, Connection::Offline {last_updated:"08:41 UTC".into()}] {
+                        TopBar { scope: scope(), connection, current: "Lobby", ancestors: vec![link("Servers","#groups-title",Glyph::Servers)],
+                            collapsed:true, on_collapse: |_| {}, on_menu: |_| {}, on_search: |_| {}, on_action: |_| {} }
+                    }
+                    div { class: "ui-row gallery-rail",
+                        div { class: "ui-permanent",
+                            Sidebar { id: "rail", groups: groups(), current: "#navigation", on_follow: |_| {} }
+                        }
+                        p { class: "ui-caption", "Collapsed navigation · 64 px" }
+                    }
+                    div { class: "gallery-pair",
+                        CommandPalette { id:"palette", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
+                        CommandPalette { id:"empty-palette", initial_query:"Cove", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
+                    }
+                }
+                section { class:"ui-stack", id:"dialogs", h2 { "Dialogs and drawers" } Dialogs {} }
+                OverlaysGallery {}
+                section { class:"ui-stack", id:"feedback", h2 { "Feedback" } Feedback {} }
+                section { class:"ui-stack", id:"operations", h2 { "Code, console and live logs" } PanesGallery {} }
+                section { class:"ui-stack", id:"icons", h2 { "Icon set" }
+                    div { class:"ui-row", IslandMark {size:16} IslandMark {size:24} IslandMark {} }
+                    div { class:"gallery-icons",
+                        for glyph in Glyph::ALL {
+                            div { class:"ui-caption", Icon { glyph:*glyph, size:24 } "{glyph:?}" }
                         }
                     }
                 }
