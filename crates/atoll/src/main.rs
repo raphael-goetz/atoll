@@ -1,5 +1,6 @@
 //! Atoll operation CLI and local MCP server.
 
+mod bootstrap;
 mod friendly;
 
 use std::fs::File;
@@ -15,7 +16,7 @@ use serde_json::Value;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<ExitCode> {
-    let registry = Arc::new(Registry::standard().context("building operation registry")?);
+    let registry = Arc::new(atoll_auth::registry().context("building operation registry")?);
     let ctx = Context::local();
     let matches = command(&registry, &ctx).get_matches();
     if matches.subcommand_name() == Some("mcp") {
@@ -79,6 +80,12 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(arg!(--json "Emit compact JSON instead of pretty JSON").global(true))
+        .subcommand(
+            Command::new("auth")
+                .about("Manage authentication")
+                .subcommand_required(true)
+                .subcommand(bootstrap::command()),
+        )
         .subcommand(ops)
         .subcommand(Command::new("mcp").about("Serve MCP over standard input and output"));
     for descriptor in registry.descriptors(&ctx.principal) {
@@ -100,6 +107,12 @@ async fn execute(
     ctx: &Context,
     matches: &ArgMatches,
 ) -> Result<Value, ApiError> {
+    if let Some(args) = matches
+        .subcommand_matches("auth")
+        .and_then(|auth| auth.subcommand_matches("bootstrap"))
+    {
+        return bootstrap::run(args);
+    }
     let (name, args, input) = if let Some(ops) = matches.subcommand_matches("ops") {
         let Some((command, args)) = ops.subcommand() else {
             return Err(invalid("Choose an ops command"));
