@@ -33,7 +33,6 @@ unwrap_used = "deny"
 # Shared foundations. Each runtime selects its own Tokio features.
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
-atoll-store = { path = "crates/atoll-store" }
 atoll-ops = { path = "crates/atoll-ops" }
 atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
