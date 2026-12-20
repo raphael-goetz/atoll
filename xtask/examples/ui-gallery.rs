@@ -169,6 +169,7 @@ struct Family(&'static str, &'static str, Glyph, fn() -> Element);
 const FAMILIES: &[Family] = &[
     Family("foundation", "Foundations", Glyph::Sun, FoundationGallery),
     Family("controls", "Controls", Glyph::Settings, ControlsGallery),
+    Family("forms", "Advanced forms", Glyph::Files, FormsGallery),
     Family(
         "display",
         "Display and feedback",

@@ -9,6 +9,7 @@ mod data;
 mod display;
 mod editor;
 mod game;
+mod forms;
 mod icons;
 mod network;
 mod overlay;
@@ -27,6 +28,7 @@ pub use data::*;
 pub use display::*;
 pub use editor::*;
 pub use game::*;
+pub use forms::*;
 pub use icons::*;
 pub use network::*;
 pub use overlay::*;
@@ -77,6 +79,7 @@ pub fn stylesheet() -> String {
         controls::CSS,
         controls::checks::CSS,
         controls::slider::CSS,
+        &forms::stylesheet(),
         data::CSS,
         &display::stylesheet(),
         data::TABLE_CSS,
