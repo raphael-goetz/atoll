@@ -1,8 +1,12 @@
 [advisories]
-# Use the default RustSec database without advisory exceptions.
+# Use the default RustSec database. Every exception needs a reason and an exit condition.
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
+ignore = [
+  # Only reached through vendored Pumpkin (pumpkin-macros). Remove once upstream migrates off proc-macro-error2.
+  { id = "RUSTSEC-2026-0173", reason = "transitive via vendored Pumpkin pumpkin-macros; waiting for upstream" },
+]
 
 [licenses]
 include-dev = true

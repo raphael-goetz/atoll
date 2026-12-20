@@ -10,12 +10,12 @@ A newer run on the same ref cancels the previous one.
 | Other push or PR without engine changes | Yes | Run | Skip |
 | Engine change on a push or PR | Yes | Run | Run |
 | **Run workflow** in Actions | Skip | Run | Run |
-| Nightly at 03:17 UTC | Skip | Skip | Run |
+| Weekly, Mondays 03:17 UTC | Skip | Skip | Run |
 
 An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 `vendor/`, or the directory of one of the five packages in the engine commands
 below. Markdown is excluded here too. Use **Run workflow** to check changes
-to a shared dependency against the engine before the nightly run.
+to a shared dependency against the engine before the weekly run.
 
 ## Run the checks locally
 
@@ -85,7 +85,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked \
   setting a global `RUSTFLAGS` is unnecessary.
 - **Engine** runs independently of fast checks after classification. It has
   100 minutes for a cold build. Its separate `atoll-engine` cache key lets
-  nightly, manual and change-triggered runs reuse dependencies. Only `main`
+  weekly, manual and change-triggered runs reuse dependencies. Only `main`
   saves caches, limiting churn from short-lived branches. Keep the path filter,
   exclusions and package lists aligned with the
   [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
