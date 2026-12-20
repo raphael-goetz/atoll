@@ -31,6 +31,7 @@ unwrap_used = "deny"
 
 [workspace.dependencies]
 # Shared foundations. Each runtime selects its own Tokio features.
+atoll-types = { path = "crates/atoll-types" }
 anyhow = "1.0.105"
 blake3 = "1.8.9"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
@@ -39,13 +40,14 @@ redb = "5.0.1"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tempfile = { version = "3.27.0", default-features = false }
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
-ulid = { version = "3.0.0", default-features = false, features = ["serde"] }
+ulid = { version = "3.0.0", default-features = false }
+uuid = { version = "1.29.3", features = ["serde"] }
 
 # Control plane and clients.
 axum = { version = "0.8.9", features = ["ws"] }
