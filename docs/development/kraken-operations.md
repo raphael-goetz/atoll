@@ -26,6 +26,13 @@ publication credentials in a trusted staff session.
 | `review.approve`, `review.request_changes` | `cms.review` and staff | Record a decision on the current candidate. |
 | `release.get` | None | Read the immutable manifest for a release ID. |
 | `release.publish`, `release.promote` | `content.publish` and staff | Commit a reviewed release or open a locked transfer for destination review. |
+| `release.history`, `release.diff`, `release.diff_summary`, `rollout.get` | None | Inspect retained deployments, compare exact pins or inspect canary progress. |
+| `release.restore`, `rollout.schedule`, `rollout.finish` | `content.publish` and staff | Submit a restore for review or manage delivery of an approved candidate. |
+| `history.audit` | `audit.read` | Page through redacted evidence in reverse commit order. |
+| `retention.plan`, `retention.apply` | `content.publish` | Inspect removals. Applying them requires staff and confirmation with `ops.production`. |
+
+See [Kraken history and recovery](kraken-history.md) for worked examples,
+the retention policy and the embedded backup format.
 
 Full network `content.read` includes the authoring corpus, drafts and review
 text. Grant it only to trusted authors and reviewers. Hosts serving a narrower

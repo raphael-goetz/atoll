@@ -11,10 +11,11 @@ use crate::{
 
 pub(crate) const SCHEMAS: Table<(NetworkId, String, u32), Schema> = Table::new("kraken.schemas", 1);
 pub(crate) const KEYS: Table<(NetworkId, ContentKey), ContentId> = Table::new("kraken.keys", 1);
-const HEADS: Table<(NetworkId, ContentId), u64> = Table::new("kraken.heads", 1);
-const REVISIONS: Table<(NetworkId, ContentId, u64), RevisionMetadata> =
+pub(crate) const HEADS: Table<(NetworkId, ContentId), u64> = Table::new("kraken.heads", 1);
+pub(crate) const REVISIONS: Table<(NetworkId, ContentId, u64), RevisionMetadata> =
     Table::new("kraken.revisions", 1);
-const BLOBS: Table<(NetworkId, Option<BlobId>), Option<BlobId>> = Table::new("kraken.blobs", 1);
+pub(crate) const BLOBS: Table<(NetworkId, Option<BlobId>), Option<BlobId>> =
+    Table::new("kraken.blobs", 1);
 
 pub(crate) enum Change {
     Created,
@@ -87,8 +88,17 @@ pub(crate) fn history(
         next = number;
     }
     let mut items = Vec::with_capacity(limit);
-    while next > 0 && items.len() < limit {
-        items.push(lookup(tx, network, id, Some(next))?.ok_or_else(missing_revision)?);
+    // Collection can leave gaps between older retained pins. Advance the
+    // cursor to the next existing row without rewriting immutable parents.
+    while next > 0 {
+        if let Some(row) = lookup(tx, network, id, Some(next))? {
+            if items.len() == limit {
+                break;
+            }
+            items.push(row);
+        } else if next == head {
+            return Err(missing_revision().into());
+        }
         next -= 1;
     }
     let next_cursor = if next > 0 {
@@ -210,6 +220,11 @@ pub(crate) fn append_proposed(
         entry.parent.unwrap_or(0),
         head.as_ref().map_or(0, |row| row.value),
     )?;
+    if head.is_none() {
+        crate::retention::track(tx, network, crate::retention::Item::Content(id))?;
+    } else if lookup(tx, network, id, None)?.is_some_and(|row| row.tombstone) {
+        return Err(ApiError::new(ErrorCode::Conflict, "content is retired").into());
+    }
     if matches!(change, Change::Created | Change::Updated)
         || (!entry.tombstone && !proposed.is_empty())
     {

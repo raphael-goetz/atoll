@@ -163,6 +163,10 @@ pub enum ReleaseKind {
 /// Durable evidence of a successful publication. No payloads or discussion text.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseAudit {
+    /// Distinct rejecting consumers triggering a preauthorized recovery.
+    /// In this case the publisher authorized the guard before distribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_rejections: Option<usize>,
     /// Network containing the deployment.
     pub network: NetworkId,
     /// Destination name.
@@ -273,6 +277,43 @@ pub(crate) fn conflict(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
 }
 
+pub(crate) fn history<T>(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    name: &str,
+    limit: usize,
+    cursor: Option<&Cursor>,
+    project: impl Fn(ReleaseManifest) -> T,
+) -> atoll_store::Result<Page<T>> {
+    check_limit(limit)?;
+    let mut next = environment(tx, network, name)?.active;
+    let bad_cursor = || invalid("invalid release history cursor");
+    if let Some(cursor) = cursor {
+        let (owner, id): (NetworkId, ReleaseId) =
+            serde_json::from_str(cursor.as_str()).map_err(|_| bad_cursor())?;
+        if owner != network {
+            return Err(bad_cursor().into());
+        }
+        next = crate::retention::previous(tx, network, name, Some(id))?;
+    }
+    let mut items = Vec::with_capacity(limit);
+    while let Some(id) = next {
+        let item = release(tx, network, id)?;
+        if item.environment != name {
+            return Err(bad_cursor().into());
+        }
+        next = crate::retention::previous(tx, network, name, item.parent)?;
+        items.push(project(item));
+        if items.len() == limit {
+            break;
+        }
+    }
+    let next_cursor = next
+        .map(|id| serde_json::to_string(&(network, id)).map(Cursor::new))
+        .transpose()?;
+    Ok(Page { items, next_cursor })
+}
+
 impl<S: Storage> Kraken<S> {
     /// List this network's defaults and custom environments in name order.
     pub fn environments(&self) -> Result<Vec<Environment>> {
@@ -317,7 +358,9 @@ impl<S: Storage> Kraken<S> {
             ));
         }
         Ok(self.store.write(|tx| {
+            crate::distribution::check_settings(tx, self.network, name)?;
             let mut all = environments(tx, self.network)?;
+            let before = all.get(name).cloned();
             let env = match all.remove(name) {
                 Some(mut env) if env.settings_version == expected_version => {
                     env.settings_version = expected_version
@@ -331,6 +374,15 @@ impl<S: Storage> Kraken<S> {
             };
             all.insert(name.to_owned(), env.clone());
             tx.put(ENVIRONMENTS, &self.network, &all, None)?;
+            crate::history::record(
+                tx,
+                self.network,
+                self.attribution.clone(),
+                "kraken.environment.configure",
+                &name,
+                &before,
+                &env,
+            )?;
             Ok(env)
         })?)
     }
@@ -359,41 +411,23 @@ impl<S: Storage> Kraken<S> {
             .value)
     }
 
-    /// Walk the immutable parent chain newest first, including restorations.
+    /// Walk retained generations newest first, including restorations. A
+    /// manifest's original parent ID survives collection of that parent.
     pub fn release_history(
         &self,
         name: &str,
         limit: usize,
         cursor: Option<&Cursor>,
     ) -> Result<Page<ReleaseManifest>> {
-        check_limit(limit)?;
         Ok(self.store.read(|tx| {
-            let mut next = environment(tx, self.network, name)?.active;
-            let bad_cursor = || invalid("invalid release history cursor");
-            if let Some(cursor) = cursor {
-                let (owner, id): (NetworkId, ReleaseId) =
-                    serde_json::from_str(cursor.as_str()).map_err(|_| bad_cursor())?;
-                if owner != self.network {
-                    return Err(bad_cursor().into());
-                }
-                next = Some(id);
-            }
-            let mut items = Vec::with_capacity(limit);
-            while let Some(id) = next {
-                let item = release(tx, self.network, id)?;
-                if item.environment != name {
-                    return Err(bad_cursor().into());
-                }
-                next = item.parent;
-                items.push(item);
-                if items.len() == limit {
-                    break;
-                }
-            }
-            let next_cursor = next
-                .map(|id| serde_json::to_string(&(self.network, id)).map(Cursor::new))
-                .transpose()?;
-            Ok(Page { items, next_cursor })
+            history(
+                tx,
+                self.network,
+                name,
+                limit,
+                cursor,
+                std::convert::identity,
+            )
         })?)
     }
 

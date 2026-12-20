@@ -1,0 +1,174 @@
+# Kraken history and recovery
+
+All [management operations](kraken-operations.md) use the authenticated
+network. Full authoring access is required for history. A consumer grant can
+read only its assigned projection, even while a canary is running. Publication
+and recovery use the same [atomic storage contract](../adr/0004-storage.md).
+
+## Find and compare releases
+
+Call `kraken.release.history` with `{"environment":"dev","limit":10}`.
+The newest retained deployment comes first. Each row gives the release ID,
+original parent, generation, snapshot digest and content and artifact counts.
+Collection can leave gaps. An old generation number is never reused.
+
+Use `kraken.release.diff` with the following input. To compare a draft, replace
+the `to` object with `{"draft":"<draft ID>"}`.
+
+```json
+{
+  "from": "<older release ID>",
+  "to": { "release": "<newer release ID>" },
+  "limit": 10
+}
+```
+
+The [comparison](../../crates/atoll-kraken/src/operations/diff.rs) follows
+permanent IDs in deterministic order. It reports keys, pins, schema versions
+and definitions, payload fields, reference changes, transitive dependents on
+either side, named outputs, carrier allocation and activation requirements.
+Object keys use escaped JSON Pointer segments. Array positions are significant.
+A missing side is distinct from a present JSON null. Values larger than 512
+canonical bytes become digest and length pairs. Longer paths become digests.
+
+The summary covers all changes. Detail pages contain 1–32 rows by request,
+with 10 by default. Pass the returned continuation with the same comparison.
+An edit or new submission invalidates a draft continuation. On transports
+that page only the items, call `kraken.release.diff_summary` with `from` and
+`to` for the same counts. Each page recomputes the comparison in one read
+snapshot. A work in progress shows explicit edits on the draft base, with
+`build_pending` set until there is a frozen build.
+
+A custom schema can declare `x-atoll-activation` at its JSON Schema root.
+Use `live`, `next_match`, `pack_ready` or `restart`. Unknown hints remain
+visible. These declarations describe intent. The
+[consumer compiler](../../crates/atoll-kraken/src/client/runtime.rs) enforces
+the runtime boundary locally. The five built-in presentations use live updates.
+
+## Restore without rebuilding
+
+1. Inspect the source and compare it with the destination head. Plan and
+   apply `kraken.release.restore` with `{"release_id":"<source ID>"}`.
+   To restore selected entries, also pass `"entries":["<content ID>"]`.
+   Omission selects the complete snapshot. An empty set is invalid.
+2. Inspect the returned locked draft and candidate. Review the exact digest
+   under the destination policy, then use `kraken.release.publish`. Production
+   requires human confirmation of both plans. Delegated credentials can use
+   `kraken.entry.restore` to propose a prior payload in an ordinary draft,
+   subject to current schema validation and a human vote.
+3. Check that the new generation follows the previous head. A complete
+   restore reuses the source content, artifact, allocation and snapshot
+   digests. The release ID, parent, publication evidence and generation
+   identify a new deployment.
+
+The [restore path](../../crates/atoll-kraken/src/restore.rs) never calls a
+builder or accesses progress tables. It checks retained revisions, schemas,
+dependency closure, target and capabilities. A schema version conflict on a
+deployed identity returns its ID and both versions. Migrate the payload in a
+new draft for review. A partial restore retains all other deployed pins and
+rejects a stale base. Compiled outputs can be reused only when the resulting
+graph exactly matches the source build. Otherwise use a full restore or a
+separate reviewed build. Restoring a historical pin leaves a retired authoring
+identity and its reserved key tombstoned.
+
+The corresponding Rust calls are `Kraken::rollback` and
+`Kraken::restore_entries`, followed by submission, review and publication.
+
+## Gate a candidate
+
+After candidate approval and **before** publication, plan and apply
+`kraken.rollout.schedule`. The candidate must target the next generation
+and have a compatible published parent. This example authorizes recovery
+after two distinct rejecting consumers.
+
+```json
+{
+  "environment": "dev",
+  "candidate": "<approved candidate digest>",
+  "plan": {
+    "generation": 2,
+    "groups": ["canary"],
+    "start_at": null,
+    "reject_at": 2
+  }
+}
+```
+
+Use a UTC timestamp for `start_at` to defer delivery. An empty group set
+selects all consumers. Group membership comes from the authenticated grant.
+Publish through the normal operation after scheduling. A gate change
+invalidates a previous publication plan. The
+[hub](../../crates/atoll-kraken/src/distribution/rollout.rs) reserves this
+generation for the exact candidate and prevents configuration changes while
+the guard is unresolved.
+
+Inspect `kraken.rollout.get` with the environment name. Repeating a rejection
+from the same consumer contributes one vote. At the threshold the hub
+rechecks the baseline and appends a recovery generation in the rejection
+transaction. Canary consumers resynchronize past the failed generation.
+Untouched consumers stay on the original baseline. The release audit records
+the authorizing publisher and rejection count. No human votes are fabricated.
+If the baseline bytes fail verification, the gate halts and records
+`kraken.rollout.recovery_blocked`. Publish a verified replacement before
+resuming delivery.
+
+Apply `kraken.rollout.finish` with the environment and gated generation to
+expand a healthy release, acknowledge recovery or cancel an unpublished gate.
+Use `Hub::schedule_guarded` for the same automatic behavior in Rust.
+The earlier `Hub::schedule` API retains its manual halt behavior.
+
+## Inspect evidence and collect history
+
+`kraken.history.audit` pages through accepted mutations. It requires
+`audit.read` in addition to `content.read`. The
+[portable audit](../../crates/atoll-kraken/src/history.rs) stores network,
+commit sequence, actor, optional delegation, action, hashed target, UTC time,
+reason or plan reference, request correlation, before and after digests,
+approvals and outcome. Match the request correlation to the host audit.
+Review comments, briefs, payloads and consumer failure text stay out of these
+rows. Use `Kraken::with_attribution` for trusted direct writes. Calls without
+an explicit account or attribution are recorded as system maintenance.
+
+1. Choose a policy, for example
+   `{"keep_releases":10,"keep_revisions":5,"pinned":[]}`. The two windows
+   apply separately to each environment and identity. Add release IDs to
+   `pinned` for long-lived exceptions.
+2. Call `kraken.retention.plan` with `{"policy":<policy>}`. Review the exact
+   manifests, revisions, candidates, closed overlays and blob addresses.
+   Heads, tombstones, open draft bases and pins, retained builds, rollout
+   baselines, active consumers and outstanding deliveries are protected.
+3. Plan `kraken.retention.apply` with the same policy and the returned
+   `digest`. Confirm the destructive plan as staff with `ops.production`.
+   Apply recomputes reachability under the writer. If the removal set changed,
+   inspect a new plan. Reclaimed generations force a snapshot across gaps.
+
+Collection drops metadata and unlinks this network's unused blob addresses.
+Only the store owner can run physical blob GC after combining the roots of
+all networks, other domains, outstanding readers and in-flight writes.
+Consumer assignments remain pins until superseded. Both planning and
+application scan network history, so schedule large collections off peak.
+
+## Back up and recover an embedded store
+
+Use the [offline Rust API](../../crates/atoll-kraken/src/retention/archive.rs).
+Resolve open rollout gates and pause physical GC. Export one network with
+`Kraken::export_history`, serialize the returned `HistoryArchive` with Serde,
+and protect it as sensitive editorial data. It includes schemas, revisions,
+tombstones, drafts, review history, candidates, deployment and mutation
+evidence, manifests and base64 blob bytes. It excludes consumer sessions,
+credentials, operational outbox entries and player progress. The complete
+archive must fit in memory.
+
+Use an authenticated backup source. A checksum detects accidental damage
+and does not authenticate a sender. Deserialize, call
+`archive.verify(network)`, and call `Kraken::import_history(&archive)` on a
+fresh Kraken store bound to that network. Import verifies and stages bytes
+before installing metadata and indexes atomically. Consumers reconnect with
+a fresh snapshot. Compare the re-exported `digest` and individual snapshot
+and blob digests. The separate `checksum` covers the mutation log as well,
+so it changes when the destination records the import.
+
+The point-lookup storage API cannot enumerate older, unindexed draft and
+consumer rows. Collection and export refuse detected pre-inventory networks.
+An offline inventory backfill for such stores remains necessary. The schema
+index rebuild alone cannot supply that inventory.

@@ -10,7 +10,7 @@
 
 mod grant;
 mod protocol;
-mod rollout;
+pub(crate) mod rollout;
 mod transport;
 
 use std::{future::pending, sync::Arc};
@@ -21,7 +21,11 @@ use futures_util::future::BoxFuture;
 
 pub use grant::{EntryRule, Grant};
 pub use protocol::*;
-pub use rollout::{ConsumerStatus, Rollout, RolloutStatus};
+pub use rollout::{ConsumerStatus, Recovery, Rollout, RolloutStatus};
+pub(crate) use rollout::{
+    check_backup, check_rollout, check_settings, projected_release, raise_floor,
+    retained_generations,
+};
 pub use transport::*;
 
 use crate::{
@@ -192,8 +196,8 @@ impl<S: Storage> Hub<S> {
                 next = Some(ServerMessage::Snapshot(snapshot.clone()));
                 snapshot
             };
-            hub.assign(&grant, window.desired)?;
             let first = current.cursor.generation;
+            hub.assign(&grant, window.desired, first)?;
             Ok(Subscription {
                 hub,
                 grant,
@@ -243,7 +247,7 @@ impl<S: Storage> Hub<S> {
                     } else {
                         ServerMessage::Change(view.delta(&before))
                     };
-                    self.assign(&grant, window.desired)?;
+                    self.assign(&grant, window.desired, generation)?;
                     Ok(Delivery {
                         view: Arc::new(view),
                         message,

@@ -80,9 +80,9 @@ pub enum DraftStatus {
 type Changes = BTreeMap<ContentId, Option<RevisionRef>>;
 
 #[derive(Serialize, Deserialize)]
-struct EditSnapshot {
-    base: Option<ReleaseId>,
-    changes: Changes,
+pub(crate) struct EditSnapshot {
+    pub(crate) base: Option<ReleaseId>,
+    pub(crate) changes: Changes,
 }
 
 /// A named changeset in one network and destination environment.
@@ -178,7 +178,8 @@ impl Draft {
 }
 
 pub(crate) const DRAFTS: Table<(NetworkId, DraftId), Draft> = Table::new("kraken.drafts", 1);
-const EDITS: Table<(NetworkId, DraftId, u64), EditSnapshot> = Table::new("kraken.draft_edits", 1);
+pub(crate) const EDITS: Table<(NetworkId, DraftId, u64), EditSnapshot> =
+    Table::new("kraken.draft_edits", 1);
 
 pub(crate) fn draft(
     tx: &impl ReadTransaction,
@@ -296,6 +297,8 @@ pub(crate) fn open(
     let content_author = match kind {
         ReleaseKind::Changes => author,
         ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) => {
+            // Audit references outlive their manifests after collection.
+            release(tx, network, source)?;
             let audit = tx
                 .get(crate::release::AUDIT, &(network, source))?
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken release audit"))?
@@ -336,6 +339,7 @@ pub(crate) fn insert(
     network: NetworkId,
     item: &Draft,
 ) -> Result<()> {
+    crate::retention::track(tx, network, crate::retention::Item::Draft(item.id))?;
     tx.put(DRAFTS, &(network, item.id), item, Some(0))?;
     Ok(())
 }
@@ -417,6 +421,20 @@ impl<S: Storage> Kraken<S> {
         Ok(self.store.write(|tx| {
             let draft = open(tx, self.network, target, name, author, None, kind)?;
             insert(tx, self.network, &draft)?;
+            let action = match kind {
+                ReleaseKind::Changes => "kraken.draft.create",
+                ReleaseKind::Promotion(_) => "kraken.release.promote",
+                ReleaseKind::Rollback(_) => "kraken.release.restore",
+            };
+            crate::history::record(
+                tx,
+                self.network,
+                self.attribution.by(author),
+                action,
+                &draft.id,
+                &(),
+                &draft,
+            )?;
             Ok(draft)
         })?)
     }
@@ -487,6 +505,15 @@ impl<S: Storage> Kraken<S> {
                 return Err(invalid("provide a change to the draft").into());
             }
             save(tx, self.network, &previous, &item)?;
+            crate::history::record(
+                tx,
+                self.network,
+                self.attribution.by(item.author),
+                "kraken.draft.save",
+                &id,
+                &previous,
+                &item,
+            )?;
             Ok(Ok(item))
         })?;
         match result {

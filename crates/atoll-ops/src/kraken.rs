@@ -6,6 +6,7 @@ use std::{marker::PhantomData, sync::OnceLock};
 use atoll_kraken::{
     Kraken,
     distribution::Grant,
+    history::{Attribution, Reason},
     operations::{self as cms, Actor, Change, Prepared, Query},
 };
 use atoll_store::{ReadTransaction, Storage, WriteTx};
@@ -21,6 +22,7 @@ const READ: &str = "content.read";
 const EDIT: &str = "cms.write";
 const REVIEW: &str = "cms.review";
 const PUBLISH: &str = "content.publish";
+const AUDIT: &str = "audit.read";
 
 fn denied() -> ApiError {
     ApiError::new(
@@ -75,6 +77,9 @@ where
     Self: Operation<Input = I, Output = I::Output>,
 {
     async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
+        if !ctx.principal.allows(READ) {
+            return Err(denied());
+        }
         let cms = service(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let projection = ctx.service::<Grant>().ok().cloned();
@@ -129,11 +134,35 @@ where
         Ok(preview)
     }
     fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        ctx.service::<Decision<I::Output>>()?
+        let decision = ctx
+            .service::<Decision<I::Output>>()?
             .0
             .get()
-            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Missing Kraken preview"))?
-            .commit(tx)
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Missing Kraken preview"))?;
+        let (plan, digest) = ctx.committing.as_ref().ok_or_else(denied)?;
+        let actor = actor(ctx)?;
+        let mut who = Attribution::account(actor.account);
+        who.delegation = actor.agent;
+        who.correlation = Some(ctx.request_id);
+        who.reason = Reason::Plan(*plan);
+        // Direct confirmations can be ephemeral. For durable approvals resolve
+        // the proof against the same writer as the registry.
+        let mut impact = decision.impact.clone();
+        if matches!(Self::RISK, Risk::Destructive | Risk::Production) {
+            impact.approvals.push("ops.production".into());
+        }
+        if !impact.approvals.is_empty() {
+            let reviewer = match &ctx.approval {
+                Some(approval) => approval.reviewer.id.clone(),
+                None => {
+                    crate::plans::verify_consent(ctx, tx, *plan, digest, Self::CAPABILITY, &impact)?
+                        .ok_or_else(denied)?
+                }
+            };
+            who.approvals
+                .insert(reviewer.parse().map_err(|_| denied())?);
+        }
+        decision.commit_audited(tx, &service(ctx)?, Self::NAME, who)
     }
 }
 
@@ -175,6 +204,12 @@ contracts! {
         Submission => "draft.validate", READ, "Validate the draft graph, target and retained build outputs";
         Reviews => "review.list", READ, "Read comments and decisions across review rounds";
         GetRelease => "release.get", READ, "Read the authorized manifest of an immutable release";
+        ReleaseHistory => "release.history", READ, "List retained deployments of one environment, newest first";
+        SemanticDiff => "release.diff", READ, "Compare a retained release with another release or a draft, with bounded semantic detail";
+        SemanticDiffSummary => "release.diff_summary", READ, "Count changes to fields, schemas, dependencies, assets and activation requirements";
+        GetRollout => "rollout.get", READ, "Inspect a deployment gate, distinct rejections and recovery decision";
+        AuditHistory => "history.audit", AUDIT, "Read redacted Kraken mutation evidence in reverse commit order";
+        PlanRetention => "retention.plan", PUBLISH, "Inspect exact removals under a network retention policy";
     }
     Write, register_mutation, Change, Write {
         InstallBuiltins => "schema.install_builtins", REVIEW, "Install the five default presentation schemas as staff";
@@ -191,5 +226,11 @@ contracts! {
         RequestChanges => "review.request_changes", REVIEW, "Block the submitted candidate and explain the required changes";
         Publish => "release.publish", PUBLISH, "Publish the approved candidate as staff with human confirmation for production or retirement";
         Promote => "release.promote", PUBLISH, "Submit a locked transfer for destination review as staff with confirmation for production";
+        RestoreRelease => "release.restore", PUBLISH, "Submit retained pins for review as a new generation of the original environment";
+        ScheduleRollout => "rollout.schedule", PUBLISH, "Gate an approved candidate and authorize automatic recovery to its verified parent";
+        FinishRollout => "rollout.finish", PUBLISH, "Cancel an unpublished gate or widen delivery of a successful or recovered release";
+    }
+    Write, register_mutation, Change, Destructive {
+        ApplyRetention => "retention.apply", PUBLISH, "Reclaim the inspected history after rechecking all pins and consumer assignments";
     }
 }
