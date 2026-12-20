@@ -72,12 +72,15 @@ async fn discover_and_call_system_info() {
     let (_dir, app, cookie) = fixture();
     let list = Request::get(LIST).body(Body::empty()).unwrap();
     let catalog = send(app.clone(), &cookie, list, StatusCode::OK).await;
-    assert_eq!(catalog["items"][0]["name"], "system.info");
+    let items = catalog["items"].as_array().unwrap();
+    for name in ["system.info", "map.list", "map.import"] {
+        assert!(items.iter().any(|entry| entry["name"] == name));
+    }
     let request = post(INFO, r#"{"input":{},"mode":"dry_run"}"#);
     let response = send(app, &cookie, request, StatusCode::OK).await;
     let info: SystemInfoOutput = serde_json::from_value(response["output"].clone()).unwrap();
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(info.operation_count, 1);
+    assert_eq!(info.operation_count, items.len());
 }
 
 #[tokio::test]

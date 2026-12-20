@@ -8,6 +8,7 @@
 pub mod audit;
 pub mod auth;
 mod context;
+mod maps;
 mod mutation;
 mod system;
 
@@ -154,6 +155,7 @@ impl Registry {
         registry.register_read(system::SystemInfo {
             started: Instant::now(),
         })?;
+        maps::register(&mut registry)?;
         Ok(registry)
     }
 

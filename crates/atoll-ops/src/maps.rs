@@ -1,0 +1,218 @@
+//! Map operations always resolve identifiers inside the authenticated scope.
+//! Use the audit service's store for both snapshots and the commit transaction.
+
+use std::marker::PhantomData;
+
+use atoll_store::{ReadTransaction, WriteTx};
+use atoll_types::{ApiError, ErrorCode};
+use atoll_world::{
+    Generator, MapEdit, MapId, MapMetadata, MapRecord, MapStore, PreparedEdit, UploadId, WorldError,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
+    Risk, WriteServices, encode,
+};
+
+fn maps(ctx: &Context) -> Result<MapStore, ApiError> {
+    Ok(MapStore::new(ctx.service::<WriteServices>()?.store.clone()))
+}
+
+// Never echo input-derived archive or filesystem paths in a wire diagnostic.
+fn diagnostic(error: WorldError) -> ApiError {
+    if let WorldError::Invalid { path, reason } = &error
+        && matches!(path.as_str(), "name" | "category")
+    {
+        let mut error = ApiError::new(ErrorCode::InvalidInput, *reason);
+        error.details = serde_json::json!({ "path": path });
+        return error;
+    }
+    error.into()
+}
+
+trait Edit: DeserializeOwned + JsonSchema + Clone + Into<MapEdit> + Send + 'static {
+    const NAME: &'static str;
+    const SUMMARY: &'static str;
+}
+
+macro_rules! edit {
+    ($variant:ident, $name:literal, $summary:literal, { $($field:ident: $ty:ty),+ }) => {
+        #[derive(Clone, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct $variant {
+            $($field: $ty),+
+        }
+
+        impl From<$variant> for MapEdit {
+            fn from(input: $variant) -> Self {
+                Self::$variant { $($field: input.$field),+ }
+            }
+        }
+
+        impl Edit for $variant {
+            const NAME: &'static str = $name;
+            const SUMMARY: &'static str = $summary;
+        }
+    };
+}
+
+edit!(Create, "map.create", "Create a void or flat map with a main branch", {
+    name: String, category: Option<String>, generator: Generator
+});
+edit!(Import, "map.import", "Import a verified Anvil upload and consume its scoped handle", {
+    name: String, category: Option<String>, upload: UploadId
+});
+edit!(CloneMap, "map.clone", "Copy a branch into a new independent map", {
+    map: MapId, branch: String, name: String, category: Option<String>
+});
+edit!(Rename, "map.rename", "Rename a map and optionally change its category", {
+    map: MapId, name: String, category: Option<String>
+});
+edit!(Archive, "map.archive", "Archive or restore a map while retaining all revisions", {
+    map: MapId, archived: bool
+});
+edit!(Branch, "map.branch", "Start a new branch at the selected branch head", {
+    map: MapId, branch: String, name: String
+});
+
+struct Change<I>(PhantomData<fn() -> I>);
+
+impl<I: Edit> Operation for Change<I> {
+    type Input = I;
+    type Output = MapRecord;
+    const NAME: &'static str = I::NAME;
+    const SUMMARY: &'static str = I::SUMMARY;
+    const DESCRIPTION: &'static str = I::SUMMARY;
+    const CAPABILITY: &'static str = "maps.write";
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = false;
+}
+
+// A committed import has already consumed its upload. Keep preparation errors
+// until apply so a retry can first return the registry's authorized receipt.
+struct Staging(Result<PreparedEdit, ApiError>);
+
+impl<I: Edit> Mutation for Change<I> {
+    fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
+        let edit: MapEdit = input.clone().into();
+        let staged = edit
+            .prepare(&maps(ctx)?, &ctx.principal.scope)
+            .map_err(ApiError::from);
+        Ok(ctx.clone().with_service(Staging(staged)))
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &I,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let edit: MapEdit = input.clone().into();
+        let observed = edit.observe(tx, &ctx.principal.scope).map_err(diagnostic)?;
+        Ok(Preview {
+            observed: encode(&observed)?,
+            impact: Impact {
+                changes: encode(edit)?,
+                resources: observed.map.into_iter().map(|id| id.to_string()).collect(),
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<MapRecord, ApiError> {
+        let staged = ctx
+            .service::<Staging>()?
+            .0
+            .as_ref()
+            .map_err(ApiError::clone)?;
+        Ok(staged.commit(&maps(ctx)?, tx)?)
+    }
+
+    fn audit_target(output: &MapRecord, _: &Impact) -> String {
+        output.id.to_string()
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct List {
+    #[serde(default)]
+    include_archived: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Metadata {
+    map: MapId,
+    branch: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct MetadataView {
+    revision: String,
+    metadata: MapMetadata,
+}
+
+struct ListMaps;
+struct ReadMetadata;
+
+impl Operation for ListMaps {
+    type Input = List;
+    type Output = Vec<MapRecord>;
+    const NAME: &'static str = "map.list";
+    const SUMMARY: &'static str = "List maps and branch heads in the current scope";
+    const DESCRIPTION: &'static str = "Include archived maps only when requested.";
+    const CAPABILITY: &'static str = "maps.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for ListMaps {
+    async fn execute(&self, ctx: &Context, input: List) -> Result<Vec<MapRecord>, ApiError> {
+        let maps = maps(ctx)?;
+        let scope = ctx.principal.scope.clone();
+        tokio::task::spawn_blocking(move || Ok(maps.list(&scope, input.include_archived)?))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Map worker stopped"))?
+    }
+}
+
+impl Operation for ReadMetadata {
+    type Input = Metadata;
+    type Output = MetadataView;
+    const NAME: &'static str = "map.metadata";
+    const SUMMARY: &'static str = "Read map metadata and the revision it describes";
+    const DESCRIPTION: &'static str = "Return the metadata pinned by one branch head.";
+    const CAPABILITY: &'static str = "maps.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for ReadMetadata {
+    async fn execute(&self, ctx: &Context, input: Metadata) -> Result<MetadataView, ApiError> {
+        let maps = maps(ctx)?;
+        let scope = ctx.principal.scope.clone();
+        tokio::task::spawn_blocking(move || {
+            let revision = maps.get(&scope, input.map)?.revision(&input.branch)?;
+            Ok(MetadataView {
+                revision: revision.to_string(),
+                metadata: maps.metadata(revision)?,
+            })
+        })
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Map worker stopped"))?
+    }
+}
+
+pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(ListMaps)?;
+    registry.register_read(ReadMetadata)?;
+    registry.register_mutation(Change::<Create>(PhantomData))?;
+    registry.register_mutation(Change::<Import>(PhantomData))?;
+    registry.register_mutation(Change::<CloneMap>(PhantomData))?;
+    registry.register_mutation(Change::<Rename>(PhantomData))?;
+    registry.register_mutation(Change::<Archive>(PhantomData))?;
+    registry.register_mutation(Change::<Branch>(PhantomData))
+}

@@ -1,0 +1,374 @@
+//! Anvil location tables and the native v1 container used by verified engine
+//! checkpoints. Objects hold original compressed streams, excluding padding.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+use atoll_store::{BlobId, BlobStore};
+use flate2::{Decompress, FlushDecompress, Status, bufread::GzDecoder};
+use serde::{Deserialize, Serialize};
+use xxhash_rust::{xxh32::xxh32, xxh64::xxh64};
+
+use crate::{
+    Result, WorldError,
+    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES},
+    invalid,
+};
+
+const SECTOR: usize = 4096;
+const HEADER: usize = SECTOR * 2;
+const PUMP_SECTOR: usize = 256;
+const PUMP_HEADER: usize = 33 * PUMP_SECTOR;
+const PUMP_MAGIC: &[u8] = b"PUMP\0\0\0\x01";
+
+/// One immutable sparse index. Slot = local X + 32 × local Z.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RegionIndex {
+    /// Namespaced dimension key.
+    pub dimension: String,
+    /// Storage channel.
+    pub kind: ChunkKind,
+    /// Region coordinates on the X and Z axes.
+    pub region: [i32; 2],
+    /// Native engine checkpoint container, with Zstandard-framed records.
+    pub native: bool,
+    /// Missing slots denote absent chunks. Empty chunks have objects.
+    pub slots: BTreeMap<u16, ChunkObject>,
+}
+
+/// A byte-preserving chunk reference, including its Anvil framing information.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChunkObject {
+    /// Original payload, independent of file-sector placement and timestamps.
+    pub blob: BlobId,
+    /// Java compression marker (1–4), or zero for a native engine frame.
+    pub compression: u8,
+    /// The original Anvil stream lived in a sidecar.
+    pub external: bool,
+    /// Original per-slot timestamp. Zero for native frames.
+    pub timestamp: u32,
+}
+
+fn be(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+/// Java uses LZ4Block streams with a masked XXH32, not LZ4 frames. Check
+/// *both* lengths before giving the decoder an output buffer.
+fn lz4(mut bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let (header, tail) = bytes.split_at_checked(21)?;
+        if &header[..8] != b"LZ4Block" {
+            return None;
+        }
+        let method = header[8] >> 4;
+        let length =
+            |i| u32::from_le_bytes([header[i], header[i + 1], header[i + 2], header[i + 3]]);
+        let size = length(9) as usize;
+        let expanded = length(13) as usize;
+        let checksum = length(17);
+        if !matches!(method, 1 | 2) {
+            return None;
+        }
+        if size == 0 || expanded == 0 {
+            return (size == 0 && expanded == 0 && checksum == 0 && tail.is_empty()).then_some(out);
+        }
+        if expanded > 1 << (10 + (header[8] & 15)) || expanded > MAX_NBT_BYTES - out.len() {
+            return None;
+        }
+        let (block, rest) = tail.split_at_checked(size)?;
+        let start = out.len();
+        match method {
+            1 if size == expanded => out.extend_from_slice(block),
+            2 => {
+                out.resize(start + expanded, 0);
+                if lz4_flex::block::decompress_into(block, &mut out[start..]).ok()? != expanded {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if xxh32(&out[start..], 0x9747_b28c) & 0x0fff_ffff != checksum {
+            return None;
+        }
+        bytes = rest;
+    }
+}
+
+fn zlib(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = Decompress::new(true);
+    let mut out = Vec::new();
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let start = decoder.total_in() as usize;
+        let status = decoder
+            .decompress(&bytes[start..], &mut buffer, FlushDecompress::None)
+            .ok()?;
+        let written = decoder.total_out() as usize - out.len();
+        if written > MAX_NBT_BYTES - out.len() {
+            return None;
+        }
+        out.extend_from_slice(&buffer[..written]);
+        if status == Status::StreamEnd {
+            return (decoder.total_in() as usize == bytes.len()).then_some(out);
+        }
+        if written == 0 && start == decoder.total_in() as usize {
+            return None;
+        }
+    }
+}
+
+fn pump(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (header, stream) = bytes.split_at_checked(12)?;
+    let len = be(header) as usize;
+    if !(1..=MAX_NBT_BYTES).contains(&len) {
+        return None;
+    }
+    let decoded = zrip_decode::decompress_with_limit(stream, len).ok()?;
+    (decoded.len() == len && xxh64(&decoded, 0).to_be_bytes() == header[4..]).then_some(decoded)
+}
+
+pub(crate) fn expand(path: &str, codec: u8, mut bytes: &[u8]) -> Result<Vec<u8>> {
+    let decoded = match codec {
+        0 => pump(bytes),
+        1 => {
+            let mut out = Vec::new();
+            let read = GzDecoder::new(&mut bytes)
+                .take(MAX_NBT_BYTES as u64 + 1)
+                .read_to_end(&mut out);
+            (read.is_ok() && out.len() <= MAX_NBT_BYTES && bytes.is_empty()).then_some(out)
+        }
+        2 => zlib(bytes),
+        3 if bytes.len() <= MAX_NBT_BYTES => Some(bytes.to_vec()),
+        4 => lz4(bytes),
+        _ => return Err(invalid(path, "unsupported compression or oversized stream")),
+    };
+    decoded.ok_or_else(|| invalid(path, "corrupt or oversized compressed stream"))
+}
+
+impl RegionIndex {
+    pub(crate) fn coordinates(&self, slot: u16) -> Result<[i32; 2]> {
+        let [x, z] = self.region;
+        if slot >= 1024 || x.checked_mul(32).is_none() || z.checked_mul(32).is_none() {
+            return Err(invalid("region", "chunk coordinate overflow"));
+        }
+        Ok([x * 32 + i32::from(slot % 32), z * 32 + i32::from(slot / 32)])
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        root: &Path,
+        path: &str,
+        version: i32,
+        blobs: &BlobStore,
+        remaining: &mut u64,
+        sidecars: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        self.coordinates(0)?;
+        let mut file = File::open(root.join(path))?;
+        let size = file.metadata()?.len();
+        let (header_size, sector) = if self.native {
+            (PUMP_HEADER, PUMP_SECTOR)
+        } else {
+            (HEADER, SECTOR)
+        };
+        if self.native && size == 0 {
+            return Ok(());
+        }
+        if size < header_size as u64 || !size.is_multiple_of(sector as u64) {
+            return Err(invalid(path, "invalid or truncated region"));
+        }
+        let mut header = vec![0; header_size];
+        file.read_exact(&mut header)?;
+        if self.native
+            && (&header[..8] != PUMP_MAGIC
+                || be(&header[8..]) as i32 != self.region[0]
+                || be(&header[12..]) as i32 != self.region[1])
+        {
+            return Err(invalid(path, "invalid native region header"));
+        }
+        let mut ranges = Vec::new();
+        for slot in 0..1024_u16 {
+            let i = usize::from(slot);
+            let (start, length) = if self.native {
+                let entry = &header[PUMP_SECTOR + 8 * i..];
+                (
+                    u64::from(be(entry)) * sector as u64,
+                    be(&entry[4..]) as usize,
+                )
+            } else {
+                let word = be(&header[4 * i..]);
+                (
+                    u64::from(word >> 8) * sector as u64,
+                    (word & 255) as usize * sector,
+                )
+            };
+            if start == 0 && length == 0 {
+                continue;
+            }
+            if length == 0
+                || start < header_size as u64
+                || start + length as u64 > size
+                || length > MAX_NBT_BYTES
+            {
+                return Err(invalid(
+                    format!("{path}[{slot}]"),
+                    "sector range outside region",
+                ));
+            }
+            ranges.push((start, length, slot));
+        }
+        ranges.sort_unstable();
+        let mut end = 0;
+        for (start, length, slot) in ranges {
+            let [x, z] = self.coordinates(slot)?;
+            let label = format!("{path}[{x},{z}]");
+            if start < end {
+                return Err(invalid(label, "overlapping sector allocations"));
+            }
+            end = start + length as u64;
+            file.seek(SeekFrom::Start(start))?;
+            let mut payload = Vec::new();
+            let (compression, external, timestamp) = if self.native {
+                payload.resize(length, 0);
+                file.read_exact(&mut payload)?;
+                (0, false, 0)
+            } else {
+                let mut prefix = [0; 5];
+                file.read_exact(&mut prefix)?;
+                let count = be(&prefix) as usize;
+                let external = prefix[4] & 128 != 0;
+                let codec = prefix[4] & 127;
+                if !(1..=4).contains(&codec) {
+                    return Err(invalid(label, "unsupported Anvil compression"));
+                }
+                if count < 1 || count > length - 4 || (external && (count != 1 || length != SECTOR))
+                {
+                    return Err(invalid(label, "invalid declared chunk length"));
+                }
+                if external {
+                    let dir = path
+                        .rsplit_once('/')
+                        .ok_or_else(|| invalid(path, "invalid region path"))?
+                        .0;
+                    let sidecar = format!("{dir}/c.{x}.{z}.mcc");
+                    if !sidecars.remove(&sidecar) {
+                        return Err(invalid(sidecar, "missing external chunk"));
+                    }
+                    File::open(root.join(&sidecar))?
+                        .take(MAX_NBT_BYTES as u64 + 1)
+                        .read_to_end(&mut payload)?;
+                    if payload.is_empty() || payload.len() > MAX_NBT_BYTES {
+                        return Err(invalid(sidecar, "invalid external chunk length"));
+                    }
+                } else {
+                    payload.resize(count - 1, 0);
+                    file.read_exact(&mut payload)?;
+                }
+                (
+                    codec,
+                    external,
+                    be(&header[SECTOR + usize::from(slot) * 4..]),
+                )
+            };
+            let nbt = expand(&label, compression, &payload)?;
+            *remaining = remaining
+                .checked_sub(nbt.len() as u64)
+                .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
+            if self.native && nbt.starts_with(b"PCHK") {
+                if self.kind != ChunkKind::Terrain
+                    // Fixed header, heightmap count, four table counts,
+                    // section count and three trailing tick/entity counts.
+                    || nbt.len() < 54
+                    || nbt[4] != 4
+                    || be(&nbt[5..]) as i32 != crate::DATA_VERSION
+                    || be(&nbt[9..]) as i32 != x
+                    || be(&nbt[13..]) as i32 != z
+                {
+                    return Err(invalid(label, "incompatible native terrain record"));
+                }
+            } else {
+                if self.native {
+                    crate::chunk::check_native_nbt(&nbt).map_err(|source| WorldError::Nbt {
+                        path: label.clone(),
+                        source,
+                    })?;
+                }
+                Chunk::decode(nbt, x, z, version, self.kind)
+                    .into_data()
+                    .map_err(|source| WorldError::Nbt {
+                        path: label,
+                        source,
+                    })?;
+            }
+            self.slots.insert(
+                slot,
+                ChunkObject {
+                    blob: blobs.put(&payload)?,
+                    compression,
+                    external,
+                    timestamp,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn export(&self, blobs: &BlobStore, path: &Path) -> Result<()> {
+        let mut file = File::create_new(path)?;
+        let mut header = if self.native {
+            let mut h = vec![0; PUMP_HEADER];
+            h[..8].copy_from_slice(PUMP_MAGIC);
+            h[8..12].copy_from_slice(&self.region[0].to_be_bytes());
+            h[12..16].copy_from_slice(&self.region[1].to_be_bytes());
+            h
+        } else {
+            vec![0; HEADER]
+        };
+        let sector = if self.native { PUMP_SECTOR } else { SECTOR };
+        let mut offset = header.len() / sector;
+        file.seek(SeekFrom::Start(header.len() as u64))?;
+        for (&slot, object) in &self.slots {
+            let [x, z] = self.coordinates(slot)?;
+            let i = usize::from(slot);
+            let payload = blobs.get(object.blob)?;
+            let length = if self.native {
+                let j = PUMP_SECTOR + 8 * i;
+                header[j..j + 4].copy_from_slice(&(offset as u32).to_be_bytes());
+                header[j + 4..j + 8].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+                file.write_all(&payload)?;
+                payload.len()
+            } else {
+                let size = if object.external { 0 } else { payload.len() };
+                let sectors = (size + 5).div_ceil(SECTOR);
+                if sectors > 255 {
+                    return Err(invalid("region", "inline chunk too large"));
+                }
+                let location = ((offset as u32) << 8) | sectors as u32;
+                header[4 * i..4 * i + 4].copy_from_slice(&location.to_be_bytes());
+                header[SECTOR + 4 * i..SECTOR + 4 * i + 4]
+                    .copy_from_slice(&object.timestamp.to_be_bytes());
+                file.write_all(&(1 + size as u32).to_be_bytes())?;
+                file.write_all(&[object.compression | if object.external { 128 } else { 0 }])?;
+                if object.external {
+                    let sidecar = path.with_file_name(format!("c.{x}.{z}.mcc"));
+                    File::create_new(sidecar)?.write_all(&payload)?;
+                } else {
+                    file.write_all(&payload)?;
+                }
+                size + 5
+            };
+            let padding = length.next_multiple_of(sector) - length;
+            file.write_all(&[0; SECTOR][..padding])?;
+            offset += length.div_ceil(sector);
+        }
+        file.rewind()?;
+        file.write_all(&header)?;
+        Ok(())
+    }
+}

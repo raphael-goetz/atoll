@@ -1,0 +1,285 @@
+//! Synthetic step 22 saves. No engine linkage or user data.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Barrier,
+    thread,
+};
+
+use atoll_store::{BlobId, Storage, Store};
+use xxhash_rust::xxh64::xxh64;
+
+use crate::{
+    Generator, MapRecord, MapStore, Prepared, Workspace, WorldError,
+    chunk::{Chunk, ChunkKind},
+    tree,
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const LEVEL: &[u8] = b"\x0a\0\0\x0a\0\x04Data\x03\0\x0bDataVersion\0\0\x14\x15\0\0";
+const REGION: &str = "region/r.0.0.mca";
+const POI: &str = "poi/r.0.0.mca";
+const OTHER: &str = "region/r.1.0.mca";
+const SCOPE: &str = "local";
+
+fn create(maps: &MapStore, proof: &Prepared) -> Result<MapRecord> {
+    Ok(maps
+        .store
+        .write(|tx| Ok(maps.create(tx, SCOPE, "Test", None, proof)?))?)
+}
+
+fn region(chunks: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; 8192];
+    for (i, value) in chunks.iter().enumerate() {
+        bytes[4 * i..4 * i + 4].copy_from_slice(&[0, 0, (i + 2) as u8, 1]);
+        let mut nbt = b"\x0a\0\0\x08\0\x06Status\0\x05empty\x01\0\x01v".to_vec();
+        nbt.extend([*value, 0]);
+        bytes.extend((nbt.len() as u32 + 1).to_be_bytes());
+        bytes.push(3);
+        bytes.extend(nbt);
+        bytes.resize((i + 3) * 4096, 0);
+    }
+    bytes
+}
+
+fn write_save(root: &Path, workspace: &Workspace, input: &Path) -> Result<BlobId> {
+    let control = root.join(".atoll");
+    let digest = tree::digest(input)?;
+    fs::create_dir_all(control.join("checkpoints"))?;
+    fs::rename(input, control.join("checkpoints").join(&digest))?;
+    let generation = workspace.generation();
+    fs::write(control.join("generation"), generation.to_string())?;
+    fs::write(
+        control.join("CURRENT"),
+        format!("generation = {generation}\ndigest = \"{digest}\"\n"),
+    )?;
+    Ok(digest.parse()?)
+}
+
+fn save_dir(root: &Path, digest: BlobId) -> PathBuf {
+    root.join(".atoll/checkpoints").join(digest.to_string())
+}
+
+#[test]
+fn overlay_replaces_regions_and_reuses_slots_and_unmodified_indexes() -> Result {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let maps = MapStore::new(Store::open(root.join("catalog"))?);
+    let source = root.join("source");
+    fs::create_dir_all(source.join("region"))?;
+    fs::create_dir_all(source.join("poi"))?;
+    fs::write(source.join("level.dat"), LEVEL)?;
+    fs::write(source.join(REGION), region(&[1, 2]))?;
+    fs::write(source.join(OTHER), region(&[3]))?;
+    fs::write(source.join(POI), region(&[4]))?;
+    let first = maps.stage_directory(&source)?;
+    let map = create(&maps, &first)?;
+    let workspace = maps.open_workspace(SCOPE, map.id, "main")?;
+    let before = maps.manifest(workspace.base())?;
+    let base = root.join("base");
+    maps.export(first.id(), &base)?;
+    let input = root.join("staging");
+    fs::create_dir_all(input.join("region"))?;
+    fs::create_dir_all(input.join("poi"))?;
+    fs::write(input.join(".atoll-base"), tree::digest(&base)?)?;
+    fs::write(input.join("level.dat"), LEVEL)?;
+    fs::write(input.join(REGION), region(&[1, 9]))?;
+    fs::write(input.join(POI), [])?;
+    let overlay = root.join("overlay");
+    let digest = write_save(&overlay, &workspace, &input)?;
+    let new = maps.checkpoint(&workspace, first.id(), &overlay, digest)?;
+    let after = maps.manifest(new)?;
+    assert_eq!(after.parents, [first.id()]);
+    assert_eq!(before.metadata, after.metadata);
+    assert_eq!(before.regions[OTHER], after.regions[OTHER]);
+    assert!(before.regions.contains_key(POI) && !after.regions.contains_key(POI));
+    let old_slots = maps.index(before.regions[REGION])?.slots;
+    let new_slots = maps.index(after.regions[REGION])?.slots;
+    assert_eq!(old_slots[&0], new_slots[&0]);
+    assert_ne!(old_slots[&1], new_slots[&1]);
+    assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, new);
+    assert!(matches!(
+        maps.checkpoint(&workspace, first.id(), &overlay, digest),
+        Err(WorldError::Conflict)
+    ));
+
+    // Changing even a non-region file in the frozen tree invalidates the receipt.
+    fs::write(save_dir(&overlay, digest).join("level.dat"), b"broken")?;
+    assert!(matches!(
+        maps.checkpoint(&workspace, new, &overlay, digest),
+        Err(WorldError::Invalid { .. })
+    ));
+    assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, new);
+    Ok(())
+}
+
+#[test]
+fn writer_and_metadata_races_have_one_winner_and_stale_owner_is_fenced() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let first = maps.stage_new(Generator::Flat)?;
+    let map = create(&maps, &first)?;
+    let barrier = Barrier::new(2);
+    let claim = || {
+        barrier.wait();
+        maps.open_workspace(SCOPE, map.id, "main")
+    };
+    let (a, b) = thread::scope(|s| {
+        let handle = s.spawn(claim);
+        (claim(), handle.join().unwrap())
+    });
+    let owner = match (a, b) {
+        (Ok(owner), Err(WorldError::Conflict)) | (Err(WorldError::Conflict), Ok(owner)) => owner,
+        _ => return Err("writer race was not exclusive".into()),
+    };
+    maps.close_workspace(&owner)?;
+    let next = maps.open_workspace(SCOPE, map.id, "main")?;
+    assert!(next.generation() > owner.generation());
+    assert!(matches!(
+        maps.close_workspace(&owner),
+        Err(WorldError::Conflict)
+    ));
+    let change = |max| {
+        let mut metadata = maps.metadata(first.id())?;
+        metadata.players.max = max;
+        barrier.wait();
+        maps.update_metadata(SCOPE, map.id, "main", first.id(), &metadata)
+    };
+    let (a, b) = thread::scope(|s| {
+        let handle = s.spawn(|| change(2));
+        (change(3), handle.join().unwrap())
+    });
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(WorldError::Conflict)) | (Err(WorldError::Conflict), Ok(_))
+    ));
+    assert_eq!(maps.metadata(first.id())?.players.max, 1);
+    Ok(())
+}
+
+fn native(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+    frame.extend(xxh64(payload, 0).to_be_bytes());
+    frame.extend(zrip::compress(payload, 1)?);
+    let mut bytes = vec![0; 256 * 33];
+    bytes[..8].copy_from_slice(b"PUMP\0\0\0\x01");
+    bytes[256..260].copy_from_slice(&33u32.to_be_bytes());
+    bytes[260..264].copy_from_slice(&(frame.len() as u32).to_be_bytes());
+    bytes.extend(frame);
+    bytes.resize(256 * 34, 0);
+    Ok(bytes)
+}
+
+#[test]
+fn native_frames_are_preserved_only_from_verified_saves() -> Result {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let maps = MapStore::new(Store::open(root.join("db"))?);
+    let first = maps.stage_new(Generator::Void)?;
+    let map = create(&maps, &first)?;
+    let workspace = maps.open_workspace(SCOPE, map.id, "main")?;
+    let input = root.join("input");
+    let region = "dimensions/minecraft/overworld/region/r.0.0.pump";
+    fs::create_dir_all(input.join("dimensions/minecraft/overworld/region"))?;
+    fs::write(input.join("level.dat"), LEVEL)?;
+    let mut payload = b"PCHK\x04\0\0\x14\x15".to_vec();
+    payload.resize(64, 0);
+    let bytes = native(&payload)?;
+    fs::write(input.join(region), &bytes)?;
+    assert!(maps.stage_directory(&input).is_err());
+    let writable = root.join("writable");
+    let digest = write_save(&writable, &workspace, &input)?;
+    let id = maps.checkpoint_writable(&workspace, first.id(), &writable, digest)?;
+    assert!(matches!(
+        maps.chunk(id, "minecraft:overworld", ChunkKind::Terrain, 0, 0)?,
+        Chunk::Unsupported(_)
+    ));
+    maps.export(id, &root.join("release"))?;
+    assert_eq!(fs::read(root.join("release").join(region))?, bytes);
+    let entities = "dimensions/minecraft/overworld/entities";
+    fs::create_dir_all(input.join(entities))?;
+    fs::write(input.join("level.dat"), LEVEL)?;
+    fs::write(
+        input.join(entities).join("r.0.0.pump"),
+        native(&[10, 0, 0, 0])?,
+    )?;
+    let digest = write_save(&writable, &workspace, &input)?;
+    assert!(matches!(
+        maps.checkpoint_writable(&workspace, id, &writable, digest),
+        Err(WorldError::Nbt { .. })
+    ));
+    assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, id);
+    fs::write(writable.join(".atoll/generation"), "99")?;
+    assert!(matches!(
+        maps.checkpoint_writable(&workspace, id, &writable, digest),
+        Err(WorldError::Conflict)
+    ));
+    Ok(())
+}
+
+#[test]
+fn failed_save_or_interrupted_transaction_cannot_change_a_head() -> Result {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let maps = MapStore::new(Store::open(root.join("db"))?);
+    let first = maps.stage_new(Generator::Void)?;
+    let map = create(&maps, &first)?;
+    let workspace = maps.open_workspace(SCOPE, map.id, "main")?;
+    for (i, file) in [
+        "level.dat",
+        REGION,
+        "entities/r.0.0.mca",
+        POI,
+        "data/test.dat",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let input = root.join("input");
+        fs::create_dir_all(input.join(file).parent().unwrap())?;
+        fs::write(input.join("level.dat"), LEVEL)?;
+        fs::write(input.join(file), [1, 2, i as u8])?;
+        let root = root.join("world");
+        let digest = write_save(&root, &workspace, &input)?;
+        assert!(
+            maps.checkpoint_writable(&workspace, first.id(), &root, digest)
+                .is_err()
+        );
+        assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, first.id());
+    }
+    let next = maps.stage_metadata(first.id(), &maps.metadata(first.id())?)?;
+    let rollback: atoll_store::Result<()> = maps.store.write(|tx| {
+        crate::catalog::advance(tx, SCOPE, map.id, "main", first.id(), &next)?;
+        Err(atoll_store::Error::Exhausted)
+    });
+    assert!(rollback.is_err());
+    assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, first.id());
+    Ok(())
+}
+
+#[test]
+fn abandoned_writer_can_be_recovered_after_restart_without_evicting_a_successor() -> Result {
+    let dir = tempfile::tempdir()?;
+    let (id, stale) = {
+        let maps = MapStore::new(Store::open(dir.path())?);
+        let id = create(&maps, &maps.stage_new(Generator::Flat)?)?.id;
+        (id, maps.open_workspace(SCOPE, id, "main")?)
+    };
+    let maps = MapStore::new(Store::open(dir.path())?);
+    let observed = maps.writer_generation(SCOPE, id, "main")?.unwrap();
+    assert_eq!(observed, stale.generation());
+    maps.recover_workspace(SCOPE, id, "main", observed)?;
+    let owner = maps.open_workspace(SCOPE, id, "main")?;
+    assert!(matches!(
+        maps.recover_workspace(SCOPE, id, "main", observed),
+        Err(WorldError::Conflict)
+    ));
+    assert!(matches!(
+        maps.close_workspace(&stale),
+        Err(WorldError::Conflict)
+    ));
+    maps.close_workspace(&owner)?;
+    Ok(())
+}

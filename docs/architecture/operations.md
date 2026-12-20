@@ -89,6 +89,13 @@ See `crates/atoll-ops/tests/registry.rs` for a working
 mutation and `docs/adr/0005-operation-registry.md` for the
 shared client contract.
 
+For an example with large immutable inputs, see the
+[map operations and upload flow](../../crates/atoll-world/README.md).
+The import operation accepts an opaque upload ID in the caller's scope.
+The host verifies the uploaded world before the catalog transaction. Apply
+rechecks the scoped upload, source revision and collection fence, then
+consumes the upload with the new branch, audit, receipt and outbox record.
+
 ## HTTP and browser clients
 
 The host opens one store and builds `atoll_api::Api` with that store and

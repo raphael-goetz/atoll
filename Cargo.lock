@@ -511,6 +511,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-store",
  "atoll-types",
+ "atoll-world",
  "blake3",
  "getrandom 0.4.4",
  "schemars",
@@ -662,6 +663,24 @@ dependencies = [
 [[package]]
 name = "atoll-world"
 version = "0.0.0"
+dependencies = [
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "flate2",
+ "jsonschema",
+ "lz4_flex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "xxhash-rust",
+ "zip",
+ "zrip",
+ "zrip-decode",
+]
 
 [[package]]
 name = "atomic-waker"

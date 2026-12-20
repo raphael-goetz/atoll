@@ -7,5 +7,25 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+atoll-store.workspace = true
+atoll-types.workspace = true
+blake3.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+xxhash-rust.workspace = true
+zip.workspace = true
+zrip-decode.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+zrip.workspace = true
+
 [lints]
 workspace = true

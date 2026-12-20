@@ -136,7 +136,7 @@ pub trait AuditSink: Send + Sync + 'static {
 
 /// Install once with [Context::with_service] on a write-capable host.
 pub struct WriteServices {
-    store: Store,
+    pub(crate) store: Store,
     audit: Arc<dyn AuditSink>,
     /// Lifetime of newly issued plans. Defaults to five minutes.
     pub plan_ttl: Duration,
