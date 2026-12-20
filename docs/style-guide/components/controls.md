@@ -17,13 +17,26 @@ Use the components exported by `atoll_ui`. The caller owns the draft, selection 
 
 Use `Button { label: "Create group", on_press: ... }` for a command. The default type is button. Set `submit: true` only for form submission. A button with `href` renders a real link in any variant. The visual `Link` variant alone leaves the element a button.
 
-Keep button labels on one line. Let a row of actions wrap between buttons. When a translated label exceeds the available width, the visible text ends with an ellipsis and the native tooltip and accessible name retain the full label. In a password field, the input gives the Show or Hide action its full width.
+Keep button labels on one line. Use a toolbar for a row of commands in a constrained pane. When a translated label exceeds the available width, the visible text ends with an ellipsis and the native tooltip and accessible name retain the full label. In a password field, the input gives the Show or Hide action its full width.
 
 The game button has a 2px translucent frame and a solid face with its own 2px light edge. Its label has a hard offset text shadow. Pressing moves the face down 6px by transferring the frame's bottom padding to the top. The outer target and adjacent controls stay put.
 
 - Set `loading: true` to replace the contents with three pixel dots while preserving the original layout. Use `pending: "Saving draft"` for a visible progress verb. The latter takes precedence. Both keep focus, set busy and disabled ARIA states and block repeat activation. A busy link loses its destination until the operation finishes.
 - Set `disabled` for an unavailable action. Use `described_by` to point to a visible explanation. Restore the original action and place a correction beside it if the operation fails.
 - Use `Toggle` for a persistent button state such as a filter. Keep its label stable. The selected state adds a check and sets `aria-pressed`. Use `expanded` and `controls` on a disclosure button.
+
+## Toolbar
+
+Give `Toolbar` an accessible `label` and a list of `ToolbarAction::new(label, priority, handler)` commands. Set `subject` when repeated rows need a more specific name for **More**. Put one short search field or status in the leading child slot. The toolbar measures its own available width through CSS container queries, so a split pane can use the compact layout even on a wide screen.
+
+| `ToolbarPriority` | Inline width | Typical use |
+|---|---|---|
+| `Primary` | All widths | One short action or two square controls |
+| `Secondary` | At least 32rem | Common editing commands |
+| `Tertiary` | At least 52rem | Less frequent commands |
+| `Overflow` | Always in More | Extra commands in a variable-length list |
+
+Keep the primary group small enough for a phone alongside **More**. Use `icon_only` to fit a square button with a meaningful accessible label. The menu shows full names and preserves the same handlers, toggle state, availability, pending text, descriptions and controlled elements. Tab reaches the group once. Left and Right cycle through available commands, Home and End reach the extremes, and Down opens **More**. An embedded field keeps its own Tab stop and editing keys.
 
 ## Field anatomy
 

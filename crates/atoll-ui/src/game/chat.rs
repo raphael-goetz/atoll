@@ -1,5 +1,6 @@
 //! Inert game text. Only palette entries and validated RGB values produce CSS.
 
+use crate::theme::luminance;
 use dioxus::prelude::*;
 use std::borrow::Cow;
 
@@ -45,19 +46,6 @@ impl Ink {
             format!("color-mix(in srgb, {base}, var(--chat-white) {white}%)")
         }
     }
-}
-
-fn luminance(rgb: u32, white: u8) -> f64 {
-    let channel = |shift: u32| {
-        let byte = f64::from((rgb >> shift) & 255);
-        let c = (byte + (255.0 - byte) * f64::from(white) / 100.0).round() / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
 // Match the lightest supported background (the dark theme's raised row).

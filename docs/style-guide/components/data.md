@@ -4,6 +4,15 @@ Use a tile for a current reading, a chart for change over time and a table for
 records people need to compare or act on. Keep the unit, time zone and age of
 the data visible. A gap means there was no reading. Only a measured zero is zero.
 
+## Number formatting
+
+Use [`format_number`](../../../crates/atoll-ui/src/data/number.rs) for English
+counts and decimals. It preserves integer precision and groups thousands with
+commas. Pass `format_args!("{value:.2}")` to keep two decimal places, as in
+`1,284.50`. For short axis labels, `compact_number(1_234.5)` produces `1.2k`.
+Keep exact grouped values in chart readouts, sample tables and accessible
+names. Numeric ARIA attributes, geometry and sort keys use the raw measurement.
+
 ## DataTable
 
 Give each instance a unique `id`, a descriptive `title` and a short `primary`
@@ -13,7 +22,7 @@ The first data column is a row header with a link. Use a stable, HTML-safe
 
 | Choice | Behavior |
 | --- | --- |
-| `TableCell::Number(raw, text)` | Sort by the raw value. Supply the localized display text and put the unit in the heading. Set `TableColumn.numeric` to align the heading and values to the end. |
+| `TableCell::Number(raw, text)` | Sort by the raw value. Display text gets automatic grouping for plain numbers and preserves labels such as “3 / 4”. Put the unit in the heading. Set `TableColumn.numeric` to align the heading and values to the end. |
 | `TableCell::Unavailable` | Show a missing reading explicitly. |
 | `TableColumn.secondary` | Below 768 px of table width, move this field into the row’s **Details** disclosure. **Sort by column** still offers every column. |
 | `compact` | Reduce 44 px body rows to 36 px for dense lists. Coarse pointers retain at least 44 px controls. |
@@ -74,10 +83,11 @@ Direction alone says nothing about network health. Optional samples cover the
 same interval. The sparkline yields space to the reading on narrow tiles.
 For `Reading::Unavailable`, include the last confirmed time and time zone.
 
-`AnimatedCounter` takes a `u64` value. The default thousands separator is a
-comma. Pass `separator: ""` for plain digits or a local grouping separator.
-`StatTile` accepts `animate: true` for plain unsigned counts. Preformatted
-values, including decimals and version strings, retain their original text.
+`AnimatedCounter` takes a `u64` value. Keep the default comma in Studio.
+The optional `separator` still supports other grouping conventions and
+`separator: ""` for plain digits. `StatTile` groups plain numbers and accepts
+`animate: true` for plain unsigned counts. The tile retains decimal precision
+and leaves compound labels such as durations and version strings intact.
 
 The final value is always present for server rendering and assistive
 technology. On first intersection, users who allow motion see a 240 ms

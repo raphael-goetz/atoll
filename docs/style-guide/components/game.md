@@ -35,7 +35,9 @@ rsx! {
 }
 ```
 
-`InventoryGrid` uses row-major order with nine columns by default. A partial final row keeps its actual length. Set `columns` for smaller menus. A zero value becomes one. With no slots the grid shows a first-use message. Narrow grids scroll horizontally to retain usable targets.
+`InventoryGrid` uses row-major order with nine columns by default. A partial final row keeps its actual length and uses the same slot size as the full rows. Set `columns` for smaller menus. A zero value becomes one. With no slots the grid shows a first-use message.
+
+`InventoryGrid` and `Hotbar` scale their square slots and sprites to the available width. Below the usual touch target they keep a 36px slot, close the gaps and share up to 2px of each neighboring border. Allow at least 316px for nine slots including the focus ring. At 320px use the full shell width, as in the [loadout example](../../../crates/atoll-ui/src/game/gallery.rs). A narrower embedded pane or an unusually wide custom inventory keeps local scrolling at the minimum size.
 
 Each grid has one Tab stop. The [grid keyboard pattern](https://www.w3.org/WAI/ARIA/apg/patterns/grid/) puts focus on the button inside a cell. It stays at the row or column boundary instead of wrapping.
 
@@ -50,7 +52,7 @@ Each grid has one Tab stop. The [grid keyboard pattern](https://www.w3.org/WAI/A
 | Escape, Tab or drop on the source | Cancel the pickup without changing the draft |
 | 1 through 9 in a focused hotbar | Select the corresponding slot |
 
-Pickup leaves the original draft intact. Leaving the grid, dropping outside it, cancelling the pointer or refreshing the draft abandons the move. A completed transfer emits the full updated vector once. Announcements describe pickups, cancellations, moves and swaps. Both `InventoryGrid` and `Hotbar` support `disabled`. On an overflowing touch grid, swipe to scroll and tap the source and destination to move a stack.
+Pickup leaves the original draft intact. Leaving the grid, dropping outside it, cancelling the pointer or refreshing the draft abandons the move. A completed transfer emits the full updated vector once. Announcements describe pickups, cancellations, moves and swaps. Both `InventoryGrid` and `Hotbar` support `disabled`. On touch screens, tap the source and destination to move a stack.
 
 `Hotbar` uses the first nine entries and pads missing entries with empty slots. The selected index is zero-based and capped at eight. Arrows browse, then Enter, Space or click selects. Reflect the `on_select` index in `selected`. Advertise shortcuts near the inventory.
 

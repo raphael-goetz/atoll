@@ -92,7 +92,7 @@ pub fn DataGallery() -> Element {
         div { class:"ui-stack",
             div {class:"ui-data-examples",
                 StatTile { label:"Players online", reading:Reading::Available {
-                    value:"1,284".into(), unit:String::new(), comparison:"+12.4% vs 24 hours ago".into(),
+                    value:"1284".into(), unit:String::new(), comparison:"+12.4% vs 24 hours ago".into(),
                     samples:[8.,10.,9.,12.,16.,12.,14.,13.,17.,19.,18.,22.].map(Some).into()
                 } }
                 StatTile { label:"Running servers", href:"#groups-link-survival", animate:true, reading:Reading::Available {
@@ -111,7 +111,7 @@ pub fn DataGallery() -> Element {
                 }
                 Card { title:"Completed builds", compact:true,
                     div { class:"ui-row",
-                        AnimatedCounter { value: 1_872, separator:" " }
+                        AnimatedCounter { value: 1_872 }
                         Sparkline { slot:SeriesSlot::Triangle, samples:series[2].values.clone() }
                     }
                 }

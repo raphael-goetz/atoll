@@ -373,7 +373,8 @@ pub(crate) const CSS: &str = r#"
 .ui-btn:is([data-variant=quiet],[data-variant=ghost],[data-variant=link]):not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) {
     background:var(--raised);
 }
-.ui-btn[data-variant=primary]:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) { background:var(--action-hover) }
+/* A selected toggle keeps its accent ink and selected fill together on hover. */
+.ui-btn[data-variant=primary]:not(:disabled,[aria-disabled=true],[aria-pressed=true]):is(:hover,.ui-preview-hover > *) { background:var(--action-hover) }
 .ui-btn:not(:disabled,[aria-disabled=true],[data-variant=game]):is(:active,.ui-preview-press > *) {
     color:var(--accent); background:var(--selected); border-color:var(--accent);
 }
@@ -491,6 +492,10 @@ pub(crate) const CSS: &str = r#"
     display:grid; grid-template-columns:minmax(0,1fr) max-content; grid-auto-flow:column; grid-auto-columns:max-content;
 }
 .ui-input-row > .ui-btn:not([data-square]) { min-inline-size:max-content }
+/* A unit in a password row must not create another max-content column. */
+.ui-input-row:has(> .ui-btn:not([data-square])) > .ui-field-unit {
+    grid-row:2; grid-column:1 / -1; max-inline-size:100%;
+}
 .ui-field-box { flex:1 1 auto; min-inline-size:0; position:relative; display:flex; align-items:center }
 .ui-field-box > svg { position:absolute; pointer-events:none; color:var(--muted); inset-inline-start:var(--control-padding) }
 .ui-field-box[data-leading] input { padding-inline-start:calc(var(--control-padding) + var(--icon-inline) + var(--space-2) - var(--field-extra)) }
@@ -588,6 +593,25 @@ fn render(root: fn() -> Element) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_toggles_keep_the_selected_palette_on_hover() {
+        let html = render(|| {
+            rsx! { Button { label: "Follow", variant: ButtonVariant::Primary, pressed: true } }
+        });
+        assert!(html.contains("aria-pressed=\"true\""));
+        assert!(CSS.contains(
+            ".ui-btn[aria-pressed=true] { color:var(--accent); background:var(--selected)"
+        ));
+        let hover = CSS.split_once("background:var(--action-hover)").unwrap().0;
+        assert!(
+            hover
+                .rsplit_once('}')
+                .unwrap()
+                .1
+                .contains("[aria-pressed=true]")
+        );
+    }
 
     #[test]
     fn game_face_sits_inside_the_pressable_frame_and_loading_keeps_its_label() {
@@ -713,6 +737,21 @@ mod tests {
         ] {
             assert!(CSS.contains(cue), "{cue}");
         }
+    }
+
+    #[test]
+    fn a_long_unit_cannot_crowd_the_password_input_or_its_actions() {
+        let html = render(|| {
+            rsx! {
+                TextField { id: "token", label: "Token", kind: TextKind::Password, value: "",
+                    revealable: true, unit: "Characters remaining before the limit", on_edit: |_| {} }
+            }
+        });
+        assert!(html.contains("class=\"ui-input-row\""));
+        assert!(html.contains("class=\"ui-field-unit\" id=\"token-unit\""));
+        assert!(html.contains("aria-describedby=\"token-unit\""));
+        assert!(html.contains(">Show</span>"));
+        assert!(CSS.contains("grid-row:2; grid-column:1 / -1; max-inline-size:100%"));
     }
 
     #[test]

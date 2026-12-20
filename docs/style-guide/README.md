@@ -82,6 +82,8 @@ Pair each status ink only with its own `-soft` fill or a neutral surface.
 
 A tag is a short category name. Use `--on-tag-<tone>` on `--tag-<tone>`. Saturated pairs stay constant between themes. Dark ink keeps red, blue and pink labels above the text threshold.
 
+Use the same pairs for search highlights, log levels and warning banners. A transparent action on a banner inherits its ink while idle or busy. A selected primary toggle keeps the accent and selected fill together on hover. The [component checks](../../crates/atoll-ui/src/display/tests.rs) verify that each family uses the matching ink for its tag fills.
+
 | Tone | Fill | Ink | Contrast |
 |---|---|---|---|
 | Neutral, dark | `#373737` | `#FAFAFA` | 11.41 |
@@ -146,6 +148,8 @@ Use muted ink, canvas fill and a fine border for a disabled control. Preserve th
 
 Keep the current target focused during a write. Mark the action `aria-busy` and `aria-disabled`, reserve its space and expose a progress name. For a read, mark only the updating region busy. Keep the last confirmed value and timestamp visible while refreshing.
 
+Reserve 4px inside scrollable content for the 2px focus ring and its 2px offset. For carousels, put this space inside each slide so its width still matches the scroll distance. Keep video focus on the surrounding surface so the ring stays visible over bright and dark frames.
+
 Use `--motion-fast` (150ms) for hover and press, `--motion-base` (200ms) for small surfaces and `--motion-slow` (300ms) for a first reveal. Enter with `--ease-standard` and leave with `--ease-exit`. Limit a first reveal to a slight blur, fade and 4px shift. Offer pause for marquees. Never delay focus, telemetry or keyboard input. Reduced motion uses 0ms, disables transitions and animation, and shows the final state. Honor that preference in Rust render loops too.
 
 ## Imagery and identity
@@ -164,4 +168,4 @@ Render sprites and skins with `ui-pixelated`. Use integral zoom steps and square
 | Say “2 servers failed to start” and offer Retry. | Use a red dot as the whole message. |
 | Test both palettes at 320px, 390px, desktop and 200% text size. | Assume a desktop screenshot proves keyboard access, forced colors or text reflow. |
 
-Run `cargo test -p xtask` to check contrast and the generated files. Run `cargo xtask ui-gallery` and open `target/ui-gallery/index.html` to inspect the component families. Check keyboard navigation, reduced motion and forced colors against [PL-028–034](../requirements/platform.md).
+Run `cargo test -p xtask` to check contrast and the generated files. Run `cargo test -p atoll-ui` for component states and [contrast on variable backgrounds](../../crates/atoll-ui/src/theme.rs). Those tests check every footer gradient stop, the header over the opposite extreme of brightness and the hero over a white frame. Run `cargo xtask ui-gallery` and open `target/ui-gallery/index.html` to inspect the component families. Check keyboard navigation, reduced motion and forced colors against [PL-028–034](../requirements/platform.md).

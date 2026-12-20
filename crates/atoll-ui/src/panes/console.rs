@@ -286,6 +286,9 @@ fn ConsoleView(
     };
     let mut keyboard_submit = submit.clone();
     let edit = send.clone();
+    let (mut commands, feedback) =
+        use_text_actions(tools, matches.len(), transcript, "Copy history");
+    commands.extend(follow_actions(paused, pause.clone(), jump));
     rsx! {
         PaneFrame {
             title: "Console", label: "Console · {scope.target}",
@@ -303,10 +306,10 @@ fn ConsoleView(
                         .collect::<Vec<_>>(),
                     on_select: move |value| { filter.set(value); tools.cursor.set(0); }
                 }
-                PaneToolbar { label: "Console controls",
-                    TextTools { tools, count: matches.len(), text: transcript, copy_label: "Copy history" }
-                    FollowControls { paused, on_pause: pause.clone(), on_jump: jump }
+                Toolbar { label: "Console controls", subject: "{scope.target} console", actions: commands,
+                    FindText { tools, count: matches.len() }
                 }
+                {feedback}
             }
             Terminal {
                 id: "{id}-history", label: "Command history", paused, wrap: (tools.wrap)(),

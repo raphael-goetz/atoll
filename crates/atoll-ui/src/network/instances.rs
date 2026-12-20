@@ -96,13 +96,13 @@ pub fn InstanceCard(
     let tps = instance
         .tps
         .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| format!("{value:.1}"));
+        .map(|value| crate::format_number(format_args!("{value:.1}")));
     let uptime = instance.uptime_seconds.map(duration);
     let menu = (!instance.actions.is_empty()).then(|| {
         let instance_id = instance.id;
         rsx! {
             DropdownMenu {
-                id: "{id}-actions", label: "Actions", items: instance.actions,
+                id: "{id}-actions", label: "Actions", subject: "{instance.name}", items: instance.actions,
                 disabled: instance.actions_disabled.is_some(),
                 on_select: move |action_id| on_action.call(InstanceAction {
                     instance_id: instance_id.clone(), action_id,
@@ -243,9 +243,6 @@ pub(super) const CSS: &str = r#"
 .ui-instance-stats dd { font:var(--type-metric); letter-spacing:var(--tracking-metric); margin-block-start:var(--space-1) }
 .ui-instance-stats dd span { font:var(--type-body); letter-spacing:var(--tracking-body); color:var(--muted) }
 .ui-instance-meters .ui-readout-label { gap:var(--space-1) }
-.ui-instance-meters .ui-readout-label > :first-child {
-    font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; color:var(--muted)
-}
 .ui-instance-meters .ui-readout-track { block-size:var(--space-2); background:var(--surface); color:var(--series-1) }
 .ui-instance-meters .ui-meter + .ui-meter .ui-readout-track { color:var(--series-2) }
 .ui-preview-hover > .ui-instance-card .ui-menu-trigger { border-color:var(--edge-strong) }
@@ -367,6 +364,7 @@ mod tests {
             "class=\"ui-status-pill\"",
             "class=\"ui-badge ui-region-badge\"",
             "aria-haspopup=\"menu\"",
+            "aria-label=\"Actions for reef\"",
             "id=\"preview-actions-trigger\"",
             "aria-valuetext=\"48.5 %\"",
             "aria-valuetext=\"32 %\"",

@@ -1,7 +1,7 @@
 //! Page sections for public pages, onboarding and documentation. The page owner
 //! supplies the main landmark, unique IDs, trusted destinations and media.
 
-use crate::{Button, ButtonVariant, ControlSize, Tag};
+use crate::{Button, ButtonVariant, ControlSize, Reveal, Tag};
 use dioxus::prelude::*;
 
 #[cfg(feature = "gallery")]
@@ -81,23 +81,28 @@ pub fn Container(children: Element) -> Element {
 
 /// A full-width block with consistent vertical spacing and an inner [`Container`].
 /// Use `band` for the alternate background. To name the region, pass its
-/// [`SectionHeader`] heading ID as `labelled_by`.
+/// [`SectionHeader`] heading ID as `labelled_by`. Set `reveal: false` when
+/// the blocks inside the section have their own entrances.
 #[component]
 pub fn Section(
     id: Option<String>,
     labelled_by: Option<String>,
     #[props(default)] band: bool,
+    #[props(default = true)] reveal: bool,
     children: Element,
 ) -> Element {
     rsx! {
         section { id, class: "ui-section", "data-band": "{band}", aria_labelledby: labelled_by,
-            Container { {children} }
+            Container {
+                Reveal { class: "ui-section-content", enabled: reveal, {children} }
+            }
         }
     }
 }
 
 /// A display heading with optional category and introduction. The optional
-/// `id` belongs to the heading itself, so a region can reference it.
+/// `id` belongs to the heading itself, so a region can reference it. Set
+/// `reveal: false` when an enclosing block already animates the introduction.
 #[component]
 pub fn SectionHeader(
     title: String,
@@ -107,15 +112,18 @@ pub fn SectionHeader(
     #[props(default)] tone: SectionTone,
     #[props(default)] centered: bool,
     #[props(default)] level: SectionLevel,
+    #[props(default = true)] reveal: bool,
 ) -> Element {
     rsx! {
-        div { class: "ui-section-header", "data-centered": "{centered}",
-            if let Some(text) = eyebrow {
-                Tag { label: text, tone }
-            }
-            SectionTitle { level, class: "ui-section-title", title, id }
-            if let Some(text) = lead {
-                p { class: "ui-section-lead", "{text}" }
+        Reveal { enabled: reveal,
+            div { class: "ui-section-header", "data-centered": "{centered}",
+                if let Some(text) = eyebrow {
+                    Tag { label: text, tone }
+                }
+                SectionTitle { level, class: "ui-section-title", title, id }
+                if let Some(text) = lead {
+                    p { class: "ui-section-lead", "{text}" }
+                }
             }
         }
     }
@@ -145,7 +153,7 @@ const CSS: &str = r#"
 }
 .ui-section { padding-block:clamp(var(--space-8), 7vw, var(--space-16)); background:var(--canvas); color:var(--text) }
 .ui-section[data-band=true] { background:var(--canvas-band) }
-.ui-section > .ui-section-container { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-8) }
+.ui-section-content { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-8) }
 .ui-section-header { display:flex; flex-direction:column; align-items:flex-start; gap:var(--space-3); text-align:start }
 .ui-section-header[data-centered=true] { align-items:center; text-align:center }
 .ui-section-title,.ui-section-card-title {
@@ -159,10 +167,6 @@ const CSS: &str = r#"
 }
 .ui-section-header[data-centered=true] .ui-section-lead { max-inline-size:44ch }
 .ui-band-actions > .ui-btn,.ui-feature-body > .ui-btn { min-block-size:var(--space-12) }
-@media (prefers-reduced-motion: no-preference) {
-  .ui-section-header { animation:ui-section-in var(--motion-slow) var(--ease-standard) }
-  @keyframes ui-section-in { from { opacity:0; filter:blur(4px) } to { opacity:1; filter:blur(0) } }
-}
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -44,10 +44,38 @@ fn the_host_owns_main_and_the_page_has_one_title_and_a_named_footer_nav() {
     assert_eq!(html.matches("data-variant=\"secondary\"").count(), 1);
     assert!(html.contains("class=\"ui-media-band ui-hero\" data-theme=\"dark\""));
     assert!(html.contains("class=\"ui-media-band ui-cta-band\" data-theme=\"dark\""));
-    // Both media bands, the grid and the footer opt in without hiding any SSR content.
-    assert_eq!(html.matches("data-reveal=\"ready\"").count(), 4);
+    // Both bands, the section, its header, the grid and the footer opt in.
+    assert_eq!(html.matches("data-reveal=\"ready\"").count(), 6);
+    assert!(!html.contains("data-reveal=\"waiting\""));
     assert_eq!(html.matches("alt=\"\"").count(), 2);
     assert!(!html.contains("<video"));
+}
+
+#[test]
+fn narrow_media_bands_stack_every_action_at_the_same_width() {
+    let html = dioxus::ssr::render_element(rsx! {
+        Hero { id: "bay", media: HeroMedia::Image("bay.svg".into()),
+            title: "North bay", lead: "Find the light.",
+            primary: SectionLink::new("Visit the island", "#visit"),
+            secondary: SectionLink::new("Map", "#map") }
+        CtaBand { id: "visit", title: "Start here", lead: "Plan the crossing.",
+            image: "sea.svg", action: SectionLink::new("Read", "#map") }
+    });
+    let actions: Vec<_> = html
+        .split("class=\"ui-band-actions\"")
+        .skip(1)
+        .map(|band| band.split_once("</div>").unwrap().0)
+        .collect();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].matches("<a class=\"ui-btn\"").count(), 2);
+    assert!(actions[0].find("primary").unwrap() < actions[0].find("secondary").unwrap());
+    assert_eq!(actions[1].matches("<a class=\"ui-btn\"").count(), 1);
+    let narrow = hero::CSS
+        .split_once("@container ui-section (width < 32rem)")
+        .unwrap()
+        .1;
+    assert!(narrow.contains(".ui-band-actions { flex-direction:column; align-items:stretch }"));
+    assert!(narrow.contains(".ui-band-actions > .ui-btn { inline-size:100% }"));
 }
 
 #[test]
@@ -66,7 +94,9 @@ fn sections_can_skip_their_entrance_without_losing_layout_or_controls() {
             action: SectionLink::new("Visit", "#bay"), reveal: false }
         Footer { brand: rsx! { "Island log" }, legal: "Project notices", columns: vec![], reveal: false }
     });
-    assert_eq!(html.matches("data-reveal=\"off\"").count(), 9);
+    // The bands and feature row each own the entrance for their nested header.
+    assert_eq!(html.matches("data-reveal=\"off\"").count(), 12);
+    assert!(!html.contains("data-reveal=\"ready\""));
     for cue in [
         "North bay",
         "ui-feature-halves",
@@ -118,7 +148,32 @@ fn a_decorative_loop_has_a_real_poster_and_a_still_image_control() {
     assert!(reduced.contains(".ui-hero-video,.ui-hero-still { display:none }"));
     assert!(hero::CSS.contains(".ui-hero-still:has(:checked) ~ .ui-hero-video"));
     assert!(hero::CSS.contains("grid-row:3; place-self:end"));
-    assert!(CSS.contains("@media (prefers-reduced-motion: no-preference)"));
+}
+
+#[test]
+fn section_and_header_reveal_independently_and_preserve_the_heading_target() {
+    for (section, header) in [(true, false), (false, true), (false, false)] {
+        let html = dioxus::ssr::render_element(rsx! {
+            Section { labelled_by: "route-title", reveal: section,
+                SectionHeader { id: "route-title", title: "Take the ferry", reveal: header }
+            }
+        });
+        let phases: Vec<_> = html
+            .split("data-reveal=\"")
+            .skip(1)
+            .map(|part| part.split_once('"').unwrap().0)
+            .collect();
+        assert_eq!(
+            phases,
+            [section, header].map(|enabled| if enabled { "ready" } else { "off" })
+        );
+        assert!(html.contains("aria-labelledby=\"route-title\""));
+        assert!(html.contains("<h2 id=\"route-title\""));
+        assert!(html.contains("Take the ferry"));
+    }
+    let sheet = crate::stylesheet();
+    assert!(!sheet.contains("ui-section-in"));
+    assert!(sheet.contains(".ui-reveal[data-reveal=waiting] { opacity:1 }"));
 }
 
 #[test]
@@ -144,26 +199,17 @@ fn section_eyebrows_match_the_public_tag_for_every_tone() {
 
 #[test]
 fn media_bands_keep_the_dark_theme_text_legible_on_the_brightest_frame() {
-    fn luminance(hex: &str) -> f64 {
-        let [red, green, blue] = [0, 2, 4].map(|start| {
-            let byte = u8::from_str_radix(&hex[start..start + 2], 16).unwrap();
-            let value = f64::from(byte) / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * red + 0.7152 * green + 0.0722 * blue
-    }
-
+    let luminance =
+        |hex: &str| crate::theme::luminance(u32::from_str_radix(&hex[..6], 16).unwrap(), 0);
     let sheet = crate::stylesheet();
     let dark = sheet.split_once("[data-theme=\"dark\"] {").unwrap().1;
     let text = dark.split_once("--text: #").unwrap().1;
+    let focus = dark.split_once("--accent: #").unwrap().1;
     // White at 36% brightness rounds up to #5c5c5c even where the gradient is clear.
     assert!(hero::CSS.contains("filter:brightness(.36)"));
     assert!(hero::CSS.contains(".ui-media-band .ui-section-lead { color:var(--text) }"));
     assert!((luminance(text) + 0.05) / (luminance("5c5c5c") + 0.05) >= 4.5);
+    assert!((luminance(focus) + 0.05) / (luminance("5c5c5c") + 0.05) >= 3.0);
 }
 
 #[test]

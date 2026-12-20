@@ -11,6 +11,7 @@ mod popover;
 pub use floating::Side;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use floating::use_window_events;
+pub(crate) use floating::{use_outside, use_position, use_tooltip_escape};
 pub use menu::*;
 pub use popover::*;
 pub(crate) const MENU_CSS: &str = menu::CSS;

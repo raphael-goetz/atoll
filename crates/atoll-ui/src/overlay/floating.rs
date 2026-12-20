@@ -105,7 +105,7 @@ pub(crate) fn use_window_events(
     });
 }
 
-pub(super) fn use_outside(_root: &str, _on_dismiss: EventHandler<()>) {
+pub(crate) fn use_outside(_root: &str, _on_dismiss: EventHandler<()>) {
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
@@ -121,6 +121,24 @@ pub(super) fn use_outside(_root: &str, _on_dismiss: EventHandler<()>) {
             }
         });
     }
+}
+
+// A hover hint can be visible while focus is elsewhere. Handle Escape before
+// a containing dialog sees the same key, without changing keyboard focus.
+pub(crate) fn use_tooltip_escape(_on_escape: EventHandler<()>) {
+    #[cfg(target_arch = "wasm32")]
+    use_window_events(&["keydown"], move |event| {
+        use wasm_bindgen::JsCast;
+        if let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>()
+            && key.key() == "Escape"
+            && !key.is_composing()
+            && !key.default_prevented()
+        {
+            key.prevent_default();
+            key.stop_propagation();
+            _on_escape.call(());
+        }
+    });
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -162,7 +180,7 @@ fn measure(anchor: &str, panel: &str, side: Side, point: Option<(f64, f64)>) -> 
 struct ParentPosition(Signal<Option<(f64, f64)>>);
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn use_position(
+pub(crate) fn use_position(
     anchor: &str,
     panel: &str,
     side: Side,
@@ -207,7 +225,7 @@ pub(super) fn use_position(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn use_position(_: &str, _: &str, _: Side, _: Option<(f64, f64)>) -> Vec<Attribute> {
+pub(crate) fn use_position(_: &str, _: &str, _: Side, _: Option<(f64, f64)>) -> Vec<Attribute> {
     Vec::new()
 }
 

@@ -1,20 +1,9 @@
 //! A single item button and its non-interactive description.
 
 use super::{ChatText, chat_plain_text};
+use crate::overlay::{use_outside, use_position, use_tooltip_escape};
 use crate::{Glyph, Icon, Rarity, Side};
 use dioxus::prelude::*;
-
-// The overlay module keeps its placement hook private. Compile the same source
-// here for rich tips so offsets, flipping and viewport clamping stay in sync.
-#[cfg(target_arch = "wasm32")]
-#[path = "../overlay/floating.rs"]
-#[allow(unreachable_pub)]
-mod floating;
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn use_slot_boundary(id: &str, cancel: EventHandler<()>) {
-    floating::use_outside(id, cancel);
-}
 
 /// Display data for an occupied slot. Use `None` for an empty slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,36 +87,9 @@ pub fn ItemTooltip(id: String, item: ItemStack) -> Element {
 
 #[component]
 fn FloatingItem(id: String, item: ItemStack, side: Side, dismiss: EventHandler<()>) -> Element {
-    #[cfg(target_arch = "wasm32")]
-    let placement = {
-        use wasm_bindgen::JsCast;
-        let edge = match side {
-            Side::Left => floating::Side::Left,
-            Side::Right => floating::Side::Right,
-            Side::Top => floating::Side::Top,
-            Side::Bottom => floating::Side::Bottom,
-        };
-        let attrs = floating::use_position(&id, &format!("{id}-panel"), edge, None);
-        floating::use_outside(&format!("{id}-root"), dismiss);
-        // A hover hint can be open while the keyboard is elsewhere.
-        crate::overlay::use_window_events(&["keydown"], move |event| {
-            if let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>()
-                && key.key() == "Escape"
-                && !key.is_composing()
-                && !key.default_prevented()
-            {
-                key.prevent_default();
-                key.stop_propagation();
-                dismiss.call(());
-            }
-        });
-        attrs
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let placement = {
-        let _ = (side, dismiss);
-        Vec::<Attribute>::new()
-    };
+    let placement = use_position(&id, &format!("{id}-panel"), side, None);
+    use_outside(&format!("{id}-root"), dismiss);
+    use_tooltip_escape(dismiss);
     rsx! {
         div { class: "ui-floating ui-item-panel", id: "{id}-panel", ..placement,
             ItemTooltip { id: "{id}-tip", item }
@@ -285,7 +247,10 @@ pub(super) const CSS: &str = r#"
 }
 .ui-item-slot:disabled { background:var(--canvas); border-color:var(--border) }
 .ui-item-slot:disabled .ui-item-art { filter:grayscale(1); opacity:.55 }
-.ui-item-art { display:grid; place-items:center; inline-size:40px; block-size:40px; position:relative }
+.ui-item-art {
+  display:grid; place-items:center; position:relative;
+  inline-size:min(40px,var(--slot-size) - var(--space-2)); aspect-ratio:1
+}
 .ui-item-art img { inline-size:100%; block-size:100%; object-fit:contain; image-rendering:pixelated }
 .ui-item-slot:enabled .ui-item-art[data-glint=true]::after {
   content:""; position:absolute; inset:0;
@@ -297,13 +262,13 @@ pub(super) const CSS: &str = r#"
   font:var(--type-label); letter-spacing:var(--tracking-label); line-height:1;
   background:rgb(0 0 0 / .8); color:var(--chat-white); padding-inline:var(--space-half) }
 .ui-item-durability { position:absolute; inset:auto var(--space-1) var(--space-1);
-  block-size:6px; background:var(--chat-black); border:1px solid var(--chat-black) }
+  block-size:var(--space-1h); background:var(--chat-black); border:var(--stroke-hairline) solid var(--chat-black) }
 .ui-item-durability > span { display:block; block-size:100%; background:var(--chat-green) }
 .ui-item-slot:has(.ui-item-durability) .ui-item-count { inset-block-end:var(--space-3) }
 .ui-floating.ui-item-panel { border:0; background:transparent; inline-size:max-content }
 .ui-item-tip {
   --tier:var(--rarity-common); color:var(--text); background:rgb(10 6 22 / .95);
-  border:var(--stroke-strong) solid var(--tier); display:grid; gap:var(--space-1);
+  border:var(--stroke-strong) solid var(--tier); display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1);
   padding:var(--space-3) var(--space-4); overflow-wrap:anywhere; white-space:normal;
   inline-size:fit-content; max-inline-size:min(100%,22rem,100vw - var(--space-4));
   font:var(--type-label); letter-spacing:var(--tracking-label)
@@ -327,6 +292,23 @@ pub(super) const CSS: &str = r#"
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_tooltip_uses_the_shared_floating_panel_at_every_edge() {
+        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+            let html = crate::game::render(side, |side| {
+                rsx! {
+                    FloatingItem {
+                        id: "loot", item: ItemStack::new("Pearl", "/pearl.png"), side, dismiss: |_| {},
+                    }
+                }
+            });
+            assert!(html.contains("class=\"ui-floating ui-item-panel\""));
+            assert!(html.contains("id=\"loot-panel\""));
+            assert!(html.contains("id=\"loot-tip\" role=\"tooltip\""));
+            assert!(html.contains("Pearl"));
+        }
+    }
 
     #[test]
     fn item_pixels_durability_and_formatted_descriptions_stay_accessible() {

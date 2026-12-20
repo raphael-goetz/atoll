@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     Alert, AlertTone, Button, ButtonVariant, ControlSize, EmptyKind, EmptyState, Glyph, Icon,
-    Status, StatusPill, Tag, TagSize, focus_id,
+    Status, StatusPill, Tag, TagSize, Toolbar, ToolbarAction, ToolbarPriority::*, focus_id,
 };
 use dioxus::{html::input_data::MouseButton, prelude::*};
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ pub struct PlayerFlow {
 /// A top-down network snapshot. Give the graph a document-unique `id`.
 /// Up and Down follow routes, Left and Right visit nodes in reading order.
 /// Selecting a node in either view emits the same stable ID. A narrow
-/// container shows the table alone. Pass a reason to block selection without
+/// container shows a stacked list of the same routes. Pass a reason to block selection without
 /// blocking inspection. The owner decides when to replace the snapshot.
 #[component]
 pub fn TopologyGraph(
@@ -77,6 +77,27 @@ pub fn TopologyGraph(
         routes.entry(&flow.from).or_default().push(flow);
     }
     let expanded = show_data || layout.is_err();
+    let select_node = |node: &TopologyNode| {
+        let key = node.id.clone();
+        rsx! {
+            Button { label: node.label.clone(), size: ControlSize::Small,
+                variant: ButtonVariant::Link, pressed: selected.read().as_ref() == Some(&node.id),
+                disabled, described_by: disabled.then(|| format!("{id}-reason")),
+                on_press: move |_| choose.call(key.clone())
+            }
+        }
+    };
+    let route_summary = |flow: &PlayerFlow| {
+        let name = targets
+            .get(&flow.to)
+            .map_or("Unknown instance", |name| name.as_str());
+        rsx! {
+            div { class: "ui-topology-transfer",
+                span { "To {name}" }
+                span { code { {count(flow.players)} } " players" }
+            }
+        }
+    };
     rsx! {
         section { class: "ui-chart ui-topology", id: "{id}",
             div { class: "ui-chart-head",
@@ -103,11 +124,7 @@ pub fn TopologyGraph(
                         tr {
                             th { scope: "row",
                                 if index == 0 {
-                                    Button { label: node.label.clone(), size: ControlSize::Small,
-                                        variant: ButtonVariant::Link, pressed: selected.read().as_ref() == Some(&node.id),
-                                        disabled, described_by: disabled.then(|| format!("{id}-reason")),
-                                        on_press: { let key = node.id.clone(); move |_| choose.call(key.clone()) }
-                                    }
+                                    {select_node(node)}
                                 } else {
                                     "{node.label}"
                                 }
@@ -132,6 +149,25 @@ pub fn TopologyGraph(
                         td { {targets.get(&flow.to).map_or("Unknown instance", |name| name.as_str())} }
                         td { "data-numeric": "true", {count(flow.players)} }
                     }
+                }
+            }
+            ul { class: "ui-topology-list", role: "list", aria_label: "{title} · Player transfers · {period}",
+                for node in &nodes {
+                    li {
+                        {select_node(node)}
+                        div { class: "ui-row",
+                            Tag { label: node.role.label(), tone: node.role.tone(), size: TagSize::Small }
+                            StatusPill { status: node.status }
+                        }
+                        if let Some(edges) = routes.get(&node.id) {
+                            for edge in edges { {route_summary(edge)} }
+                        } else {
+                            span { "No outgoing route" }
+                        }
+                    }
+                }
+                for flow in flows.iter().filter(|flow| !targets.contains_key(&flow.from)) {
+                    li { "Unknown source" {route_summary(flow)} }
                 }
             }
         }
@@ -280,6 +316,45 @@ fn Diagram(
         .position(|node| Some(&node.node.id) == focused.read().as_ref())
         .unwrap_or_default();
     let stage = format!("{id}-stage");
+    let mut commands = vec![
+        ToolbarAction::new("Zoom out", Primary, move || magnify(-25)).disabled(zoom == MIN_ZOOM),
+        ToolbarAction::new("Zoom in", Primary, move || magnify(25)).disabled(zoom == MAX_ZOOM),
+        ToolbarAction::new("Reset view", Secondary, move || camera.set(RESET)).icon(Glyph::Retry),
+    ];
+    for (direction, icon, dx, dy) in [
+        ("left", Glyph::ArrowLeft, -144., 0.),
+        ("up", Glyph::ArrowUp, 0., -112.),
+        ("down", Glyph::ArrowDown, 0., 112.),
+        ("right", Glyph::ArrowRight, 144., 0.),
+    ] {
+        let next = frame.bounded(Camera {
+            x: position.x + dx,
+            y: position.y + dy,
+            ..position
+        });
+        commands.push(
+            ToolbarAction::new(format!("Pan {direction}"), Tertiary, move || {
+                camera.set(next)
+            })
+            .id(format!("{id}-pan-{direction}"))
+            .disabled(next == position)
+            .icon_only(icon)
+            .controls(stage.clone()),
+        );
+    }
+    commands.push(
+        ToolbarAction::new(
+            if paused() {
+                "Resume motion"
+            } else {
+                "Pause motion"
+            },
+            Primary,
+            move || paused.toggle(),
+        )
+        .id(format!("{id}-motion"))
+        .icon(if paused() { Glyph::Play } else { Glyph::Pause }),
+    );
     let finish = move |event: PointerEvent| {
         if drag().is_some_and(|action| action.pointer == event.pointer_id()) {
             drag.set(None);
@@ -287,29 +362,10 @@ fn Diagram(
     };
     rsx! {
         div { class: "ui-stack ui-topology-diagram",
-            div { class: "ui-topology-tools ui-row", role: "group", aria_label: "Diagram controls",
-                div { class: "ui-row",
-                    Button { label: "Zoom out", size: ControlSize::Small, disabled: zoom == MIN_ZOOM,
-                        on_press: move |_| magnify(-25) }
+            div { class: "ui-topology-tools", role: "group", aria_label: "Diagram controls",
+                Toolbar { label: "{title} diagram", actions: commands,
                     code { "{zoom}%" }
-                    Button { label: "Zoom in", size: ControlSize::Small, disabled: zoom == MAX_ZOOM,
-                        on_press: move |_| magnify(25) }
-                    Button { label: "Reset view", size: ControlSize::Small, icon: Glyph::Retry,
-                        on_press: move |_| camera.set(RESET) }
                 }
-                div { class: "ui-row ui-topology-pan",
-                    for (label, icon, dx, dy) in [
-                        ("Pan left", Glyph::ArrowRight, -144., 0.), ("Pan up", Glyph::ArrowUp, 0., -112.),
-                        ("Pan down", Glyph::ArrowDown, 0., 112.), ("Pan right", Glyph::ArrowRight, 144., 0.),
-                    ] {
-                        Button { label, size: ControlSize::Small, icon, icon_only: true, controls: stage.clone(),
-                            disabled: frame.bounded(Camera { x: position.x + dx, y: position.y + dy, ..position }) == position,
-                            on_press: move |_| camera.set(frame.bounded(Camera { x: position.x + dx, y: position.y + dy, ..position })) }
-                    }
-                }
-                Button { label: if paused() { "Resume motion" } else { "Pause motion" },
-                    size: ControlSize::Small, icon: if paused() { Glyph::Play } else { Glyph::Pause },
-                    on_press: move |_| paused.toggle() }
             }
             div { id: "{stage}", class: "ui-topology-stage", "data-dragging": "{drag().is_some()}",
                 onresize: move |event| {
@@ -435,10 +491,10 @@ fn Connections(layout: Rc<Layout>) -> Element {
 
 pub(super) const CSS: &str = r#"
 .ui-topology { container:ui-topology / inline-size }
-.ui-topology-tools { justify-content:space-between; gap:var(--space-3) }
 .ui-topology-tools code { inline-size:5ch; text-align:center }
-.ui-topology-pan { direction:ltr; gap:var(--space-1h) }
-.ui-topology-pan > :first-child svg { transform:scaleX(-1) }
+.ui-topology-tools .ui-toolbar-action:has([id$="-pan-left"]) { margin-inline-start:auto }
+/* Panning describes physical directions in either writing direction. */
+.ui-topology-tools :is(.ui-btn[id*="-pan-"],.ui-menu-item) svg[data-directional=true] { transform:none }
 .ui-topology-stage {
     background:var(--canvas-band); background-image:radial-gradient(var(--border) 1px, transparent 1px);
     background-size:16px 16px; border:var(--stroke-hairline) solid var(--border);
@@ -481,14 +537,26 @@ pub(super) const CSS: &str = r#"
 .ui-topology .ui-samples .ui-btn { max-inline-size:18rem; text-transform:none; font:var(--type-code); letter-spacing:var(--tracking-code) }
 .ui-topology-examples { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:var(--space-4) }
 .ui-topology-examples > div { display:grid; gap:var(--space-2); grid-template-rows:auto 92px }
-@container ui-topology (width < 42rem) { .ui-topology-diagram { display:none } }
+.ui-topology-list { display:none; margin:0; padding:0; list-style:none }
+@container ui-topology (width < 42rem) {
+    .ui-topology-diagram,.ui-topology > .ui-chart-data { display:none }
+    .ui-topology-list,.ui-topology-list > li { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-2) }
+    .ui-topology-list > li { padding:var(--space-3); background:var(--canvas-band); border:var(--stroke-hairline) solid var(--card-edge) }
+    .ui-topology-list .ui-btn {
+        justify-self:start; justify-content:start; text-align:start; text-transform:none;
+        font:var(--type-code); letter-spacing:var(--tracking-code); padding-inline:var(--space-1)
+    }
+    .ui-topology-list .ui-btn-text > span { white-space:normal; overflow-wrap:anywhere; overflow:visible }
+    .ui-topology-transfer { display:flex; flex-wrap:wrap; justify-content:space-between; gap:var(--space-1) var(--space-3) }
+    .ui-topology-transfer > span { max-inline-size:100%; overflow-wrap:anywhere }
+}
 @media (prefers-reduced-motion:no-preference) {
     .ui-topology-graph[data-paused=false] [data-live=true] .ui-topology-route {
         animation:ui-topology-flow 600ms linear infinite
     }
 }
 @keyframes ui-topology-flow { to { stroke-dashoffset:-12 } }
-@media (prefers-reduced-motion:reduce) { .ui-topology-tools > button { display:none } }
+@media (prefers-reduced-motion:reduce) { .ui-topology-tools .ui-toolbar-action:has([id$="-motion"]) { display:none } }
 @media (forced-colors:active) {
     .ui-topology-edges,.ui-topology-edges [data-live=true] { color:CanvasText }
     .ui-topology-edges text { fill:CanvasText; stroke:Canvas }
@@ -595,6 +663,40 @@ mod tests {
         assert!(CSS.contains("@media (prefers-reduced-motion:no-preference)"));
         assert!(CSS.contains("@container ui-topology"));
         assert!(CSS.contains("var(--series-1)"));
+    }
+
+    #[test]
+    fn narrow_graph_lists_all_destinations_and_full_selectable_names() {
+        let html = render(|| {
+            let mut network = nodes();
+            network[0].label = "Gateway-with-a-long-instance-name".into();
+            network[1].label = "Pier-with-a-long-instance-name".into();
+            rsx! {
+                TopologyGraph { id: "phone", title: "Phone routes", period: "Last hour",
+                    nodes: network, flows: vec![flow("edge","pier",1284), flow("edge","race",0)],
+                    initial_selected: "edge", show_data: false }
+            }
+        });
+        let list = html.split_once("class=\"ui-topology-list\"").unwrap().1;
+        assert_eq!(list.matches("<li>").count(), 3);
+        assert_eq!(list.matches("class=\"ui-topology-transfer\"").count(), 2);
+        for expected in [
+            "Gateway-with-a-long-instance-name",
+            "To Pier-with-a-long-instance-name",
+            "To Sky race",
+            "1,284",
+            "No outgoing route",
+            "aria-pressed=\"true\"",
+        ] {
+            assert!(list.contains(expected), "{expected}");
+        }
+        assert!(CSS.contains("@container ui-topology (width < 42rem)"));
+        assert!(
+            CSS.contains(".ui-topology-diagram,.ui-topology > .ui-chart-data { display:none }")
+        );
+        assert!(CSS.contains(
+            ".ui-topology-list .ui-btn-text > span { white-space:normal; overflow-wrap:anywhere"
+        ));
     }
 
     #[test]

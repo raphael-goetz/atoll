@@ -2,8 +2,11 @@ use std::cmp::Ordering;
 
 use dioxus::prelude::*;
 
-use super::{EmptyKind, EmptyState, Skeleton, Status, StatusPill};
-use crate::{Button, ButtonVariant, ControlSize, Glyph, Icon, ReadState, focus_id};
+use super::{EmptyKind, EmptyState, Skeleton, Status, StatusPill, format_number};
+use crate::{
+    Button, ButtonVariant, ControlSize, Glyph, Icon, ReadState, Toolbar, ToolbarAction,
+    ToolbarPriority, focus_id,
+};
 
 const PAGE_SIZE: usize = 25;
 
@@ -23,7 +26,7 @@ pub struct TableColumn {
 pub enum TableCell {
     /// Escaped plain text.
     Text(String),
-    /// A sortable quantity and its locale-formatted display value.
+    /// A sortable quantity and its display value. Plain numbers receive grouping.
     Number(f64, String),
     /// A marked operational state.
     Status(Status),
@@ -34,7 +37,8 @@ pub enum TableCell {
 impl TableCell {
     fn render(&self) -> Element {
         match self {
-            Self::Text(text) | Self::Number(_, text) => rsx! { "{text}" },
+            Self::Text(text) => rsx! { "{text}" },
+            Self::Number(_, text) => rsx! { {format_number(text)} },
             Self::Status(status) => rsx! { StatusPill { status: *status } },
             Self::Unavailable => rsx! { "Unavailable" },
         }
@@ -284,54 +288,61 @@ pub fn DataTable(
     ));
     let selectable = selection != TableSelection::None;
     let span = headings.len() + usize::from(selectable) + usize::from(has_actions);
+    let result_count = format_number(count);
     let status = sorting.map(|s| {
         format!(
-            "{} · {} · {count} results",
+            "{} · {} · {result_count} results",
             headings[s.column],
             s.direction()
         )
     });
     let page_ids = ids.clone();
     let has_details = columns.iter().any(|column| column.secondary);
+    let updates = (pending_rows > 0).then(|| {
+        ToolbarAction::new(
+            format!("Show new rows ({})", format_number(pending_rows)),
+            ToolbarPriority::Primary,
+            move || on_intent.call(TableIntent::ShowNewRows),
+        )
+    });
     rsx! {
         section { class: "ui-data-table", "data-compact": "{compact}",
             div { class: "ui-data-toolbar",
-                h3 { id: "{id}-title", class: "ui-data-heading", tabindex: "-1", "{title}" }
-                if loading {
-                    span { class: "ui-data-caption", role: "status", "Loading rows…" }
-                } else if has_response {
-                    span { class: "ui-data-caption", "{count} results" }
-                }
-                if let ReadState::Stale { last_updated, .. } = &rows {
-                    span { role: "status",
-                        StatusPill { status: Status::Stale }
-                        " Last updated {last_updated}"
+                div { class: "ui-row",
+                    h3 { id: "{id}-title", class: "ui-data-heading", tabindex: "-1", "{title}" }
+                    if loading {
+                        span { class: "ui-data-caption", role: "status", "Loading rows…" }
+                    } else if has_response {
+                        span { class: "ui-data-caption", "{result_count} results" }
                     }
-                }
-                {filters}
-                if has_details && count > 0 {
-                    details { class: "ui-row-details",
-                        summary {
-                            if let Some(order) = sorting {
-                                "Sort by {headings[order.column]} · {order.direction()}"
-                            } else {
-                                "Sort by column"
-                            }
-                        }
-                        div { class: "ui-row",
-                            for (i, label) in headings.iter().enumerate() {
-                                Button {
-                                    key: "{i}", size: ControlSize::Small,
-                                    label: format!("{label} · {}", TableSort::toggle(sorting, i).direction()),
-                                    on_press: move |_| sort_by(i),
-                                }
-                            }
+                    if let ReadState::Stale { last_updated, .. } = &rows {
+                        span { role: "status",
+                            StatusPill { status: Status::Stale }
+                            " Last updated {last_updated}"
                         }
                     }
                 }
-                if pending_rows > 0 {
-                    Button { label: "Show new rows ({pending_rows})", size: ControlSize::Small,
-                        on_press: move |_| on_intent.call(TableIntent::ShowNewRows) }
+                if filters.is_some() || updates.is_some() {
+                    Toolbar { label: "{title} records", actions: updates.into_iter().collect::<Vec<_>>(),
+                        {filters}
+                    }
+                }
+            }
+            if has_details && count > 0 {
+                details { class: "ui-row-details",
+                    summary {
+                        if let Some(order) = sorting {
+                            "Sort by {headings[order.column]} · {order.direction()}"
+                        } else {
+                            "Sort by column"
+                        }
+                    }
+                    Toolbar { label: "Sort {title}",
+                        actions: headings.iter().enumerate().map(|(i, label)| {
+                            ToolbarAction::new(format!("{label} · {}", TableSort::toggle(sorting, i).direction()),
+                                ToolbarPriority::for_index(i), move || sort_by(i))
+                        }).collect::<Vec<_>>()
+                    }
                 }
             }
             div { class: "ui-sr-only", role: "status", {status} }
@@ -480,7 +491,7 @@ pub fn DataTable(
             }
             if count > 0 {
                 div { class: "ui-data-paging",
-                    span { role: "status", "{start + 1}–{end} of {count}" }
+                    span { role: "status", "{format_number(start + 1)}–{format_number(end)} of {result_count}" }
                     button { r#type: "button", aria_disabled: "{current == 0}",
                         onclick: move |_| if current > 0 { change_page(current - 1); }, "Previous" }
                     button { r#type: "button", aria_disabled: "{current == last}",
@@ -567,9 +578,16 @@ pub(crate) const CSS: &str = r#"
     background:var(--surface); color:var(--text); border:var(--stroke-hairline) solid var(--card-edge,var(--border));
     border-radius:var(--radius-panel); align-content:start; overflow-wrap:anywhere
 }
-.ui-data-toolbar,.ui-data-paging {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)}
+.ui-data-paging {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)}
 :where(.ui-data-toolbar,.ui-data-paging) > * {max-inline-size:100%}
-.ui-data-toolbar {min-block-size:var(--layout-toolbar)}
+.ui-data-toolbar {display:grid; grid-template-columns:minmax(0,1fr); align-items:center; gap:var(--space-2); min-block-size:var(--layout-toolbar)}
+.ui-data-toolbar .ui-toolbar {justify-content:flex-end}
+@container ui-records (width < 48rem) {
+    .ui-data-toolbar .ui-toolbar {justify-content:flex-start}
+}
+@container ui-records (width >= 48rem) {
+    .ui-data-toolbar:has(.ui-toolbar) {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
 .ui-data-toolbar .ui-data-caption {margin-inline-end:auto}
 .ui-data-table .ui-data-scroll :is(td,th) {padding-block:0; overflow-wrap:normal}
 .ui-data-table tbody th > a {max-inline-size:100%}
@@ -633,6 +651,19 @@ pub(crate) const CSS: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn grouping_preserves_numeric_precision_and_leaves_text_cells_alone() {
+        let html = dioxus::ssr::render_element(rsx! {
+            span { {TableCell::Number(1234.5, "1234.50".into()).render()} }
+            span { {TableCell::Number(2., "2 / 4".into()).render()} }
+            span { {TableCell::Text("1234".into()).render()} }
+        });
+        assert!(html.contains(">1,234.50</span>"));
+        assert!(html.contains(">2 / 4</span>"));
+        assert!(html.contains(">1234</span>"));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

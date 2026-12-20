@@ -64,11 +64,15 @@ fn toggle_full_screen(_scope: ScopeId) -> bool {
 /// Square work surface with a named action toolbar. The same mounted pane,
 /// including its scroll position and unsaved controls, enters full screen.
 /// Supply a more specific accessible label when several titles are identical.
+/// Use `commands` for responsive actions. The original `actions` slot accepts
+/// custom controls and metadata beside the title.
 #[component]
 pub fn PaneFrame(
     title: String,
     label: Option<String>,
     actions: Option<Element>,
+    #[props(default)] mut commands: Vec<ToolbarAction>,
+    search: Option<Element>,
     children: Element,
 ) -> Element {
     let label = label.unwrap_or_else(|| title.clone());
@@ -77,99 +81,29 @@ pub fn PaneFrame(
     let mut failed = use_signal(|| false);
     #[cfg(target_arch = "wasm32")]
     use_full_screen(scope, active, failed);
+    let standalone = commands.is_empty() && search.is_none();
+    commands.push(ToolbarAction::new(
+        if active() {
+            "Exit full screen"
+        } else {
+            "Full screen"
+        },
+        if standalone { Primary } else { Tertiary },
+        move || failed.set(!toggle_full_screen(scope)),
+    ));
     rsx! {
         section {
             class: "ui-pane", aria_label: "{label}", id: dom_id(scope),
-            header { class: "ui-pane-bar",
-                h3 { "{title}" }
-                PaneToolbar { label: "{label} actions",
+            header { class: "ui-pane-bar ui-pane-header", "data-standalone": "{standalone}",
+                div { class: "ui-row ui-pane-heading",
+                    h3 { "{title}" }
                     {actions}
-                    Button {
-                        size: ControlSize::Small, label: if active() { "Exit full screen" } else { "Full screen" },
-                        on_press: move |_| failed.set(!toggle_full_screen(scope)),
-                    }
                 }
-                if failed() {
-                    span { role: "status", "Full screen is unavailable in this browser." }
-                }
+                Toolbar { label: "{label} actions", actions: commands, {search} }
             }
-            {children}
-        }
-    }
-}
-
-// Buttons share one Tab stop. Preserve native cursor and menu keys on the
-// search and filter controls, which have their own Tab stops.
-#[cfg(target_arch = "wasm32")]
-fn rove(scope: ScopeId, event: Option<&KeyboardEvent>) {
-    use wasm_bindgen::JsCast;
-    use web_sys::HtmlElement;
-    let Some(bar) = element(&dom_id(scope)) else {
-        return;
-    };
-    let Ok(nodes) = bar.query_selector_all("button:enabled") else {
-        return;
-    };
-    let buttons: Vec<_> = (0..nodes.length())
-        .filter_map(|i| nodes.get(i)?.dyn_into::<HtmlElement>().ok())
-        .collect();
-    let count = buttons.len();
-    if count == 0 {
-        return;
-    }
-    let focus = bar.owner_document().and_then(|d| d.active_element());
-    let current = buttons
-        .iter()
-        .position(|b| Some(b.as_ref()) == focus.as_ref());
-    let next = if let Some(event) = event {
-        let Some(index) = current else { return };
-        let rtl = bar.matches(":dir(rtl)").unwrap_or(false);
-        let next = match event.key() {
-            Key::Home => 0,
-            Key::End => count - 1,
-            Key::ArrowLeft | Key::ArrowRight => {
-                if (event.key() == Key::ArrowRight) ^ rtl {
-                    (index + 1) % count
-                } else {
-                    (index + count - 1) % count
-                }
+            if failed() {
+                span { class: "ui-pane-foot", role: "status", "Full screen is unavailable in this browser." }
             }
-            _ => return,
-        };
-        event.prevent_default();
-        event.stop_propagation();
-        next
-    } else {
-        current
-            .or_else(|| buttons.iter().position(|b| b.tab_index() == 0))
-            .unwrap_or_default()
-    };
-    for (index, button) in buttons.iter().enumerate() {
-        button.set_tab_index(if index == next { 0 } else { -1 });
-    }
-    if event.is_some() {
-        let _ = buttons[next].focus();
-    }
-}
-
-#[component]
-pub(super) fn PaneToolbar(label: String, children: Element) -> Element {
-    let scope = dioxus::core::current_scope_id();
-    #[cfg(target_arch = "wasm32")]
-    dioxus::core::queue_effect(move || rove(scope, None));
-    rsx! {
-        div {
-            class: "ui-pane-tools", role: "toolbar", aria_label: "{label}", id: dom_id(scope),
-            onfocusin: move |_| {
-                #[cfg(target_arch = "wasm32")]
-                rove(scope, None);
-            },
-            onkeydown: move |event| {
-                if event.default_action_enabled() && !event.is_composing() && event.modifiers().is_empty() {
-                    #[cfg(target_arch = "wasm32")]
-                    rove(scope, Some(&event));
-                }
-            },
             {children}
         }
     }

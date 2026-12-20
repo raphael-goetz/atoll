@@ -139,6 +139,14 @@ fn standalone_bar_delegates_the_sheet_without_dangling_ids() {
     assert!(html.contains("data-managed=\"false\""));
     assert!(html.contains("aria-haspopup=\"dialog\" aria-expanded=\"true\""));
     assert!(html.contains("href=\"/maps\""));
+    assert!(html.contains("class=\"ui-bar-extra\""));
+    assert!(
+        CSS.contains(".ui-bar[data-managed=false] .ui-bar-row { display: flex; flex-wrap: wrap")
+    );
+    assert!(CSS.contains(
+        ".ui-bar[data-managed=false] .ui-bar-extra { display: flex; max-inline-size: 100%"
+    ));
+    assert!(CSS.contains(".ui-bar-brand .ui-wordmark { flex-shrink: 1 }"));
 }
 
 #[test]

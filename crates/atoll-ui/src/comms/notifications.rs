@@ -88,7 +88,7 @@ pub fn NotificationCenter(
     rsx! {
         div { class: "ui-notification-center",
             span { class: "ui-sr-only", role: "status", aria_live: "polite", aria_atomic: "true", "{label}" }
-            Popover { id: id.clone(), label, title: "Notifications", initial_open, disabled,
+            Popover { id: id.clone(), label, icon: Glyph::Bell, title: "Notifications", initial_open, disabled,
                 if let Some(error) = error {
                     Alert { tone: AlertTone::Danger, title: "Notifications unavailable", body: error }
                 } else if loading {
@@ -121,28 +121,12 @@ pub fn NotificationCenter(
                     }
                 }
             }
-            // The shared popover owns its trigger and focus management.
-            // Keep the decorative bell on that trigger's grid cell.
-            svg { class: "ui-icon ui-notification-bell", "aria-hidden": "true", view_box: "0 0 24 24",
-                width: "16", height: "16", fill: "none", stroke: "currentColor",
-                stroke_width: "1.8", stroke_linecap: "round", stroke_linejoin: "round",
-                path { d: "M5 11a7 7 0 0 1 14 0v3l2 3H3l2-3zM12 2v2M10 20q2 3 4 0" }
-            }
         }
     }
 }
 
 pub(super) const CSS: &str = r#"
-.ui-notification-center {
-    display:inline-grid; grid-template-columns:minmax(0,1fr); justify-items:start; align-items:center;
-    inline-size:fit-content; max-inline-size:100%; color:var(--text)
-}
-.ui-notification-center > .ui-popover-root { display:contents }
-.ui-notification-center > .ui-popover-root > .ui-btn {
-    grid-area:1 / 1; padding-inline-start:calc(var(--space-5) + var(--icon-inline))
-}
-.ui-notification-bell { grid-area:1 / 1; position:relative; margin-inline-start:var(--space-3); pointer-events:none }
-.ui-notification-center:has(> .ui-popover-root > button:disabled) .ui-notification-bell { color:var(--muted) }
+.ui-notification-center { inline-size:fit-content; max-inline-size:100% }
 .ui-notification-center .ui-popover { inline-size:24rem; grid-template-columns:minmax(0,1fr) }
 .ui-notification-actions { justify-content:space-between }
 .ui-notification-list { display:grid; gap:var(--space-4) }
@@ -243,7 +227,6 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         for cue in [
-            "ui-notification-bell",
             "role=\"status\"",
             "aria-live=\"polite\"",
             "2 unread notifications",
@@ -258,6 +241,17 @@ mod tests {
         ] {
             assert!(html.contains(cue), "{cue} missing from {html}");
         }
+        let trigger = html
+            .split_once("<button ")
+            .unwrap()
+            .1
+            .split_once("</button>")
+            .unwrap()
+            .0;
+        let bell = dioxus::ssr::render_element(rsx! { crate::Icon { glyph: Glyph::Bell } });
+        assert!(trigger.contains("id=\"feed-trigger\""));
+        assert!(trigger.find(&bell).unwrap() < trigger.find("2 unread notifications").unwrap());
+        assert_eq!(html.matches(&bell).count(), 1);
         assert_eq!(html.matches("<ul ").count(), 2);
         assert_eq!(html.matches(">Unread<").count(), 2);
         assert_eq!(

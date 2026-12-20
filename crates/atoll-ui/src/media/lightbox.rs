@@ -1,7 +1,7 @@
 //! Pixel inspection at whole multiples of the source dimensions.
 
 use super::carousel::step;
-use crate::{Button, Modal};
+use crate::{Glyph, Modal, Toolbar, ToolbarAction, ToolbarPriority};
 use dioxus::prelude::*;
 
 /// One image with a trusted source, meaningful text alternative and intrinsic pixel size.
@@ -50,6 +50,8 @@ pub fn Lightbox(
     #[props(default = 1)] initial_zoom: u8,
     on_dismiss: EventHandler<()>,
 ) -> Element {
+    use ToolbarPriority::{Primary, Secondary};
+
     let count = images.len();
     let mut index = use_signal(|| initial_index);
     let active = index().min(count.saturating_sub(1));
@@ -62,6 +64,31 @@ pub fn Lightbox(
     };
     let viewport = format!("{id}-image");
     let mut resize = move |delta| zoom.set(zoom_step(zoom(), delta));
+    let toolbar_label = format!("{title} image controls");
+    let mut actions = Vec::new();
+    if count > 1 {
+        actions.push(
+            ToolbarAction::new("Previous image", Primary, move || navigate(false))
+                .icon_only(Glyph::ChevronRight)
+                .controls(viewport.clone()),
+        );
+        actions.push(
+            ToolbarAction::new("Next image", Primary, move || navigate(true))
+                .icon_only(Glyph::ChevronRight)
+                .controls(viewport.clone()),
+        );
+    }
+    let priority = if count > 1 { Secondary } else { Primary };
+    actions.push(
+        ToolbarAction::new("Zoom out", priority, move || resize(-1))
+            .controls(viewport.clone())
+            .disabled(scale == 1),
+    );
+    actions.push(
+        ToolbarAction::new("Zoom in", priority, move || resize(1))
+            .controls(viewport.clone())
+            .disabled(scale == MAX_ZOOM),
+    );
     rsx! {
         div {
             class: "ui-lightbox",
@@ -85,23 +112,18 @@ pub fn Lightbox(
                 if let Some(image) = images.get(active) {
                     div { class: "ui-lightbox-layout",
                         ImageViewport { id: viewport.clone(), image: image.clone(), active, scale }
-                        div { class: "ui-row ui-lightbox-controls",
-                            div { class: "ui-row", role: "group", aria_label: "Images",
-                                Button { label: "Previous image", controls: viewport.clone(), disabled: count < 2,
-                                    on_press: move |_| navigate(false) }
-                                Button { label: "Next image", controls: viewport.clone(), disabled: count < 2,
-                                    on_press: move |_| navigate(true) }
-                            }
+                        div { class: "ui-lightbox-controls",
+                            onkeydown: move |event| {
+                                // Arrows move between tools or through their menu, never to another image.
+                                if matches!(event.key(), Key::ArrowLeft | Key::ArrowRight) {
+                                    event.stop_propagation();
+                                }
+                            },
                             p { role: "status", class: "ui-caption", aria_atomic: "true",
                                 "Image {active + 1} of {count} · {scale}×"
                                 span { class: "ui-sr-only", " · {image.alt}" }
                             }
-                            div { class: "ui-row", role: "group", aria_label: "Zoom",
-                                Button { label: "Zoom out", controls: viewport.clone(), disabled: scale == 1,
-                                    on_press: move |_| resize(-1) }
-                                Button { label: "Zoom in", controls: viewport.clone(), disabled: scale == MAX_ZOOM,
-                                    on_press: move |_| resize(1) }
-                            }
+                            Toolbar { label: toolbar_label, actions }
                         }
                         p { id: "{viewport}-help", class: "ui-lightbox-help",
                             "Drag or use the arrow keys on the image to pan. Press 0 for actual size."
@@ -219,7 +241,8 @@ pub(super) const CSS: &str = r#"
 .ui-lightbox > dialog > .ui-panel-actions { display:none }
 .ui-lightbox > dialog > .ui-panel-body { flex:1 1 auto }
 .ui-lightbox-layout {
-  display:grid; grid-template-rows:minmax(8rem,1fr) auto auto;
+  display:grid; grid-template-rows:minmax(8rem,1fr) auto auto; grid-template-columns:minmax(0,1fr);
+  container:ui-lightbox / inline-size;
   block-size:100%; gap:var(--space-4)
 }
 .ui-lightbox-image {
@@ -230,7 +253,12 @@ pub(super) const CSS: &str = r#"
 .ui-lightbox-image:active { cursor:grabbing }
 .ui-lightbox-image > * { margin:auto; flex:none; pointer-events:none }
 .ui-lightbox-image > p { max-inline-size:100%; padding:var(--space-4) }
-.ui-lightbox-controls { justify-content:space-between; gap:var(--space-4) }
+.ui-lightbox-controls { display:grid; align-items:center; grid-template-columns:minmax(0,1fr); gap:var(--space-2) }
+.ui-lightbox-controls .ui-toolbar-action:first-child .ui-icon { rotate:180deg }
+@container ui-lightbox (width >= 28rem) {
+  .ui-lightbox-controls { grid-template-columns:fit-content(40%) minmax(0,1fr) }
+  .ui-lightbox-controls .ui-toolbar { justify-content:flex-end }
+}
 .ui-lightbox-help { color:var(--muted) }
 .ui-lightbox > dialog:not(:modal) .ui-lightbox-image { block-size:clamp(12rem,40dvh,26rem) }
 "#;
@@ -279,6 +307,8 @@ mod tests {
             "width=\"96\"",
             "height=\"48\"",
             "Image 2 of 2 · 3×",
+            "role=\"toolbar\" aria-label=\"Tile details image controls\"",
+            "aria-label=\"More for Tile details image controls\"",
             "Previous image",
             "Next image",
             "Zoom in",
@@ -287,7 +317,25 @@ mod tests {
             assert!(html.contains(part), "missing {part} in {html}");
         }
         assert_eq!(html.matches("aria-controls=\"art-image\"").count(), 4);
+        assert_eq!(html.matches("data-priority=\"primary\"").count(), 2);
+        assert_eq!(html.matches("data-priority=\"secondary\"").count(), 2);
         assert!(!html.contains("one.png"));
+    }
+
+    #[test]
+    fn a_single_image_keeps_zoom_controls_visible_even_on_a_phone() {
+        let html = render(|| {
+            rsx! {
+                Lightbox { id: "art", title: "Tile", images: vec![LightboxImage::new("pier.png", "Pier", 16, 16)],
+                    on_dismiss: |_| {} }
+            }
+        });
+        assert_eq!(html.matches("data-priority=\"primary\"").count(), 2);
+        assert_eq!(html.matches("aria-controls=\"art-image\"").count(), 2);
+        assert!(!html.contains("Previous image"));
+        assert!(!html.contains("More for"));
+        assert!(html.contains("Zoom in") && html.contains("Zoom out"));
+        assert!(html.contains(" disabled"));
     }
 
     #[test]

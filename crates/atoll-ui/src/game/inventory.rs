@@ -254,8 +254,7 @@ fn SlotGrid(
         }
     });
     use_effect(use_reactive((&disabled, &slots), move |_| cancel.call(())));
-    #[cfg(target_arch = "wasm32")]
-    super::item::use_slot_boundary(&id, cancel);
+    crate::overlay::use_outside(&id, cancel);
     let measure = {
         let id = id.clone();
         use_callback(move |()| {
@@ -318,6 +317,14 @@ fn SlotGrid(
                 guidance: "Add a row to place items." }
         };
     }
+    // Use the longest row for every slot, including an incomplete final row.
+    let tracks = columns.min(len);
+    let sizing = vec![Attribute::new(
+        "--slot-columns",
+        tracks.to_string(),
+        Some("style"),
+        false,
+    )];
     rsx! {
         div { class: "ui-slot-group",
             span { id: "{id}-help", class: "ui-sr-only",
@@ -328,7 +335,7 @@ fn SlotGrid(
                 }
             }
             div { id: "{id}", class: "ui-inventory", role: "grid", dir: "ltr",
-                aria_label: label, aria_describedby: "{id}-help", aria_disabled: "{disabled}",
+                aria_label: label, aria_describedby: "{id}-help", aria_disabled: "{disabled}", aria_colcount: "{tracks}",
                 "data-hotbar": "{hotbar}", "data-dragging": "{drag.is_some()}", "data-holding": "{source.is_some()}",
                 "data-scrolls": "{overflow()}",
                 onresize: move |_| measure.call(()),
@@ -383,6 +390,7 @@ fn SlotGrid(
                 },
                 onlostpointercapture: cancel_pointer,
                 onpointercancel: cancel_pointer,
+                ..sizing,
                 for (row, entries) in slots.chunks(columns).enumerate() {
                     div { class: "ui-slot-row", role: "row",
                         for (offset, item) in entries.iter().enumerate() {
@@ -435,18 +443,39 @@ fn SlotGrid(
 }
 
 pub(super) const CSS: &str = r#"
-.ui-slot-group { min-inline-size:0; max-inline-size:100% }
-.ui-inventory { display:grid; overflow-x:auto; gap:var(--space-1); padding:var(--space-1);
-  grid-template-columns:max-content; max-inline-size:100%; inline-size:fit-content; scroll-padding-inline:var(--space-1) }
-.ui-slot-row { display:flex; gap:var(--space-1) }
-.ui-slot-row > [role=gridcell] { display:grid; justify-items:center; gap:var(--space-1) }
+.ui-slot-group { container:ui-slots / inline-size; min-inline-size:0; max-inline-size:100% }
+.ui-inventory {
+  /* Reserve the focus ring on both edges. At the 36px floor, close the
+     gaps and share at most the two-pixel border between neighboring slots. */
+  --slot-room:calc(100cqi - 2 * var(--space-1));
+  --slot-gap:clamp(calc(-1 * var(--stroke-strong)),
+    (var(--slot-room) - var(--slot-columns) * var(--size-md)) / max(1,var(--slot-columns) - 1),var(--space-1));
+  --slot-fit:clamp(var(--size-md),
+    (var(--slot-room) + var(--slot-gap)) / var(--slot-columns) - var(--slot-gap),max(56px,3.5rem));
+  display:grid; gap:var(--space-1); padding:var(--space-1); grid-template-columns:max-content;
+  inline-size:fit-content; max-inline-size:100%;
+  /* Wider custom rows can still exceed the available pane at minimum size. */
+  overflow-x:auto; scroll-padding-inline:var(--space-1)
+}
+.ui-slot-row { display:flex }
+.ui-slot-row > [role=gridcell] {
+  display:grid; justify-items:center; gap:var(--space-1); flex:none; inline-size:var(--slot-fit)
+}
+.ui-slot-row > [role=gridcell] + [role=gridcell] { margin-inline-start:var(--slot-gap) }
+.ui-slot-row .ui-item-slot {
+  --slot-size:var(--slot-fit); min-inline-size:var(--size-md); min-block-size:var(--size-md)
+}
 .ui-slot-row [aria-selected=true] .ui-caption { color:var(--accent); text-decoration:underline }
 .ui-inventory[data-hotbar=false][data-holding=false] .ui-item-slot[data-filled=true]:enabled { cursor:grab }
 .ui-inventory[data-hotbar=false][data-holding=false][data-scrolls=false] .ui-item-slot[data-filled=true]:enabled { touch-action:none }
 .ui-inventory[data-dragging=true] .ui-item-slot:enabled { cursor:grabbing }
 .ui-inventory[data-dragging=true] [aria-selected=true] .ui-item-art { opacity:.55 }
 .ui-slot-row [data-target=true] .ui-item-slot { border:var(--stroke-strong) dashed var(--success); background:var(--success-soft) }
-.ui-slot-row .ui-item-slot:focus-visible { z-index:1 }
+.ui-slot-row .ui-item-slot:is(:hover,[aria-pressed=true]),.ui-slot-row [data-target=true] .ui-item-slot { z-index:1 }
+.ui-slot-row .ui-item-slot:focus-visible { z-index:2 }
+@media (width < 364px) {
+  .ui-main > .ui-slot-group { margin-inline:calc(-1 * var(--ui-gutter)); max-inline-size:none }
+}
 "#;
 
 #[cfg(test)]
@@ -571,6 +600,7 @@ mod tests {
             }
         });
         assert!(html.contains("role=\"grid\"") && html.contains("aria-label=\"Supplies\""));
+        assert!(html.contains("aria-colcount=\"2\"") && html.contains("--slot-columns:2"));
         assert_eq!(html.matches("role=\"row\"").count(), 2);
         assert_eq!(html.matches("role=\"gridcell\"").count(), 3);
         assert_eq!(html.matches("tabindex=\"0\"").count(), 1);
@@ -587,6 +617,39 @@ mod tests {
         assert!(html.contains("Slot 1, Coral, count 16") && html.contains("Slot 2, Empty slot"));
         assert!(html.contains("25% durability") && html.contains("Enchanted"));
         assert!(!html.contains("supplies-slot-1-tip"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn nine_slot_rows_share_the_phone_layout_and_scale_the_art() {
+        let html = crate::game::render((), |_| {
+            rsx! {
+                InventoryGrid { id: "pack", label: "Backpack", slots: vec![None; 10], on_change: |_| {} }
+                Hotbar { id: "belt", slots: vec![], selected: 0, on_select: |_| {} }
+            }
+        });
+        for cue in [
+            "class=\"ui-slot-group\"",
+            "class=\"ui-inventory\"",
+            "aria-colcount=\"9\"",
+            "--slot-columns:9",
+        ] {
+            assert_eq!(html.matches(cue).count(), 2, "{cue}");
+        }
+        assert_eq!(html.matches("class=\"ui-slot-row\"").count(), 3);
+        let sheet = crate::stylesheet();
+        for cue in [
+            "container:ui-slots / inline-size",
+            "--size-md: 36px",
+            "--slot-room:calc(100cqi - 2 * var(--space-1))",
+            "--slot-gap:clamp(calc(-1 * var(--stroke-strong))",
+            "--slot-fit:clamp(var(--size-md)",
+            "margin-inline-start:var(--slot-gap)",
+            "inline-size:min(40px,var(--slot-size) - var(--space-2))",
+            "max-inline-size:min(100%,22rem,100vw - var(--space-4))",
+        ] {
+            assert!(sheet.contains(cue), "missing {cue}");
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

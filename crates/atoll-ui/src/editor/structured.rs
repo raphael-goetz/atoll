@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Button, ButtonVariant, ControlSize, Glyph, PaneFrame, SearchField, focus_id};
+use crate::{
+    Button, ButtonVariant, ControlSize, Glyph, PaneFrame, SearchField, ToolbarAction,
+    ToolbarPriority, focus_id,
+};
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -279,7 +282,11 @@ pub fn StructuredView(
         };
     rsx! {
         PaneFrame { title: label.clone(),
-            actions: rsx! {
+            commands: vec![
+                ToolbarAction::new("Expand all", ToolbarPriority::Secondary, move || active.write().set_all(true)).disabled(!expandable),
+                ToolbarAction::new("Collapse all", ToolbarPriority::Tertiary, move || active.write().set_all(false)).disabled(!expandable),
+            ],
+            search: rsx! {
                 SearchField { id, label: "Find keys or values", size: ControlSize::Small, value: text.clone(),
                     on_edit: move |input| {
                         query.set(input);
@@ -287,10 +294,6 @@ pub fn StructuredView(
                         feedback.set(None);
                     },
                 }
-                Button { label: "Expand all", size: ControlSize::Small, disabled: !expandable,
-                    on_press: move |_| active.write().set_all(true) }
-                Button { label: "Collapse all", size: ControlSize::Small, disabled: !expandable,
-                    on_press: move |_| active.write().set_all(false) }
             },
             div { class: "ui-pane-body ui-structured", role: "region", aria_label: "{label} values", tabindex: "0",
                 if found { {view.row("", "", &value, &text)} }

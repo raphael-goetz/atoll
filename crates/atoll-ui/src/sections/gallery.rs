@@ -16,7 +16,7 @@ pub fn SectionsGallery() -> Element {
                 primary: SectionLink::new("Start a network", "#sections-setup"),
                 secondary: SectionLink::new("Explore tools", "#sections-tools"),
             }
-            Section { id: "sections-tools", labelled_by: "sections-tools-title",
+            Section { id: "sections-tools", labelled_by: "sections-tools-title", reveal: false,
                 SectionHeader { id: "sections-tools-title", title: "From first sketch to opening night" }
                 FeatureRow {
                     level: SectionLevel::H3, eyebrow: "World building", tone: SectionTone::Red,
@@ -36,7 +36,7 @@ pub fn SectionsGallery() -> Element {
             StatsBand { label: "Example island network", stats: [
                 ("3", "Islands"), ("12", "Landmarks"), ("4", "Game modes"), ("1", "Host"),
             ].map(|(value, label)| SectionStat { value: value.into(), label: label.into() }).into() }
-            Section { id: "sections-guides", labelled_by: "sections-guides-title",
+            Section { id: "sections-guides", labelled_by: "sections-guides-title", reveal: false,
                 SectionHeader { id: "sections-guides-title", title: "Island field guides", eyebrow: "Documentation", tone: SectionTone::Pink }
                 FeatureGrid {
                     Feature { icon: Glyph::Map, title: "Plan the route", copy: "Mark starting points, shortcuts and safe places to land." }
@@ -44,7 +44,7 @@ pub fn SectionsGallery() -> Element {
                     Feature { icon: Glyph::Players, title: "Run a playtest", copy: "Ask a fresh group to find the finish without a guide." }
                 }
             }
-            Section { band: true, id: "sections-review", labelled_by: "sections-review-title",
+            Section { band: true, id: "sections-review", labelled_by: "sections-review-title", reveal: false,
                 SectionHeader { id: "sections-review-title", centered: true, title: "Before you open the gates",
                     eyebrow: "Release checklist", tone: SectionTone::Amber,
                     lead: "Check what players will see when they arrive." }
@@ -94,7 +94,7 @@ pub fn SectionsGallery() -> Element {
 #[component]
 fn Crew() -> Element {
     rsx! {
-        Section { id: "sections-crew", labelled_by: "sections-crew-title",
+        Section { id: "sections-crew", labelled_by: "sections-crew-title", reveal: false,
             SectionHeader { id: "sections-crew-title", centered: true, title: "The island crew",
                 eyebrow: "Team", tone: SectionTone::Yellow, lead: "Three builders share one test network." }
             FeatureGrid {
@@ -105,7 +105,7 @@ fn Crew() -> Element {
                 TeamCard { avatar: avatar(2), name: "Dusk", role: "Server operator" }
             }
         }
-        Section { id: "sections-notes", band: true, labelled_by: "sections-notes-title",
+        Section { id: "sections-notes", band: true, labelled_by: "sections-notes-title", reveal: false,
             SectionHeader { id: "sections-notes-title", title: "Notes from the playtest", eyebrow: "Field notes", tone: SectionTone::Green }
             Marquee { id: "sections-quotes", label: "Playtest notes",
                 Testimonial { avatar: avatar(0), name: "Ember", role: "World builder", quote: "I moved the spawn two blocks and the lighthouse came into view." }
@@ -131,7 +131,7 @@ fn Crew() -> Element {
 fn SectionStates() -> Element {
     rsx! {
         Section { id: "sections-states", labelled_by: "sections-states-title",
-            SectionHeader { id: "sections-states-title", title: "Setup states" }
+            SectionHeader { id: "sections-states-title", title: "Setup states", reveal: false }
             div { class: "ui-row",
                 for (state, label) in [
                     ("", "Default"), ("ui-preview-hover", "Hover"),
@@ -143,7 +143,7 @@ fn SectionStates() -> Element {
                     }
                 }
             }
-            FeatureGrid {
+            FeatureGrid { reveal: false,
                 BentoCard { title: "Empty", copy: "This network has no lobby yet.", icon: Glyph::Servers,
                     Button { label: "Add lobby", on_press: |_| {} }
                 }
@@ -154,7 +154,7 @@ fn SectionStates() -> Element {
                     Button { label: "Continue", disabled: true, on_press: |_| {} }
                 }
             }
-            FeatureGrid {
+            FeatureGrid { reveal: false,
                 for (id, label, reverse, state) in [
                     ("sections-up", "Upward notes", false, "ui-preview-hover"),
                     ("sections-down", "Downward notes", true, "ui-preview-focus"),

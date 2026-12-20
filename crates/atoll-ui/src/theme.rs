@@ -2,6 +2,21 @@ use dioxus::prelude::*;
 
 use crate::{Button, ButtonVariant, Glyph, Icon};
 
+/// Relative luminance of an sRGB color after mixing in a percentage of white.
+/// A zero percentage measures an opaque theme color directly.
+pub(crate) fn luminance(rgb: u32, white: u8) -> f64 {
+    let channel = |shift: u32| {
+        let byte = f64::from((rgb >> shift) & 255);
+        let c = (byte + (255.0 - byte) * f64::from(white) / 100.0).round() / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
 /// Whole Studio palette. Can also be scoped to an individual preview.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
@@ -211,11 +226,15 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
   transition-timing-function: var(--ease-standard) }
 .ui :is(:disabled,[aria-disabled=true]):not([aria-busy=true]) { cursor: default }
 .ui :where(:disabled,[aria-disabled=true]) { opacity: 1 }
-.ui :where(button,input,select,textarea):disabled { color: var(--muted); border-color: var(--border) }
+.ui :where(button,input,select,textarea):disabled {
+  color: var(--muted); background-color: var(--canvas); border-color: var(--border);
+  -webkit-text-fill-color: currentColor }
 .ui :where(a,button,[role=button])[aria-busy=true] { cursor: progress }
 .ui :where([hidden]) { display: none !important }
 .ui :focus-visible { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
-.ui :where([tabindex],a,button,input,textarea,select,summary) { scroll-margin-block: calc(var(--layout-bar) + var(--space-2)) var(--space-2) }
+.ui :where([tabindex],a,button,input,textarea,select,summary) {
+  scroll-margin-block: calc(var(--layout-bar) + var(--space-2)) var(--space-2);
+  scroll-margin-inline: calc(var(--stroke-offset) + var(--stroke-focus)) }
 .ui::selection,.ui ::selection { background: var(--action); color: var(--on-action); text-shadow:none }
 @supports selector(::-webkit-scrollbar) {
   :where(html:has(.ui),.ui,.ui *)::-webkit-scrollbar { width:10px; height:10px }
@@ -266,6 +285,79 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_rings_use_the_shared_width_and_clearance_in_every_family() {
+        let css: String = crate::stylesheet().split_whitespace().collect();
+        assert!(css.contains(".ui:focus-visible{outline:var(--stroke-focus)solidvar(--focus);outline-offset:var(--stroke-offset)}"));
+        for rule in css.split('}') {
+            let Some((selector, declarations)) = rule.rsplit_once('{') else {
+                continue;
+            };
+            if !selector.contains(":focus-visible") {
+                continue;
+            }
+            for property in declarations.split(';') {
+                if property.starts_with("outline:") {
+                    assert_eq!(
+                        property, "outline:var(--stroke-focus)solidvar(--focus)",
+                        "{selector}"
+                    );
+                }
+                if property.starts_with("outline-offset:") {
+                    assert_eq!(
+                        property, "outline-offset:var(--stroke-offset)",
+                        "{selector}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn footer_and_shell_ink_stays_readable_on_variable_backdrops() {
+        let tokens = include_str!("../../../design/tokens.css");
+        let hex = |s: &str| u32::from_str_radix(&s[..6], 16).unwrap();
+        for mode in ["dark", "light"] {
+            let marker = format!("[data-theme=\"{mode}\"] {{");
+            let palette = tokens
+                .split_once(&marker)
+                .unwrap()
+                .1
+                .split_once('}')
+                .unwrap()
+                .0;
+            let color = |key: &str| hex(palette.split_once(&format!("--{key}: #")).unwrap().1);
+            let check = |ink: &str, fill: u32, minimum: f64| {
+                let a = luminance(color(ink), 0);
+                let b = luminance(fill, 0);
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= minimum, "{mode} {ink} on #{fill:06X} = {ratio}");
+            };
+
+            // Footer stops move monotonically from the center to the edges.
+            let glow = palette
+                .split_once("--glow-footer:")
+                .unwrap()
+                .1
+                .split_once(';')
+                .unwrap()
+                .0;
+            for stop in glow.split('#').skip(1) {
+                for ink in ["text", "muted", "accent"] {
+                    check(ink, hex(stop), 4.5);
+                }
+            }
+
+            // At 82% canvas opacity the worst underlying frame is white in
+            // dark mode and black in light mode. Round towards lower contrast.
+            assert!(crate::shell::CSS.contains("var(--canvas) 82%,transparent"));
+            let bar = if mode == "dark" { 0x2e2e2e } else { 0xd1d1d1 };
+            for ink in ["text", "muted", "accent"] {
+                check(ink, bar, 4.5);
+            }
+        }
+    }
 
     #[component]
     fn PickerFixture(preference: ThemePreference) -> Element {

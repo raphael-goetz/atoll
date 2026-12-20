@@ -212,6 +212,8 @@ fn can_dock(width: f64) -> bool {
 /// by opening a scoped review, never by immediately executing a write.
 /// Optional `descriptions` are keyed by destination URL. Keep any inspector
 /// draft in the owner so closing the drawer cannot discard it.
+/// Use `sidebar_header` for a desktop navigation filter. It stays outside
+/// the navigation landmark so the field keeps its native arrow keys.
 #[component]
 pub fn AppShell(
     title: String,
@@ -227,6 +229,7 @@ pub fn AppShell(
     #[props(default)] editor: bool,
     #[props(default)] initially_collapsed: bool,
     actions: Option<Element>,
+    sidebar_header: Option<Element>,
     tools: Option<Element>,
     wordmark: Option<Element>,
     #[props(default)] descriptions: BTreeMap<String, String>,
@@ -265,6 +268,9 @@ pub fn AppShell(
                 scrolled: scrolled(), on_collapse: move |_| collapsed.toggle(), on_menu: |_| {},
                 on_search: move |_| palette.set(true), on_action }
             div { id: "ui-primary", class: "ui-permanent",
+                if let Some(header) = sidebar_header {
+                    div { class: "ui-sidebar-header", {header} }
+                }
                 Sidebar { id: "ui-nav", groups, current: route, settings, show_brand: false, on_follow: |_| {} }
             }
             div { class: "ui-workspace",
@@ -439,6 +445,9 @@ pub(crate) const CSS: &str = r#"
 /* Keep settings pinned while the group list scrolls. A collapsed group stays
    collapsed when returning from the compact, always-expanded icon rail. */
 .ui-permanent { container: rail / inline-size; min-block-size: 0; z-index: 1 }
+.ui-permanent:has(> .ui-sidebar-header) { display:flex; flex-direction:column }
+.ui-sidebar-header { padding:var(--space-4); background:var(--canvas-band); border-inline-end:var(--stroke-hairline) solid var(--border) }
+.ui-sidebar-header + .ui-sidebar { flex:1 }
 .ui-sidebar { block-size: 100%; display: flex; flex-direction: column; min-block-size: 0;
   background: var(--canvas-band); border-inline-end: var(--stroke-hairline) solid var(--border) }
 .ui-sidebar .ui-brand { padding-inline: var(--space-5); min-block-size: var(--layout-bar) }
@@ -460,6 +469,7 @@ pub(crate) const CSS: &str = r#"
 .ui-navigation .ui-sidebar { border: 0 }
 .ui-navigation .ui-panel-body:has(> .ui-sidebar) { padding: 0 }
 @container rail (width <= 64px) {
+  .ui-sidebar-header { display:none }
   .ui-sidebar .ui-wordmark,.ui-sidebar .ui-nav-name,.ui-nav-count,.ui-nav-head { display: none }
   .ui-sidebar .ui-nav-link,.ui-sidebar .ui-brand { padding: 0; justify-content: center }
   .ui-sidebar .ui-nav-link { border-inline-end: var(--stroke-strong) solid transparent }
@@ -482,12 +492,17 @@ pub(crate) const CSS: &str = r#"
 }
 @media (width < 768px) {
   .ui-shell { grid-template-columns: minmax(0,1fr); --ui-gutter: var(--space-4); --ui-cols: 4; --ui-gap: var(--space-3) }
-  .ui-permanent,.ui-bar-center,.ui-bar > .ui-crumbs,.ui-bar-extra { display: none }
+  .ui-permanent,.ui-permanent:has(> .ui-sidebar-header),.ui-bar-center,.ui-bar > .ui-crumbs,.ui-bar-extra { display: none }
   .ui-mobile-toggle { display: grid; place-items: center }
   .ui-mobile-context { display: block }
-  .ui-bar[data-managed=false] .ui-bar-extra { display: flex }
-  .ui-bar[data-managed=false] .ui-bar-end { max-inline-size: 55vw }
-  .ui-bar[data-managed=false] .ui-bar-center { display: flex; grid-area: 2 / 1 / 3 / -1; justify-content: start }
+  /* A standalone bar keeps its own tools. Let each group use the actual
+     panel width, including when the bar sits inside a padded workspace. */
+  .ui-bar[data-managed=false] .ui-bar-row { display: flex; flex-wrap: wrap; row-gap: var(--space-2) }
+  .ui-bar[data-managed=false] .ui-bar-extra { display: flex; max-inline-size: 100% }
+  .ui-bar[data-managed=false] .ui-bar-end { margin-inline-start: auto }
+  .ui-bar[data-managed=false] .ui-bar-center { display: flex; justify-content: start }
+  .ui-bar-brand .ui-brand { max-inline-size: 100% }
+  .ui-bar-brand .ui-wordmark { flex-shrink: 1 }
   .ui-bar[data-managed=false] .ui-mobile-context { display: none }
   .ui-bar[data-managed=false] > .ui-crumbs { display: block; grid-column: 1 / -1; grid-row: 3 }
   .ui-bar-row { grid-template-columns: minmax(0,1fr) auto }

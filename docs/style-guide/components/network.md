@@ -21,7 +21,7 @@ The diagram flows from top to bottom. Proxies lead to lobbies and queues, then t
 | Alt + wheel or the zoom buttons | Change magnification in 25% steps from 75% to 200%. **Reset view** restores the starting frame. |
 | **View data** | Inspect source, role, health, destination and player count in a keyboard-scrollable table. Selecting a source updates the diagram too. |
 
-Use `initial_selected` for the first selection and `disabled_reason` to explain why selection is unavailable. The table starts open unless `show_data` is false. Below 42rem of usable panel width the table replaces the diagram. A cyclic graph, an unknown endpoint, duplicate routes or invalid IDs yield an error and open the table. Terminal and isolated instances remain visible even without transfers.
+Use `initial_selected` for the first selection and `disabled_reason` to explain why selection is unavailable. The table starts open unless `show_data` is false. A cyclic graph, an unknown endpoint, duplicate routes or invalid IDs yield an error and open the table. Below 42rem of panel width, a stacked list replaces both the diagram and table. Each entry wraps the full instance name, keeps the same selection control and lists all destinations and counts. Terminal and isolated instances remain visible even without transfers.
 
 ## InstanceCard, InstanceGrid and RegionBadge
 
@@ -29,7 +29,7 @@ Give each `InstanceCard` a unique DOM ID and an `InstanceSnapshot`. A snapshot c
 
 `InstanceGrid` groups by `InstanceGrouping::Role` by default. Choose `Region` for alphabetical regions. The grid preserves input order within each group. Pass `on_group_change` to offer a selector and set `group_by` to the chosen value.
 
-Supply only permitted [menu items](overlays.md). An empty list hides the menu. Use `actions_disabled` to show a reason alongside an unavailable trigger. `on_action` returns the instance and action IDs together. Recheck the target and permissions in the owner and use the shared review dialog before a consequential operation.
+Supply only permitted [menu items](overlays.md). An empty list hides the menu. The accessible name of each Actions button includes its instance name. Use `actions_disabled` to show a reason alongside an unavailable trigger. `on_action` returns the instance and action IDs together. Recheck the target and permissions in the owner and use the shared review dialog before a consequential operation.
 
 ## Availability and activity
 

@@ -22,7 +22,7 @@ pub fn FeatureRow(
             Reveal { class: "ui-feature-halves", enabled: reveal, stagger_ms: 50,
                 img { class: "ui-feature-image", src: image, alt, loading: "lazy", width: "640", height: "360" }
                 div { class: "ui-feature-body",
-                    SectionHeader { title, lead: copy, eyebrow, tone, level }
+                    SectionHeader { title, lead: copy, eyebrow, tone, level, reveal: false }
                     if let Some(link) = action { SectionAction { link } }
                 }
             }
@@ -102,7 +102,6 @@ pub(super) const CSS: &str = r#"
   image-rendering:pixelated; background:var(--surface); border:var(--stroke-hairline) solid var(--card-edge);
 }
 .ui-feature-body { display:flex; flex-direction:column; align-items:flex-start; gap:var(--space-6) }
-.ui-feature-body > .ui-section-header { animation:none }
 .ui-feature-body > * { max-inline-size:100% }
 .ui-feature-body > .ui-btn { min-inline-size:min(100%,10rem) }
 @container ui-feature (width >= 44rem) {

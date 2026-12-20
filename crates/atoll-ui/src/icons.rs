@@ -27,6 +27,7 @@ glyphs! {
     Files => "M6 3h8l5 5v13H6zM14 3v6h5M9 13h7m-7 4h5",
     Shield => "M12 3 4 6v5q0 7 8 10 8-3 8-10V6zM9 12l2 2 4-5",
     Chat => "M3 4h18v13H10l-6 4v-4H3zM7 9h10M7 13h6",
+    Bell => "M5 11a7 7 0 0 1 14 0v3l2 3H3l2-3zM12 2v2M10 20q2 3 4 0",
     Settings => "M3 7h4m4 0h10M7 4h4v6H7zM3 17h10m4 0h4m-8-3h4v6h-4z",
     Menu => "M3 5h18M3 12h18M3 19h18",
     Search => "M4 10a6.5 6.5 0 1 1 13 0 6.5 6.5 0 1 1-13 0ZM15 15l6 6",
@@ -46,6 +47,7 @@ glyphs! {
     Retry => "M4 11a8 8 0 1 1 2 7M4 5v6h6",
     ArrowUp => "M12 20V4m-7 7 7-7 7 7",
     ArrowDown => "M12 4v16m-7-7 7 7 7-7",
+    ArrowLeft => "M20 12H4m7-7-7 7 7 7",
     ArrowRight => "M4 12h16m-7-7 7 7-7 7",
     ChevronDown => "M5 9l7 7 7-7",
     ChevronUp => "M5 15l7-7 7 7",
@@ -60,7 +62,10 @@ glyphs! {
 /// A stroke icon in control (16), navigation (20) or feature (24) size.
 #[component]
 pub fn Icon(glyph: Glyph, #[props(default = 16)] size: u16) -> Element {
-    let directional = matches!(glyph, Glyph::ArrowRight | Glyph::ChevronRight);
+    let directional = matches!(
+        glyph,
+        Glyph::ArrowLeft | Glyph::ArrowRight | Glyph::ChevronRight
+    );
     rsx! {
         svg { class: "ui-icon", "data-directional": "{directional}", "aria-hidden": "true",
             width: "{size}", height: "{size}", view_box: "0 0 24 24", fill: "none",

@@ -8,18 +8,27 @@ fn follow_end(_id: &str) {
     }
 }
 
-#[component]
-pub(super) fn FollowControls(
+pub(super) fn follow_actions(
     paused: bool,
-    on_pause: EventHandler<()>,
-    on_jump: EventHandler<()>,
-) -> Element {
-    rsx! {
-        Button { label: "Pause", icon: Glyph::Pause, size: ControlSize::Small,
-            pressed: paused, on_press: on_pause }
-        Button { label: "Follow", icon: Glyph::Play, size: ControlSize::Small,
-            pressed: !paused, on_press: on_jump }
-    }
+    mut on_pause: impl FnMut(()) + 'static,
+    mut on_jump: impl FnMut(()) + 'static,
+) -> [ToolbarAction; 2] {
+    [
+        ToolbarAction::new(
+            "Pause",
+            if paused { Secondary } else { Primary },
+            move || on_pause(()),
+        )
+        .icon_only(Glyph::Pause)
+        .pressed(paused),
+        ToolbarAction::new(
+            "Follow",
+            if paused { Primary } else { Secondary },
+            move || on_jump(()),
+        )
+        .icon_only(Glyph::Play)
+        .pressed(!paused),
+    ]
 }
 
 /// Keep controls and the pending count outside the live region. Resizing a
@@ -69,18 +78,21 @@ pub(super) fn Terminal(
         }
         if paused {
             div { class: "ui-pane-foot ui-pane-jump",
-                span { class: "ui-pane-meta", "Paused · {incoming} new" }
-                Button { label: "Announce count", size: ControlSize::Small, variant: ButtonVariant::Quiet,
-                    on_press: move |_| announcement.set(format!("{incoming} new records")) }
-                span { class: "ui-sr-only", role: "status", "{announcement}" }
-                Button { label: "Jump to latest", icon: Glyph::ArrowDown,
-                    variant: ButtonVariant::Primary, size: ControlSize::Small,
-                    on_press: { let id = id.clone(); move |_| {
-                        crate::focus_id(&id);
-                        announcement.set(String::new());
-                        on_jump.call(());
-                    } }
+                Toolbar { label: "{label} updates", actions: vec![
+                    ToolbarAction::new("Announce count", Secondary, move || announcement.set(format!("{incoming} new records")))
+                        .variant(ButtonVariant::Quiet),
+                    ToolbarAction::new("Jump to latest", Primary, {
+                        let id = id.clone();
+                        move || {
+                            crate::focus_id(&id);
+                            announcement.set(String::new());
+                            on_jump.call(());
+                        }
+                    }).icon(Glyph::ArrowDown).variant(ButtonVariant::Primary),
+                ],
+                    span { class: "ui-pane-meta", "Paused · {incoming} new" }
                 }
+                span { class: "ui-sr-only", role: "status", "{announcement}" }
             }
         }
     }

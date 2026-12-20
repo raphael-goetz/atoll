@@ -2,7 +2,7 @@
 //! series slots by identity so colors survive reordering and refreshes.
 
 use super::{SampleTable, count, duration};
-use crate::{SeriesSlot, Status, StatusPill};
+use crate::{SeriesSlot, Status, StatusPill, format_number};
 use dioxus::prelude::*;
 
 /// Scale and direction of a [Gauge].
@@ -62,7 +62,7 @@ pub fn Gauge(
         (Status::Healthy, "Healthy", SeriesSlot::Square)
     };
     let comparison = if low { "≤" } else { "≥" };
-    let reading = format!("{value}{unit}");
+    let reading = format!("{}{unit}", format_number(value));
     let arc = "M14 100A86 86 0 0 1 186 100";
     rsx! {
         section { class: "ui-chart ui-gauge",
@@ -92,8 +92,8 @@ pub fn Gauge(
                 span { class: "ui-stat-value", "{reading}" }
             }
             div { class: "ui-gauge-key",
-                span { "Warning {comparison} {warning}{unit}" }
-                span { "Critical {comparison} {critical}{unit}" }
+                span { "Warning {comparison} {format_number(warning)}{unit}" }
+                span { "Critical {comparison} {format_number(critical)}{unit}" }
             }
         }
     }

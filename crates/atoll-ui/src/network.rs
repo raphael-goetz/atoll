@@ -19,7 +19,7 @@ pub use topology::*;
 
 use crate::{
     Alert, AlertTone, Button, EmptyKind, EmptyState, ReadState, Skeleton, Status, StatusPill,
-    TagTone,
+    TagTone, format_number as count,
 };
 use dioxus::prelude::*;
 
@@ -64,14 +64,6 @@ impl InstanceRole {
             Self::Build => TagTone::Amber,
         }
     }
-}
-
-fn count(value: u64) -> String {
-    let mut digits = value.to_string();
-    for index in (1..digits.len()).rev().skip(2).step_by(3) {
-        digits.insert(index, ',');
-    }
-    digits
 }
 
 // Keep the two largest adjacent units. The underlying times stay in seconds.

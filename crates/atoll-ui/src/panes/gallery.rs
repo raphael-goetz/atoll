@@ -102,21 +102,27 @@ pub fn PanesGallery() -> Element {
     let sample = "# Lobby defaults\nname = \"Driftwood\"\ncapacity = 64\nopen = true";
     rsx! {
         div { class: "ui-stack ui-pane-examples",
+            div { class: "ui-row",
+                span { class: "ui-preview-hover",
+                    Button { label: "Hover", size: ControlSize::Small, on_press: |_| {} }
+                }
+                span { class: "ui-preview-focus",
+                    Button { label: "Focus", size: ControlSize::Small, on_press: |_| {} }
+                }
+                span { class: "ui-preview-press",
+                    Button { label: "Active", size: ControlSize::Small, on_press: |_| {} }
+                }
+                Button { label: "Disabled", size: ControlSize::Small, disabled: true, on_press: |_| {} }
+                Button { label: "Reload", size: ControlSize::Small, pending: "Loading", on_press: |_| {} }
+            }
             PaneFrame {
                 title: "Work panes",
-                actions: rsx! {
-                    span { class: "ui-preview-hover",
-                        Button { label: "Hover", size: ControlSize::Small, on_press: |_| {} }
-                    }
-                    span { class: "ui-preview-focus",
-                        Button { label: "Focus", size: ControlSize::Small, on_press: |_| {} }
-                    }
-                    span { class: "ui-preview-press",
-                        Button { label: "Active", size: ControlSize::Small, on_press: |_| {} }
-                    }
-                    Button { label: "Disabled", size: ControlSize::Small, disabled: true, on_press: |_| {} }
-                    Button { label: "Reload", size: ControlSize::Small, pending: "Loading", on_press: |_| {} }
-                },
+                commands: vec![
+                    ToolbarAction::new("Save draft", Primary, || {}).variant(crate::ButtonVariant::Primary),
+                    ToolbarAction::new("Copy", Secondary, || {}).icon(Glyph::Copy),
+                    ToolbarAction::new("Wrap", Secondary, || {}).pressed(true),
+                    ToolbarAction::new("Export", Tertiary, || {}).disabled(true),
+                ],
                 PaneSplit {
                     id: "sample-split", label: "Lobby configuration", initial_percent: 55,
                     primary: rsx! {

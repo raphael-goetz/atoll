@@ -1,7 +1,10 @@
 //! Text tools for Studio. Owners supply authorized, scoped data and handle operations.
 //! Server output admits only a small palette of game colors, never HTML or ANSI.
 
-use crate::{Button, Connection, ConnectionStatus, ControlSize, Glyph, Icon, Scope};
+use crate::{
+    Button, Connection, ConnectionStatus, ControlSize, Glyph, Icon, Scope, Toolbar, ToolbarAction,
+    ToolbarPriority::{Primary, Secondary, Tertiary},
+};
 use dioxus::prelude::*;
 
 mod chat;
@@ -92,14 +95,14 @@ impl Tools {
 }
 
 #[component]
-fn TextTools(mut tools: Tools, count: usize, text: String, copy_label: String) -> Element {
+fn FindText(mut tools: Tools, count: usize) -> Element {
     let position = tools.index(count) + 1;
     let query = (tools.query)();
     rsx! {
         label { class: "ui-pane-field",
-            "Find"
+            span { class: "ui-pane-find-label", "Find" }
             input {
-                r#type: "search", placeholder: "Find text", value: "{query}",
+                r#type: "search", aria_label: "Find", placeholder: "Find text", value: "{query}",
                 oninput: move |event| {
                     tools.query.set(event.value());
                     tools.cursor.set(0);
@@ -116,48 +119,80 @@ fn TextTools(mut tools: Tools, count: usize, text: String, copy_label: String) -
             span { role: "status",
                 if count == 0 { "No matches" } else { "{position} of {count}" }
             }
-            Button { label: "Find previous", icon: Glyph::ChevronUp, icon_only: true, size: ControlSize::Small,
-                disabled: count == 0, on_press: move |_| tools.step(count, true) }
-            Button { label: "Find next", icon: Glyph::ChevronDown, icon_only: true, size: ControlSize::Small,
-                disabled: count == 0, on_press: move |_| tools.step(count, false) }
         }
-        Button { label: "Wrap", size: ControlSize::Small, pressed: (tools.wrap)(),
-            on_press: move |_| tools.wrap.toggle() }
-        CopyButton { text, label: copy_label }
     }
 }
 
-#[component]
-fn CopyButton(text: String, label: String) -> Element {
+fn use_text_actions(
+    mut tools: Tools,
+    count: usize,
+    text: String,
+    copy_label: &str,
+) -> (Vec<ToolbarAction>, Element) {
+    let mut actions = Vec::new();
+    if !tools.query.read().is_empty() {
+        for (label, icon, previous) in [
+            ("Find previous", Glyph::ChevronUp, true),
+            ("Find next", Glyph::ChevronDown, false),
+        ] {
+            actions.push(
+                ToolbarAction::new(label, Secondary, move || tools.step(count, previous))
+                    .disabled(count == 0)
+                    .icon_only(icon),
+            );
+        }
+    }
+    actions.push(
+        ToolbarAction::new("Wrap", Secondary, move || tools.wrap.toggle()).pressed((tools.wrap)()),
+    );
+    let (copy, feedback) = use_copy_action(text, copy_label, Tertiary);
+    actions.push(copy);
+    (actions, feedback)
+}
+
+fn use_copy_action(
+    text: String,
+    label: &str,
+    priority: crate::ToolbarPriority,
+) -> (ToolbarAction, Element) {
     let mut feedback = use_signal(|| "");
     let mut attempt = use_signal(|| 0u64);
-    rsx! {
-        Button {
-            label, size: ControlSize::Small, disabled: text.is_empty(),
-            icon: if feedback() == "Copied" { Glyph::Check } else { Glyph::Copy },
-            on_press: move |_| {
-                let text = text.clone();
-                let ticket = attempt().wrapping_add(1);
-                attempt.set(ticket);
-                feedback.set("");
-                spawn(async move {
-                    let copied = copy(&text).await;
-                    if attempt() != ticket { return; }
-                    if copied {
-                        feedback.set("Copied");
-                        #[cfg(target_arch = "wasm32")]
-                        {
-                            gloo_timers::future::TimeoutFuture::new(2000).await;
-                            if attempt() == ticket { feedback.set(""); }
-                        }
-                    } else {
-                        feedback.set("Select the text to copy it manually.");
-                    }
-                });
+    let disabled = text.is_empty();
+    let copy_text = use_callback(move |()| {
+        let text = text.clone();
+        let ticket = attempt().wrapping_add(1);
+        attempt.set(ticket);
+        feedback.set("");
+        spawn(async move {
+            let copied = copy(&text).await;
+            if attempt() != ticket {
+                return;
             }
-        }
-        span { role: "status", class: "ui-pane-meta ui-copy-status", "{feedback}" }
-    }
+            if copied {
+                feedback.set("Copied");
+                #[cfg(target_arch = "wasm32")]
+                {
+                    gloo_timers::future::TimeoutFuture::new(2000).await;
+                    if attempt() == ticket {
+                        feedback.set("");
+                    }
+                }
+            } else {
+                feedback.set("Select the text to copy it manually.");
+            }
+        });
+    });
+    let action = ToolbarAction::new(label, priority, move || copy_text.call(()))
+        .disabled(disabled)
+        .icon(if feedback() == "Copied" {
+            Glyph::Check
+        } else {
+            Glyph::Copy
+        });
+    (
+        action,
+        rsx! { span { role: "status", class: "ui-pane-meta ui-copy-status", "{feedback}" } },
+    )
 }
 
 async fn copy(_text: &str) -> bool {
@@ -236,22 +271,37 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-pane:fullscreen > * { flex:none }
 .ui-pane:fullscreen > .ui-pane-body { flex:1 0 200px; max-block-size:none }
-.ui-pane-bar,.ui-pane-foot,.ui-pane-tools {
-  display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2);
-}
 .ui-pane-bar,.ui-pane-foot {
+  display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2);
   min-block-size:var(--layout-toolbar); padding:var(--space-1h) var(--space-3);
 }
 .ui-pane-bar { border-block-end:var(--stroke-hairline) solid var(--card-edge,var(--border)) }
 .ui-pane-filters { background:var(--surface); padding-block:var(--space-3) }
 .ui-pane-foot { border-block-start:var(--stroke-hairline) solid var(--border); min-block-size:var(--size-md) }
-.ui-pane-bar > *, .ui-pane-foot > *, .ui-pane-tools > * { max-inline-size:100% }
+.ui-pane-bar > *, .ui-pane-foot > * { max-inline-size:100% }
+.ui-pane-header { display:grid; grid-template-columns:fit-content(32%) minmax(0,1fr) }
+.ui-pane-header[data-standalone=true] { grid-template-columns:minmax(0,1fr) 11rem }
+.ui-pane-heading { row-gap:var(--space-1) }
+.ui-pane-header .ui-toolbar,.ui-pane-foot .ui-toolbar { justify-content:flex-end }
+.ui-pane .ui-toolbar .ui-pane-field { flex:1 1 10rem; max-inline-size:14rem; flex-wrap:nowrap }
+.ui-pane .ui-toolbar .ui-pane-field input { flex:1 1 0; inline-size:0; padding-inline:var(--space-2) }
+.ui-pane .ui-toolbar [role=status] { font:var(--type-code); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ui-pane .ui-toolbar .ui-field { flex:1 1 12rem; max-inline-size:20rem }
+.ui-pane .ui-toolbar > .ui-field { margin-inline-end:auto }
+.ui-pane-filters .ui-toolbar { flex:1 1 27rem }
+.ui-log-history [id$="-previous"] svg { rotate:180deg }
+.ui-log-history .ui-pane-meta { margin-inline-end:auto }
+@container ui-toolbar (width < 24rem) {
+  .ui-pane-find-label { display:none }
+  .ui-pane .ui-toolbar .ui-pane-field { flex-basis:5rem; min-inline-size:var(--ui-target) }
+  .ui-pane .ui-toolbar [role=status] { max-inline-size:5rem }
+}
 .ui-pane-bar h3 {
   font:400 1.75rem/1 var(--font-display,ui-monospace); letter-spacing:normal;
   margin:0; margin-inline-end:auto;
 }
 .ui-pane-meta { color:var(--muted); font:var(--type-body); letter-spacing:var(--tracking-body) }
-.ui-pane-tools .ui-pane-meta:not(.ui-copy-status) { font:var(--type-code); letter-spacing:var(--tracking-code) }
+.ui-pane-heading .ui-pane-meta:not(.ui-copy-status) { font:var(--type-code); letter-spacing:var(--tracking-code) }
 .ui-copy-status:empty { position:absolute }
 .ui-pane-bar > .ui-field { flex-flow:row wrap; align-items:center }
 .ui-pane-field { display:flex; align-items:center; gap:var(--space-1h); flex-wrap:wrap }
@@ -340,7 +390,9 @@ pub(crate) const CSS: &str = r#"
 @container ui-pane (width < 768px) {
   .ui-pane-filters > .ui-field,.ui-pane-field:not(.ui-console-prompt) { flex:1 1 100% }
   .ui-pane-filters .ui-field-box,.ui-pane-field input { flex:1 1 8rem }
-  .ui-pane-tools { flex:1 1 100% }
+  .ui-pane-header { grid-template-columns:minmax(0,1fr) }
+  .ui-pane-header[data-standalone=true] { grid-template-columns:minmax(0,1fr) min(48%,11rem) }
+  .ui-pane-header[data-standalone=false] .ui-toolbar { justify-content:flex-start }
   .ui-log-line { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 var(--space-2); margin-block-end:var(--space-2) }
   .ui-log-line .ui-log-source,.ui-log-line .ui-log-message { grid-column:1/-1 }
   .ui-pane-body .ui-log-line .ui-log-message { white-space:pre-wrap; overflow-wrap:anywhere }

@@ -1,18 +1,7 @@
 use dioxus::prelude::*;
 
+use super::number::{compact_number, format_number, with_separator as format_count};
 use crate::{Glyph, Icon};
-
-fn format_count(value: u64, separator: &str) -> String {
-    let digits = value.to_string();
-    let mut text = String::new();
-    for (index, digit) in digits.char_indices() {
-        if index != 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push_str(separator);
-        }
-        text.push(digit);
-    }
-    text
-}
 
 /// An unsigned count that steps up once on first intersection. Use an empty
 /// `separator` for ungrouped digits. SSR, assistive technology and users who
@@ -61,10 +50,10 @@ pub fn AnimatedCounter(
 /// A metric is either a confirmed, formatted reading or explicitly unavailable.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reading {
-    /// A locale-formatted value, a unit, a signed comparison with a named
+    /// A value, a unit, a signed comparison with a named
     /// interval, and equally spaced samples (missing samples leave gaps).
     Available {
-        /// Formatted value, without the unit.
+        /// Display value, without the unit. Plain numbers receive grouping.
         value: String,
         /// Unit, or an empty string for a count with a self-explanatory name.
         unit: String,
@@ -85,9 +74,9 @@ fn metric_value(value: &str, animate: bool) -> Element {
         && let Ok(count) = value.parse::<u64>()
         && count.to_string() == value
     {
-        return rsx! { AnimatedCounter { value: count, separator: "" } };
+        return rsx! { AnimatedCounter { value: count } };
     }
-    rsx! { "{value}" }
+    rsx! { {format_number(value)} }
 }
 
 fn trend(comparison: &str) -> Element {
@@ -107,8 +96,8 @@ fn trend(comparison: &str) -> Element {
 }
 
 /// A compact live metric. The comparison and sparkline share the same interval.
-/// Opt in to `animate` for plain, unsigned counts. Other formatted readings
-/// such as versions, durations and decimals always retain their original text.
+/// Opt in to `animate` for plain, unsigned counts. Grouping preserves decimal
+/// precision and leaves compound readings such as versions and durations alone.
 #[component]
 pub fn StatTile(
     label: String,
@@ -229,7 +218,7 @@ fn sample(values: &[Option<f64>], index: usize) -> Option<f64> {
 }
 
 fn display(value: Option<f64>) -> String {
-    value.map_or_else(|| "No sample".into(), |value| value.to_string())
+    value.map_or_else(|| "No sample".into(), format_number)
 }
 
 #[derive(Clone, Copy)]
@@ -481,8 +470,8 @@ fn Plot(
             }
             div { class: "ui-chart-grid",
                 div { class: "ui-sample-axis ui-y-axis", aria_hidden: "true",
-                    span { "{domain.high}" }
-                    span { "{domain.low}" }
+                    span { {compact_number(domain.high)} }
+                    span { {compact_number(domain.low)} }
                 }
                 div {
                     class: "ui-plot",
@@ -687,7 +676,7 @@ pub(crate) const CSS: &str = r#"
 .ui-chart[data-kind=bar] .ui-plot-dot {background:var(--surface)}
 .ui-plot-guide {position:absolute; inline-size:100%; border-block-start:var(--stroke-hairline) dashed var(--border)}
 .ui-sample-axis {display:flex; justify-content:space-between; gap:var(--space-2)}
-.ui-y-axis {flex-direction:column; text-align:end; margin-block:calc(-1 * var(--space-2))}
+.ui-y-axis {flex-direction:column; text-align:end; text-transform:none; margin-block:calc(-1 * var(--space-2))}
 .ui-x-axis {grid-column:2; direction:ltr}
 .ui-chart[data-kind=bar] .ui-x-axis {gap:0; text-align:center}
 .ui-chart[data-kind=bar] .ui-x-axis span {min-inline-size:min(6ch,50%)}
@@ -751,12 +740,27 @@ mod tests {
         });
         assert_eq!(html.matches("class=\"ui-counter\"").count(), 2);
         assert!(html.contains(">1,234,567</span>"));
-        assert!(html.contains(">1200</span>"));
+        assert!(html.contains(">1,200</span>"));
         assert!(html.contains(">19.70<span"));
         assert!(html.contains("data-trend=\"up\""));
         assert!(html.contains("data-trend=\"down\""));
         assert!(!html.contains("ui-counter-steps"));
         assert!(!html.contains("aria-live"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn chart_axes_are_compact_but_samples_and_accessible_values_are_exact() {
+        let html = dioxus::ssr::render_element(rsx! {
+            Chart { title: "Budget", period: "Last hour", unit: "MiB", time_zone: "UTC",
+                timestamps: vec!["11:00".into(), "12:00".into()],
+                series: vec![ChartSeries { slot: SeriesSlot::Circle, name: "Lobby".into(),
+                    values: vec![Some(0.), Some(1234.5)] }],
+            }
+        });
+        assert!(html.contains(">1.2k</span>"));
+        assert!(html.contains("aria-valuetext=\"12:00 UTC · Lobby 1,234.5 MiB\""));
+        assert!(html.contains("<td>1,234.5</td>"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

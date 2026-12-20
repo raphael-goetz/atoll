@@ -1,5 +1,7 @@
 use super::format::{Format, apply};
-use crate::{Button, ControlSize, Glyph, Icon, MarkdownView, PaneFrame, TextArea, focus_id};
+use crate::{
+    Glyph, Icon, MarkdownView, PaneFrame, TextArea, ToolbarAction, ToolbarPriority, focus_id,
+};
 use dioxus::prelude::*;
 use std::ops::Range;
 
@@ -128,20 +130,27 @@ pub fn MarkdownEditor(
         .collect::<Vec<_>>()
         .join(" ");
     let tabbed = narrow();
+    let commands = Format::ALL
+        .into_iter()
+        .filter(|_| !read_only)
+        .map(|command| {
+            let priority = match command {
+                Format::Bold | Format::Italic => ToolbarPriority::Primary,
+                Format::Code | Format::Link => ToolbarPriority::Secondary,
+                Format::Heading | Format::List | Format::Quote => ToolbarPriority::Tertiary,
+            };
+            ToolbarAction::new(command.label(), priority, move || format.call(command))
+                .disabled(tabbed && preview())
+                .controls(id.clone())
+        })
+        .collect();
     rsx! {
         PaneFrame {
             title: label.clone(),
+            commands,
             actions: rsx! {
                 if read_only {
                     span { class: "ui-row ui-caption", Icon { glyph: Glyph::Lock } "Read only" }
-                } else {
-                    for command in Format::ALL {
-                        Button {
-                            label: command.label(), size: ControlSize::Small,
-                            disabled: tabbed && preview(), controls: id.clone(),
-                            on_press: move |_| format.call(command),
-                        }
-                    }
                 }
             },
             div {
@@ -206,11 +215,11 @@ pub(super) const CSS: &str = r#"
 .ui-md-editor .ui-md-panes > * { margin:0 }
 .ui-md-write textarea { font:var(--type-code); letter-spacing:var(--tracking-code); tab-size:4 }
 .ui-pane:fullscreen .ui-md-write textarea { min-block-size:60dvh }
-.ui-md-preview { display:grid; gap:var(--space-3); max-block-size:60dvh; overflow:auto; padding:var(--space-1); padding-block-start:0 }
+.ui-md-preview { display:grid; gap:var(--space-3); max-block-size:60dvh; overflow:auto; padding:var(--space-1) }
 .ui-md-preview > .ui-field-label { color:var(--muted) }
 .ui-md-footer .ui-caption { margin-inline-start:auto }
 @container ui-pane (width < 768px) {
-  .ui-md-editor .ui-tablist { display:flex; padding:var(--space-3) var(--space-3) 0 }
+  .ui-md-editor .ui-tablist { display:flex; padding:var(--space-3) var(--space-3) var(--space-1) }
   .ui-md-panes { grid-template-columns:minmax(0,1fr); padding:var(--space-3) }
   .ui-md-editor[data-preview=true] .ui-md-write,
   .ui-md-editor[data-preview=false] .ui-md-preview { display:none }

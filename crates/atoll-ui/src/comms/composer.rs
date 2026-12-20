@@ -1,4 +1,6 @@
-use crate::{Button, ButtonVariant, ControlSize, Glyph, TextArea, focus_id};
+use crate::{
+    Button, ButtonVariant, Glyph, TextArea, Toolbar, ToolbarAction, ToolbarPriority, focus_id,
+};
 use dioxus::prelude::*;
 
 /// A short chip label and its plain-text insertion.
@@ -93,29 +95,29 @@ pub fn Composer(
         }
     };
     let key_send = send.clone();
+    let replies = quick_replies
+        .into_iter()
+        .enumerate()
+        .map(|(index, reply)| {
+            let next = append_reply(&value, &reply.text);
+            let full = !fits(&next, limit);
+            let target = id.clone();
+            ToolbarAction::new(reply.label, ToolbarPriority::for_index(index), move || {
+                on_edit.call(next.clone());
+                focus_id(&target);
+            })
+            .disabled(blocked || full)
+            .described_by(if full {
+                format!("{id}-count")
+            } else {
+                format!("{id}-hint")
+            })
+        })
+        .collect::<Vec<_>>();
     rsx! {
         div { class: "ui-composer ui-stack", role: "group", aria_label: "Reply",
-            if !quick_replies.is_empty() {
-                div { class: "ui-row", role: "group", aria_label: "Quick replies",
-                    for reply in quick_replies {
-                        {
-                            let next = append_reply(&value, &reply.text);
-                            let full = !fits(&next, limit);
-                            let target = id.clone();
-                            rsx! {
-                                Button {
-                                    label: reply.label, size: ControlSize::Small,
-                                    disabled: blocked || full,
-                                    described_by: if full { format!("{id}-count") } else { format!("{id}-hint") },
-                                    on_press: move |_| {
-                                        on_edit.call(next.clone());
-                                        focus_id(&target);
-                                    },
-                                }
-                            }
-                        }
-                    }
-                }
+            if !replies.is_empty() {
+                Toolbar { label: "Quick replies", actions: replies }
             }
             div {
                 onkeydown: move |event| {
@@ -192,6 +194,28 @@ mod tests {
         assert_eq!(append_reply("One\n", "Two"), "One\nTwo");
         assert!(fits("🌊", 2));
         assert!(!fits("🌊", 1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn quick_reply_toolbar_retains_hint_and_limit_descriptions() {
+        let html = crate::comms::render(|| {
+            rsx! {
+                Composer { id: "draft", value: "", limit: 3, on_edit: |_| {}, on_send: |_| {},
+                    quick_replies: vec![
+                        QuickReply { label: "Confirm".into(), text: "Yes".into() },
+                        QuickReply { label: "Thank".into(), text: "Thanks".into() },
+                    ],
+                }
+            }
+        });
+        assert!(html.contains("role=\"toolbar\" aria-label=\"Quick replies\""));
+        assert!(html.contains("aria-label=\"More for Quick replies\""));
+        let (_, actions) = html.split_once("data-priority=\"primary\"").unwrap();
+        let (first, rest) = actions.split_once("data-priority=\"secondary\"").unwrap();
+        assert!(first.contains("aria-describedby=\"draft-hint\""));
+        let second = rest.split_once("</button>").unwrap().0;
+        assert!(second.contains("aria-describedby=\"draft-count\"") && second.contains("disabled"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -400,7 +400,7 @@ pub(super) const CSS: &str = r#"
     transform:translate(-50%,-50%); border:var(--stroke-strong) solid white;
     outline:var(--stroke-strong) solid black;
 }
-.ui-color-axes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-2) }
+.ui-color-axes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr)); gap:var(--space-2) }
 .ui-color-axes label {
     display:flex; flex-wrap:wrap; gap:var(--space-1); justify-content:space-between; align-items:center;
     position:relative; min-block-size:var(--ui-target); padding:var(--space-1) var(--space-2);
@@ -420,7 +420,7 @@ pub(super) const CSS: &str = r#"
 .ui-color-mixer .ui-slider-track:dir(rtl) { transform:translateY(-50%) scaleX(-1) }
 .ui-color-mixer .ui-slider-fill { display:none }
 .ui-color-picker[aria-disabled=true] :is(.ui-color-plane,.ui-color-swatch,.ui-color-axes label) {
-    color:var(--muted); border-color:var(--border); cursor:default;
+    color:var(--muted); background-color:var(--canvas); border-color:var(--border); cursor:default;
 }
 .ui-color-picker[aria-disabled=true] .ui-color-paint { opacity:0.5 }
 @media (forced-colors:active) {
@@ -546,5 +546,7 @@ mod tests {
         assert_eq!(html.matches("type=\"radio\"").count(), 33);
         assert_eq!(html.matches("type=\"range\"").count(), 6);
         assert_eq!(html.matches("class=\"ui-color-check\"").count(), 1);
+        assert!(html.contains("class=\"ui-color-axes\""));
+        assert!(CSS.contains("repeat(auto-fit,minmax(min(100%,9.5rem),1fr))"));
     }
 }

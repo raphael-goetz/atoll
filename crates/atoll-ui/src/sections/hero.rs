@@ -35,7 +35,7 @@ pub fn Hero(
         section { id: "{id}", class: "ui-media-band ui-hero", "data-theme": "dark", aria_labelledby: "{id}-title",
             Container {
                 Reveal { enabled: reveal, stagger_ms: 50,
-                    SectionHeader { id: "{id}-title", title, lead, centered: true, level, eyebrow, tone }
+                    SectionHeader { id: "{id}-title", title, lead, centered: true, level, eyebrow, tone, reveal: false }
                     if primary.is_some() || secondary.is_some() {
                         div { class: "ui-band-actions",
                             if let Some(link) = primary { SectionAction { link } }
@@ -95,7 +95,7 @@ pub fn CtaBand(
             img { class: "ui-band-image", src: image, alt: "", loading: "lazy" }
             Container {
                 Reveal { enabled: reveal, stagger_ms: 50,
-                    SectionHeader { id: "{id}-title", title, lead, centered: true, level }
+                    SectionHeader { id: "{id}-title", title, lead, centered: true, level, reveal: false }
                     div { class: "ui-band-actions", SectionAction { link: action } }
                 }
             }
@@ -121,8 +121,6 @@ pub(super) const CSS: &str = r#"
   content:""; z-index:-1;
   background:var(--overlay-hero);
 }
-/* The surrounding reveal owns the entrance, including the opt-out. */
-:where(.ui-media-band) .ui-section-header { animation:none }
 .ui-media-band .ui-section-title { max-inline-size:38rem }
 .ui-media-band .ui-section-lead { color:var(--text) }
 .ui-hero .ui-section-title { font:var(--type-display); font-size:clamp(3rem, 8vw, 4.5rem); letter-spacing:var(--tracking-display) }
@@ -138,8 +136,8 @@ pub(super) const CSS: &str = r#"
 .ui-hero-still input { margin:0; accent-color:var(--action) }
 .ui-hero-still:has(:checked) ~ .ui-hero-video { display:none }
 @container ui-section (width < 32rem) {
-  .ui-band-actions { flex-direction:column; align-items:center }
-  .ui-hero .ui-band-actions > .ui-btn[data-variant=primary] { inline-size:100% }
+  .ui-band-actions { flex-direction:column; align-items:stretch }
+  .ui-band-actions > .ui-btn { inline-size:100% }
 }
 @media (prefers-reduced-motion:reduce) {
   .ui-hero-video,.ui-hero-still { display:none }

@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use crate::{Button, ButtonVariant, ControlSize, PaneFrame};
+use crate::{Button, ButtonVariant, ControlSize, PaneFrame, ToolbarAction, ToolbarPriority};
 use dioxus::prelude::*;
 use similar::{Algorithm, ChangeTag, DiffTag, TextDiff, utils::diff_words};
 
@@ -149,19 +149,22 @@ pub fn DiffView(
     let diff = comparison.read();
     let split = layout() == DiffMode::Split;
     let empty = diff.added == 0 && diff.removed == 0;
+    let commands = [(DiffMode::Unified, "Unified"), (DiffMode::Split, "Split")]
+        .into_iter()
+        .filter(|_| !empty)
+        .map(|(choice, name)| {
+            ToolbarAction::new(name, ToolbarPriority::Primary, move || layout.set(choice))
+                .pressed(layout() == choice)
+        })
+        .collect();
     rsx! {
         PaneFrame {
             title: label.clone(),
+            commands,
             actions: rsx! {
                 span { class: "ui-diff-counts",
                     span { class: "ui-diff-added", "+{diff.added}" span { class: "ui-sr-only", " added" } }
                     span { class: "ui-diff-removed", "−{diff.removed}" span { class: "ui-sr-only", " removed" } }
-                }
-                if !empty {
-                    for (choice, name) in [(DiffMode::Unified, "Unified"), (DiffMode::Split, "Split")] {
-                        Button { label: name, pressed: layout() == choice, size: ControlSize::Small,
-                            on_press: move |_| layout.set(choice) }
-                    }
                 }
             },
             if empty {

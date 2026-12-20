@@ -3,7 +3,7 @@
 use crate::{
     Avatar, AvatarSize, Button, Card, Checkbox, Choice, ComboBox, ControlSize, EmptyKind,
     EmptyState, Glyph, Icon, ReadState, Select, Spinner, Status, StatusPill, Tag, TagSize, TagTone,
-    focus_id,
+    Toolbar, ToolbarAction, ToolbarPriority, focus_id,
 };
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
@@ -329,17 +329,13 @@ pub fn TicketInbox(
                     }
                     span { class: "ui-caption", role: "status", "{selected.len()} of {count} selected" }
                     if !selected.is_empty() && !bulk_actions.is_empty() {
-                        div { class: "ui-row", role: "group", aria_label: "Bulk actions",
-                            for action in bulk_actions {
-                                Button {
-                                    key: "{action.id}", label: action.label, disabled: stale || action.disabled,
-                                    size: ControlSize::Small,
-                                    on_press: {
-                                        let ids = selected.clone();
-                                        move |_| on_intent.call(TicketIntent::Bulk { action: action.id.clone(), ids: ids.clone() })
-                                    }
-                                }
-                            }
+                        Toolbar { label: "Bulk actions",
+                            actions: bulk_actions.into_iter().enumerate().map(|(index, action)| {
+                                let ids = selected.clone();
+                                ToolbarAction::new(action.label, ToolbarPriority::for_index(index), move || {
+                                    on_intent.call(TicketIntent::Bulk { action: action.id.clone(), ids: ids.clone() });
+                                }).disabled(stale || action.disabled)
+                            }).collect::<Vec<_>>(),
                         }
                     }
                 }
@@ -431,7 +427,8 @@ pub(super) const CSS: &str = r#"
 .ui-ticket-list { padding:0; margin:0; list-style:none }
 .ui-ticket-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:var(--space-3) }
 .ui-ticket-bulk { gap:var(--space-4); background:var(--canvas-band); padding:var(--space-3) var(--space-4) }
-.ui-ticket-bulk > [role=group],.ui-sla,.ui-sla-paused { margin-inline-start:auto }
+.ui-ticket-bulk > .ui-toolbar { flex:1 1 16rem; justify-content:flex-end }
+.ui-sla,.ui-sla-paused { margin-inline-start:auto }
 .ui-ticket-card[data-selected=true] > .ui-card { border-color:var(--accent); background:var(--selected) }
 .ui-preview-hover > .ui-ticket-card > .ui-card { border-color:var(--card-edge-hover) }
 .ui-preview-press > .ui-ticket-card > .ui-card { border-color:var(--text) }
@@ -635,7 +632,7 @@ mod tests {
             "Overdue by 00:01:02",
             "No active SLA",
             "aria-checked=\"mixed\"",
-            "aria-label=\"Bulk actions\"",
+            "role=\"toolbar\" aria-label=\"Bulk actions\"",
             "aria-label=\"Open ticket T-1 · Pier\"",
             "for=\"queue-status\"",
             "for=\"queue-priority\"",

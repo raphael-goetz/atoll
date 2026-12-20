@@ -1,7 +1,7 @@
 use super::{ChatMessage, Message, MessageAction};
 use crate::{
     Alert, AlertTone, Button, ButtonVariant, ControlSize, EmptyKind, EmptyState, Glyph, Spinner,
-    focus_id,
+    Toolbar, ToolbarAction, ToolbarPriority, focus_id,
 };
 use dioxus::prelude::*;
 
@@ -91,6 +91,32 @@ pub fn ChatThread(
     };
     let failed = error.is_some();
     let jump_target = id.clone();
+    let mut actions = Vec::new();
+    if !stopped {
+        let target = id.clone();
+        actions.push(
+            ToolbarAction::new("Pause following", ToolbarPriority::Secondary, move || {
+                paused.set(true);
+                focus_id(&target);
+            })
+            .icon(Glyph::Pause)
+            .variant(ButtonVariant::Ghost)
+            .controls(&id),
+        );
+    }
+    actions.push(
+        ToolbarAction::new("Jump to latest", ToolbarPriority::Primary, move || {
+            paused.set(false);
+            focus_id(&jump_target);
+            follow(&jump_target);
+            if let Some(jump) = on_jump {
+                jump.call(());
+            }
+        })
+        .icon(Glyph::ArrowDown)
+        .variant(ButtonVariant::Secondary)
+        .controls(&id),
+    );
     rsx! {
         div { class: "ui-thread ui-stack",
             if let Some(load) = on_load_older {
@@ -149,21 +175,8 @@ pub fn ChatThread(
                     }
                     if stopped {
                         span { class: "ui-caption", "Following paused" }
-                    } else {
-                        Button { label: "Pause following", size: ControlSize::Small, icon: Glyph::Pause,
-                            variant: ButtonVariant::Ghost, controls: id.clone(),
-                            on_press: { let id = id.clone(); move |_| { paused.set(true); focus_id(&id); } }
-                        }
                     }
-                    Button { label: "Jump to latest", icon: Glyph::ArrowDown, size: ControlSize::Small,
-                        variant: ButtonVariant::Secondary, controls: id.clone(),
-                        on_press: move |_| {
-                            paused.set(false);
-                            focus_id(&jump_target);
-                            follow(&jump_target);
-                            if let Some(jump) = on_jump { jump.call(()); }
-                        }
-                    }
+                    Toolbar { label: "{label} updates", actions }
                 }
             }
         }
@@ -180,7 +193,7 @@ pub(super) const CSS: &str = r#"
 .ui-thread-unread { color:var(--accent) }
 .ui-thread-unread::before,.ui-thread-unread::after { border-color:currentColor }
 .ui-thread-tools { padding:var(--space-3) var(--space-4); border-block-start:var(--stroke-hairline) solid var(--border) }
-.ui-thread-tools > :last-child { margin-inline-start:auto }
+.ui-thread-tools > .ui-toolbar { flex:1 1 16rem; justify-content:flex-end }
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -233,6 +246,8 @@ mod tests {
             "2 unread",
             "Load older",
             "Jump to latest",
+            "role=\"toolbar\" aria-label=\"Medal request updates\"",
+            "aria-label=\"More for Medal request updates\"",
             "ui-avatar",
             "ui-tag-green",
             "Edited",

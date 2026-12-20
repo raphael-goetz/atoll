@@ -32,7 +32,7 @@ fn write_gallery(root: &Path, dir: &Path) -> Result<()> {
     }
     fs::write(
         dir.join("studio.css"),
-        format!("{}\n{GALLERY_CSS}", stylesheet()),
+        format!("{}\n{GALLERY_CSS}\n{}", stylesheet(), filter_css()),
     )?;
     let content = render(Catalog);
     for theme in [Theme::Dark, Theme::Light] {
@@ -164,48 +164,181 @@ fn link(name: &str, href: &str, icon: Glyph) -> Destination {
 
 // One entry per family builds both the section index and the corresponding
 // SSR example. Keep the anchors stable so review links survive new additions.
-struct Family(&'static str, &'static str, Glyph, fn() -> Element);
+struct Family {
+    id: &'static str,
+    title: &'static str,
+    icon: Glyph,
+    example: fn() -> Element,
+    description: &'static str,
+    topic: &'static str,
+}
 
 const FAMILIES: &[Family] = &[
-    Family("foundation", "Foundations", Glyph::Sun, FoundationGallery),
-    Family("controls", "Controls", Glyph::Settings, ControlsGallery),
-    Family("forms", "Advanced forms", Glyph::Files, FormsGallery),
-    Family(
-        "display",
-        "Display and feedback",
-        Glyph::Activity,
-        DisplayGallery,
-    ),
-    Family("data", "Tables and charts", Glyph::Overview, DataGallery),
-    Family("network", "Network views", Glyph::Servers, NetworkGallery),
-    Family("navigation", "Navigation", Glyph::Menu, NavigationExamples),
-    Family(
-        "overlays",
-        "Overlays and toasts",
-        Glyph::Chat,
-        OverlayExamples,
-    ),
-    Family(
-        "operations",
-        "Code, console and live logs",
-        Glyph::Terminal,
-        PanesGallery,
-    ),
-    Family("editor", "Content editors", Glyph::Files, EditorGallery),
-    Family("game", "Game maker", Glyph::Shield, GameGallery),
-    Family("comms", "Support & moderation", Glyph::Shield, CommsGallery),
-    Family("sections", "Page sections", Glyph::Map, SectionsGallery),
-    Family("motion", "Motion and media", Glyph::Play, MotionGallery),
-    Family("icons", "Icon set", Glyph::Box, IconGallery),
+    Family {
+        id: "foundation",
+        title: "Foundations",
+        icon: Glyph::Sun,
+        example: FoundationGallery,
+        description: "Type, colors and brand marks",
+        topic: "Essentials",
+    },
+    Family {
+        id: "controls",
+        title: "Controls",
+        icon: Glyph::Settings,
+        example: ControlsGallery,
+        description: "Buttons, fields and choices",
+        topic: "Essentials",
+    },
+    Family {
+        id: "forms",
+        title: "Advanced forms",
+        icon: Glyph::Files,
+        example: FormsGallery,
+        description: "Dates, uploads and validation",
+        topic: "Authoring",
+    },
+    Family {
+        id: "display",
+        title: "Display and feedback",
+        icon: Glyph::Activity,
+        example: DisplayGallery,
+        description: "Cards, progress and alerts",
+        topic: "Essentials",
+    },
+    Family {
+        id: "data",
+        title: "Tables and charts",
+        icon: Glyph::Overview,
+        example: DataGallery,
+        description: "Sortable rows and trends",
+        topic: "Operations",
+    },
+    Family {
+        id: "network",
+        title: "Network views",
+        icon: Glyph::Servers,
+        example: NetworkGallery,
+        description: "Player routes and server health",
+        topic: "Operations",
+    },
+    Family {
+        id: "navigation",
+        title: "Navigation",
+        icon: Glyph::Menu,
+        example: NavigationExamples,
+        description: "Sidebars, steps and page links",
+        topic: "Layout",
+    },
+    Family {
+        id: "overlays",
+        title: "Overlays and toasts",
+        icon: Glyph::Bell,
+        example: OverlayExamples,
+        description: "Menus, dialogs and notices",
+        topic: "Essentials",
+    },
+    Family {
+        id: "operations",
+        title: "Code, console and live logs",
+        icon: Glyph::Terminal,
+        example: PanesGallery,
+        description: "Drafts and command history",
+        topic: "Operations",
+    },
+    Family {
+        id: "editor",
+        title: "Content editors",
+        icon: Glyph::Files,
+        example: EditorGallery,
+        description: "Markdown, JSON and diffs",
+        topic: "Authoring",
+    },
+    Family {
+        id: "game",
+        title: "Game maker",
+        icon: Glyph::Box,
+        example: GameGallery,
+        description: "Inventories, chat and HUDs",
+        topic: "Authoring",
+    },
+    Family {
+        id: "comms",
+        title: "Support & moderation",
+        icon: Glyph::Shield,
+        example: CommsGallery,
+        description: "Tickets, reports and replies",
+        topic: "Operations",
+    },
+    Family {
+        id: "sections",
+        title: "Page sections",
+        icon: Glyph::Map,
+        example: SectionsGallery,
+        description: "Heroes, grids and footers",
+        topic: "Layout",
+    },
+    Family {
+        id: "motion",
+        title: "Motion and media",
+        icon: Glyph::Play,
+        example: MotionGallery,
+        description: "Transitions, slides and video",
+        topic: "Layout",
+    },
 ];
+
+// Keep the original icon anchor as a supplementary foundation reference.
+const ICONS: Family = Family {
+    id: "icons",
+    title: "Icon set",
+    icon: Glyph::Box,
+    example: IconGallery,
+    description: "All glyphs at three sizes",
+    topic: "Essentials",
+};
+
+fn sections() -> impl Iterator<Item = &'static Family> {
+    FAMILIES.iter().chain([&ICONS])
+}
+
+fn topics() -> std::collections::BTreeSet<&'static str> {
+    FAMILIES.iter().map(|family| family.topic).collect()
+}
+
+// Native option selection also works in local, unhydrated HTML. Derive both
+// filter scopes from the same registry as the cards and sidebar links.
+fn filter_css() -> String {
+    topics().into_iter().map(|topic| {
+        let links = sections()
+            .filter(|family| family.topic == topic)
+            .map(|family| format!(r##"[href="#{}"]"##, family.id))
+            .collect::<Vec<_>>().join(",");
+        format!(r#"
+@media (width >= 1200px) {{
+  #ui-primary:has(#family-filter option[value="{topic}"]:checked) #ui-nav-library .ui-nav-link:not(:is({links})) {{ display:none }}
+}}
+@media (width < 1200px) {{
+  .gallery-index:has(#index-filter option[value="{topic}"]:checked) .ui-card:not(:has(.ui-stretched:is({links}))) {{ display:none }}
+}}
+"#)
+    }).collect()
+}
+
+#[component]
+fn FamilyFilter(id: String) -> Element {
+    let options = std::iter::once(Choice::new("", "All families"))
+        .chain(topics().into_iter().map(|topic| Choice::new(topic, topic)))
+        .collect::<Vec<_>>();
+    rsx! { Select { id, label: "Filter families", value: "", options, on_select: |_| {} } }
+}
 
 fn groups() -> Vec<NavGroup> {
     vec![NavGroup {
         id: "library".into(),
         name: "Library".into(),
-        links: FAMILIES
-            .iter()
-            .map(|Family(id, title, icon, _)| link(title, &format!("#{id}"), *icon))
+        links: sections()
+            .map(|family| link(family.title, &format!("#{}", family.id), family.icon))
             .collect(),
     }]
 }
@@ -216,6 +349,8 @@ fn Catalog() -> Element {
         div { class: "gallery",
             output { id: "viewport", class: "ui-caption", "CSS viewport " }
             AppShell { title: "Component gallery", scope: scope(), route: "gallery", groups: groups(),
+                sidebar_header: rsx! { FamilyFilter { id: "family-filter" } },
+                descriptions: sections().map(|family| (format!("#{}", family.id), family.description.to_owned())).collect::<std::collections::BTreeMap<_,_>>(),
                 settings: link("Back to top", "#ui-page-title", Glyph::ArrowUp),
                 commands: commands(), on_command: |_| {}, connection: Connection::Connected, on_action: |_| {},
                 ancestors: vec![link("Studio", "#ui-page-title", Glyph::Overview)],
@@ -223,15 +358,22 @@ fn Catalog() -> Element {
                     a { href:"dark.html", Icon { glyph:Glyph::Moon } "Dark" }
                     a { href:"light.html", Icon { glyph:Glyph::Sun } "Light" }
                 } },
-                details { class:"gallery-index",
-                    summary { "Section index" }
-                    nav { aria_label:"Gallery sections",
-                        for Family(id, title, _, _) in FAMILIES {
-                            a { href:"#{id}", "{title}" }
+                nav { class:"gallery-index ui-stack", aria_labelledby:"family-heading",
+                    div { class:"ui-row",
+                        h2 { id:"family-heading", "Component families" }
+                        a { href:"#icons", Icon { glyph:Glyph::Box } "Icon set" }
+                    }
+                    FamilyFilter { id: "index-filter" }
+                    div { class:"gallery-cards",
+                        for Family { id, title, icon, description, .. } in FAMILIES {
+                            Card { key:"{id}", title:*title, href:"#{id}", compact:true,
+                                action:rsx! { Icon { glyph:*icon, size:20 } },
+                                p { "{description}" }
+                            }
                         }
                     }
                 }
-                for Family(id, title, _, example) in FAMILIES {
+                for Family { id, title, example, .. } in sections() {
                     section { class:"ui-stack", id:*id, aria_labelledby:"gallery-{id}",
                         h2 { id:"gallery-{id}", "{title}" }
                         {example()}
@@ -490,8 +632,15 @@ html[data-theme=light] .gallery-switch a[href="light.html"],
 .gallery-preview > section:target,.gallery-preview:not(:has(:target)) > #desktop-dark { display:block }
 .gallery-preview iframe { display:block; margin-inline:auto; height:100%; border:0 }
 .gallery .ui-page-heading a { gap:var(--space-1); padding-inline:var(--space-2) }
-.gallery-index { display:none }
-.gallery-index nav { display:grid; gap:var(--space-1) }
+.gallery-index > .ui-row { justify-content:space-between }
+.gallery-index > .ui-row a { gap:var(--space-2) }
+.gallery-index > .ui-field { max-inline-size:20rem }
+@media (width >= 1200px) { .gallery-index > .ui-field { display:none } }
+.gallery-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap:var(--space-4) }
+.gallery-cards .ui-card { gap:var(--space-2) }
+.gallery-cards .ui-card-head { flex-wrap:nowrap }
+.gallery-cards .ui-card-action { display:flex; flex:none; color:var(--accent); pointer-events:none }
+.gallery-cards p { color:var(--muted) }
 .gallery-foundation,.gallery-themes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:var(--space-4) }
 .gallery-foundation > div,.gallery-themes > div { background:var(--card); padding:var(--space-6); border:var(--stroke-hairline) solid var(--card-edge); align-items:start }
 .gallery-foundation code { color:var(--muted) }
@@ -507,7 +656,6 @@ html[data-theme=light] .gallery-switch a[href="light.html"],
 .gallery-drawers { grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--layout-copilot)),1fr)) }
 @media (width < 768px) {
   .gallery-pair,.gallery-drawers { grid-template-columns:minmax(0,1fr) }
-  .gallery-index { display:block }
   .gallery-preview > header { padding:var(--space-2); justify-content:center }
   .gallery-preview nav { justify-content:center; gap:var(--space-2) }
   .gallery-preview nav a { padding-inline:var(--space-1) }
@@ -557,7 +705,7 @@ mod tests {
         assert_eq!(count, 4);
         for mode in ["dark", "light"] {
             let html = fs::read_to_string(output.path().join(format!("{mode}.html")))?;
-            for Family(id, _, _, _) in FAMILIES {
+            for Family { id, .. } in sections() {
                 assert!(html.contains(&format!("href=\"#{id}\"")));
                 assert!(html.contains(&format!("id=\"{id}\"")));
             }
@@ -624,6 +772,39 @@ mod tests {
             "Jump to latest",
         ] {
             assert!(html.contains(text), "missing example {text}");
+        }
+    }
+
+    #[test]
+    fn index_cards_and_both_native_filters_use_the_family_registry() {
+        let html = render(Catalog);
+        let cards = html
+            .split_once("class=\"gallery-cards\"")
+            .unwrap()
+            .1
+            .split_once("</nav>")
+            .unwrap()
+            .0;
+        assert_eq!(cards.matches("class=\"ui-card\"").count(), 14);
+        assert_eq!(html.matches(">Filter families</label>").count(), 2);
+        let css = filter_css();
+        for Family {
+            id,
+            description,
+            topic,
+            ..
+        } in FAMILIES
+        {
+            assert!(cards.contains(&format!("href=\"#{id}\"")));
+            assert!(cards.contains(description));
+            for field in ["family-filter", "index-filter"] {
+                let selector = format!("#{field} option[value=\"{topic}\"]:checked");
+                let rule = css.lines().find(|line| line.contains(&selector)).unwrap();
+                for other in sections() {
+                    let href = format!("[href=\"#{}\"]", other.id);
+                    assert_eq!(rule.contains(&href), other.topic == *topic);
+                }
+            }
         }
     }
 

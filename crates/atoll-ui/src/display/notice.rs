@@ -107,7 +107,11 @@ pub(super) const CSS: &str = r#"
 }
 .ui-notice-title { font:400 1.5rem/1.1 var(--font-display); letter-spacing:normal }
 .ui-notice-actions > a:not(.ui-btn) { color:inherit }
-.ui-notice-actions > .ui-btn:is([data-variant=quiet],[data-variant=ghost],[data-variant=link]):not(:hover,:active,:disabled,[aria-disabled=true]) {
+/* A busy transparent action has no hover fill. Keep the notice ink even
+   with the pointer still over it after activation. */
+.ui-notice-actions > .ui-btn:is(
+    [data-variant=quiet],[data-variant=ghost],[data-variant=link]
+):not(:disabled,[aria-pressed=true]):is([aria-busy=true],:not(:hover,:active,[aria-disabled=true])) {
     color:inherit;
 }
 .ui-preview-hover > .ui-notice > .ui-btn { border-color:var(--edge-strong) }

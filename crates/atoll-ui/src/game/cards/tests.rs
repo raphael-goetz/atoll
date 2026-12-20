@@ -2,6 +2,22 @@ use super::*;
 use dioxus::ssr::render_element;
 
 #[test]
+fn server_entries_group_counts_and_keep_version_identifiers_literal() {
+    let html = render_element(rsx! {
+        ServerCard { name: "Reef", version: "2026.1", icon: rsx! { "R" }, motd: "Open",
+            status: ServerStatus::Online { players: 1284, capacity: 10000, ping_ms: 1234 } }
+    });
+    for text in [
+        "1,284 / 10,000 players",
+        "1,234 ms",
+        "Ping 1,234 milliseconds",
+        "Version 2026.1",
+    ] {
+        assert!(html.contains(text), "{text}");
+    }
+}
+
+#[test]
 fn server_entries_name_each_ping_level_and_keep_motd_formatting() {
     for (ping_ms, bars) in [(0, 5), (50, 4), (100, 3), (200, 2), (400, 1)] {
         let html = render_element(rsx! {

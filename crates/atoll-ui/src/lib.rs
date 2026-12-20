@@ -22,6 +22,7 @@ mod shell;
 mod state;
 mod theme;
 mod toast;
+mod toolbar;
 
 pub use comms::*;
 pub(crate) use controls::focus as focus_id;
@@ -43,6 +44,7 @@ pub use shell::*;
 pub use state::*;
 pub use theme::*;
 pub use toast::*;
+pub use toolbar::*;
 
 use dioxus::prelude::*;
 
@@ -81,6 +83,7 @@ pub fn stylesheet() -> String {
         shell::progress::CSS,
         shell::switching::CSS,
         controls::CSS,
+        toolbar::CSS,
         controls::TREE_CSS,
         controls::checks::CSS,
         controls::slider::CSS,

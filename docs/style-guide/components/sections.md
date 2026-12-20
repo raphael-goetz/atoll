@@ -28,7 +28,7 @@ fn IslandGuide() -> Element {
                 media: HeroMedia::Image("island.svg".into()),
                 primary: SectionLink::new("Choose a host", "#setup"),
             }
-            Section { id: "setup", labelled_by: "setup-title", band: true,
+            Section { id: "setup", labelled_by: "setup-title", band: true, reveal: false,
                 SectionHeader {
                     id: "setup-title", title: "Choose a host",
                     eyebrow: "Step 1 of 3", tone: SectionTone::Blue,
@@ -69,17 +69,24 @@ submission, place a `Button` with an action handler in the section body.
 | `Container` | Centers a column up to 64 rem wide with fluid side gutters. Use it alone on an existing background. |
 | `Section` | Adds a container, vertical padding and spacing between blocks. Alternate the default canvas with `band: true`. |
 | `SectionHeader` | Aligns to the start by default. Set `centered: true` for a short introduction. The optional eyebrow renders a medium [`Tag`](display.md#short-labels). `SectionTone` is another name for `TagTone`. Spell out the category. |
-| `Hero` | Uses a full-width image or a decorative loop, a headline, a lead and up to two navigation links. On narrow screens the actions stack with the primary link first. |
+| `Hero` | Uses a full-width image or a decorative loop, a headline, a lead and up to two navigation links. Below 32 rem of available width, both actions fill the column with the primary link first. |
 | `FeatureRow` | Pairs a 16∶9 illustration with a heading, copy and optional link. Adjacent rows alternate automatically. Set `media_first` to override the wide layout. Below 44 rem of available width, the image comes first. Use an empty `alt` for purely decorative art. |
 | `FeatureGrid` | Fits as many columns as the available width allows. Use `Feature` for a decorative icon and an explanation, or add `TeamCard` children. |
 | `BentoGrid` | Uses three tracks. A `BentoCard` with `wide: true` spans two. Below 46 rem all cards fill the row. Supply an optional `media` slot, `icon`, link or controls as children. Links stay visible without hover. |
 | `TeamCard` | Shows a square decorative portrait, member name, role and optional profile links. Use a public handle approved for display. |
 | `StatsBand` | Takes a short accessible label and a list of `SectionStat` pairs with unique labels and already formatted values. Empty data omits the band. |
 | `LogoWall` | Wraps named marks in a group. Supply visible text or an image alternative for each identity. |
-| `CtaBand` | Closes the main content with a compact invitation over an image and a single destination. |
+| `CtaBand` | Closes the main content with a compact invitation over an image and a single destination. The link fills the column below 32 rem, like a hero action. |
 | `Footer` | Mount after `main`. Supply a brand block, uniquely named `FooterColumn` groups and a legal line. Empty columns are omitted. |
 
 ## Motion and media
+
+`Section` and `SectionHeader` use the shared [first reveal](motion-and-media.md#first-reveal)
+by default. Use one entrance per block. For a long section with separately
+animated rows, pass `reveal: false` on the section. To introduce a short
+section as a unit, disable the nested headers and grids instead. A hero,
+closing band or feature row already controls its own header. Reduced motion
+and keyboard focus show the final content immediately.
 
 `Hero` and `CtaBand` always use the dark palette over media. Both apply
 `--overlay-hero` and cap the brightness of the underlying artwork at 36%.

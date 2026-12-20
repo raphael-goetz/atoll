@@ -4,7 +4,7 @@ Use `PaneFrame` for one task and `PaneSplit` for two tasks that need to stay vis
 
 ## Frame and split
 
-A frame takes a display `title`, optional accessible `label`, optional `actions` and its children. Use the label to distinguish panes with the same title. The square, flat title bar uses the display face. Keep file names in their original case. Use the small shared `Button` for toolbar actions. Use `ui-pane-body` for a scrolling child and `ui-pane-foot` for a footer.
+A frame takes a display `title`, optional accessible `label` and its children. Use the label to distinguish panes with the same title. Keep file names in their original case. Pass `commands` as a list of [toolbar actions](controls.md#toolbar). The optional `search` field stays in the row as commands move into **More**. The original `actions` slot still accepts custom content beside the title. Use `ui-pane-body` for a scrolling child and `ui-pane-foot` for a footer.
 
 - Tab reaches the toolbar. Left and Right cycle through enabled buttons. Home and End reach the first and last. Native search and filter fields keep their editing keys and separate Tab stops.
 - Full screen expands the mounted pane using the browser's Fullscreen API. Escape or Exit full screen returns to the layout. A blocked request leaves the pane in place and shows a message.

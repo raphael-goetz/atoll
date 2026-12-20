@@ -238,6 +238,21 @@ pub fn CodePane(
         let id = id.clone();
         move || active.set(current_line(&id))
     };
+    let (mut commands, feedback) =
+        use_text_actions(tools, matches.len(), value.clone(), "Copy code");
+    if editable {
+        let submit = save.clone();
+        commands.insert(
+            0,
+            ToolbarAction::new("Save draft", Primary, move || submit(()))
+                .variant(crate::ButtonVariant::Primary)
+                .pending(saving.then(|| "Saving".to_owned())),
+        );
+        for (label, remove) in [("Indent", false), ("Outdent", true)] {
+            let edit = change_indent.clone();
+            commands.push(ToolbarAction::new(label, Tertiary, move || edit(remove)));
+        }
+    }
     rsx! {
         PaneFrame {
             title: name.clone(),
@@ -248,16 +263,10 @@ pub fn CodePane(
                     span { class: "ui-code-state", Icon { glyph: Glyph::Lock } "Read only" }
                 }
                 if unsaved { span { class: "ui-code-state", "data-unsaved": "true", "Unsaved" } }
-                TextTools { tools, count: matches.len(), text: value.clone(), copy_label: "Copy code" }
-                if editable {
-                    Button { label: "Indent", size: ControlSize::Small,
-                        on_press: { let edit = change_indent.clone(); move |_| edit(false) } }
-                    Button { label: "Outdent", size: ControlSize::Small, on_press: move |_| change_indent(true) }
-                    Button { label: "Save draft", variant: crate::ButtonVariant::Primary,
-                        size: ControlSize::Small, on_press: save.clone(),
-                        pending: saving.then(|| "Saving".to_owned()) }
-                }
+                {feedback}
             },
+            commands,
+            search: rsx! { FindText { tools, count: matches.len() } },
             div {
                 class: "ui-pane-body", class: if editable { "ui-code-editor" },
                 "data-wrap": "{wrap}", tabindex: (!editable).then_some("0"),
@@ -326,13 +335,14 @@ pub fn CodeBlock(
         .or_else(|| (!language.trim().is_empty()).then_some(language.as_str()))
         .unwrap_or("Text");
     highlight_lines.sort_unstable();
+    let (copy, feedback) = use_copy_action(code.clone(), "Copy code", Primary);
     rsx! {
         figure { class: "ui-code-block",
             figcaption {
-                span { class: "ui-code-tab", "data-filename": "{filename.is_some()}", "{tab}" }
-                div { role: "toolbar", aria_label: "Code actions · {tab}",
-                    CopyButton { text: code.clone(), label: "Copy code" }
+                Toolbar { label: "Code actions · {tab}", actions: vec![copy],
+                    span { class: "ui-code-tab", "data-filename": "{filename.is_some()}", "{tab}" }
                 }
+                {feedback}
             }
             pre { class: "ui-code-scroll", role: "region", aria_label: "Code · {tab}", tabindex: "0",
                 code {
@@ -373,14 +383,11 @@ pub(crate) const EDITOR_CSS: &str = r#"
   background:var(--card); color:var(--text); border-radius:var(--radius-panel);
   border:var(--stroke-hairline) solid var(--card-edge,var(--border));
 }
-.ui-code-block figcaption,.ui-code-block [role=toolbar] {
-  display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2);
-}
 .ui-code-block figcaption {
   padding-inline:var(--space-3); border-block-end:var(--stroke-hairline) solid var(--border);
   min-block-size:var(--layout-toolbar); justify-content:space-between;
 }
-.ui-code-block [role=toolbar] { padding-block:var(--space-1h); overflow-wrap:anywhere }
+.ui-code-block .ui-toolbar-action { flex:none; margin-inline-start:auto; padding-block:var(--space-1h) }
 .ui-code-language,.ui-code-tab {
   font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
   overflow-wrap:anywhere;

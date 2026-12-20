@@ -200,13 +200,15 @@ pub fn Carousel(
 
 pub(super) const CSS: &str = r#"
 .ui-carousel { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-3) }
+.ui-carousel-controls { flex-wrap:nowrap }
 .ui-carousel-controls[data-mounted=false]:not(.gallery *) { display:none }
 .ui-carousel-count { margin-inline-end:auto; font-variant-numeric:tabular-nums }
 .ui-carousel-previous,.ui-carousel-rotation { display:flex }
 .ui-carousel-previous .ui-icon { rotate:180deg }
 .ui-carousel-track { display:flex; position:relative; overflow-x:auto; scroll-snap-type:x mandatory;
   overscroll-behavior-x:contain; scrollbar-width:thin }
-.ui-carousel-slide { flex:0 0 100%; scroll-snap-align:start }
+/* Keep the focus ring inside the scrollport without changing the snap distance. */
+.ui-carousel-slide { flex:0 0 100%; scroll-snap-align:start; padding:var(--space-1) }
 @media (prefers-reduced-motion:no-preference) {
   .ui-carousel-track[aria-live=off] { scroll-behavior:smooth }
 }

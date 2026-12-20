@@ -339,6 +339,9 @@ fn game_samples_keep_art_local_and_show_the_interaction_states() {
     let images = html.matches("<img ").count();
     assert!(images > 9);
     assert_eq!(html.matches("src=\"data:image/svg+xml,").count(), images);
+    assert_eq!(html.matches("--slot-columns:9").count(), 3);
+    assert!(CSS.contains("margin-inline:calc(-1 * var(--ui-gutter)); max-inline-size:none"));
+    assert!(CSS.contains(".ui-game-kit > .ui-card { padding-inline:var(--stroke-hairline) }"));
 }
 
 pub(super) const CSS: &str = r#"
@@ -355,5 +358,13 @@ pub(super) const CSS: &str = r#"
 }
 @media (width < 768px) {
   .ui-game-kit .ui-card { padding:var(--space-3) }
+}
+@media (width < 390px) {
+  /* Give the loadout the full phone width. Keep its title on the text grid. */
+  .gallery .ui-game-kit > .ui-card,.gallery .ui-game-kit > .ui-stack > .ui-slot-group {
+    margin-inline:calc(-1 * var(--ui-gutter)); max-inline-size:none
+  }
+  .gallery .ui-game-kit > .ui-card { padding-inline:var(--stroke-hairline) }
+  .gallery .ui-game-kit .ui-card-head { padding-inline:var(--space-4) }
 }
 "#;

@@ -48,6 +48,8 @@ The preferred `side` flips when space runs out and the opposite side has more ro
 
 A `Popover` owns its trigger, title and Close action. Tab can leave. Moving focus outside closes it without pulling focus back. Escape and Close restore focus to the trigger.
 
+Use the optional `icon` on a `Popover`, `DropdownMenu` or `ContextMenu` for a leading glyph. The icon is decorative. Keep a visible label. When multiple menus share the same label, supply the row or card name as `subject`. For example, `label: "Actions", subject: "reef-02"` gives the button the accessible name “Actions for reef-02”. The menu takes its name from the button.
+
 A `Tooltip` supplies the action's additional description through `aria-describedby`. Keep the visible `label` meaningful by itself. Keyboard focus shows the hint immediately. Pointer entry waits 400 ms by default, configurable with `delay_ms`. A short exit delay allows the pointer to move onto the hint. Escape dismisses it without moving focus. Put required instructions in the view and interactive content in a popover.
 
 Both menus have a visible button. A context menu also accepts right-click on its content, Shift+F10 or the context-menu key. Give each leaf and branch a distinct ID. `on_select` receives the chosen leaf ID. The owner updates any checked state and implements advertised shortcuts.
@@ -55,7 +57,7 @@ Both menus have a visible button. A context menu also accepts right-click on its
 ```rust
 rsx! {
     DropdownMenu {
-        id: "build-options", label: "Build options",
+        id: "build-options", label: "Options", subject: "Build 18", icon: Glyph::Settings,
         items: vec![
             MenuItem::new("rename", "Rename").icon(Glyph::Files).shortcut("F2"),
             MenuItem::new("watch", "Follow updates").checked(following()),

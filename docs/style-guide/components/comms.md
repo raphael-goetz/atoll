@@ -50,7 +50,7 @@ Use `ReportCard` for the reported player, reason and reporter count. Supply `Rep
 
 ## Notifications
 
-Supply the complete authorized feed in display order to `NotificationCenter`. The bell announces the unread count politely. Events share a group by day and retain their order within it. Opening the popover leaves read state unchanged. Escape and Close return focus to the bell. Supply `on_open` for actionable entries.
+Supply the complete authorized feed in display order to `NotificationCenter`. The [popover trigger](overlays.md#anchored-surfaces) pairs a decorative `Glyph::Bell` with the unread count. A polite live region announces changes. Events share a group by day and retain their order within it. Opening the popover leaves read state unchanged. Escape and Close return focus to the bell. Supply `on_open` for actionable entries.
 
 Mark all read invokes `on_mark_all_read`. Hold `marking_read` during the write and replace the items after confirmation. Show the empty panel only when there are no events. An all-read feed keeps its history.
 

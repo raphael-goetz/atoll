@@ -108,5 +108,4 @@ pub(super) const CSS: &str = r#"
 .ui-video-play { display:grid; justify-items:center; gap:var(--space-1) }
 /* Without the app, leave native controls unobstructed. The catalog is a still. */
 .ui-video-play[data-mounted=false]:not(.gallery *):not(:has(:disabled)) { display:none }
-.ui-media-frame > video:focus-visible { outline-offset:calc(-1 * (var(--stroke-offset) + var(--stroke-focus))) }
 "#;

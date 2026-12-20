@@ -1,7 +1,7 @@
 //! Runtime player portraits, server entries and asset cards.
 
 use super::ChatText;
-use crate::{Card, Spinner, Tag, TagTone};
+use crate::{Card, Spinner, Tag, TagTone, format_number};
 use dioxus::prelude::*;
 
 #[cfg(feature = "gallery")]
@@ -116,7 +116,7 @@ pub fn ServerCard(
             ping_ms,
         } => rsx! {
             div { class: "ui-row ui-server-sample",
-                span { "{players} / {capacity} players" }
+                span { "{format_number(players)} / {format_number(capacity)} players" }
                 {ping(Some(ping_ms))}
             }
         },
@@ -145,10 +145,13 @@ fn ping(ms: Option<u32>) -> Element {
         Some(_) => 1,
     };
     let (label, text) = match ms {
-        Some(ms) => (
-            format!("Ping {ms} milliseconds, {level} of 5 bars"),
-            format!("{ms} ms"),
-        ),
+        Some(ms) => {
+            let ms = format_number(ms);
+            (
+                format!("Ping {ms} milliseconds, {level} of 5 bars"),
+                format!("{ms} ms"),
+            )
+        }
         None => (
             "Offline, ping unavailable".to_string(),
             "Offline".to_string(),
@@ -210,7 +213,7 @@ pub fn PackCard(
                 div { class: "ui-row ui-game-meta",
                     span { "Formats {formats}" }
                     span { "{size}" }
-                    span { "{layers} {unit}" }
+                    span { "{format_number(layers)} {unit}" }
                 }
             }
         }
@@ -241,7 +244,7 @@ pub fn ModelCard(
                         for (term, value) in stats {
                             div {
                                 dt { class: "ui-caption", "{term}" }
-                                dd { "{value}" }
+                                dd { {format_number(value)} }
                             }
                         }
                     }

@@ -521,7 +521,10 @@ pub(super) const CSS: &str = r#"
 .ui-cal-nav[data-back=true] { inset-inline:auto; inset-inline-start:var(--space-3) }
 .ui-cal-nav[data-back=true] .ui-icon { rotate:180deg }
 .ui-cal-month [role=grid] { overflow:auto; padding:var(--space-1); margin:calc(-1 * var(--space-1)) }
-.ui-cal-month [role=row] { display:grid; grid-template-columns:repeat(7,minmax(var(--ui-target),1fr)) }
+/* At enlarged text sizes, keep both digits within the day button. Any
+   extra width scrolls inside this grid, including in an inline dialog. */
+.ui-cal-month [role=row] { display:grid;
+    grid-template-columns:repeat(7,minmax(max(var(--ui-target),2ch + 2 * var(--stroke-strong)),1fr)) }
 .ui-cal-month [role=columnheader] { text-align:center; text-transform:uppercase; color:var(--muted);
     padding-block:var(--space-1); font:var(--type-label); letter-spacing:var(--tracking-label) }
 .ui .ui-cal-day { display:block; inline-size:100%; min-block-size:var(--control-height);
@@ -653,6 +656,9 @@ mod tests {
         assert_eq!(html.matches("tabindex=\"0\"").count(), 2);
         assert_eq!(html.matches("aria-selected=\"true\"").count(), 4);
         assert_eq!(html.matches("data-endpoint=\"true\"").count(), 3);
+        assert!(html.contains("class=\"ui-cal-month\""));
+        assert!(CSS.contains(".ui-cal-month [role=grid] { overflow:auto"));
+        assert!(CSS.contains("repeat(7,minmax(max(var(--ui-target),2ch"));
     }
 
     #[test]

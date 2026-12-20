@@ -48,6 +48,29 @@ fn tags_have_stable_color_and_size_classes() {
 }
 
 #[test]
+fn every_family_uses_the_matching_ink_on_a_saturated_fill() {
+    // xtask measures both palettes. Check that the component rules actually
+    // apply those pairs together, including highlights and terminal labels.
+    let css: String = crate::stylesheet().split_whitespace().collect();
+    let mut tones = std::collections::BTreeSet::new();
+    for rule in css.split('}') {
+        let Some((_, value)) = rule.split_once("background:var(--tag-") else {
+            continue;
+        };
+        let tone = value.split([',', ')']).next().unwrap();
+        let ink = format!("color:var(--on-tag-{tone}");
+        assert!(rule.contains(&ink), "missing {ink} in {rule}");
+        tones.insert(tone);
+    }
+    assert_eq!(
+        tones,
+        std::collections::BTreeSet::from([
+            "neutral", "red", "blue", "yellow", "green", "pink", "amber"
+        ])
+    );
+}
+
+#[test]
 fn card_link_does_not_wrap_the_header_or_footer_actions() {
     let html = render_element(rsx! {
         Card {

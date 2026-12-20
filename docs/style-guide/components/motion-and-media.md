@@ -28,7 +28,7 @@ The sixth and later children share the last delay. No delay exceeds 250 ms.
 Pass `enabled: false` for static content. Keep controls that must remain
 fixed during interaction outside the animated group.
 
-The [page sections](sections.md) `Hero`, `CtaBand`, `FeatureRow`,
+The [page sections](sections.md) `Section`, `SectionHeader`, `Hero`, `CtaBand`, `FeatureRow`,
 `FeatureGrid`, `BentoGrid`, `StatsBand`, `LogoWall`, `Marquee` and `Footer`
 enable the effect by default. Pass `reveal: false` to skip it. The grid
 owns the entrance for its cards. Turn off the nested wall's reveal inside
@@ -140,10 +140,14 @@ Pass the original width and height in pixels. `initial_index` is zero-based
 and defaults to the first image. Zoom runs from 1× (default) to 32× in
 whole steps. An image change keeps the zoom and recenters the view.
 
+The toolbar keeps Previous and Next visible. Below 32rem of available toolbar
+width, open More to zoom. For a single image the zoom controls stay visible at
+every width. Use Left and Right inside the toolbar to move between controls.
+
 | Task | Keyboard | Pointer |
 |---|---|---|
 | Pan | Focus the image region and use the arrows | Drag, scroll or swipe |
-| Change image | Page Up or Page Down, or Left and Right outside the image region | Previous image or Next image |
+| Change image | Page Up or Page Down, or Left and Right outside the image region and toolbar | Previous image or Next image |
 | Zoom | Plus, minus or 0 for actual size | Zoom in or Zoom out |
 | Close | Escape | Close |
 

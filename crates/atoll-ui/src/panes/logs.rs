@@ -319,7 +319,7 @@ fn Stream(
     let export = {
         let scope = scope.clone();
         let data = rows.clone();
-        move |_| {
+        move || {
             if can_export && !data.is_empty() {
                 paused.set(true);
                 on_intent.call(LogIntent::ReviewExport(scope.clone(), data.clone()));
@@ -332,6 +332,56 @@ fn Stream(
         .or_else(|| slice.last())
         .cloned();
     let pause = move |_| paused.set(true);
+    let (mut commands, feedback) = use_text_actions(tools, hits.len(), plain, "Copy page");
+    commands.extend(follow_actions(paused(), pause, jump));
+    commands.push(
+        ToolbarAction::new("Export", Tertiary, export)
+            .icon(Glyph::Download)
+            .disabled(!can_export || rows.is_empty()),
+    );
+    let mut history = vec![
+        ToolbarAction::new("Previous", Primary, move || {
+            paused.set(true);
+            page.set(current + 1);
+        })
+        .icon_only(Glyph::ChevronRight)
+        .id(format!("{id}-previous"))
+        .disabled(current + 1 >= pages),
+        ToolbarAction::new("Next", Primary, move || {
+            paused.set(true);
+            page.set(current.saturating_sub(1));
+        })
+        .icon_only(Glyph::ChevronRight)
+        .disabled(current == 0),
+        ToolbarAction::new("Text view", Secondary, move || {
+            paused.set(true);
+            text.toggle();
+        })
+        .pressed(text()),
+    ];
+    if has_earlier && let Some(first) = visible.records.front() {
+        let scope = scope.clone();
+        let before = first.id;
+        history.push(ToolbarAction::new(
+            "Earlier history",
+            Secondary,
+            move || {
+                paused.set(true);
+                on_intent.call(LogIntent::Earlier(scope.clone(), before));
+            },
+        ));
+    }
+    if let Some(row) = selected {
+        let scope = scope.clone();
+        history.push(ToolbarAction::new(
+            format!("Details for record {}", row.id),
+            Tertiary,
+            move || {
+                paused.set(true);
+                on_intent.call(LogIntent::Details(scope.clone(), row.clone()));
+            },
+        ));
+    }
     rsx! {
         PaneFrame {
             title: "Live logs", label: "Live logs · {scope.target}",
@@ -376,12 +426,10 @@ fn Stream(
                         page.set(0);
                     },
                 }
-                PaneToolbar { label: "Log controls",
-                    TextTools { tools, count: hits.len(), text: plain, copy_label: "Copy page" }
-                    FollowControls { paused: paused(), on_pause: pause, on_jump: jump }
-                    Button { label: "Export", icon: Glyph::Download, size: ControlSize::Small,
-                        disabled: !can_export || rows.is_empty(), on_press: export }
+                Toolbar { label: "Log controls", subject: "{scope.target} logs", actions: commands,
+                    FindText { tools, count: hits.len() }
                 }
+                {feedback}
                 if !can_export { span { class: "ui-pane-meta", "Export requires separate permission." } }
             }
             Terminal {
@@ -408,24 +456,9 @@ fn Stream(
                     }
                 }
             }
-            footer { class: "ui-pane-foot",
-                Button { label: "Text view", size: ControlSize::Small, pressed: text(),
-                    on_press: move |_| { paused.set(true); text.toggle(); } }
-                Button { label: "Previous", size: ControlSize::Small, disabled: current + 1 >= pages,
-                    on_press: move |_| { paused.set(true); page.set(current + 1); } }
-                span { class: "ui-pane-meta", "Page {pages - current} of {pages}" }
-                Button { label: "Next", size: ControlSize::Small, disabled: current == 0,
-                    on_press: move |_| { paused.set(true); page.set(current.saturating_sub(1)); } }
-                if has_earlier && let Some(first) = visible.records.front() {
-                    Button { label: "Earlier history", size: ControlSize::Small, on_press: {
-                        let scope = scope.clone();
-                        let before = first.id;
-                        move |_| { paused.set(true); on_intent.call(LogIntent::Earlier(scope.clone(), before)); }
-                    } }
-                }
-                if let Some(row) = selected {
-                    Button { label: "Details for record {row.id}", size: ControlSize::Small,
-                        on_press: { let scope = scope.clone(); move |_| { paused.set(true); on_intent.call(LogIntent::Details(scope.clone(), row.clone())); } } }
+            footer { class: "ui-pane-foot ui-log-history",
+                Toolbar { label: "{scope.target} log history", actions: history,
+                    span { class: "ui-pane-meta", "Page {pages - current} of {pages}" }
                 }
             }
         }

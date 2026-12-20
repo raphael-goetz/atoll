@@ -15,6 +15,9 @@ pub struct MenuItem {
     icon: Option<Glyph>,
     shortcut: Option<String>,
     disabled: bool,
+    busy: bool,
+    controls: Option<String>,
+    described_by: Option<String>,
     kind: ItemKind,
 }
 
@@ -34,6 +37,9 @@ impl MenuItem {
             icon: None,
             shortcut: None,
             disabled: false,
+            busy: false,
+            controls: None,
+            described_by: None,
             kind: ItemKind::Action,
         }
     }
@@ -70,6 +76,20 @@ impl MenuItem {
         self
     }
 
+    // Keep references and progress intact when a toolbar action moves here.
+    pub(crate) fn toolbar_state(
+        mut self,
+        controls: Option<String>,
+        described_by: Option<String>,
+        busy: bool,
+    ) -> Self {
+        self.controls = controls;
+        self.described_by = described_by;
+        self.busy = busy;
+        self.disabled |= busy;
+        self
+    }
+
     fn can_expand(&self) -> bool {
         !self.disabled && matches!(self.kind, ItemKind::Submenu(_))
     }
@@ -77,10 +97,14 @@ impl MenuItem {
 
 /// A menu button. Down opens the first item, Up opens the last. Pass an
 /// `initial_submenu` ID with `initial_open` to start inside a specific branch.
+/// An optional `icon` precedes the label. For repeated triggers, pass a
+/// `subject` to name the button “Actions for reef-02” while showing “Actions”.
 #[component]
 pub fn DropdownMenu(
     id: String,
     label: String,
+    icon: Option<Glyph>,
+    subject: Option<String>,
     items: Vec<MenuItem>,
     on_select: EventHandler<String>,
     #[props(default)] disabled: bool,
@@ -88,7 +112,7 @@ pub fn DropdownMenu(
     initial_submenu: Option<String>,
 ) -> Element {
     rsx! {
-        MenuButton { id, label, items, on_select, disabled, initial_open, initial_submenu, context: false }
+        MenuButton { id, label, icon, subject, items, on_select, disabled, initial_open, initial_submenu, context: false }
     }
 }
 
@@ -99,6 +123,8 @@ pub fn DropdownMenu(
 pub fn ContextMenu(
     id: String,
     label: String,
+    icon: Option<Glyph>,
+    subject: Option<String>,
     items: Vec<MenuItem>,
     on_select: EventHandler<String>,
     #[props(default)] disabled: bool,
@@ -107,7 +133,7 @@ pub fn ContextMenu(
     children: Option<Element>,
 ) -> Element {
     rsx! {
-        MenuButton { id, label, items, on_select, disabled, initial_open, initial_submenu, context: true, children }
+        MenuButton { id, label, icon, subject, items, on_select, disabled, initial_open, initial_submenu, context: true, children }
     }
 }
 
@@ -145,6 +171,8 @@ impl Opening {
 fn MenuButton(
     id: String,
     label: String,
+    icon: Option<Glyph>,
+    subject: Option<String>,
     items: Vec<MenuItem>,
     on_select: EventHandler<String>,
     disabled: bool,
@@ -167,6 +195,9 @@ fn MenuButton(
     let shown = opening().filter(|_| !disabled);
     let open = shown.is_some();
     let trigger = format!("{id}-trigger");
+    let name = subject
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| format!("{label} for {value}"));
     let panel = format!("{id}-menu");
     let origin = trigger.clone();
     let close = use_callback(move |()| {
@@ -182,6 +213,19 @@ fn MenuButton(
         }
         focus_id(&origin);
     });
+    // A container query can retire an open toolbar trigger. Drop its menu
+    // without restoring focus to a button that no longer has a layout box.
+    let mut watch_trigger = Vec::new();
+    if open {
+        watch_trigger.push(dioxus::html::onresize(move |event: ResizeEvent| {
+            if event
+                .get_border_box_size()
+                .is_ok_and(|size| size.width == 0.0 && size.height == 0.0)
+            {
+                opening.set(None);
+            }
+        }));
+    }
 
     rsx! {
         div {
@@ -222,6 +266,7 @@ fn MenuButton(
                 button {
                     class: "ui-btn ui-menu-trigger", id: "{trigger}", r#type: "button", disabled,
                     "data-variant": "neutral", "data-size": "md",
+                    aria_label: name,
                     aria_haspopup: "menu", aria_expanded: "{open}", aria_controls: open.then(|| panel.clone()),
                     tabindex: open.then_some("-1"),
                     onkeydown: move |event| {
@@ -242,6 +287,8 @@ fn MenuButton(
                             opening.set((!open).then(Opening::default));
                         }
                     },
+                    ..watch_trigger,
+                    if let Some(glyph) = icon { Icon { glyph } }
                     span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
                     Icon { glyph: if context { Glyph::More } else { Glyph::ChevronDown } }
                 }
@@ -412,7 +459,9 @@ fn MenuLevel(
                                 aria_checked: checked.map(|value| value.to_string()),
                                 aria_haspopup: child.then_some("menu"),
                                 aria_expanded: child.then(|| opened.to_string()),
-                                aria_controls: opened.then(|| sub.clone()),
+                                aria_controls: if opened { Some(sub.clone()) } else { item.controls.clone() },
+                                aria_describedby: item.described_by.clone(),
+                                aria_busy: item.busy.then_some("true"),
                                 aria_keyshortcuts: item.shortcut.clone(),
                                 tabindex: if i == index && !expanded { "0" } else { "-1" },
                                 onfocus: move |_| {
@@ -502,6 +551,32 @@ mod tests {
         let mut dom = VirtualDom::new(root);
         dom.rebuild_in_place();
         dioxus::ssr::render(&dom)
+    }
+
+    #[test]
+    fn repeated_menu_buttons_include_the_subject_and_keep_the_icon_decorative() {
+        let html = render(|| {
+            rsx! {
+                for subject in ["reef-01", "reef-02"] {
+                    DropdownMenu {
+                        id: "actions-{subject}", label: "Actions", subject, icon: Glyph::Settings,
+                        items: vec![MenuItem::new("logs", "View logs")], on_select: |_| {},
+                    }
+                }
+            }
+        });
+        let icon = dioxus::ssr::render_element(rsx! { Icon { glyph: Glyph::Settings } });
+        for subject in ["reef-01", "reef-02"] {
+            let trigger = html
+                .split_once(&format!("id=\"actions-{subject}-trigger\""))
+                .unwrap()
+                .1
+                .split_once("</button>")
+                .unwrap()
+                .0;
+            assert!(trigger.contains(&format!("aria-label=\"Actions for {subject}\"")));
+            assert!(trigger.find(&icon).unwrap() < trigger.find(">Actions<").unwrap());
+        }
     }
 
     #[test]

@@ -1,15 +1,17 @@
-use super::floating::{Side, use_outside, use_position};
+use super::floating::{Side, use_outside, use_position, use_tooltip_escape};
 use crate::{Button, ButtonVariant, Glyph, Icon, focus_id};
 use dioxus::prelude::*;
 
 /// A non-modal, named dialog beside a disclosure button. The heading receives
 /// focus on open. Escape and Close return to the trigger. Tab and pointer
-/// interactions outside dismiss without moving focus back.
+/// interactions outside dismiss without moving focus back. An optional
+/// decorative `icon` precedes the visible trigger label.
 #[component]
 pub fn Popover(
     id: String,
     label: String,
     title: String,
+    icon: Option<Glyph>,
     #[props(default)] side: Side,
     #[props(default)] initial_open: bool,
     #[props(default)] disabled: bool,
@@ -42,6 +44,7 @@ pub fn Popover(
                 id: trigger, r#type: "button", class: "ui-btn", "data-size": "md", "data-variant": "neutral",
                 aria_haspopup: "dialog", aria_expanded: "{open}", aria_controls: open.then(|| format!("{id}-panel")),
                 disabled, onclick: move |_| if !disabled { expanded.set(!open); },
+                if let Some(glyph) = icon { Icon { glyph } }
                 span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
                 Icon { glyph: if open { Glyph::ChevronUp } else { Glyph::ChevronDown } }
             }
@@ -180,23 +183,7 @@ pub fn Tooltip(
 fn Hint(id: String, text: String, side: Side, on_escape: EventHandler<()>) -> Element {
     let tip = format!("{id}-tip");
     let placement = use_position(&format!("{id}-trigger"), &tip, side, None);
-    // Hover may show a tooltip while focus is elsewhere. Consume Escape before
-    // a containing dialog handles the same key.
-    #[cfg(target_arch = "wasm32")]
-    super::use_window_events(&["keydown"], move |event| {
-        use wasm_bindgen::JsCast;
-        if let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>()
-            && key.key() == "Escape"
-            && !key.is_composing()
-            && !key.default_prevented()
-        {
-            key.prevent_default();
-            key.stop_propagation();
-            on_escape.call(());
-        }
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = on_escape;
+    use_tooltip_escape(on_escape);
     rsx! { span { id: tip, role: "tooltip", class: "ui-floating ui-tooltip", ..placement, "{text}" } }
 }
 

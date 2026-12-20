@@ -134,7 +134,7 @@ pub fn OverlaysGallery() -> Element {
                 ] {
                     div { key: "{id}", class: "ui-stack {state}",
                         span { class: "ui-eyebrow", "{side:?} · {id}" }
-                        Popover { id: "ov-report-{id}", label: "Build report", title: "Build 18",
+                        Popover { id: "ov-report-{id}", label: "Build report", icon: Glyph::Files, title: "Build 18",
                             side, initial_open: true, "All 12 checks passed."
                         }
                         Tooltip { id: "ov-copy-{id}", label: "Copy build ID", icon: Glyph::Copy, side,
@@ -151,7 +151,7 @@ pub fn OverlaysGallery() -> Element {
             h3 { "Menus" }
             div { class: "gallery-pair",
                 div { class: "ui-force-hover",
-                    DropdownMenu { id: "ov-options", label: "Build options", items: items(),
+                    DropdownMenu { id: "ov-options", label: "Build options", icon: Glyph::Settings, items: items(),
                         initial_open: true, on_select: |_| {} }
                 }
                 div { class: "ui-force-focus",
@@ -165,10 +165,10 @@ pub fn OverlaysGallery() -> Element {
                 ContextMenu { id: "ov-empty", label: "Selection actions", items: vec![], initial_open: true, on_select: |_| {} }
             }
             div { class: "ui-row",
-                DropdownMenu { id: "ov-dd", label: "Options", items: items(), on_select: |_| {} }
-                ContextMenu { id: "ov-ctx", label: "Actions", items: items(), on_select: |_| {} }
-                DropdownMenu { id: "ov-dd-off", label: "Options", disabled: true, items: items(), on_select: |_| {} }
-                ContextMenu { id: "ov-ctx-off", label: "Actions", disabled: true, items: items(), on_select: |_| {} }
+                DropdownMenu { id: "ov-dd", label: "Options", subject: "Build 18", items: items(), on_select: |_| {} }
+                ContextMenu { id: "ov-ctx", label: "Actions", subject: "Build 18", items: items(), on_select: |_| {} }
+                DropdownMenu { id: "ov-dd-off", label: "Options", subject: "Build 17", disabled: true, items: items(), on_select: |_| {} }
+                ContextMenu { id: "ov-ctx-off", label: "Actions", subject: "Build 17", disabled: true, items: items(), on_select: |_| {} }
             }
             h3 { "Command search" }
             div { class: "gallery-pair",

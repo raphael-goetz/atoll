@@ -163,8 +163,8 @@ pub(crate) const TREE_CSS: &str = r#"
 .ui-tree { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1); padding:var(--space-1) }
 .ui-tree [role=treeitem] { display:grid; grid-template-columns:auto minmax(0,1fr) auto;
   align-items:center; gap:var(--space-2); min-block-size:max(var(--size-md),var(--ui-target)); cursor:pointer;
-  border-radius:var(--radius-control); padding:var(--space-1) var(--space-3); border-inline-start:3px solid transparent }
-.ui-tree [aria-level="1"] { font:var(--type-label); letter-spacing:var(--tracking-label) }
+  border-radius:var(--radius-control); padding:var(--space-1) var(--space-3); border-inline-start:var(--stroke-strong) solid transparent }
+.ui-tree [aria-level="1"] { font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase }
 .ui-tree [aria-level="2"] { padding-inline-start:var(--space-8) }
 .ui-tree [role=treeitem]:hover { background:var(--raised) }
 .ui-tree [aria-selected=true] { border-inline-start-color:var(--accent); color:var(--accent); background:var(--selected) }

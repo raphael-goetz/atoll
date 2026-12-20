@@ -78,7 +78,11 @@ pub fn Meter(
     };
     let value = value.clamp(min, max);
     let percent = (value - min) / range * 100.0;
-    let reading = unit.map_or_else(|| value.to_string(), |unit| format!("{value} {unit}"));
+    let mut reading = crate::format_number(value);
+    if let Some(unit) = unit {
+        reading.push(' ');
+        reading.push_str(&unit);
+    }
     rsx! {
         div { class: "ui-meter",
             div { class: "ui-readout-label", aria_hidden: "true",
@@ -121,6 +125,9 @@ pub(super) const CSS: &str = r#"
 .ui-readout-label {
     display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline;
     gap:var(--space-1) var(--space-3)
+}
+.ui-readout-label > :first-child {
+    font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; color:var(--muted)
 }
 .ui-readout-label > :last-child {font:var(--type-code); letter-spacing:var(--tracking-code); color:var(--text)}
 .ui-readout-track {
