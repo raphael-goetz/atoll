@@ -433,11 +433,13 @@ version = "0.0.0"
 name = "atoll-kraken"
 version = "0.0.0"
 dependencies = [
+ "atoll-content",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",
  "futures-util",
  "jsonschema",
+ "schemars",
  "serde",
  "serde_json",
  "sysinfo",
