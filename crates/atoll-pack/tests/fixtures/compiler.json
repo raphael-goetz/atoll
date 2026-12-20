@@ -1,0 +1,61 @@
+{
+  "archives": {
+    "java-26.4.1": {
+      "sha1": "5c5b44040b85307439574c4d72655cff7a6bcb49",
+      "blake3": "41690e8a202c4b2d2b41f64e025e9247ef0625b204029ed8ecec325b81b2ac02"
+    },
+    "java-1.21.4": {
+      "sha1": "3ee09487b1fea96be70347b64d45739392512076",
+      "blake3": "faff73c4db239868be02c60dcf4a65a48622d16f2b716e759fee3b1fa8d0f1fc"
+    }
+  },
+  "shared": {
+    "assets/demo/font/hud.json": {
+      "providers": [
+        {"type":"bitmap","file":"demo:font/bell.png","ascent":7,"height":8,"chars":["\ue001"]},
+        {"type":"space","advances":{"\ue000":-8}}
+      ]
+    },
+    "assets/demo/items/bell.json": {"model":{"type":"minecraft:model","model":"demo:item/bell"}},
+    "assets/demo/items/chair.json": {"model":{"type":"minecraft:model","model":"demo:furniture/chair"}},
+    "assets/demo/items/guide.json": {"model":{"type":"minecraft:model","model":"demo:rig/guide/root"}},
+    "assets/demo/models/block/tile.json": {"parent":"minecraft:block/cube_all","textures":{"all":"demo:block/tile"}},
+    "assets/demo/models/furniture/chair.json": {"parent":"minecraft:block/stone"},
+    "assets/demo/models/item/bell.json": {
+      "parent":"demo:item/template",
+      "textures":{"layer0":"demo:item/bell","layer1":"trim:item/bell"}
+    },
+    "assets/demo/models/item/template.json": {"parent":"minecraft:item/generated"},
+    "assets/demo/models/rig/guide/root.json": {"parent":"minecraft:block/stone"},
+    "assets/demo/sounds.json": {
+      "ring":{"subtitle":"demo.ring","sounds":[
+        {"name":"demo:bell","weight":2,"volume":0.5,"pitch":1.0,"stream":true,"preload":false,"attenuation_distance":12}
+      ]},
+      "signal":{"sounds":[{"type":"event","name":"demo:ring","weight":1,"volume":1.0,"pitch":1.0}]}
+    },
+    "assets/demo/sounds/bell.ogg": null,
+    "assets/demo/textures/block/tile.png": null,
+    "assets/demo/textures/font/bell.png": null,
+    "assets/demo/textures/item/bell.png": null,
+    "assets/demo/textures/item/bell.png.mcmeta": {"animation":{"frames":[1,0,1],"frametime":2}},
+    "assets/trim/textures/item/bell.png": null
+  },
+  "java-26.4.1": {
+    "pack.mcmeta":{"pack":{"description":"Atoll","min_format":[104,0],"max_format":[104,0]}},
+    "assets/minecraft/atlases/blocks.json":{"sources":[{"type":"minecraft:single","resource":"demo:block/tile"}]},
+    "assets/minecraft/atlases/items.json":{"sources":[
+      {"type":"minecraft:single","resource":"demo:item/bell"},
+      {"type":"minecraft:single","resource":"trim:item/bell"}
+    ]},
+    "assets/minecraft/blockstates/note_block.json":{"count":1350,"assigned":{"model":"demo:block/tile"}}
+  },
+  "java-1.21.4": {
+    "pack.mcmeta":{"pack":{"description":"Atoll","pack_format":46}},
+    "assets/minecraft/atlases/blocks.json":{"sources":[
+      {"type":"minecraft:single","resource":"demo:block/tile"},
+      {"type":"minecraft:single","resource":"demo:item/bell"},
+      {"type":"minecraft:single","resource":"trim:item/bell"}
+    ]},
+    "assets/minecraft/blockstates/note_block.json":{"count":1150,"assigned":{"model":"demo:block/tile"}}
+  }
+}

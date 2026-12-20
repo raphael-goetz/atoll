@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::{Diagnostics, Limits, invalid};
 
-pub(super) fn parse(bytes: &[u8], limits: &Limits, max_array: usize) -> Result<Value, Diagnostics> {
+pub(crate) fn parse(bytes: &[u8], limits: &Limits, max_array: usize) -> Result<Value, Diagnostics> {
     if bytes.len() > limits.max_json_bytes {
         return Err(invalid("JSON exceeds the document byte limit"));
     }

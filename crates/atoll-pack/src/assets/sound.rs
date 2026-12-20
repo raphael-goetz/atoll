@@ -19,7 +19,7 @@ pub struct SoundMetadata {
     pub duration_ms: u64,
 }
 
-pub(super) fn validate(mut bytes: &[u8], limits: &Limits) -> Result<SoundMetadata, Diagnostics> {
+pub(crate) fn validate(mut bytes: &[u8], limits: &Limits) -> Result<SoundMetadata, Diagnostics> {
     let first = Page::read(&mut bytes).ok_or_else(|| invalid("invalid first Ogg page"))?;
     let id = first.body;
     if first.flags != 2

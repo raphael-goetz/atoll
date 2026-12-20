@@ -14,7 +14,7 @@ pub struct ModelMetadata {
     pub textures: Vec<String>,
 }
 
-pub(super) fn validate(value: &Value) -> Result<(AssetKind, ModelMetadata), Diagnostics> {
+pub(crate) fn validate(value: &Value) -> Result<(AssetKind, ModelMetadata), Diagnostics> {
     let mut textures = BTreeSet::new();
     let kind = if value.get("meta").is_some() || value.get("outliner").is_some() {
         blockbench(value, &mut textures)?;

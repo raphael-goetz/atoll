@@ -20,10 +20,10 @@
 //! ```
 
 mod animation;
-mod image;
-mod json;
-mod model;
-mod sound;
+pub(crate) mod image;
+pub(crate) mod json;
+pub(crate) mod model;
+pub(crate) mod sound;
 
 use atoll_store::{BlobError, BlobId, BlobStore};
 use atoll_types::{ApiError, ErrorCode};

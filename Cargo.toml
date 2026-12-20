@@ -38,6 +38,7 @@ atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
 blake3 = "1.8.9"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+hex = "0.4.3"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 jsonschema = { version = "0.60.2", default-features = false }
 redb = "5.0.1"
@@ -62,9 +63,11 @@ rmcp = { version = "3.16.0", default-features = false, features = ["server", "tr
 tower = "0.5.3"
 
 # Studio, content and game components.
+atoll-content = { path = "crates/atoll-content" }
 dioxus = { version = "0.7.10", default-features = false, features = ["minimal", "web"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 png = "0.18.1"
+sha1 = { version = "0.11.0", default-features = false }
 wasmtime = { version = "51.0.2", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgl", "webgpu", "wgsl"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

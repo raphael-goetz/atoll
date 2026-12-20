@@ -57,7 +57,7 @@ pub struct ImageMetadata {
     pub has_alpha: bool,
 }
 
-pub(super) fn validate(
+pub(crate) fn validate(
     bytes: &[u8],
     declared: DeclaredKind<'_>,
     limits: &Limits,

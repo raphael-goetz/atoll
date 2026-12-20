@@ -397,14 +397,19 @@ dependencies = [
 name = "atoll-pack"
 version = "0.0.0"
 dependencies = [
+ "atoll-content",
  "atoll-store",
  "atoll-types",
  "flate2",
+ "hex",
  "png",
  "schemars",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "tempfile",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
