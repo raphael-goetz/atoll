@@ -4,6 +4,7 @@
 mod auth;
 mod console;
 mod control;
+mod kraken;
 mod live;
 mod maps;
 mod networks;
@@ -18,6 +19,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use theme::Palette;
 
@@ -76,6 +78,17 @@ enum Route {
     },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
+    // The host serves named operation workspaces directly, including on reload.
+    #[route("/operations/kraken?:network&:environment&:screen&:schema&:version&:entry&:draft")]
+    Kraken {
+        network: Option<String>,
+        environment: Option<String>,
+        screen: Option<String>,
+        schema: Option<String>,
+        version: Option<String>,
+        entry: Option<String>,
+        draft: Option<String>,
+    },
     #[route("/operations/:name?:network")]
     Operation {
         name: OperationName,
@@ -90,6 +103,7 @@ impl Route {
             | Self::Maps { network }
             | Self::MapViewer { network, .. }
             | Self::Operations { network }
+            | Self::Kraken { network, .. }
             | Self::Operation { network, .. } => network.as_deref().map(str::parse).transpose(),
         }
     }
@@ -104,6 +118,7 @@ impl Route {
         match self {
             Self::Overview { .. } => Self::overview(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
+            Self::Kraken { .. } => Self::kraken(id),
             Self::Operations { .. } => Self::operations(id, String::new()),
             Self::Operation { name, .. } => Self::operations(id, name.0.clone()),
         }

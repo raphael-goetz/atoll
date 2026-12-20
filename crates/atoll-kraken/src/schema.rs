@@ -73,26 +73,47 @@ impl Schema {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn check(&self) -> Result<()> {
-        if !valid_id(&self.id) || self.version == 0 {
-            return Err(invalid("provide a schema ID and a positive version"));
+        self.checked_validator().map(drop)
+    }
+
+    // A compatibility scan checks many heads against the same definition.
+    // Compile its offline validator once per transaction.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn checked_validator(&self) -> Result<Validator> {
+        let problem = |path: &str, message| {
+            let mut error = invalid(message);
+            error.details = json!({"path":path});
+            error
+        };
+        if !valid_id(&self.id) {
+            return Err(problem("/id", "provide a schema ID without spaces"));
+        }
+        if self.version == 0 {
+            return Err(problem("/version", "provide a positive schema version"));
         }
         for (&source, migration) in &self.migrations {
             if source == 0 || source >= self.version || !valid_id(migration) {
-                return Err(invalid("name a migration from an earlier positive version"));
+                return Err(problem(
+                    "/migrations",
+                    "name a migration from an earlier positive version",
+                ));
             }
         }
         for (path, target) in &self.references {
             if !valid_pointer(path) || !valid_id(target) {
-                return Err(invalid(
+                return Err(problem(
+                    "/references",
                     "declare a reference with a JSON Pointer and a target schema ID",
                 ));
             }
         }
         if !self.editor.fields.keys().all(|path| valid_pointer(path)) {
-            return Err(invalid("use JSON Pointers for editor fields"));
+            return Err(problem(
+                "/editor/fields",
+                "use JSON Pointers for editor fields",
+            ));
         }
-        self.validator()?;
-        Ok(())
+        self.validator()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -122,7 +143,11 @@ impl Schema {
     }
 
     pub(crate) fn validate_shape(&self, payload: &Value) -> Result<()> {
-        self.validator()?.validate(payload).map_err(|failure| {
+        Self::validate_payload(&self.validator()?, payload)
+    }
+
+    fn validate_payload(validator: &Validator, payload: &Value) -> Result<()> {
+        validator.validate(payload).map_err(|failure| {
             // Descend through optional records and tagged variants. Branches
             // with a failed discriminator describe a different action.
             let mut error = &failure;
@@ -191,7 +216,18 @@ impl Schema {
         payload: &Value,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>> {
-        self.validate_shape(payload).map_err(|mut error| {
+        self.validate_with(&self.validator()?, id, payload, allows)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn validate_with(
+        &self,
+        validator: &Validator,
+        id: ContentId,
+        payload: &Value,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Dependency>> {
+        Self::validate_payload(validator, payload).map_err(|mut error| {
             error.details["id"] = json!(id);
             error
         })?;

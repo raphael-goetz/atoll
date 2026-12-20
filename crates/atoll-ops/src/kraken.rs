@@ -195,6 +195,10 @@ macro_rules! contracts {
 
 contracts! {
     Read, register_read, Query, Read {
+        GetEnvironment => "environment.get", READ, "Inspect a deployment head, runtime profile and review policy";
+        ListConsumers => "consumer.list", REVIEW, "Inspect each consumer's assigned and acknowledged generations and last rejection";
+        ListDrafts => "draft.list", READ, "List proposals, authors, changed entries and review states in one environment";
+        CheckSchema => "schema.check", READ, "Check a proposed definition against existing entries without registering it";
         ListSchemas => "schema.list", READ, "List schema IDs and versions in this network";
         GetSchema => "schema.get", READ, "Read an exact validation schema and editor metadata";
         DescribeSchema => "schema.describe", READ, "Describe editor fields, bindings, migrations and typed references";
@@ -217,6 +221,7 @@ contracts! {
     }
     Write, register_mutation, Change, Write {
         InstallBuiltins => "schema.install_builtins", REVIEW, "Install the five default presentation schemas as staff";
+        RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";
         CreateDraft => "draft.create", EDIT, "Open an attributed draft with optional source, assumptions and questions";
         AddEntry => "draft.add", EDIT, "Stage a new entry against a registered schema and return its ID";
         PatchDraft => "draft.patch", EDIT, "Set or remove fields by JSON Pointer and validate the resulting draft";

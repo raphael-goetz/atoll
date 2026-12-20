@@ -81,6 +81,7 @@ pub fn stylesheet() -> String {
         shell::progress::CSS,
         shell::switching::CSS,
         controls::CSS,
+        controls::TREE_CSS,
         controls::checks::CSS,
         controls::slider::CSS,
         &forms::stylesheet(),

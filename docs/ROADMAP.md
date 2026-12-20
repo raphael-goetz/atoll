@@ -108,7 +108,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ✅ |
 | 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ✅ |
 | 68 | Octopus importer | Read-only migration from Octopus with a reconciliation report | 62 | ✅ |
-| 69 | Kraken in Studio | Schema designer, entry editor, review with diffs, release and promote screens | 19, 64 | ⬜ |
+| 69 | Kraken in Studio | Schema designer, entry editor, review with diffs, release and promote screens | 19, 64 | ✅ |
 | 70 | Kraken over MCP | Typed tools; AI edits land as drafts behind review gates | 62 | ✅ |
 
 ## Phase 8: Studio II, building and maps (M8 "build and explore in the browser")

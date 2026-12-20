@@ -10,6 +10,7 @@ mod fields;
 mod number;
 pub(crate) mod slider;
 mod tabs;
+mod tree;
 
 pub use checks::*;
 pub use choices::*;
@@ -17,6 +18,7 @@ pub use fields::*;
 pub use number::*;
 pub use slider::*;
 pub use tabs::*;
+pub use tree::*;
 
 #[cfg(feature = "gallery")]
 mod gallery;

@@ -1,0 +1,206 @@
+#![cfg(test)]
+
+use super::*;
+use atoll_types::{Impact, PlanId};
+
+fn promotion() -> Review {
+    let target = Environment {
+        name: "production".into(),
+        generation: 4,
+        active: Some("previous".into()),
+        settings_version: 2,
+        settings: Settings {
+            target: "standard".into(),
+            capabilities: vec!["blocks".into()],
+            review: Policy {
+                required_approvals: 1,
+                exclude_author: true,
+            },
+        },
+    };
+    Review {
+        request: Request {
+            network: "coral".into(),
+            origin: "staging".into(),
+            target,
+            action: Action::Promote {
+                release: "pinned-release".into(),
+                digest: "pinned-digest".into(),
+            },
+        },
+        serial: 2,
+        plan: Plan {
+            plan_id: PlanId::generate(),
+            digest: "confirmation-digest".into(),
+            expires_at: "2100-01-01T00:00:00Z".parse().unwrap(),
+            impact: Impact {
+                changes: json!({"kind":{"promotion":"pinned-release"},"proposal":{
+                    "environment":"production","parent":"previous","generation":5,
+                    "digest":"pinned-digest","settings_version":2
+                },"entries":{"added":3,"updated":4,"removed":1}}),
+                approvals: vec!["ops.production".into()],
+                ..Impact::default()
+            },
+        },
+    }
+}
+
+#[test]
+fn promotion_binds_scope_exact_snapshot_head_and_settings() {
+    let mut review = promotion();
+    assert!(review.request.matches(&review.plan));
+    let mut receipt =
+        json!({"environment":"production","draft_id":"locked", "candidate":"approved-snapshot"});
+    assert!(review.confirms(&receipt));
+    receipt["environment"] = json!("staging");
+    assert!(!review.confirms(&receipt));
+    assert!(review.current(&review.request, 2));
+    assert!(!review.current(&review.request, 3));
+    let mut active = review.request.clone();
+    active.target.name = "dev".into();
+    assert!(!review.current(&active, 2));
+    let mut changed_source = review.plan.clone();
+    changed_source.impact.changes["kind"]["promotion"] = json!("different-release");
+    assert!(!review.request.matches(&changed_source));
+    let mut active = review.request.clone();
+    active.origin = "dev".into();
+    assert!(!review.current(&active, 2));
+    let mut active = review.request.clone();
+    active.network = "other".into();
+    assert!(!review.current(&active, 2));
+    for field in [
+        "environment",
+        "generation",
+        "settings_version",
+        "parent",
+        "digest",
+    ] {
+        let mut plan = review.plan.clone();
+        plan.impact.changes["proposal"][field] = json!("changed");
+        assert!(!review.request.matches(&plan));
+    }
+    assert_eq!(
+        review.request.action.input(&review.request.target.name),
+        json!({"release_id":"pinned-release","environment":"production"})
+    );
+    review.plan.expires_at = "2001-01-01T00:00:00Z".parse().unwrap();
+    assert!(!review.current(&review.request, 2));
+}
+
+#[test]
+fn confirmation_displays_exact_scope_pins_policy_and_effect_before_submission() {
+    let mut dom = VirtualDom::new(|| {
+        let review = promotion();
+        let label = review.request.action.label(&review.request.target.name);
+        rsx! {
+            Modal { id: "confirmation", title: "{label}?", kind: ModalKind::Confirmation,
+                on_dismiss: |_| {},
+                {review.request.effects(&review.plan)}
+            }
+        }
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    for text in [
+        "Cancel",
+        "coral",
+        "staging",
+        "Submit promotion to production",
+        "pinned-release",
+        "pinned-digest",
+        "previous",
+        "1 independent approval",
+        "ops.production",
+        "confirmation-digest",
+        "locked draft",
+        "3 added",
+    ] {
+        assert!(html.contains(text), "{text} missing from {html}");
+    }
+}
+
+#[test]
+fn restores_and_guards_preserve_selected_pins_and_threshold() {
+    let mut request = promotion().request;
+    let mut action = Action::Restore {
+        release: "older".into(),
+        digest: "old-snapshot".into(),
+        entries: None,
+    };
+    assert_eq!(action.input("dev"), json!({"release_id":"older"}));
+    if let Action::Restore { entries, .. } = &mut action {
+        *entries = Some(BTreeSet::from(["reef".to_owned()]));
+    }
+    assert_eq!(
+        action.input("dev"),
+        json!({"release_id":"older","entries":["reef"]})
+    );
+    request.action = Action::Schedule {
+        candidate: "candidate".into(),
+        schedule: Schedule {
+            generation: 5,
+            groups: vec!["canary".into()],
+            reject_at: 2,
+            start_at: Some("2035-03-16T00:00:00Z".parse().unwrap()),
+        },
+    };
+    let input = request.action.input(&request.target.name);
+    assert_eq!(
+        input,
+        json!({"environment":"production","candidate":"candidate","plan":{
+            "generation":5,"groups":["canary"],"reject_at":2,"start_at":"2035-03-16T00:00:00Z"
+        }})
+    );
+    let mut plan = promotion().plan;
+    plan.impact.changes = json!({"environment":"production","generation":4,
+        "candidate":"candidate","plan":input["plan"],"baseline":"previous"});
+    assert!(request.matches(&plan));
+    plan.impact.changes["baseline"] = json!("different");
+    assert!(!request.matches(&plan));
+}
+
+#[test]
+fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
+    fn request() -> Request {
+        let mut req = promotion().request;
+        req.action = Action::Publish {
+            draft: "candidate-draft".into(),
+            candidate: "candidate-digest".into(),
+            gate: Gate {
+                generation: 4,
+                candidate: Some("candidate-digest".into()),
+                baseline: Some("previous".into()),
+                restored: None,
+                rejections: 0,
+                halted: false,
+                plan: Some(Schedule {
+                    generation: 5,
+                    groups: vec!["early-access".into()],
+                    reject_at: 3,
+                    start_at: None,
+                }),
+            },
+        };
+        req
+    }
+    let req = request();
+    let mut plan = promotion().plan;
+    plan.impact.changes = json!({
+        "draft_id":"candidate-draft","candidate":"candidate-digest",
+        "publish":plan.impact.changes["proposal"]
+    });
+    assert!(req.matches(&plan));
+    plan.impact.changes["candidate"] = json!("new-digest");
+    assert!(!req.matches(&plan));
+    let mut dom = VirtualDom::new(|| request().action.description());
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    for expected in [
+        "candidate-digest",
+        "candidate-draft",
+        "early-access",
+        "rejection threshold 3",
+    ] {
+        assert!(html.contains(expected), "{expected} missing from {html}");
+    }
+}

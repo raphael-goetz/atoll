@@ -87,4 +87,63 @@ pub(super) const STUDIO_CSS: &str = r#"
   .map-title details { margin-inline-start:0 }
   .map-scene,.map-inspector { padding:var(--space-3) }
 }
+.kraken { container-type:inline-size; display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-6) }
+.k-bar,.k-row,.k-nav { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) }
+.k-bar { justify-content:space-between; gap:var(--space-4); align-items:end }
+.k-bar > .ui-field { flex:0 1 13rem }
+.k-row > *,.k-nav > *,.kraken :is(legend,fieldset,details,pre,code) { max-inline-size:100% }
+.k-heading > :first-child { margin-inline-end:auto }
+.k-nav { gap:var(--space-1); border-block-end:1px solid var(--border) }
+.k-nav > :is(a,span) { display:inline-flex; align-items:center; padding:var(--space-2) var(--space-3);
+  min-block-size:max(40px,var(--ui-target)); border-block-end:2px solid transparent; text-decoration:none;
+  font:var(--type-label); letter-spacing:var(--tracking-label); color:var(--muted) }
+.k-nav a:hover { background:var(--raised) }
+.k-nav > [aria-current=page] { border-block-end-color:var(--accent); color:var(--accent) }
+.k-stack,.kr-stack,.k-grid,.k-split,.k-filters,.k-phases,.kr-diff { display:grid; grid-template-columns:minmax(0,1fr);
+  align-content:start; align-items:start; gap:var(--space-4) }
+.kr-stack { gap:var(--space-3) }
+.k-split { grid-template-columns:minmax(0,2fr) minmax(0,1fr) }
+.k-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }
+.k-filters { grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr)); align-items:end }
+.k-panel { background:var(--surface); border-radius:var(--radius-panel); padding:var(--space-4); border:1px solid var(--border) }
+.k-panel .k-panel { border:0; border-radius:0; padding:0 }
+.kraken fieldset { border:0; margin:0; padding:0; min-inline-size:0 }
+.kraken .k-group .k-group { border-inline-start:1px solid var(--border); padding-inline-start:var(--space-2) }
+.kraken legend { padding:0; font:var(--type-label); letter-spacing:var(--tracking-label); margin-block-end:var(--space-2) }
+.kraken summary { color:var(--accent); padding-block:var(--space-2) }
+.kraken pre,.kr-preview { font:var(--type-code); letter-spacing:var(--tracking-code); white-space:pre-wrap;
+  overflow-wrap:anywhere; padding:var(--space-3); background:var(--canvas); border-radius:var(--radius-control) }
+.kr-preview[data-kind=tab_list] { text-align:center }
+.kr-preview[data-kind=sidebar] { inline-size:fit-content; max-inline-size:100%; margin-inline-start:auto }
+.kr-preview[data-kind=sidebar] > :first-child { text-align:center; margin-block-end:var(--space-1) }
+.kr-preview[data-kind=item] { border-inline-start:3px solid var(--accent) }
+.k-muted { color:var(--muted) }
+.k-error { color:var(--danger) }
+.k-phases { grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr)); gap:var(--space-2); font-variant-numeric:tabular-nums }
+.k-phases > div { background:var(--raised); border-radius:var(--radius-control); padding:var(--space-2) }
+.k-phases dt { font:var(--type-caption); letter-spacing:var(--tracking-caption); color:var(--muted) }
+.k-phases dd { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+.kr-diff { grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:var(--space-2); align-items:stretch }
+.kr-before,.kr-after { background:var(--canvas); padding:var(--space-3); border-radius:var(--radius-control);
+  border-inline-start:3px solid var(--danger) }
+.kr-before strong { color:var(--danger) }
+.kr-after { border-inline-start-color:var(--success) }
+.kr-after strong { color:var(--success) }
+.kr-compact-details,.kr-revision-switch { display:none }
+.kr-stack > article + article,.kr-stack > section + section { padding-block-start:var(--space-3); border-block-start:1px solid var(--border) }
+@container (width < 56rem) {
+  .k-split { grid-template-columns:minmax(0,1fr) }
+  .k-filters { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .kr-wide-details { display:none }
+  .kr-compact-details { display:block }
+}
+@container (width < 30rem) {
+  .kr-revision-switch { display:block }
+  [data-revision=before] .kr-after,[data-revision=after] .kr-before { display:none }
+  .k-filters { grid-template-columns:minmax(0,1fr); gap:var(--space-3) }
+  .k-bar > .ui-field { flex:1 1 100% }
+  .k-nav > :is(a,span) { padding-inline:var(--space-2) }
+  .k-grid,.k-split { gap:var(--space-3) }
+}
+@media (forced-colors:active) { .k-nav > [aria-current=page] { border-block-end-color:Highlight } }
 "#;

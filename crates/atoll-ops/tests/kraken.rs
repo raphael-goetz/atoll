@@ -1,7 +1,10 @@
 //! Kraken lifecycle invariants across the operation registry's plan and apply boundary.
 #![cfg(test)]
 
-use atoll_kraken::{Kraken, Schema};
+use atoll_kraken::{
+    Kraken, Schema, builtin,
+    history::{Reason, Subject},
+};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices,
@@ -51,8 +54,9 @@ impl Fixture {
     }
 
     fn client(&self, account: AccountId, kind: PrincipalKind) -> Client<'_> {
-        let mut principal = Principal::new(
-            account.to_string(),
+        self.client_with_grants(
+            account,
+            kind,
             [
                 "content.read",
                 "cms.write",
@@ -61,7 +65,19 @@ impl Fixture {
                 "ops.production",
             ],
         )
-        .authenticated(kind, TokenId::generate(), TestHost);
+    }
+
+    fn client_with_grants(
+        &self,
+        account: AccountId,
+        kind: PrincipalKind,
+        grants: impl IntoIterator<Item = &'static str>,
+    ) -> Client<'_> {
+        let mut principal = Principal::new(account.to_string(), grants).authenticated(
+            kind,
+            TokenId::generate(),
+            TestHost,
+        );
         principal.scope = format!("network:{}", self.network);
         Client {
             ops: &self.ops,
@@ -128,6 +144,246 @@ impl Client<'_> {
             .await;
         json!({"draft_id":id,"candidate":result["candidate"]})
     }
+}
+
+const REGISTER: &str = "kraken.schema.register";
+
+#[tokio::test]
+async fn schema_registration_requires_interactive_staff_and_both_grants() {
+    let f = Fixture::new();
+    assert!(f.ops.mcp_allowed(REGISTER));
+    assert_eq!(
+        f.ops
+            .descriptor_by_tool("kraken_schema_register")
+            .unwrap()
+            .name,
+        REGISTER
+    );
+    let account = AccountId::generate();
+    let input = json!({"schema":Schema::new("quest", 1, json!({"type":"object"}))});
+    for client in [
+        f.client_with_grants(account, PrincipalKind::Staff, ["cms.review"]),
+        f.client_with_grants(account, PrincipalKind::Staff, ["content.read", "cms.write"]),
+        f.client(account, PrincipalKind::Agent),
+        f.client(account, PrincipalKind::Api),
+    ] {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let error = f
+            .ops
+            .dispatch(&client.ctx, REGISTER, call)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+    assert!(f.cms.schema("quest", 1).unwrap().is_none());
+}
+
+struct RejectAudit;
+
+impl AuditSink for RejectAudit {
+    fn record(&self, _: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+        assert_eq!(event.operation, REGISTER);
+        Err(ApiError::new(ErrorCode::Unavailable, "Audit unavailable"))
+    }
+}
+
+#[tokio::test]
+async fn schema_registration_commits_definition_receipt_and_audit_together() {
+    let f = Fixture::new();
+    let account = AccountId::generate();
+    let staff = f.client_with_grants(
+        account,
+        PrincipalKind::Staff,
+        ["content.read", "cms.review"],
+    );
+    let definition = Schema::new("quest", 1, json!({"type":"object"}));
+    let input = json!({"schema":definition});
+    let previous = f.cms.mutation_history(20, None).unwrap().items;
+    let catalog = staff
+        .inspect("kraken.schema.list", json!({}))
+        .await
+        .unwrap();
+    let impact = staff.inspect(REGISTER, input.clone()).await.unwrap();
+    let (plan, apply) = staff.plan(REGISTER, input.clone()).await;
+    assert_eq!(impact, json!(plan.impact));
+    assert!(f.cms.schema("quest", 1).unwrap().is_none());
+
+    // Fail the host audit after the domain write. The original plan and
+    // request must still be usable and neither catalog nor evidence may leak.
+    let request = staff.ctx.fresh();
+    let failing = request
+        .clone()
+        .with_service(WriteServices::new(f.store.clone(), RejectAudit));
+    let error = f
+        .ops
+        .dispatch(&failing, REGISTER, apply.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(f.cms.schema("quest", 1).unwrap().is_none());
+    assert_eq!(
+        staff
+            .inspect("kraken.schema.list", json!({}))
+            .await
+            .unwrap(),
+        catalog
+    );
+    assert_eq!(f.cms.mutation_history(20, None).unwrap().items, previous);
+
+    let first = f
+        .ops
+        .dispatch(&request, REGISTER, apply.clone())
+        .await
+        .unwrap();
+    assert_eq!(first, json!({"schema":"quest","version":1}));
+    assert_eq!(
+        f.ops.dispatch(&request, REGISTER, apply).await.unwrap(),
+        first
+    );
+    assert_eq!(
+        staff.inspect("kraken.schema.get", first).await.unwrap(),
+        json!(definition)
+    );
+    let duplicate = staff.inspect(REGISTER, input).await.unwrap_err();
+    assert_eq!(duplicate.code, ErrorCode::Conflict);
+    assert_eq!(duplicate.details["path"], "/version");
+
+    let evidence = f.cms.mutation_history(20, None).unwrap().items;
+    assert_eq!(evidence.len(), previous.len() + 1);
+    let event = &evidence[0];
+    assert_eq!(event.network, f.network);
+    assert_eq!(event.actor, Subject::Account(account));
+    assert_eq!(event.delegation, None);
+    assert_eq!(event.action, REGISTER);
+    assert_eq!(event.reason, Reason::Plan(plan.plan_id));
+    assert_eq!(event.correlation, request.request_id);
+    assert_ne!(event.before, event.after);
+}
+
+#[tokio::test]
+async fn custom_registration_cannot_replace_trusted_catalog_families() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    for builtin in builtin::BindingCatalog::default().schemas() {
+        let schema = Schema::new(&builtin.id, builtin.version + 1, json!({"type":"object"}));
+        let error = staff
+            .inspect(REGISTER, json!({"schema":schema}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{}", builtin.id);
+        assert_eq!(error.details["path"], "/id");
+        assert_eq!(error.details["schema"], builtin.id);
+    }
+}
+
+#[tokio::test]
+async fn schema_registration_rechecks_live_entries_and_preserves_existing_pins() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    for (definition, path) in [
+        (Schema::new("card", 0, json!({})), "/version"),
+        (Schema::new("card", 2, json!({"type":"unknown"})), "/type"),
+    ] {
+        let error = staff
+            .inspect(REGISTER, json!({"schema":definition}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(error.details["path"], path);
+    }
+
+    let original = f.cms.schema("card", 1).unwrap().unwrap();
+    let mut next = original.clone();
+    next.version = 2;
+    next.json_schema = json!({"type":"object","required":["rank"]});
+    let input = json!({"schema":next});
+    let (_, apply) = staff.plan(REGISTER, input.clone()).await;
+    let entry = f
+        .cms
+        .create(
+            "hub:notice".parse().unwrap(),
+            "card",
+            1,
+            json!({"title":"Notice"}),
+        )
+        .unwrap();
+    let stale = f
+        .ops
+        .dispatch(&staff.ctx.fresh(), REGISTER, apply)
+        .await
+        .unwrap_err();
+    let fresh = staff.inspect(REGISTER, input).await.unwrap_err();
+    for error in [stale, fresh] {
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(error.details["path"], "/rank");
+        assert_eq!(error.details["key"], "hub:notice");
+        assert_eq!(error.details["id"], json!(entry.id));
+    }
+    assert!(f.cms.schema("card", 2).unwrap().is_none());
+
+    next.json_schema = json!({
+        "type":"object","required":["title"],"properties":{"title":{"type":"string"}}
+    });
+    let (plan, apply) = staff.plan(REGISTER, json!({"schema":next})).await;
+    assert_eq!(plan.impact.changes["checked"], 1);
+    let result = f
+        .ops
+        .dispatch(&staff.ctx.fresh(), REGISTER, apply)
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"schema":"card","version":2}));
+    assert_eq!(f.cms.schema("card", 1).unwrap(), Some(original));
+    assert_eq!(f.cms.schema("card", 2).unwrap(), Some(next));
+    assert_eq!(f.cms.get(entry.id, None).unwrap(), Some(entry));
+}
+
+#[tokio::test]
+async fn schema_registration_checks_references_beyond_the_first_page() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    for i in 0..32 {
+        f.cms
+            .create(
+                format!("hub:card-{i}").parse().unwrap(),
+                "card",
+                1,
+                json!({}),
+            )
+            .unwrap();
+    }
+    let last = f
+        .cms
+        .create(
+            "hub:last".parse().unwrap(),
+            "card",
+            1,
+            json!({"icon":atoll_types::ContentId::generate()}),
+        )
+        .unwrap();
+    let mut next = Schema::new("card", 2, json!({"type":"object"}));
+    next.references.insert("/icon".into(), "card".into());
+    let input = json!({"schema":next});
+    let first = staff
+        .inspect("kraken.schema.check", json!({"schema":next,"limit":32}))
+        .await
+        .unwrap();
+    assert!(
+        first["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["issue"].is_null())
+    );
+    assert!(!first["next_cursor"].is_null());
+    let rejected = staff.inspect(REGISTER, input).await.unwrap_err();
+    assert_eq!(rejected.code, ErrorCode::InvalidInput);
+    assert_eq!(rejected.details["id"], json!(last.id));
+    assert_eq!(rejected.details["path"], "/icon");
+    assert!(f.cms.schema("card", 2).unwrap().is_none());
 }
 
 #[tokio::test]

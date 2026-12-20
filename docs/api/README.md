@@ -43,6 +43,9 @@ pass the same `--data-dir` to bootstrap and serve. The sign-in page always
 includes first-run instructions. The anonymous API does not expose whether an
 owner exists. Account creation stays outside Studio.
 
+Select a network and open [Kraken CMS](../development/kraken-studio.md)
+to manage content, compare revisions and review deployments.
+
 The [Rust builder](../../xtask/src/studio.rs) checks the token
 projection and builds `atoll-studio` for `wasm32-unknown-unknown` in release
 mode. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
