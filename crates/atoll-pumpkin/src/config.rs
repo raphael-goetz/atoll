@@ -1,12 +1,14 @@
 use std::{
     env,
+    fs::File,
+    io::Read,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     num::{NonZeroU8, NonZeroU16, NonZeroUsize},
     path::PathBuf,
 };
 
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, MAX_VIEW_DISTANCE};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::EngineError;
 
@@ -57,6 +59,58 @@ impl ExecutorBudget {
     }
 }
 
+/// Velocity modern forwarding from an explicit set of TCP peers.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardingConfig {
+    /// File containing the shared key. Relative paths resolve from the launching directory.
+    pub secret_file: PathBuf,
+    /// Exact peer addresses, checked before the forwarded client address is read.
+    /// The TOML value `localhost` selects IPv4 loopback without DNS.
+    #[serde(deserialize_with = "trusted_peers")]
+    pub trusted_proxies: Vec<IpAddr>,
+}
+
+fn trusted_peers<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<IpAddr>, D::Error> {
+    Vec::<String>::deserialize(input)?
+        .into_iter()
+        .map(|peer| match peer.as_str() {
+            "localhost" => Ok(Ipv4Addr::LOCALHOST.into()),
+            _ => peer.parse().map_err(D::Error::custom),
+        })
+        .collect()
+}
+
+impl ForwardingConfig {
+    pub(crate) fn load(self) -> Result<(String, Vec<IpAddr>), EngineError> {
+        if self.trusted_proxies.is_empty()
+            || self
+                .trusted_proxies
+                .iter()
+                .any(|ip| ip.to_canonical().is_unspecified())
+        {
+            return Err(EngineError::InvalidConfig(
+                "forwarding requires explicit trusted proxy addresses",
+            ));
+        }
+        let mut secret = String::new();
+        // Read one byte beyond the limit, allowing a terminal CRLF.
+        File::open(self.secret_file)?
+            .take(4096 + 3)
+            .read_to_string(&mut secret)?;
+        let key = secret.strip_suffix('\n').unwrap_or(&secret);
+        let key = key.strip_suffix('\r').unwrap_or(key);
+        if !(32..=4096).contains(&key.len()) || key.trim().is_empty() || key.contains(['\n', '\r'])
+        {
+            return Err(EngineError::InvalidConfig(
+                "forwarding secret must be one line of 32 to 4096 bytes",
+            ));
+        }
+        secret.truncate(key.len());
+        Ok((secret, self.trusted_proxies))
+    }
+}
+
 /// Java server settings, also accepted as the TOML `[server]` table.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -81,8 +135,10 @@ pub struct EngineConfig {
     pub max_players: u32,
     /// Plain text shown in the server list.
     pub motd: String,
-    /// Authenticate logins with Mojang. Leave enabled outside trusted local tests.
+    /// Authenticate direct logins with Mojang. Forwarding delegates this to the proxy.
     pub online_mode: bool,
+    /// Require Velocity modern forwarding for every login when configured.
+    pub forwarding: Option<ForwardingConfig>,
     /// Allow Pumpkin's April 1 chat randomization. Disable for repeatable scenarios.
     pub april_fools: bool,
     /// Generator to use on first boot.
@@ -109,6 +165,7 @@ impl Default for EngineConfig {
             max_players: 20,
             motd: "Atoll".into(),
             online_mode: true,
+            forwarding: None,
             april_fools: true,
             world: WorldKind::Void,
             view_distance: 6,
@@ -154,9 +211,12 @@ impl EngineConfig {
         network.java.address = SocketAddr::new(self.bind_address, self.port);
         network.java.max_players = self.max_players;
         network.java.motd.clone_from(&self.motd);
-        network.java.online_mode = self.online_mode;
-        network.java.encryption = self.online_mode;
-        network.java.authentication.enabled = self.online_mode;
+        let direct_auth = self.online_mode && self.forwarding.is_none();
+        network.java.online_mode = direct_auth;
+        network.java.encryption = direct_auth;
+        network.java.authentication.enabled = direct_auth;
+        network.proxy.enabled = self.forwarding.is_some();
+        network.proxy.velocity.enabled = self.forwarding.is_some();
         network.java.view_distance = view;
         network.java.simulation_distance = simulation;
         network.bedrock.enabled = false;

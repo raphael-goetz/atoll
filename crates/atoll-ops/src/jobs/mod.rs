@@ -1,0 +1,401 @@
+//! Durable work accepted through the same plan, approval, audit and retry path as
+//! any other mutation. See [JobOperation] and [Registry::register_job]. Run the
+//! worker on the control host with [Registry::run_jobs]. Only the private staging
+//! table contains the input and checkpoint. Neither is included in notifications.
+
+mod worker;
+
+use std::time::Duration;
+
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, TokenId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    Context, Impact, Mutation, Operation, Preview, Principal, PrincipalKind, ReadOperation,
+    RegistrationError, Registry, Risk, WriteServices,
+};
+pub(crate) use worker::Worker;
+pub use worker::{JobOperation, Step};
+
+atoll_types::define_id!(JobId, "job");
+
+/// Jobs in flight per subject, shared by every scope and delegation.
+pub const ACTIVE_LIMIT: usize = 4;
+/// Maximum serialized size of one input plus its private checkpoint.
+pub const STAGING_BYTES: usize = 64 * 1024;
+/// Time budget from admission, never extended by retrying a step.
+pub const STAGING_TTL: Duration = Duration::from_secs(3600);
+const HISTORY_LIMIT: usize = 128;
+const QUEUE_LIMIT: usize = 256;
+
+/// Durable receipt. Pass this exact object to `job.get` or `job.cancel`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobRef {
+    /// Opaque job identifier. It is not an authorization credential.
+    pub job_id: JobId,
+}
+
+/// Lifecycle of an accepted request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Waiting for an available worker.
+    Queued,
+    /// In progress, possibly waiting for a lost lease to expire.
+    Running,
+    /// Published once in the same transaction as the terminal record.
+    Committed,
+    /// Cancelled before publication. No staged work remains.
+    Cancelled,
+    /// Check the redacted diagnostic and plan again if appropriate.
+    Failed,
+}
+
+/// Readable job summary. The worker's lease, input and checkpoint are private.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Job {
+    /// Reference issued at admission.
+    pub job_id: JobId,
+    /// Dotted operation name.
+    pub operation: String,
+    /// Current execution state.
+    pub state: State,
+    /// Completed work in percent. Only committed work reaches 100.
+    pub progress: u8,
+    /// Time of admission.
+    pub submitted_at: Timestamp,
+    /// Most recent state change.
+    pub updated_at: Timestamp,
+    /// A late cancellation was recorded. Undo requires a separate reviewed change.
+    pub cancellation_after_commit: bool,
+    /// BLAKE3 address of a published result, if present. Access is checked separately.
+    pub result_ref: Option<String>,
+    /// Safe failure information, without worker data or arbitrary error text.
+    pub diagnostic: Option<ApiError>,
+}
+
+/// Non-secret identity persisted for trusted worker reauthorization.
+/// Restoring this identity must never slide a session expiry.
+#[derive(Eq, PartialEq, Serialize, Deserialize)]
+pub struct JobOwner {
+    /// Opaque actor.
+    pub subject: String,
+    /// Exact authorized resource scope.
+    pub scope: String,
+    /// Credential audience.
+    pub kind: PrincipalKind,
+    /// Original credential reference.
+    pub credential: Option<TokenId>,
+    /// Original rotation marker.
+    pub generation: Option<String>,
+    /// Opaque version of the enforcing project policy.
+    pub policy_revision: String,
+}
+
+impl From<&Principal> for JobOwner {
+    fn from(p: &Principal) -> Self {
+        Self {
+            subject: p.id.clone(),
+            scope: p.scope.clone(),
+            kind: p.kind(),
+            credential: p.credential(),
+            generation: p.generation(),
+            policy_revision: p.policy_revision(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    job: Job,
+    owner: JobOwner,
+    capability: String,
+    request_id: OperationId,
+}
+
+impl Record {
+    fn visible(&self, p: &Principal) -> bool {
+        self.owner.subject == p.id
+            && self.owner.scope == p.scope
+            && (p.kind() == PrincipalKind::Staff
+                || (self.owner.kind == p.kind()
+                    && self.owner.credential == p.credential()
+                    && self.owner.generation == p.generation()))
+            && p.allows(Get::CAPABILITY)
+            && p.allows(&self.capability)
+    }
+
+    fn save(&mut self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        self.job.updated_at = Timestamp::now();
+        tx.put(JOBS, &self.job.job_id, self, None)?;
+        tx.append(
+            JobEvent::TOPIC,
+            JobEvent {
+                id: OperationId::generate(),
+                job_id: self.job.job_id,
+                state: self.job.state,
+                progress: self.job.progress,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn finish(&mut self, tx: &mut WriteTx, state: State) -> Result<(), ApiError> {
+        let id = self.job.job_id;
+        self.job.state = state;
+        tx.delete(STAGING, &id, None)?;
+        let mut active = queue(tx)?;
+        active.retain(|s| s.id != id);
+        tx.put(ACTIVE, &(), &active, None)?;
+        let owner = &self.owner.subject;
+        let mut history = history(tx, owner)?;
+        history.insert(0, id);
+        if history.len() > HISTORY_LIMIT
+            && let Some(old) = history.pop()
+        {
+            tx.delete(JOBS, &old, None)?;
+        }
+        tx.put(HISTORY, owner, &history, None)?;
+        self.save(tx)
+    }
+}
+
+/// A change notification for replay or live delivery. Resolve its current
+/// visibility before releasing even the event ID to a client.
+#[derive(Serialize, Deserialize)]
+pub struct JobEvent {
+    /// Unique event ID, independent of the job and request ID.
+    pub id: OperationId,
+    job_id: JobId,
+    state: State,
+    progress: u8,
+}
+
+impl JobEvent {
+    /// Durable outbox topic for each state transition.
+    pub const TOPIC: &'static str = "job.changed";
+    /// Subscription name used to refresh authorized job summaries.
+    pub const SUBSCRIPTION: &'static str = Get::NAME;
+
+    /// A pruned, foreign or inaccessible job is invisible even during replay.
+    pub fn visible(&self, store: &Store, principal: &Principal) -> Result<bool, ApiError> {
+        store
+            .read(|tx| {
+                Ok(tx
+                    .get(JOBS, &self.job_id)?
+                    .is_some_and(|r| r.value.visible(principal)))
+            })
+            .map_err(Into::into)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Slot {
+    id: JobId,
+    subject: String,
+    available_at: Timestamp,
+    expires_at: Timestamp,
+    attempts: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Staging {
+    input: Value,
+    checkpoint: Value,
+    review: String,
+    plan_id: crate::PlanId,
+    digest: String,
+}
+
+impl Staging {
+    fn save(&self, tx: &mut WriteTx, id: JobId) -> Result<(), ApiError> {
+        if serde_json::to_vec(self).map_err(|_| internal())?.len() > STAGING_BYTES {
+            return Err(ApiError::new(
+                ErrorCode::RateLimited,
+                "Job staging budget exceeded",
+            ));
+        }
+        tx.put(STAGING, &id, self, None)?;
+        Ok(())
+    }
+}
+
+const ACTIVE: Table<(), Vec<Slot>> = Table::new("ops.jobs.active", 1);
+const HISTORY: Table<str, Vec<JobId>> = Table::new("ops.jobs.history", 1);
+const JOBS: Table<JobId, Record> = Table::new("ops.jobs", 1);
+const STAGING: Table<JobId, Staging> = Table::new("ops.jobs.staging", 1);
+
+fn queue(tx: &impl ReadTransaction) -> Result<Vec<Slot>, ApiError> {
+    Ok(tx.get(ACTIVE, &())?.map(|r| r.value).unwrap_or_default())
+}
+
+fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiError> {
+    Ok(tx
+        .get(HISTORY, subject)?
+        .map(|r| r.value)
+        .unwrap_or_default())
+}
+
+fn internal() -> ApiError {
+    ApiError::new(ErrorCode::Internal, "Job service unavailable")
+}
+
+fn load(tx: &impl ReadTransaction, p: &Principal, id: JobId) -> Result<Record, ApiError> {
+    tx.get(JOBS, &id)?
+        .map(|r| r.value)
+        .filter(|r| r.visible(p))
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown job"))
+}
+
+struct Get;
+struct List;
+struct Cancel;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListInput {}
+
+impl Operation for Get {
+    type Input = JobRef;
+    type Output = Job;
+    const NAME: &'static str = "job.get";
+    const SUMMARY: &'static str = "Inspect one job";
+    const DESCRIPTION: &'static str =
+        "Read authorized progress, publication and terminal diagnostics.";
+    const RISK: Risk = Risk::Read;
+    const CAPABILITY: &'static str = "jobs.read";
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Get {
+    async fn execute(&self, ctx: &Context, input: JobRef) -> Result<Job, ApiError> {
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        let p = ctx.principal.clone();
+        tokio::task::spawn_blocking(move || store.read(|tx| Ok(load(tx, &p, input.job_id)?.job)))
+            .await
+            .map_err(|_| internal())?
+            .map_err(Into::into)
+    }
+}
+
+impl Operation for List {
+    type Input = ListInput;
+    type Output = Vec<Job>;
+    const NAME: &'static str = "job.list";
+    const SUMMARY: &'static str = "List recent jobs";
+    const DESCRIPTION: &'static str =
+        "Return visible active and recent terminal jobs, newest first.";
+    const RISK: Risk = Risk::Read;
+    const CAPABILITY: &'static str = Get::CAPABILITY;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for List {
+    async fn execute(&self, ctx: &Context, _: ListInput) -> Result<Vec<Job>, ApiError> {
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        let p = ctx.principal.clone();
+        tokio::task::spawn_blocking(move || {
+            store.read(|tx| {
+                let mut ids = history(tx, &p.id)?;
+                ids.extend(
+                    queue(tx)?
+                        .into_iter()
+                        .filter(|s| s.subject == p.id)
+                        .map(|s| s.id),
+                );
+                let mut jobs = Vec::new();
+                for id in ids {
+                    if let Some(row) = tx.get(JOBS, &id)?
+                        && row.value.visible(&p)
+                    {
+                        jobs.push(row.value.job);
+                    }
+                }
+                jobs.sort_by_key(|j| std::cmp::Reverse(j.submitted_at));
+                Ok(jobs)
+            })
+        })
+        .await
+        .map_err(|_| internal())?
+        .map_err(Into::into)
+    }
+}
+
+impl Operation for Cancel {
+    type Input = JobRef;
+    type Output = Job;
+    const NAME: &'static str = "job.cancel";
+    const SUMMARY: &'static str = "Cancel unfinished work";
+    const DESCRIPTION: &'static str =
+        "Discard staging before commit. Report late cancellation without reversing a publication.";
+    const RISK: Risk = Risk::Write;
+    const CAPABILITY: &'static str = "jobs.cancel";
+    const IDEMPOTENT: bool = true;
+}
+
+impl Mutation for Cancel {
+    const PRIVATE_EVENTS: bool = true;
+
+    fn related_grants(
+        input: &JobRef,
+        state: &impl ReadTransaction,
+    ) -> Result<Vec<String>, ApiError> {
+        let record = state.get(JOBS, &input.job_id)?.ok_or_else(internal)?.value;
+        Ok(vec![Get::CAPABILITY.into(), record.capability])
+    }
+
+    fn prepare(&self, ctx: &Context, input: &JobRef) -> Result<Context, ApiError> {
+        // A retry can resolve straight to a stored receipt, bypassing preview.
+        ctx.service::<WriteServices>()?.store.read(|tx| {
+            load(tx, &ctx.principal, input.job_id)?;
+            Ok(())
+        })?;
+        Ok(ctx.clone())
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &JobRef,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let record = load(tx, &ctx.principal, input.job_id)?;
+        // Bind both possible outcomes, so a progress tick or a concurrent
+        // publication cannot silently change what the caller agreed to.
+        Ok(Preview {
+            observed: json!([input.job_id, record.job.operation]),
+            impact: Impact {
+                resources: vec![input.job_id.to_string()],
+                changes: json!({"before_commit":"discard_staging", "after_commit":"retain_publication"}),
+                recovery: vec!["Use a separate reviewed change to undo committed effects.".into()],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(&self, ctx: &Context, input: JobRef, tx: &mut WriteTx) -> Result<Job, ApiError> {
+        let mut record = load(tx, &ctx.principal, input.job_id)?;
+        ctx.principal.authorize(Get::CAPABILITY, Some(tx))?;
+        ctx.principal.authorize(&record.capability, Some(tx))?;
+        match record.job.state {
+            State::Running | State::Queued => record.finish(tx, State::Cancelled)?,
+            State::Committed if !record.job.cancellation_after_commit => {
+                record.job.cancellation_after_commit = true;
+                record.save(tx)?;
+            }
+            _ => {}
+        }
+        Ok(record.job)
+    }
+}
+
+/// Install control and inspection operations in a custom catalog.
+pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(Get)?;
+    registry.register_read(List)?;
+    registry.register_mutation(Cancel)
+}

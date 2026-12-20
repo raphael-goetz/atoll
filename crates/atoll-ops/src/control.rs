@@ -1,0 +1,172 @@
+//! Management operations and the two scoped node contracts. Hosts install
+//! these alongside the identity catalog, using the existing [WriteServices].
+
+use std::{marker::PhantomData, sync::OnceLock};
+
+use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
+use atoll_store::{ReadTransaction, Storage, WriteTx};
+use atoll_types::{ApiError, ErrorCode, Timestamp};
+use serde_json::Value;
+
+use crate::{
+    Context, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
+    Registry, Risk, WriteServices,
+};
+
+/// Node polling operation and grant.
+pub const NODE_ASSIGNMENTS: &str = "node.assignments";
+/// Node reporting operation and grant.
+pub const NODE_REPORT: &str = "node.report";
+
+fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
+    let principal = &ctx.principal;
+    let denied = || ApiError::new(ErrorCode::Forbidden, "Unsupported control-plane scope");
+    let scope = principal.scope.as_str();
+    if principal.kind() == PrincipalKind::Node {
+        let id = scope.strip_prefix("network:").ok_or_else(denied)?;
+        return Ok(Boundary::Node(
+            id.parse().map_err(|_| denied())?,
+            principal.credential().ok_or_else(denied)?,
+        ));
+    }
+    if matches!(
+        principal.kind(),
+        PrincipalKind::Server | PrincipalKind::Anonymous
+    ) {
+        return Err(denied());
+    }
+    if scope == "local" {
+        Ok(Boundary::Installation)
+    } else if let Some(id) = scope.strip_prefix("network:") {
+        Ok(Boundary::Network(id.parse().map_err(|_| denied())?))
+    } else if let Some(id) = scope.strip_prefix("group:") {
+        Ok(Boundary::Group(id.parse().map_err(|_| denied())?))
+    } else {
+        Err(denied())
+    }
+}
+
+struct Read<I>(PhantomData<fn() -> I>);
+struct Write<I>(PhantomData<fn() -> I>);
+
+impl<I: Query> ReadOperation for Read<I>
+where
+    Self: Operation<Input = I, Output = I::Output>,
+{
+    async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
+        let scope = boundary(ctx)?;
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        tokio::task::spawn_blocking(move || {
+            store
+                .read(|tx| Ok(input.query(tx, scope)?))
+                .map_err(Into::into)
+        })
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Control worker stopped"))?
+    }
+}
+
+// One slot per apply attempt. The registry calls preview under the writer
+// before checking the digest and approval. Reuse that exact decision, so an
+// expiry cannot change the actions between approval and staging.
+struct Decision<T>(OnceLock<Prepared<T>>);
+
+impl<I: Change + serde::Serialize> Mutation for Write<I>
+where
+    Self: Operation<Input = I, Output = I::Output>,
+{
+    fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
+        crate::encode(input)
+    }
+
+    fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
+        Ok(ctx
+            .clone()
+            .with_service(Decision::<I::Output>(OnceLock::new())))
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &I,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let prepared = input.preview(
+            tx,
+            &ctx.service::<WriteServices>()?.store,
+            boundary(ctx)?,
+            Timestamp::now(),
+        )?;
+        let preview = Preview {
+            observed: prepared.observed.clone(),
+            impact: prepared.impact.clone(),
+        };
+        if let Ok(decision) = ctx.service::<Decision<I::Output>>() {
+            decision
+                .0
+                .set(prepared)
+                .map_err(|_| ApiError::new(ErrorCode::Internal, "Repeated control decision"))?;
+        }
+        Ok(preview)
+    }
+
+    fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
+        ctx.service::<Decision<I::Output>>()?
+            .0
+            .get()
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Missing control decision"))?
+            .commit(tx)
+    }
+}
+
+macro_rules! contracts {
+    ($($handler:ident, $register:ident, $domain:ident {
+        $($input:ty => $name:expr, $capability:expr, $risk:ident, $summary:literal;)*
+    })*) => {
+        $($(
+            impl Operation for $handler<$input> {
+                type Input = $input;
+                type Output = <$input as $domain>::Output;
+                const NAME: &'static str = $name;
+                const CAPABILITY: &'static str = $capability;
+                const SUMMARY: &'static str = $summary;
+                const DESCRIPTION: &'static str = $summary;
+                const RISK: Risk = Risk::$risk;
+                const IDEMPOTENT: bool = matches!(Self::RISK, Risk::Read);
+            }
+        )*)*
+
+        /// Install the control plane on a host with a transactional audit sink.
+        pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+            $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
+            Ok(())
+        }
+    };
+}
+
+contracts! {
+    Read, register_read, Query {
+        domain::ListNetworks => "network.list", "network.read", Read, "List visible network budgets";
+        domain::ListEnvironments => "environment.list", "network.read", Read, "List deployment environments";
+        domain::ListNodes => "node.list", "network.read", Read, "List hosts, capacity and placement eligibility";
+        domain::ListTemplates => "template.list", "network.read", Read, "List retained template revisions and their pins";
+        domain::ListGroups => "group.list", "network.read", Read, "List groups and scaling policies in a network";
+        domain::GroupRef => "group.get", "network.read", Read, "Inspect a group and its scaling policy";
+        domain::ListInstances => "instance.list", "network.read", Read, "Inspect placements and observed lifecycle history";
+        domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
+    }
+    Write, register_mutation, Change {
+        domain::CreateNetwork => "network.create", "network.write", Write, "Create a network and set its process budget";
+        domain::CreateEnvironment => "environment.create", "network.write", Write, "Add a deployment environment";
+        domain::RegisterNode => "node.register", "network.write", Write, "Bind a node credential to a host and reserve headroom";
+        domain::CordonNode => "node.cordon", "network.write", Write, "Disable or restore new placements on a node";
+        domain::CreateTemplate => "template.create", "network.write", Write, "Create an empty process template";
+        domain::PublishTemplate => "template.publish", "network.write", Write, "Verify dependencies and publish an immutable revision";
+        domain::CreateGroup => "group.create", "network.write", Write, "Create a group and reserve its initial placements";
+        domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
+        domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
+        domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
+        domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
+        domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
+    }
+}

@@ -1,0 +1,705 @@
+use atoll_store::{ReadTransaction, Store};
+use atoll_types::{
+    ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{
+    Action, Assignment, Boundary, Capacity, Change, Environment, Group, GroupKind, GroupRef,
+    Intent, Manifest, Network, Node, Override, Phase, Policy, PortRange, Prepared, Reconciliation,
+    Resources, Revision, Template, Transition, child_id, conflict, forbidden, invalid, missing,
+    planner::simulate,
+    reconcile,
+    repository::{NETWORKS, Snapshot},
+};
+
+fn name(value: &str) -> Result<(), ApiError> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err(invalid(
+            "name",
+            "Use 1–64 lowercase letters, digits, hyphens or underscores",
+        ));
+    }
+    Ok(())
+}
+
+fn limits(total: Resources, headroom: Resources) -> Result<(), ApiError> {
+    if total.cpu_millis <= headroom.cpu_millis || total.memory_mib <= headroom.memory_mib {
+        return Err(invalid(
+            "headroom",
+            "Reserve positive CPU and memory after headroom",
+        ));
+    }
+    Ok(())
+}
+
+fn impact(target: impl ToString, changes: impl Serialize) -> Impact {
+    Impact {
+        resources: vec![target.to_string()],
+        changes: json!(changes),
+        ..Impact::default()
+    }
+}
+
+/// Set an installation-wide network boundary and aggregate process budget.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNetwork {
+    /// Unique installation-local name.
+    pub name: String,
+    /// Network-wide ceiling.
+    pub budget: Resources,
+    /// Reserved control and other service capacity.
+    #[serde(default)]
+    pub headroom: Resources,
+}
+
+impl Change for CreateNetwork {
+    type Output = Network;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Network>, ApiError> {
+        if scope != Boundary::Installation {
+            return Err(forbidden());
+        }
+        name(&self.name)?;
+        limits(self.budget, self.headroom)?;
+        let index = tx.get(NETWORKS, &())?;
+        if index
+            .as_ref()
+            .is_some_and(|r| r.value.values().any(|n| n.name == self.name))
+        {
+            return Err(conflict("Network name already exists"));
+        }
+        let network = Network {
+            id: NetworkId::generate(),
+            name: self.name.clone(),
+            budget: self.budget,
+            headroom: self.headroom,
+        };
+        let s = Snapshot::create(network.clone(), index.map_or(0, |r| r.version));
+        Ok(s.prepare(
+            network,
+            impact(
+                "networks",
+                json!({
+                    "name": self.name, "budget": self.budget, "headroom": self.headroom,
+                }),
+            ),
+        ))
+    }
+}
+
+/// Add a deployment environment.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateEnvironment {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Unique key. The names prod and production always require production approval.
+    pub name: String,
+    /// Mark other live environments as protected.
+    #[serde(default)]
+    pub production: bool,
+}
+
+impl Change for CreateEnvironment {
+    type Output = Environment;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Environment>, ApiError> {
+        scope.network(self.network_id)?;
+        name(&self.name)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let env = Environment {
+            name: self.name.clone(),
+            production: self.production || matches!(self.name.as_str(), "prod" | "production"),
+        };
+        if s.desired
+            .environments
+            .insert(self.name.clone(), env.clone())
+            .is_some()
+        {
+            return Err(conflict("Environment already exists"));
+        }
+        s.dirty = true;
+        let effects = impact(self.network_id, &env);
+        Ok(s.prepare(env, effects))
+    }
+}
+
+/// Enroll one credential-bound node.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterNode {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Unique node name.
+    pub name: String,
+    /// Non-secret delegated node token ID.
+    pub credential_id: TokenId,
+    /// Total host budget.
+    pub capacity: Resources,
+    /// Reserve resources for the host itself.
+    #[serde(default)]
+    pub headroom: Resources,
+    /// Inclusive, non-overlapping process port intervals.
+    pub ports: Vec<PortRange>,
+    /// Fixed cost in euro cents for a month. Omit for unknown.
+    pub monthly_cost_cents: Option<u64>,
+}
+
+impl Change for RegisterNode {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        scope.network(self.network_id)?;
+        name(&self.name)?;
+        limits(self.capacity, self.headroom)?;
+        let mut ports = self.ports.clone();
+        ports.sort_by_key(|r| r.first);
+        if ports.is_empty()
+            || ports.iter().any(|r| r.first == 0 || r.last < r.first)
+            || ports.windows(2).any(|p| p[0].last >= p[1].first)
+        {
+            return Err(invalid(
+                "ports",
+                "Supply nonempty, disjoint port ranges above zero",
+            ));
+        }
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        if s.desired
+            .nodes
+            .values()
+            .any(|n| n.credential_id == self.credential_id)
+        {
+            return Err(conflict("Credential already belongs to a node"));
+        }
+        let id = NodeId::from_ulid(
+            child_id(self.network_id.into_ulid().into(), "node", &self.name).into(),
+        );
+        let node = Node {
+            id,
+            name: self.name.clone(),
+            credential_id: self.credential_id,
+            capacity: self.capacity,
+            headroom: self.headroom,
+            ports,
+            monthly_cost_cents: self.monthly_cost_cents,
+            cordoned: false,
+        };
+        if s.desired.nodes.insert(id, node.clone()).is_some() {
+            return Err(conflict("Node already registered"));
+        }
+        s.dirty = true;
+        let effects = impact(id, &node);
+        Ok(s.prepare(node, effects))
+    }
+}
+
+/// Change eligibility without evicting current assignments.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CordonNode {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Target host.
+    pub node_id: NodeId,
+    /// Set false to restore placement.
+    pub cordoned: bool,
+}
+
+impl Change for CordonNode {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        scope.network(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let node = s
+            .desired
+            .nodes
+            .get_mut(&self.node_id)
+            .ok_or_else(|| missing("Unknown node"))?;
+        let effects = impact(
+            self.node_id,
+            json!({"before": node.cordoned, "after": self.cordoned}),
+        );
+        s.dirty = node.cordoned != self.cordoned;
+        node.cordoned = self.cordoned;
+        let output = node.clone();
+        Ok(s.prepare(output, effects))
+    }
+}
+
+/// Reserve a template name without publishing mutable contents.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTemplate {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Unique name.
+    pub name: String,
+}
+
+impl Change for CreateTemplate {
+    type Output = Template;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Template>, ApiError> {
+        scope.network(self.network_id)?;
+        name(&self.name)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let id = TemplateId::from_ulid(
+            child_id(self.network_id.into_ulid().into(), "template", &self.name).into(),
+        );
+        let template = Template {
+            id,
+            name: self.name.clone(),
+            revisions: Default::default(),
+        };
+        if s.desired.templates.insert(id, template.clone()).is_some() {
+            return Err(conflict("Template already exists"));
+        }
+        s.dirty = true;
+        let effects = impact(id, &template);
+        Ok(s.prepare(template, effects))
+    }
+}
+
+/// Append a revision after resolving every referenced artifact.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishTemplate {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Existing template.
+    pub template_id: TemplateId,
+    /// Immutable process inputs.
+    pub manifest: Manifest,
+}
+
+impl Change for PublishTemplate {
+    type Output = Revision;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Revision>, ApiError> {
+        scope.network(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let template = s
+            .desired
+            .templates
+            .get_mut(&self.template_id)
+            .ok_or_else(|| missing("Unknown template"))?;
+        self.manifest.validate(store, self.network_id)?;
+        let revision = template.revisions.len() as u64 + 1;
+        template.revisions.insert(revision, self.manifest.clone());
+        let output = Revision {
+            template_id: self.template_id,
+            revision,
+            manifest: self.manifest.clone(),
+        };
+        let effects = impact(self.template_id, &output);
+        s.dirty = true;
+        Ok(s.prepare(output, effects))
+    }
+}
+
+/// Create one scaling authority pinned to a published revision.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateGroup {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Stable network-local name.
+    pub name: String,
+    /// Existing deployment environment.
+    pub environment: String,
+    /// Workload role.
+    pub kind: GroupKind,
+    /// Existing template.
+    pub template_id: TemplateId,
+    /// Published version to pin.
+    pub revision: u64,
+    /// One policy for this group.
+    pub policy: Policy,
+    /// Optional assertion, required to equal the template's limits.
+    pub capacity: Option<Capacity>,
+}
+
+impl Change for CreateGroup {
+    type Output = Group;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Group>, ApiError> {
+        scope.network(self.network_id)?;
+        name(&self.name)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let id = GroupId::from_ulid(
+            child_id(self.network_id.into_ulid().into(), "group", &self.name).into(),
+        );
+        let manifest = s.desired.manifest(self.template_id, self.revision)?;
+        let group = Group {
+            id,
+            name: self.name.clone(),
+            environment: self.environment.clone(),
+            kind: self.kind,
+            template_id: self.template_id,
+            revision: self.revision,
+            capacity: self
+                .capacity
+                .clone()
+                .unwrap_or_else(|| manifest.capacity.clone()),
+            policy: self.policy,
+            manual: None,
+        };
+        if s.desired.groups.insert(id, group).is_some() {
+            return Err(conflict("Group already exists"));
+        }
+        s.dirty = true;
+        plan_group(s, store, id, now)
+    }
+}
+
+/// Update a fixed count, or apply a manual override until a future instant.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScaleGroup {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Existing group.
+    pub group_id: GroupId,
+    /// Desired count.
+    pub replicas: u32,
+    /// Required for ready-buffer groups. Omit to update the fixed policy itself.
+    pub expires_at: Option<Timestamp>,
+}
+
+impl Change for ScaleGroup {
+    type Output = Group;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Group>, ApiError> {
+        scope.group(self.network_id, self.group_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let group = s
+            .desired
+            .groups
+            .get_mut(&self.group_id)
+            .ok_or_else(|| missing("Unknown group"))?;
+        let before = (group.policy, group.manual);
+        match self.expires_at {
+            Some(expires_at) if expires_at > now => {
+                group.manual = Some(Override {
+                    replicas: self.replicas,
+                    expires_at,
+                });
+            }
+            None if matches!(group.policy, Policy::Fixed { .. }) => {
+                group.policy = Policy::Fixed {
+                    replicas: self.replicas,
+                };
+                group.manual = None;
+            }
+            _ => {
+                return Err(invalid(
+                    "expires_at",
+                    "Manual overrides require a future expiry",
+                ));
+            }
+        }
+        s.dirty = before != (group.policy, group.manual);
+        let mut prepared = plan_group(s, store, self.group_id, now)?;
+        prepared.impact.recovery.push(
+            "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
+        );
+        Ok(prepared)
+    }
+}
+
+impl Change for GroupRef {
+    type Output = Group;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Group>, ApiError> {
+        scope.group(self.network_id, self.group_id)?;
+        let s = Snapshot::load(tx, self.network_id)?;
+        plan_group(s, store, self.group_id, now)
+    }
+}
+
+fn plan_group(
+    mut s: Snapshot,
+    store: &Store,
+    id: GroupId,
+    now: Timestamp,
+) -> Result<Prepared<Group>, ApiError> {
+    let group = s
+        .desired
+        .groups
+        .get_mut(&id)
+        .ok_or_else(|| missing("Unknown group"))?;
+    if group.manual.is_some_and(|m| m.expires_at <= now) {
+        group.manual = None;
+        s.dirty = true;
+    }
+    let output = group.clone();
+    let plan = reconcile(&s.desired, &s.observed, id, now)?;
+    if plan.actions.iter().any(|a| matches!(a, Action::Start(_))) {
+        s.desired
+            .manifest(output.template_id, output.revision)?
+            .validate(store, s.desired.network.id)?;
+    }
+    let mut effects = stage(&mut s, plan, now)?;
+    effects.changes["group"] = json!(output);
+    Ok(s.prepare(output, effects))
+}
+
+/// One generation-specific shutdown instruction. The operation name selects
+/// graceful drain or explicit stop, never an input-controlled risk flag.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shutdown<const STOP: bool> {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Parent group.
+    pub group_id: GroupId,
+    /// Selected instance.
+    pub instance_id: InstanceId,
+    /// Expected process lifetime.
+    pub generation: u64,
+}
+
+impl<const STOP: bool> Change for Shutdown<STOP> {
+    type Output = Assignment;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Assignment>, ApiError> {
+        scope.group(self.network_id, self.group_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let intent = if STOP { Intent::Stop } else { Intent::Drain };
+        let plan = simulate(
+            &s.desired,
+            &s.observed,
+            self.group_id,
+            now,
+            Some((self.instance_id, self.generation, intent)),
+        )?;
+        let mut effects = stage(&mut s, plan, now)?;
+        effects.recovery.push(
+            "Confirm exit in instance.list, then plan group.reconcile to restore capacity under the current policy.".into(),
+        );
+        if STOP {
+            // The registry adds the mandatory destructive approval itself.
+            effects.approvals.retain(|grant| grant != "ops.production");
+        }
+        let output = s
+            .desired
+            .assignments
+            .get(&self.instance_id)
+            .ok_or_else(|| missing("Unknown instance"))?
+            .clone();
+        Ok(s.prepare(output, effects))
+    }
+}
+
+fn stage(s: &mut Snapshot, plan: Reconciliation, now: Timestamp) -> Result<Impact, ApiError> {
+    let group = s.desired.group(plan.group_id)?;
+    let env = s
+        .desired
+        .environments
+        .get(&group.environment)
+        .ok_or_else(|| missing("Unknown deployment environment"))?;
+    let mut effects = impact(group.id, &plan);
+    if env.production {
+        effects.approvals.push("ops.production".into());
+    }
+    effects.cost = Some(match plan.incremental_monthly_cents {
+        Some(0) => "0 EUR/month incremental on existing fixed-price hosts".into(),
+        _ => "Unknown monthly cost (missing host price)".into(),
+    });
+    effects.warnings.clone_from(&plan.blocked);
+    s.blocked = !plan.blocked.is_empty();
+    for action in plan.actions {
+        let a = action.assignment();
+        effects.resources.push(a.id.to_string());
+        if matches!(action, Action::Start(_)) {
+            for (phase, reason) in [
+                (Phase::Pending, "replica requested"),
+                (Phase::Assigned, "placement reserved"),
+            ] {
+                s.record(
+                    a.id,
+                    Transition {
+                        generation: a.generation,
+                        node_id: a.node_id,
+                        phase,
+                        at: now,
+                        reason: reason.into(),
+                    },
+                );
+            }
+        }
+        s.desired.assignments.insert(a.id, a.clone());
+        s.dirty = true;
+    }
+    Ok(effects)
+}
+
+/// Report one acknowledged transition from a specific enrolled node.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Must be bound to the calling node credential.
+    pub node_id: NodeId,
+    /// Logical replica.
+    pub instance_id: InstanceId,
+    /// Process lifetime being acknowledged.
+    pub generation: u64,
+    /// New observed state.
+    pub phase: Phase,
+    /// Short reason code, without logs or operator-entered data.
+    pub reason: String,
+    /// If supplied by the runtime, limits must match the published revision.
+    pub capacity: Option<Capacity>,
+}
+
+impl Change for Report {
+    type Output = Transition;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Transition>, ApiError> {
+        let mut s = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        let a = s
+            .desired
+            .assignments
+            .get(&self.instance_id)
+            .filter(|a| a.node_id == self.node_id)
+            .ok_or_else(forbidden)?;
+        if a.generation != self.generation {
+            return Err(conflict("Stale instance generation"));
+        }
+        if self.reason.is_empty()
+            || self.reason.len() > 48
+            || !self
+                .reason
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+        {
+            return Err(invalid(
+                "reason",
+                "Supply a short lowercase diagnostic code",
+            ));
+        }
+        if let Some(capacity) = &self.capacity {
+            let group = s.desired.group(a.group_id)?;
+            s.desired
+                .manifest(a.template_id, a.revision)?
+                .validate_group(group.kind, capacity)?;
+        }
+        let phase = a.phase(&s.observed);
+        let effects = impact(
+            self.instance_id,
+            json!({
+                "generation": self.generation, "before": phase, "after": self.phase, "reason": self.reason,
+            }),
+        );
+        // A report depends only on this assignment and its last observation.
+        // Other replicas can finish booting between plan and apply. The writer
+        // merges this transition into the latest network snapshot.
+        let observed = json!({
+            "assignment": a,
+            "last": s.observed.get(&self.instance_id),
+        });
+        let output = if phase == self.phase
+            && let Some(previous) = s.observed.get(&self.instance_id)
+            && previous.generation == self.generation
+            && previous.reason == self.reason
+        {
+            previous.clone()
+        } else {
+            if !phase.can_report(self.phase, a.intent) {
+                return Err(conflict(
+                    "Invalid lifecycle transition for this instruction",
+                ));
+            }
+            let transition = Transition {
+                generation: self.generation,
+                node_id: self.node_id,
+                phase: self.phase,
+                reason: self.reason.clone(),
+                at: now,
+            };
+            s.record(self.instance_id, transition.clone());
+            transition
+        };
+        let mut prepared = s.prepare(output, effects);
+        prepared.observed = observed;
+        Ok(prepared)
+    }
+}

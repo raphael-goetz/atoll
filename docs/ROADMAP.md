@@ -28,10 +28,10 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 11 | Test bots | `atoll-testkit` bot logs in, receives play state, chats and moves against `atoll-server` in an integration test | 8 | ✅ |
 | 12 | Auth and RBAC | Staff accounts, capabilities, scoped tokens and the audit log; every operation checks permissions | 10 | ✅ |
 | 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ✅ |
-| 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ⬜ |
+| 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ✅ |
 | 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ⬜ |
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
-| 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ⬜ |
+| 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ✅ |
 | 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ⬜ |
 | 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | 🔄 |
 | 20 | M2 demo | `atoll up` starts control, node, proxy, a lobby, Studio and MCP; an end-to-end test sees a bot join through the proxy and appear in Studio and over MCP | 11–19 | ⬜ |
@@ -149,7 +149,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 92 | Game SDK and stdlib | Permissive guest SDK with macros and a standard library: lifecycle, teams, kits, objectives, cooldowns, stats | 91 | ⬜ |
 | 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ⬜ |
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
-| 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ⬜ |
+| 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | 🔄 |
 | 96 | Studio copilot | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades, optional container and Kubernetes/Agones drivers | 60 | ⬜ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ⬜ |

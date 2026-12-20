@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_ops::{Applied, Context, Principal, PrincipalKind};
-use atoll_store::{EventStream, Storage};
+use atoll_ops::{Applied, Context, Principal, PrincipalKind, jobs::JobEvent};
+use atoll_store::{Event, EventStream, Storage};
 use atoll_types::{
     ApiError, EventAck, EventEnvelope, EventFrame, EventSubscription, EventTicket, OperationId,
 };
@@ -49,6 +49,49 @@ impl Ticket {
             .map_err(|_| internal())?;
         if allowed { Ok(()) } else { Err(denied()) }
     }
+
+    async fn delivery(&self, api: &Api, event: Event) -> Result<Option<EventEnvelope>, ApiError> {
+        let operation = &self.subscription.operation;
+        let id = match event.topic.as_str() {
+            JobEvent::TOPIC if operation == JobEvent::SUBSCRIPTION => {
+                let Ok(change) = serde_json::from_value::<JobEvent>(event.payload) else {
+                    return Ok(None);
+                };
+                let id = change.id;
+                let principal = self.principal.clone();
+                let store = api.store.clone();
+                let visible =
+                    tokio::task::spawn_blocking(move || change.visible(&store, &principal))
+                        .await
+                        .map_err(|_| internal())??;
+                if !visible {
+                    return Ok(None);
+                }
+                id
+            }
+            Applied::TOPIC => {
+                // Legacy records lack a verifiable scope and must never be replayed.
+                let Ok(change) = serde_json::from_value::<Applied>(event.payload) else {
+                    return Ok(None);
+                };
+                if change.operation != *operation
+                    || change.scope != self.principal.scope
+                    || change.subject.is_some_and(|id| id != self.principal.id)
+                {
+                    return Ok(None);
+                }
+                change.id
+            }
+            _ => return Ok(None),
+        };
+        self.check().await?;
+        Ok(Some(EventEnvelope {
+            id,
+            cursor: event.seq,
+            operation: operation.clone(),
+            topic: event.topic,
+        }))
+    }
 }
 
 pub(super) async fn ticket(
@@ -61,7 +104,11 @@ pub(super) async fn ticket(
     let op = api
         .registry
         .descriptor(&subscription.operation)
-        .filter(|op| op.supports_plan)
+        // Cancellation notifications must also check the original job grant.
+        // Subscribe via job.get for the full lifecycle, including cancellation.
+        .filter(|op| {
+            (op.supports_plan && op.name != "job.cancel") || op.name == JobEvent::SUBSCRIPTION
+        })
         .ok_or_else(|| Failure::new(trace, denied()))?;
     let grant = Ticket {
         principal: ctx.principal,
@@ -193,21 +240,10 @@ async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<()
             }
             next = stream.recv(), if !full => {
                 let Some(event) = next? else { return Ok(()) };
-                if event.topic != Applied::TOPIC { continue; }
-                // Legacy records (including direct credential exchanges) lack
-                // a verifiable scope and must never be replayed to a subscriber.
-                let Ok(change) = serde_json::from_value::<Applied>(event.payload) else { continue };
-                if change.operation != ticket.subscription.operation
-                    || change.scope != ticket.principal.scope
-                    || change.subject.is_some_and(|id| id != ticket.principal.id)
-                {
-                    continue;
-                }
-                ticket.check().await?;
-                send(socket, EventFrame::Event(EventEnvelope {
-                    id: change.id, cursor: event.seq, operation: change.operation, topic: event.topic,
-                })).await?;
-                pending.push_back(event.seq);
+                let Some(frame) = ticket.delivery(api, event).await? else { continue };
+                let cursor = frame.cursor;
+                send(socket, EventFrame::Event(frame)).await?;
+                pending.push_back(cursor);
             }
         }
     }

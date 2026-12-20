@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;
-pub use config::{EngineConfig, ExecutorBudget, WorldKind};
+pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
 
@@ -89,6 +89,13 @@ impl Engine {
     /// instance directory per engine. Conversion requires an explicit import.
     pub async fn start(config: EngineConfig) -> Result<RunningEngine, EngineError> {
         let (basic, mut advanced) = config.settings()?;
+        let trusted_proxies = if let Some(forwarding) = config.forwarding {
+            let (secret, peers) = tokio::task::spawn_blocking(move || forwarding.load()).await??;
+            advanced.networking.proxy.velocity.secret = secret;
+            Some(peers)
+        } else {
+            None
+        };
         // Reserve the port first so a conflict leaves the data directory untouched.
         let listener = TcpListener::bind(advanced.networking.java.address).await?;
         let address = listener.local_addr()?;
@@ -125,6 +132,7 @@ impl Engine {
             .await
             .map_err(setup_error)?;
         pumpkin.tcp_listener = Some(listener);
+        pumpkin.trusted_velocity_proxies = trusted_proxies;
 
         // A cancelled start drops the handle, signalling stop. The task retains
         // the directory lock until the ticker and storage have been shut down.

@@ -1,23 +1,40 @@
-//! Registry-backed MCP tools for local clients. Each call gets a fresh request
+//! Registry-backed MCP tools, resources and prompts. Each call gets a fresh request
 //! context and delegates authorization, validation and execution to the registry.
+
+mod hosted;
+mod pages;
+mod prompts;
+mod resources;
 
 use std::sync::Arc;
 
 use atoll_ops::{Call, Context, Descriptor, Mode, PlanId, Registry, Risk};
-use atoll_types::{ApiError, ErrorCode};
+use atoll_types::{ApiError, ErrorCode, OperationId};
+use pages::Pager;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::common::reject_cursor,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-        ToolAnnotations,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        GetPromptRequestParams, GetPromptResponse, Implementation, JsonObject, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, MetaObject,
+        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
+        ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
     },
     service::{QuitReason, RequestContext},
-    transport::stdio_pipes,
+    transport::{Transport, async_rw::AsyncRwTransport, stdio_pipes},
 };
 use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::{Value, json};
+
+pub use hosted::serve_hosted_stdio;
+
+const FRAME_BYTES: usize = 256 * 1024;
+
+fn stdio_transport() -> impl Transport<RoleServer> {
+    let (reader, writer) = stdio_pipes();
+    AsyncRwTransport::<RoleServer, _, _>::new(reader, writer).with_max_line_length(FRAME_BYTES)
+}
 
 /// An rmcp server bound to the identity and services of one session.
 pub struct OperationServer {
@@ -30,12 +47,99 @@ impl OperationServer {
     pub fn new(registry: Arc<Registry>, context: Context) -> Self {
         Self { registry, context }
     }
+
+    fn allowed(&self, op: &Descriptor) -> bool {
+        self.registry.mcp_allowed(op.name) && self.context.principal.allows(op.capability)
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &Descriptor> {
+        self.registry
+            .all_descriptors()
+            .filter(|op| self.allowed(op))
+    }
+
+    fn page<T: serde::Serialize>(
+        &self,
+        name: &str,
+        request: Option<PaginatedRequestParams>,
+        items: &mut Vec<T>,
+    ) -> Result<Option<String>, ErrorData> {
+        let cursor = request.and_then(|r| r.cursor);
+        Pager::new(
+            &self.context.principal,
+            name,
+            &Value::Null,
+            cursor.as_deref(),
+        )
+        .and_then(|pager| pager.catalog(items))
+        .map_err(continuation_error)
+    }
+
+    async fn invoke(
+        &self,
+        ctx: &mut Context,
+        op: &Descriptor,
+        mut args: JsonObject,
+    ) -> Result<Value, ApiError> {
+        if !self.allowed(op) {
+            // Audit a denial before parsing any field of a hidden operation.
+            return self
+                .registry
+                .dispatch_with_input(ctx, op.name, Call::default(), |_, _| {
+                    Err(ApiError::new(
+                        ErrorCode::Forbidden,
+                        "Operation not permitted",
+                    ))
+                })
+                .await;
+        }
+        let cursor = args.remove("cursor");
+        let call = decode_call(&op.input_schema, args)?;
+        if op.risk != Risk::Read && call.mode != Mode::DryRun {
+            if cursor.is_some() {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidInput,
+                    "Only reads and dry-runs accept cursors",
+                ));
+            }
+            if call.mode == Mode::Apply
+                && let Some(id) = call.plan_id
+            {
+                ctx.request_id = OperationId::from_ulid(id.into_ulid());
+            }
+            return pages::mutation(self.registry.dispatch(ctx, op.name, call).await?);
+        }
+        let cursor = cursor
+            .as_ref()
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Invalid cursor"))
+            })
+            .transpose()?;
+        let pager = Pager::new(&ctx.principal, op.name, &call.input, cursor)?;
+        let output = self
+            .registry
+            .dispatch_with_input(ctx, op.name, call, |op, input| pager.prepare(op, input))
+            .await?;
+        pager.read(output, pages::domain_page(op), pages::PAGE_BYTES)
+    }
+}
+
+fn continuation_error(error: ApiError) -> ErrorData {
+    ErrorData::invalid_params("Invalid or stale continuation", Some(json!(error)))
 }
 
 impl ServerHandler for OperationServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("atoll", env!("CARGO_PKG_VERSION")))
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(Implementation::new("atoll", env!("CARGO_PKG_VERSION")))
     }
 
     async fn list_tools(
@@ -43,13 +147,65 @@ impl ServerHandler for OperationServer {
         request: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let mut tools = self.visible().map(tool).collect();
+        let next = self.page("tools/list", request, &mut tools)?;
+        let mut page = ListToolsResult::with_all_items(tools)
+            .with_cache_scope(CacheScope::Private)
+            .with_ttl_ms(0);
+        page.next_cursor = next;
+        Ok(page)
+    }
+
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let mut resources = self.resources();
+        let next = self.page("resources/list", request, &mut resources)?;
+        let mut page = ListResourcesResult::with_all_items(resources)
+            .with_cache_scope(CacheScope::Private)
+            .with_ttl_ms(0);
+        page.next_cursor = next;
+        Ok(page)
+    }
+
+    async fn list_resource_templates(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
         reject_cursor(request.as_ref())?;
-        let tools = self
-            .registry
-            .descriptors(&self.context.principal)
-            .map(tool)
-            .collect();
-        Ok(ListToolsResult::with_all_items(tools))
+        Ok(
+            ListResourceTemplatesResult::with_all_items(self.templates())
+                .with_cache_scope(CacheScope::Private)
+                .with_ttl_ms(0),
+        )
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.resource(request.uri).await.map(Into::into)
+    }
+
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        reject_cursor(request.as_ref())?;
+        Ok(ListPromptsResult::with_all_items(prompts::list()))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        prompts::render(request).map(Into::into)
     }
 
     async fn call_tool(
@@ -57,7 +213,7 @@ impl ServerHandler for OperationServer {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let ctx = self.context.fresh();
+        let mut ctx = self.context.fresh();
         let Some(op) = self.registry.descriptor_by_tool(&request.name) else {
             let error = ctx.annotate(ApiError::new(ErrorCode::NotFound, "Unknown tool"));
             return Err(ErrorData::invalid_params(
@@ -66,15 +222,37 @@ impl ServerHandler for OperationServer {
             ));
         };
         let args = request.arguments.unwrap_or_default();
-        let result = match decode_call(&op.input_schema, args) {
-            Ok(call) => self.registry.dispatch(&ctx, op.name, call).await,
-            Err(error) => Err(ctx.annotate(error)),
+        let mut result = match self.invoke(&mut ctx, op, args).await {
+            Ok(output) => {
+                let mut summary = op.summary.to_owned();
+                if let Some(items) = output["items"].as_array() {
+                    summary.push_str(&format!(" · {} items", items.len()));
+                }
+                if output["next_cursor"].is_string() {
+                    summary.push_str(" · more available via next_cursor");
+                }
+                if output["impact"]["approvals"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                    || output["requires_approval"] == true
+                {
+                    summary.push_str(" · human confirmation required");
+                }
+                let mut result = CallToolResult::success(vec![ContentBlock::text(summary)]);
+                result.structured_content = Some(output);
+                result
+            }
+            Err(error) => {
+                let mut result = CallToolResult::error(vec![ContentBlock::text(error.to_string())]);
+                result.structured_content = Some(json!(ctx.annotate(error)));
+                result
+            }
         };
-        Ok(match result {
-            Ok(output) => CallToolResult::structured(output),
-            Err(error) => CallToolResult::structured_error(json!(error)),
-        }
-        .into())
+        result.meta = Some(MetaObject(JsonObject::from_iter([(
+            "atoll/trace_id".into(),
+            json!(ctx.request_id),
+        )])));
+        Ok(result.into())
     }
 }
 
@@ -85,19 +263,64 @@ fn tool(op: &Descriptor) -> Tool {
         .idempotent(op.idempotent);
     let mut tool = Tool::new(
         op.tool_name(),
-        op.description,
+        if op.supports_plan {
+            format!("{} Dry-run by default. Use mode=plan, then mode=apply with the same input and plan_id. Human confirmation must happen outside MCP.", op.description)
+        } else {
+            op.description.to_owned()
+        },
         input_schema(&op.input_schema, op.supports_plan),
     )
     .with_title(op.summary)
     .with_annotations(annotations);
-    // A write can return a preview, a plan or the applied output. Only reads
-    // have the same output schema in every mode.
+    tool.meta = Some(MetaObject(JsonObject::from_iter([
+        ("atoll/risk".into(), json!(op.risk)),
+        ("atoll/version".into(), json!(op.version)),
+    ])));
     if op.risk == Risk::Read
-        && let Some(output) = op.output_schema.as_object()
+        && let Some(schema) = output_schema(op)
     {
-        tool = tool.with_raw_output_schema(Arc::new(output.clone()));
+        tool = tool.with_raw_output_schema(Arc::new(schema));
     }
     tool
+}
+
+// MCP output schemas must be objects. Preserve references at the document
+// root, including when a list is wrapped in its paging envelope.
+fn output_schema(op: &Descriptor) -> Option<JsonObject> {
+    let mut schema = op.output_schema.clone();
+    let mut root = JsonObject::new();
+    for key in ["$schema", "$defs"] {
+        if let Some(value) = schema.as_object_mut()?.remove(key) {
+            root.insert(key.into(), value);
+        }
+    }
+    let cursor = json!({"type": ["string", "null"]});
+    let reference = json!({"type": "string"});
+    let ordinary = if schema["type"] == "array" || pages::domain_page(op) {
+        let items = if pages::domain_page(op) {
+            &schema["properties"]["items"]
+        } else {
+            &schema
+        };
+        json!({
+            "type": "object", "required": ["items", "next_cursor", "result_ref"],
+            "properties": {"items": items, "next_cursor": cursor, "result_ref": reference},
+        })
+    } else if schema["type"] == "object" {
+        schema
+    } else {
+        return None;
+    };
+    let chunk = json!({
+        "type": "object", "required": ["json_chunk", "byte_offset", "next_cursor", "result_ref"],
+        "properties": {
+            "json_chunk": {"type": "string"}, "byte_offset": {"type": "integer"},
+            "next_cursor": cursor, "result_ref": reference,
+        },
+    });
+    root.insert("type".into(), json!("object"));
+    root.insert("anyOf".into(), json!([ordinary, chunk]));
+    Some(root)
 }
 
 // MCP requires an arguments object. Keep ordinary struct fields at the top
@@ -107,7 +330,7 @@ fn inline_input(schema: &Value) -> bool {
     schema["type"] == "object"
         && !schema["additionalProperties"].is_object()
         && schema["additionalProperties"] != true
-        && ["mode", "plan_id"]
+        && ["mode", "plan_id", "cursor"]
             .iter()
             .all(|key| schema["properties"].get(key).is_none())
         && ["oneOf", "allOf", "anyOf", "patternProperties"]
@@ -146,6 +369,10 @@ fn input_schema(schema: &Value, supports_plan: bool) -> JsonObject {
             PlanId::json_schema(&mut generator).to_value(),
         );
     }
+    fields.insert("cursor".into(), json!({
+        "type": "string",
+        "description": "For reads or dry-runs, pass next_cursor with unchanged input. Concatenate json_chunk strings before decoding JSON.",
+    }));
     root.insert("properties".into(), Value::Object(fields));
     root
 }
@@ -189,7 +416,7 @@ pub enum ServeError {
 /// Run a session until the client disconnects. Stdout carries only MCP frames.
 pub async fn serve_stdio(registry: Arc<Registry>, context: Context) -> Result<(), ServeError> {
     let server = OperationServer::new(registry, context)
-        .serve(stdio_pipes())
+        .serve(stdio_transport())
         .await
         .map_err(|_| ServeError::Initialize)?;
     match server.waiting().await {
