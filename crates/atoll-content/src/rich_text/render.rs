@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     Action, DECORATIONS, Decoration, Diagnostic, MAX_CHARACTERS, Node, PALETTE, Part, Style,
-    Template, Value, Values, error, forbidden, rgb,
+    Template, Value, Values, advance_half_pixels, error, forbidden, rgb,
 };
 
 /// Rendered Java component and deterministic layout measurements.
@@ -22,13 +22,20 @@ pub struct Rendered {
 impl Template {
     /// Render once for the viewer. Unused sample bindings are ignored.
     pub fn render(&self, values: &Values) -> Result<Rendered, Diagnostic> {
+        self.render_with_width(values).map(|(rendered, _)| rendered)
+    }
+
+    /// Also return the widest line's exact advance in half-pixels, before
+    /// rounding. Bold Unihex characters can end between whole pixels.
+    pub fn render_with_width(&self, values: &Values) -> Result<(Rendered, usize), Diagnostic> {
         let mut output = Layout::default();
         let component = output.group(&self.0, values, false)?;
-        Ok(Rendered {
+        let rendered = Rendered {
             component,
             plain: output.plain,
-            pixels: output.pixels,
-        })
+            pixels: output.widest_half_pixels.div_ceil(2),
+        };
+        Ok((rendered, output.widest_half_pixels))
     }
 }
 
@@ -36,8 +43,8 @@ impl Template {
 struct Layout {
     plain: String,
     count: usize,
-    line: usize,
-    pixels: usize,
+    line_half_pixels: usize,
+    widest_half_pixels: usize,
 }
 
 impl Layout {
@@ -84,10 +91,10 @@ impl Layout {
                     return Err(error(node.offset, "output exceeds 4096 characters"));
                 }
                 if c == '\n' {
-                    self.line = 0;
+                    self.line_half_pixels = 0;
                 } else {
-                    self.line += advance(c) + usize::from(bold);
-                    self.pixels = self.pixels.max(self.line);
+                    self.line_half_pixels += advance_half_pixels(c, bold);
+                    self.widest_half_pixels = self.widest_half_pixels.max(self.line_half_pixels);
                 }
             }
             self.plain.push_str(&text);
@@ -163,19 +170,6 @@ fn colorize(component: &mut Json, next: &mut impl FnMut() -> String) {
             .collect();
         component["text"] = json!("");
         component["extra"] = Json::Array(letters);
-    }
-}
-
-// Provisional default-font advances. Pack-specific metrics belong to the HUD compiler.
-fn advance(c: char) -> usize {
-    match c {
-        '!' | ',' | '.' | ':' | ';' | 'i' | '|' => 2,
-        '\'' | 'l' | '\u{60}' => 3,
-        ' ' | '"' | '(' | ')' | 'I' | '[' | ']' => 4,
-        '<' | '>' | 'f' | 'k' | '{' | '}' => 5,
-        '@' | '~' => 7,
-        _ if c.is_ascii() => 6,
-        _ => 9,
     }
 }
 

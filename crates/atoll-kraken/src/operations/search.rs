@@ -371,7 +371,7 @@ impl Change for InstallBuiltins {
     ) -> Result<Prepared<Installed>> {
         actor.require_staff()?;
         let n = cms.network;
-        let schemas = builtin::BindingCatalog::default().schemas();
+        let schemas = builtin::BindingCatalog::default().presentation_schemas();
         let mut added = Vec::new();
         for def in &schemas {
             def.check()?;

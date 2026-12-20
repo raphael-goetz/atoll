@@ -9,11 +9,12 @@ use atoll_ops::{
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, TokenId};
-use atoll_world::{MapId, MapStore, WorldError};
+use atoll_world::{MapAction, MapId, MapStore, WorldError};
 use serde_json::{Value, json};
 
 const LOG: Table<OperationId, String> = Table::new("test.map_audit", 1);
 const PUBLICATIONS: Table<OperationId, String> = Table::new("test.map_publications", 1);
+const UPDATE: &str = "map.metadata.update";
 
 struct Audit {
     fail: bool,
@@ -130,6 +131,27 @@ impl Fixture {
             .read(|tx| tx.get(PUBLICATIONS, &ctx.request_id))
             .unwrap()
             .map(|row| row.value)
+    }
+
+    async fn draft(&self) -> Value {
+        let map = self
+            .apply("map.create", json!({"generator":"void","name":"Arena"}))
+            .await;
+        let mut edit = self
+            .dispatch(
+                &self.ctx.fresh(),
+                "map.metadata",
+                json!({"map":map["id"],"branch":"main"}),
+            )
+            .await
+            .unwrap();
+        edit["map"] = map["id"].clone();
+        edit["branch"] = json!("main");
+        edit["metadata"]["markers"]["gate"] = json!({
+            "position":{"dimension":"minecraft:overworld","xyz":[1.5,65.0,-0.5]},
+            "label":"Gate","public":true
+        });
+        edit
     }
 
     fn upload(&self, files: u8) -> (Value, BlobId) {
@@ -296,7 +318,8 @@ async fn scoped_lifecycle_preserves_clones_and_rejects_stale_plans() {
     assert_ne!(revision, original);
     assert!(matches!(
         maps.update_metadata("local", copy_id, "main", original, &edited),
-        Err(WorldError::Conflict)
+        Err(WorldError::StaleRevision { expected, current })
+            if expected == original && current == revision
     ));
     let source = f
         .dispatch(
@@ -528,6 +551,164 @@ async fn revocation_before_the_audit_transaction_withholds_map_reads() {
         );
         assert_eq!(f.audit(&ctx), name);
     }
+}
+
+#[tokio::test]
+async fn metadata_and_audit_commit_once_or_both_roll_back() {
+    // The registry calls this sink after publishing the world change inside
+    // the still-open transaction. Its default access hook keeps failed-attempt
+    // logging separate from the successful mutation row under test.
+    struct Fault {
+        maps: MapStore,
+        parent: BlobId,
+        after_audit: bool,
+    }
+
+    impl AuditSink for Fault {
+        fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+            assert_eq!(event.operation, UPDATE);
+            let head = self.maps.authorize_branch(
+                tx,
+                event.scope,
+                event.target.parse().unwrap(),
+                "main",
+                event.actor,
+                MapAction::Read,
+            )?;
+            assert_eq!(self.maps.manifest(head)?.parents, [self.parent]);
+            if self.after_audit {
+                Audit { fail: false }.record(tx, event)?;
+                assert!(tx.get(LOG, &event.request_id)?.is_some());
+            }
+            Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "Injected commit failure",
+            ))
+        }
+    }
+
+    let f = Fixture::new();
+    let maps = MapStore::new(f.store.clone());
+    let edit = f.draft().await;
+    let map = serde_json::from_value(edit["map"].clone()).unwrap();
+    let parent = serde_json::from_value(edit["revision"].clone()).unwrap();
+    let original = maps.metadata(parent).unwrap();
+    let call = f.plan(UPDATE, edit.clone()).await;
+    let ctx = f.ctx.fresh();
+    let head = || maps.get("local", map).unwrap().revision("main").unwrap();
+    let tail = || f.store.read(|tx| tx.outbox_tail()).unwrap();
+    let before = tail();
+    for after_audit in [false, true] {
+        let fault = Fault {
+            maps: maps.clone(),
+            parent,
+            after_audit,
+        };
+        let failing = ctx
+            .clone()
+            .with_service(WriteServices::new(f.store.clone(), fault));
+        let error = f
+            .registry
+            .dispatch(&failing, UPDATE, call.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(error.message, "Injected commit failure");
+        assert_eq!(head(), parent);
+        assert!(
+            f.store
+                .read(|tx| tx.get(LOG, &ctx.request_id))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(tail(), before);
+    }
+
+    // The failed transactions consumed neither the plan nor the retry key.
+    let saved = f
+        .registry
+        .dispatch(&ctx, UPDATE, call.clone())
+        .await
+        .unwrap();
+    assert_eq!(f.audit(&ctx), map.to_string());
+    assert_eq!(saved["id"], edit["map"]);
+    assert_ne!(head(), parent);
+    assert_eq!(saved["revision"], json!(head()));
+    assert_eq!(maps.manifest(head()).unwrap().parents, [parent]);
+    assert_eq!(json!(maps.metadata(head()).unwrap()), edit["metadata"]);
+    assert_eq!(maps.metadata(parent).unwrap(), original);
+    let committed = tail();
+    assert!(committed > before);
+    assert_eq!(
+        f.registry.dispatch(&ctx, UPDATE, call).await.unwrap(),
+        saved
+    );
+    assert_eq!(saved["revision"], json!(head()));
+    assert_eq!(tail(), committed);
+}
+
+#[tokio::test]
+async fn stale_metadata_plans_and_applies_report_the_winner_without_overwriting_it() {
+    let f = Fixture::new();
+    let edit = f.draft().await;
+    let mut reader = f.ctx.fresh();
+    reader.principal = Principal::new("viewer", ["maps.read"]);
+    let denied = f.dispatch(&reader, UPDATE, edit.clone()).await.unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    let mut invalid = edit.clone();
+    invalid["metadata"]["fields"]["target"] = json!({"type":"marker","value":"missing"});
+    let error = f
+        .dispatch(&f.ctx.fresh(), UPDATE, invalid)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.field_paths(), ["/fields/target/value"]);
+
+    let pending = f.plan(UPDATE, edit.clone()).await;
+    let mut winner = edit.clone();
+    winner["metadata"]["markers"]["gate"]["label"] = json!("North gate");
+    let receipt = f.apply(UPDATE, winner.clone()).await;
+    let mut writer = f.ctx.fresh();
+    writer.principal = Principal::new("editor", ["maps.write"]);
+    let hidden = f.dispatch(&writer, UPDATE, edit.clone()).await.unwrap_err();
+    assert_eq!(hidden.code, ErrorCode::Conflict);
+    assert!(hidden.details["current_revision"].is_null());
+    assert!(
+        !hidden
+            .message
+            .contains(receipt["revision"].as_str().unwrap())
+    );
+    let tail = f.store.read(|tx| tx.outbox_tail()).unwrap();
+    let stale_plan = Call {
+        input: edit.clone(),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    for call in [stale_plan, pending] {
+        let ctx = f.ctx.fresh();
+        let error = f.registry.dispatch(&ctx, UPDATE, call).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.details["expected_revision"], edit["revision"]);
+        assert_eq!(error.details["current_revision"], receipt["revision"]);
+        assert!(
+            error
+                .message
+                .contains(receipt["revision"].as_str().unwrap())
+        );
+        // A failed attempt records an access entry, never a successful map target.
+        assert_eq!(f.audit(&ctx), UPDATE);
+        assert_eq!(f.store.read(|tx| tx.outbox_tail()).unwrap(), tail);
+    }
+    let view = f
+        .dispatch(
+            &reader.fresh(),
+            "map.metadata",
+            json!({"map":edit["map"],"branch":"main"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view["revision"], receipt["revision"]);
+    assert_eq!(view["metadata"], winner["metadata"]);
 }
 
 #[tokio::test]

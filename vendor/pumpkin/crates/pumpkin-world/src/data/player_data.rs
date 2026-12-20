@@ -29,7 +29,9 @@ impl PlayerDataStorage {
     /// Creates a new `PlayerDataStorage` with the specified data path and cache expiration time.
     pub fn new(data_path: impl Into<PathBuf>, enabled: bool) -> Self {
         let path = data_path.into();
-        if !path.exists()
+        if cfg!(feature = "world-write")
+            && enabled
+            && !path.exists()
             && let Err(e) = create_dir_all(&path)
         {
             error!(
@@ -58,7 +60,7 @@ impl PlayerDataStorage {
 
     #[must_use]
     pub const fn is_save_enabled(&self) -> bool {
-        self.save_enabled
+        cfg!(feature = "world-write") && self.save_enabled
     }
 
     pub const fn set_save_enabled(&mut self, enabled: bool) {
@@ -136,7 +138,7 @@ impl PlayerDataStorage {
     /// A Result indicating success or the error that occurred.
     pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {
         // Skip saving if disabled in config
-        if !self.is_save_enabled() {
+        if !cfg!(feature = "world-write") || !self.is_save_enabled() {
             return Ok(());
         }
 

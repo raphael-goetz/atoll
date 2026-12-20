@@ -379,6 +379,9 @@ impl SpawnState {
     }
 
     pub fn add_entity(&self, world: &World, entity: &dyn EntityBase) {
+        if !world.natural_spawning_enabled() {
+            return;
+        }
         if let Some(mob) = entity.get_mob()
             && (mob.get_mob_entity().persistence_required.load(Relaxed)
                 || mob.requires_custom_persistence())
@@ -408,6 +411,9 @@ impl SpawnState {
     }
 
     pub fn remove_entity(&self, world: &World, entity: &dyn EntityBase) {
+        if !world.natural_spawning_enabled() {
+            return;
+        }
         if let Some(mob) = entity.get_mob()
             && (mob.get_mob_entity().persistence_required.load(Relaxed)
                 || mob.requires_custom_persistence())
@@ -639,6 +645,9 @@ pub fn spawn_mobs_for_chunk_generation(
     chunk_x: i32,
     chunk_z: i32,
 ) {
+    if !world.natural_spawning_enabled() {
+        return;
+    }
     let mob_settings = &biome.spawners;
     let creatures = &mob_settings.creature;
 
@@ -829,6 +838,9 @@ pub fn spawn_category_for_position(
     spawn_state: &SpawnState,
     is_thundering: bool,
 ) {
+    if !world.natural_spawning_enabled() {
+        return;
+    }
     let y_start = pos.0.y;
     let state = world.get_block_state(&pos);
     if state.is_solid_block() {

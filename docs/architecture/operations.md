@@ -55,6 +55,8 @@ delegate scheduling and lifecycle decisions to `atoll-control`. See
 for the network policy, human confirmation and edge integration, and
 [crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
 for bootstrap, credential exchange and scoped request construction.
+The [chat operations](chat.md#configure-and-inspect) describe which reads
+require a live case grant and how to publish a filter revision.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The
 registry filters discovery and checks the capability again before execution.
 Rebuild and compare the following calls with the same principal.
@@ -188,3 +190,8 @@ produces a reset. Access is checked before delivery and during idle periods,
 so revocation also terminates quiet streams. Native and WASM callers use
 `atoll_client::Client::events` and persist the last processed cursor for
 recovery across restarts.
+
+## Outbound webhooks
+
+See [webhook delivery](webhooks.md) for registry operations, subscription
+scope, key rotation, the signed envelope, retry policy and failure recovery.

@@ -74,7 +74,7 @@ impl LogRecord {
                 self.timestamp,
                 level.label(),
                 source.as_str(),
-                message.as_str()
+                chat::plain(message.as_str())
             ),
         }
     }
@@ -151,16 +151,9 @@ impl Filters {
             } => {
                 (self.level.is_empty() || self.level == level.label())
                     && (self.source.is_empty() || self.source == source.as_str())
-                    && message.as_str().contains(query)
+                    && (query.is_empty() || chat::plain(message.as_str()).contains(query))
             }
         }
-    }
-}
-
-fn follow_end(_id: &str) {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(view) = element(_id) {
-        view.set_scroll_top(view.scroll_height());
     }
 }
 
@@ -179,7 +172,7 @@ fn LogLine(id: String, record: Rc<LogRecord>, query: String, current: bool) -> E
                 time { title: "{record.timestamp}", "{record.time}" }
                 span { class: "ui-log-level", "data-level": level.label(), "{level:?}" }
                 span { class: "ui-log-source", "{source.as_str()}" }
-                span { class: "ui-log-message", {highlighted(message.as_str(), &query)} }
+                span { class: "ui-log-message", {chat::formatted(message.as_str(), &query)} }
             }
         },
     }
@@ -203,12 +196,13 @@ pub fn LogViewer(
     on_intent: EventHandler<LogIntent>,
 ) -> Element {
     let key = format!("{id}:{scope:?}");
-    rsx! {
+    let view = rsx! {
         Stream {
             key: "{key}", id, scope, zone, feed, connection, can_export, has_earlier,
             start_paused, text_view, initial_query, on_intent,
         }
-    }
+    };
+    rsx! { {view} }
 }
 
 #[component]
@@ -225,16 +219,10 @@ fn Stream(
     initial_query: String,
     on_intent: EventHandler<LogIntent>,
 ) -> Element {
-    let mut tools = Tools {
-        query: use_signal(|| initial_query.clone()),
-        cursor: use_signal(|| 0),
-        wrap: use_signal(|| false),
-    };
+    let mut tools = use_tools(false, &initial_query);
     let mut paused = use_signal(|| start_paused || text_view || !initial_query.is_empty());
     let mut text = use_signal(|| text_view);
     let mut filters = use_signal(Filters::default);
-    let mut page = use_signal(|| 0usize);
-    let mut announcement = use_signal(String::new);
     let mut snapshot = use_signal(|| {
         let input = feed.peek();
         if input.scope == scope {
@@ -265,6 +253,10 @@ fn Stream(
     let visible = snapshot.read();
     let latest = visible.records.back().map_or(0, |row| row.unix_seconds);
     let mut sources = BTreeSet::new();
+    // Keep an active selection visible when its last record rolls out.
+    if !filter.source.is_empty() {
+        sources.insert(filter.source.as_str());
+    }
     let mut rows = Vec::new();
     let mut hits = Vec::new();
     for row in &visible.records {
@@ -282,30 +274,32 @@ fn Stream(
     let found = hits.get(tools.index(hits.len())).copied();
     let result_id = found.map(|i| format!("{id}-row-{}", rows[i].id));
     let pages = count.div_ceil(PAGE).max(1);
+    let result_page = found.map_or(0, |index| (count - 1 - index) / PAGE);
+    let mut page = use_signal(|| result_page);
     let current = page().min(pages - 1);
     let end = count.saturating_sub(current * PAGE);
     let start = end.saturating_sub(PAGE);
     let slice = &rows[start..end];
     let body_id = format!("{id}-records");
-    let last = visible.received;
-    use_effect(use_reactive((&last, &body_id), move |(_, body)| {
-        if !paused() {
-            follow_end(&body);
-        }
-    }));
-    use_effect(use_reactive((&query, &found), move |(query, index)| {
-        if !query.is_empty() {
-            paused.set(true);
-            page.set(index.map_or(0, |i| (count - 1 - i) / PAGE));
-        }
-    }));
+    use_effect(use_reactive(
+        (&query, &found, &result_page, &*filter),
+        move |(query, _, result_page, _)| {
+            if !query.is_empty() {
+                paused.set(true);
+                page.set(result_page);
+            }
+        },
+    ));
     // Reveal only after the requested page is in the DOM.
     let on_page = found.is_some_and(|index| (start..end).contains(&index));
-    use_effect(use_reactive((&result_id, &on_page), |(target, on_page)| {
-        if let (Some(row), true) = (target, on_page) {
-            reveal(&row);
-        }
-    }));
+    use_effect(use_reactive(
+        (&result_id, &on_page, &query),
+        |(target, on_page, _)| {
+            if let (Some(row), true) = (target, on_page) {
+                reveal(&row);
+            }
+        },
+    ));
     let plain = slice
         .iter()
         .map(|row| row.plain_text())
@@ -337,15 +331,15 @@ fn Stream(
         .and_then(|i| rows.get(i))
         .or_else(|| slice.last())
         .cloned();
-    let mut previous_top = use_signal(|| 0.0f64);
+    let pause = move |_| paused.set(true);
     rsx! {
-        section { class: "ui-pane", aria_label: "Live logs · {scope.target}",
-            header { class: "ui-pane-bar",
-                h3 { "Live logs" }
+        PaneFrame {
+            title: "Live logs", label: "Live logs · {scope.target}",
+            actions: rsx! {
                 ConnectionStatus { connection: connection.clone() }
                 span { class: "ui-pane-meta", "{scope.network} · {scope.environment} · {scope.target} · {zone}" }
-            }
-            div { class: "ui-pane-bar",
+            },
+            div { class: "ui-pane-bar ui-pane-filters",
                 Select {
                     id: "{id}-level", label: "Level", value: filter.level.clone(), size: ControlSize::Small,
                     options: std::iter::once(Choice::new("", "All levels"))
@@ -354,6 +348,7 @@ fn Stream(
                         .collect::<Vec<_>>(),
                     on_select: move |value| {
                         filters.write().level = value;
+                        tools.cursor.set(0);
                         page.set(0);
                     },
                 }
@@ -364,6 +359,7 @@ fn Stream(
                         .collect::<Vec<_>>(),
                     on_select: move |value| {
                         filters.write().source = value;
+                        tools.cursor.set(0);
                         page.set(0);
                     },
                 }
@@ -376,38 +372,21 @@ fn Stream(
                     ],
                     on_select: move |value: String| {
                         filters.write().seconds = value.parse().unwrap_or_default();
+                        tools.cursor.set(0);
                         page.set(0);
                     },
                 }
-                TextTools { tools, count: hits.len(), text: plain.clone() }
-                Button { label: "Pause", icon: Glyph::Pause, size: ControlSize::Small,
-                    pressed: paused(), on_press: move |_| paused.set(true) }
-                Button { label: "Follow", icon: Glyph::Play, size: ControlSize::Small,
-                    pressed: !paused(), on_press: jump }
-                Button { label: "Export", icon: Glyph::Download, size: ControlSize::Small,
-                    disabled: !can_export || rows.is_empty(), on_press: export }
+                PaneToolbar { label: "Log controls",
+                    TextTools { tools, count: hits.len(), text: plain, copy_label: "Copy page" }
+                    FollowControls { paused: paused(), on_pause: pause, on_jump: jump }
+                    Button { label: "Export", icon: Glyph::Download, size: ControlSize::Small,
+                        disabled: !can_export || rows.is_empty(), on_press: export }
+                }
                 if !can_export { span { class: "ui-pane-meta", "Export requires separate permission." } }
             }
-            if paused() {
-                div { class: "ui-pane-bar",
-                    "Paused · {incoming} new"
-                    Button { label: "Jump to latest", size: ControlSize::Small, on_press: jump }
-                    Button { label: "Announce count", size: ControlSize::Small,
-                        on_press: move |_| announcement.set(format!("{} new records", incoming())) }
-                    span { class: "ui-sr-only", role: "status", "{announcement}" }
-                }
-            }
-            div {
-                id: "{body_id}", class: "ui-pane-body", tabindex: "0", role: "region",
-                aria_label: "Log records · {zone}", aria_live: "off", "data-wrap": "{(tools.wrap)()}",
-                onselectstart: move |_| paused.set(true),
-                onscroll: move |event| {
-                    let top = event.scroll_top();
-                    if top < *previous_top.peek() && top + f64::from(event.client_height()) + 1.0 < f64::from(event.scroll_height()) {
-                        paused.set(true);
-                    }
-                    previous_top.set(top);
-                },
+            Terminal {
+                id: body_id, label: "Log records · {zone}", paused: paused(), wrap: (tools.wrap)(),
+                incoming: incoming(), on_pause: pause, on_jump: jump,
                 if visible.records.is_empty() {
                     if connection.is_connected() { "Waiting for records" } else { "Waiting for connection" }
                 } else if rows.is_empty() || (!query.is_empty() && hits.is_empty()) {
@@ -504,5 +483,43 @@ mod tests {
         };
         assert!(filters.accepts(&row, 301, "[redacted]"));
         assert!(!filters.accepts(&row, 302, ""));
+    }
+
+    #[test]
+    fn search_and_copy_ignore_color_markers_only_in_server_output() {
+        let mut row = record(1);
+        row.body = LogBody::Line {
+            source: Transcript::redacted([Fragment::Visible("§aSource")]),
+            level: LogLevel::Info,
+            message: Transcript::redacted([Fragment::Visible("§aLo§bbby§r ready")]),
+        };
+        assert!(Filters::default().accepts(&row, 1, "Lobby ready"));
+        assert!(!Filters::default().accepts(&row, 1, "§a"));
+        assert!(row.plain_text().ends_with("§aSource  Lobby ready"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn initial_search_opens_the_page_that_contains_the_first_hit() {
+        let mut dom = VirtualDom::new(|| {
+            let scope = Scope {
+                network: "Driftwood".into(),
+                environment: "Preview".into(),
+                target: "Lobby".into(),
+            };
+            let mut feed = LogWindow::new(scope.clone());
+            for id in 1..=101 {
+                feed.push(record(id));
+            }
+            rsx! {
+                LogViewer { id: "history", scope, zone: "UTC", feed, initial_query: "redacted",
+                    connection: Connection::Connected, on_intent: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("Page 1 of 2") && html.contains("1 of 101"));
+        assert!(html.contains("id=\"history-row-1\"") && html.contains("<mark>redacted</mark>"));
+        assert!(!html.contains("id=\"history-row-101\""));
     }
 }

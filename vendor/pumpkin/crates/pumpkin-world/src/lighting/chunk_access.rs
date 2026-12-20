@@ -4,9 +4,10 @@ use crate::chunk::ChunkData;
 use crate::chunk::io::Dirtiable;
 use crate::chunk::palette::BlockPalette;
 use crate::level::Level;
+#[cfg(feature = "dynamic-light")]
 use crate::lighting::engine::LightProvider;
-use pumpkin_data::BlockStateId;
-use pumpkin_data::{Block, BlockDirection};
+#[cfg(feature = "dynamic-light")]
+use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -76,6 +77,7 @@ impl<'a> ChunkCursor<'a> {
         self.memo[0].as_ref().and_then(|(_, chunk)| chunk.as_ref())
     }
 
+    #[cfg(feature = "dynamic-light")]
     pub(super) fn chunk_for(&mut self, pos: &BlockPos) -> Option<&Arc<ChunkData>> {
         let (chunk_pos, _) = pos.chunk_and_chunk_relative_position();
         self.chunk_at(chunk_pos)
@@ -98,6 +100,7 @@ impl<'a> ChunkCursor<'a> {
             .and_then(|(chunk, cell)| Self::block_light_at(chunk, cell))
     }
 
+    #[cfg(feature = "dynamic-light")]
     pub(super) fn block_state(&mut self, pos: &BlockPos) -> &'static pumpkin_data::BlockState {
         self.resolve(pos).map_or_else(
             || Block::VOID_AIR.default_state,
@@ -115,6 +118,7 @@ impl<'a> ChunkCursor<'a> {
             .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, true))
     }
 
+    #[cfg(feature = "dynamic-light")]
     pub(super) fn block_state_at(
         chunk: &ChunkData,
         cell: VerticalInChunk,
@@ -122,6 +126,7 @@ impl<'a> ChunkCursor<'a> {
         Self::state_id_at(chunk, cell).to_state()
     }
 
+    #[cfg(feature = "dynamic-light")]
     pub(super) fn state_id_at(chunk: &ChunkData, cell: VerticalInChunk) -> BlockStateId {
         let VerticalInChunk::Inside {
             section_index,
@@ -221,6 +226,7 @@ impl<'a> ChunkCursor<'a> {
     /// `bool` says whether that write landed. `None` when the cell holds no light, which
     /// skips the block read. Out of the world above, and in a missing section, the level
     /// reads as `P::PROTO_MISSING` and nothing can be written. Lock order: light then section.
+    #[cfg(feature = "dynamic-light")]
     pub(super) fn lower_light<P: LightProvider, R>(
         chunk: &ChunkData,
         cell: VerticalInChunk,
@@ -270,6 +276,7 @@ impl<'a> ChunkCursor<'a> {
 
     /// One light lock for [`LightProvider::raised_level`] and the write. Lock order: light then
     /// section.
+    #[cfg(feature = "dynamic-light")]
     pub(super) fn raise_light<P: LightProvider>(
         chunk: &ChunkData,
         cell: VerticalInChunk,

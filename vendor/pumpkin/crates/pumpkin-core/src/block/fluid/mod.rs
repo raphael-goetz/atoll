@@ -1,7 +1,9 @@
 pub mod flowing_trait;
+#[cfg(feature = "fluids")]
 pub mod lava;
 pub mod pathfinder;
 pub mod physics;
+#[cfg(feature = "fluids")]
 pub mod water;
 
 // Re-export for backward compatibility

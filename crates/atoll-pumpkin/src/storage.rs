@@ -12,7 +12,7 @@ use pumpkin_world::{
     level::{MissingChunkPolicy as LevelPolicy, StoragePolicy},
     world_info::{anvil::AnvilLevelInfo, data_files::migrate_legacy_forced_chunks},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Persistence of one world's changes.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum StorageMode {
     /// Discard the private working directory at shutdown.
@@ -35,7 +35,7 @@ pub enum StorageMode {
 }
 
 /// How normal load tickets handle absent terrain.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum MissingChunkPolicy {
     /// Run the world's selected generator.
@@ -59,7 +59,7 @@ impl From<MissingChunkPolicy> for LevelPolicy {
 }
 
 /// World storage settings for the Rust host and `[server.storage]`.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     /// Defaults to a writable world.
@@ -114,15 +114,17 @@ impl Storage {
 }
 
 impl StorageConfig {
-    pub(crate) fn open(&self, instance_root: &Path) -> Result<Storage, EngineError> {
+    pub(crate) fn validate(&self) -> Result<(), EngineError> {
         let readonly = self.mode == StorageMode::ReadOnly;
         match (self.mode, self.source.is_some(), self.convert) {
+            (StorageMode::ReadOnly, false, false)
+                if self.missing_chunks == MissingChunkPolicy::Empty => {}
             (StorageMode::Writable, false, false)
             | (StorageMode::Writable, true, true)
             | (StorageMode::ReadOnly | StorageMode::CopyOnWrite, true, false) => {}
             _ => {
                 return Err(EngineError::InvalidConfig(
-                    "read-only and copy-on-write require a source, conversion requires a source and a new writable copy",
+                    "read-only requires a source or empty terrain, copy-on-write requires a source, conversion requires a source and a new writable copy",
                 ));
             }
         }
@@ -131,6 +133,12 @@ impl StorageConfig {
                 "read-only storage has no persistent writer or directory",
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) fn open(&self, instance_root: &Path) -> Result<Storage, EngineError> {
+        self.validate()?;
+        let readonly = self.mode == StorageMode::ReadOnly;
 
         // Resolve existing ancestors before creating even a lock file. A base
         // reached via a symlink must be protected just like its canonical path.
@@ -187,7 +195,7 @@ impl StorageConfig {
         };
 
         let binding = root.join(".atoll-base");
-        let base = if self.convert {
+        let base = if cfg!(feature = "world-write") && self.convert {
             if let Some(source) = &source {
                 import(source, &root)?;
             }
@@ -195,7 +203,7 @@ impl StorageConfig {
         } else if let Some(source) = source {
             // Small level metadata and datapacks are private from the outset.
             // Region, entity, POI and player files are resolved on demand.
-            if readonly {
+            if !cfg!(feature = "world-write") || readonly {
                 copy_tree(&source, &root, true)?;
             } else {
                 let identity = digest(&source)?.to_hex();
@@ -370,10 +378,13 @@ pub(crate) fn validate_tree(path: &Path, world: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Engine, EngineConfig, SaveOutcome, WorldKind, world};
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    use crate::{Engine, EngineConfig, SaveOutcome};
+    use crate::{WorldKind, world};
 
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
     fn config(data_dir: PathBuf, storage: StorageConfig) -> EngineConfig {
         EngineConfig {
             data_dir,
@@ -384,6 +395,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn incompatible_regions_require_an_explicit_writable_import() -> Result {
         let temp = tempfile::tempdir()?;
@@ -433,6 +445,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn writer_generation_fences_restarts_across_instance_roots() -> Result {
         let temp = tempfile::tempdir()?;
@@ -472,6 +485,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metadata_failure_leaves_the_previous_checkpoint_reopenable() -> Result {
         let temp = tempfile::tempdir()?;
@@ -577,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "world-write"))]
     fn published_world_accepts_concurrent_readers_but_excludes_a_writer() -> Result {
         let temp = tempfile::tempdir()?;
         let source = temp.path().join("published");

@@ -265,16 +265,28 @@ async fn schema_registration_commits_definition_receipt_and_audit_together() {
 }
 
 #[tokio::test]
+async fn custom_registration_cannot_replace_trusted_catalog_families() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    for builtin in builtin::BindingCatalog::default().schemas() {
+        let schema = Schema::new(&builtin.id, builtin.version + 1, json!({"type":"object"}));
+        let error = staff
+            .inspect(REGISTER, json!({"schema":schema}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{}", builtin.id);
+        assert_eq!(error.details["path"], "/id");
+        assert_eq!(error.details["schema"], builtin.id);
+    }
+}
+
+#[tokio::test]
 async fn schema_registration_rechecks_live_entries_and_preserves_existing_pins() {
     let f = Fixture::new();
     let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
     for (definition, path) in [
         (Schema::new("card", 0, json!({})), "/version"),
         (Schema::new("card", 2, json!({"type":"unknown"})), "/type"),
-        (
-            Schema::new(builtin::MESSAGE, 2, json!({"type":"object"})),
-            "/id",
-        ),
     ] {
         let error = staff
             .inspect(REGISTER, json!({"schema":definition}))

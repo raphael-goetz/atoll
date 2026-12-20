@@ -3,10 +3,14 @@
 mod content;
 mod runtime;
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use anyhow::{Context, Result};
-use atoll_pumpkin::{Engine, EngineConfig};
+use anyhow::{Context, Result, ensure};
+use atoll_pumpkin::{Distro, Engine, EngineConfig, RunningEngine, SettingsReport};
 use clap::Parser;
 use serde::Deserialize;
 use tracing::info;
@@ -15,9 +19,12 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser)]
 #[command(version, about = "Run an embedded Atoll game server")]
 struct Args {
-    /// TOML file containing the `[server]` table.
-    #[arg(long, default_value = "./atoll.toml")]
-    config: PathBuf,
+    /// TOML file containing the [server] table (defaults to ./atoll.toml).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Built-in defaults: lobby, arena, build, survival or dev.
+    #[arg(long)]
+    distro: Option<Distro>,
     /// Override the writable instance directory.
     #[arg(long)]
     data_dir: Option<PathBuf>,
@@ -33,24 +40,131 @@ struct Config {
 }
 
 impl Args {
-    fn settings(self) -> Result<Config> {
-        let text =
-            fs::read_to_string(&self.config).context("could not read server configuration")?;
+    fn settings(&self) -> Result<Config> {
+        let file = self.config.as_deref().unwrap_or(Path::new("atoll.toml"));
+        let text = match fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error)
+                if self.config.is_none()
+                    && self.distro.is_some()
+                    && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                "[server]".into()
+            }
+            Err(error) => return Err(error).context("could not read server configuration"),
+        };
+        self.resolve(&text)
+    }
+
+    fn resolve(&self, text: &str) -> Result<Config> {
         // A TOML diagnostic can echo an invalid address or a misplaced credential.
-        let mut settings: Config = toml::from_str(&text).map_err(|error| {
+        let mut document: toml::Table = toml::from_str(text).map_err(|error| {
             anyhow::anyhow!(
                 "invalid server configuration at byte range {:?}",
                 error.span()
             )
         })?;
-        if let Some(path) = self.data_dir {
-            settings.server.data_dir = path;
+        let server = document
+            .get_mut("server")
+            .and_then(toml::Value::as_table_mut)
+            .context("missing [server] table")?;
+        let selected = server
+            .remove("distro")
+            .map(|value| {
+                value.try_into::<Distro>().map_err(|_| {
+                    anyhow::anyhow!(
+                        "invalid server.distro, expected lobby, arena, build, survival or dev"
+                    )
+                })
+            })
+            .transpose()?;
+        let distro = self.distro.or(selected);
+        if let Some(version) = server.remove("profile_version") {
+            ensure!(
+                distro.is_some() && version.as_integer() == Some(i64::from(Distro::VERSION)),
+                "server.profile_version requires a named distro at version {}",
+                Distro::VERSION
+            );
+        }
+        if let Some(profile) = distro {
+            let available = match profile {
+                Distro::Lobby => cfg!(feature = "lobby"),
+                Distro::Arena => cfg!(feature = "arena"),
+                Distro::Build => cfg!(feature = "build"),
+                Distro::Survival => cfg!(feature = "survival"),
+                Distro::Dev => cfg!(feature = "dev"),
+            };
+            ensure!(
+                available,
+                "distro {profile:?} is not compiled into this binary"
+            );
+        }
+        let defaults = distro.map(Distro::settings).unwrap_or_default();
+        fill_defaults(
+            server,
+            toml::Table::try_from(defaults).context("reading distro defaults")?,
+        );
+        let mut settings: Config = serde_path_to_error::deserialize(document).map_err(|error| {
+            // Report the key, never the source line or offending value.
+            let path = error.path().to_string();
+            if path.len() <= 100
+                && path
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-[]".contains(&c))
+            {
+                anyhow::anyhow!("unknown or invalid server setting at {path}")
+            } else {
+                anyhow::anyhow!("unknown or invalid server setting")
+            }
+        })?;
+        settings.server.distro = distro;
+        settings.server.normalize_legacy();
+        if let Some(path) = &self.data_dir {
+            settings.server.data_dir.clone_from(path);
         }
         if let Some(port) = self.port {
             settings.server.port = port;
         }
         Ok(settings)
     }
+}
+
+// A partial workers or capabilities table overrides individual fields.
+fn fill_defaults(target: &mut toml::Table, defaults: toml::Table) {
+    for (key, value) in defaults {
+        match (target.get_mut(&key), value) {
+            (None, value) => {
+                target.insert(key, value);
+            }
+            (Some(toml::Value::Table(table)), toml::Value::Table(nested)) => {
+                fill_defaults(table, nested)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn log_settings(report: &SettingsReport) -> Result<()> {
+    let settings = serde_json::to_string(report)?;
+    if report.restart_required.is_empty() {
+        info!(%settings, "Applied server settings");
+    } else {
+        tracing::warn!(%settings, "Server settings require restart");
+    }
+    Ok(())
+}
+
+fn ready(engine: &RunningEngine) -> Result<()> {
+    log_settings(&engine.effective_settings())?;
+    info!(port = engine.local_addr().port(), "Java listener ready");
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn reload(args: &Args, engine: &RunningEngine) -> Result<()> {
+    let desired = args.settings()?.server;
+    let report = engine.apply_settings(desired).await?;
+    log_settings(&report)
 }
 
 fn init_tracing() -> Result<()> {
@@ -90,17 +204,38 @@ pub async fn run() -> Result<()> {
     }
 
     let config = args.settings()?.server;
+    #[cfg(unix)]
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     log_auth(&config);
     let grace = Duration::from_secs(u64::from(config.drain_grace_seconds));
     let mut engine = Engine::start(config).await.context("starting server")?;
-    info!(port = engine.local_addr().port(), "Java listener ready");
-    tokio::select! {
-        result = engine.wait() => result.context("waiting for server shutdown")?,
-        result = signal => {
-            info!(grace_seconds = grace.as_secs(), "Draining server");
-            let outcome = engine.drain(grace).await.context("draining server")?;
-            info!(?outcome, "Server drain finished");
-            result.context("listening for shutdown signal")?;
+    ready(&engine)?;
+    tokio::pin!(signal);
+    loop {
+        let reconfigure = async {
+            #[cfg(unix)]
+            hangup.recv().await;
+            #[cfg(not(unix))]
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            result = engine.wait() => {
+                result.context("waiting for server shutdown")?;
+                break;
+            }
+            () = reconfigure => {
+                #[cfg(unix)]
+                if let Err(error) = reload(&args, &engine).await {
+                    tracing::warn!(%error, "Rejected server settings");
+                }
+            }
+            result = &mut signal => {
+                info!(grace_seconds = grace.as_secs(), "Draining server");
+                let outcome = engine.drain(grace).await.context("draining server")?;
+                info!(?outcome, "Server drain finished");
+                result.context("listening for shutdown signal")?;
+                break;
+            }
         }
     }
     info!("Server stopped");
@@ -125,6 +260,85 @@ mod tests {
     use super::*;
     use atoll_pumpkin::{MissingChunkPolicy, StorageMode, WorldKind};
 
+    #[cfg(feature = "lobby")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn partial_tables_retain_profile_defaults_and_report_applied_values() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let args = Args::try_parse_from(["atoll-server", "--distro", "lobby", "--port", "0"])?;
+        let mut settings = args
+            .resolve(
+                r#"
+            [server]
+            distro = "dev"
+            revision = 17
+            online_mode = false
+            simulation_distance = 2
+            [server.workers]
+            compute = 2
+            [server.capabilities]
+            weather_cycle = true
+        "#,
+            )?
+            .server;
+        settings.data_dir = directory.path().into();
+        let engine = Engine::start(settings).await?;
+        let applied = engine.effective_settings();
+        assert_eq!(applied.distro, Some(Distro::Lobby));
+        assert_eq!(applied.profile_version, Some(1));
+        assert_eq!((applied.revision.get(), applied.applied_tick), (17, 1));
+        assert_eq!((applied.view_distance, applied.simulation_distance), (6, 2));
+        assert_eq!(applied.workers.compute.get(), 2);
+        assert_eq!(applied.workers.generation, 0);
+        assert_eq!(applied.storage, StorageMode::ReadOnly);
+        assert_eq!(applied.missing_chunks, MissingChunkPolicy::Empty);
+        assert_eq!(applied.capabilities, engine.capabilities());
+        assert!(applied.capabilities.weather_cycle);
+        assert!(!applied.capabilities.daylight_cycle);
+        assert!(!applied.capabilities.mob_ai);
+        assert!(!applied.player_data);
+        assert_eq!(
+            applied.compiled.contains("generation"),
+            cfg!(feature = "build") || cfg!(feature = "survival") || cfg!(feature = "dev")
+        );
+        assert!(applied.restart_required.is_empty());
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "lobby")]
+    #[test]
+    fn invalid_overrides_are_rejected_before_binding() -> Result<()> {
+        let args = Args::try_parse_from(["atoll-server"])?;
+        for invalid in [
+            "distro = 'unknown'",
+            "revision = 0",
+            "profile_version = 99",
+            "view_distance = 1",
+            "simulation_distance = 0",
+            "player_data = true",
+            "storage.mode = 'copy-on-write'",
+            "storage.missing_chunks = 'generate'",
+            "workers.generation = 1",
+            "workers.compute = 0",
+            "capabilities.redstone = true",
+            "capabilities.native_plugins = true",
+            "workers.unknown = true",
+        ] {
+            let source = if invalid.starts_with("distro") {
+                format!("[server]\n{invalid}")
+            } else {
+                format!("[server]\ndistro = 'lobby'\n{invalid}")
+            };
+            assert!(
+                args.resolve(&source)
+                    .and_then(|cfg| Ok(cfg.server.validate()?))
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn cli_overrides_only_the_supplied_fields() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -146,11 +360,7 @@ mod tests {
         assert_eq!(settings.world, WorldKind::Void);
         assert_eq!(settings.motd, "Atoll | Void");
         assert_eq!(settings.drain_grace_seconds, 0);
-        assert_eq!(settings.storage.mode, StorageMode::Writable);
-        assert_eq!(
-            settings.storage.missing_chunks,
-            MissingChunkPolicy::Generate
-        );
+        assert_eq!(settings.storage, EngineConfig::default().storage);
         assert!(!settings.storage.convert);
         assert!(settings.storage.source.is_none());
         assert!(settings.storage.directory.is_none());

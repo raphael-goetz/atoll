@@ -75,7 +75,7 @@ fn bridge_region() -> Vec<u8> {
     bytes
 }
 
-fn fixture(store: &Store) -> Selection {
+pub(super) fn fixture(store: &Store) -> Selection {
     let temp = tempfile::tempdir().unwrap();
     let mut level = b"\x0a\0\0\x03\0\x0bDataVersion".to_vec();
     level.extend(atoll_world::DATA_VERSION.to_be_bytes());

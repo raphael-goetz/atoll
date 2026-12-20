@@ -199,6 +199,15 @@ fn reserved(id: &str) -> bool {
             | "atoll.server_list"
             | "atoll.block"
             | "atoll.item"
+            | "atoll.font"
+            | "atoll.hud"
+            | "atoll.game"
+            | "atoll.map"
+            | "atoll.kit"
+            | "atoll.reward"
+            | "atoll.network_settings"
+            | "atoll.menu"
+            | "atoll.npc"
     )
 }
 
@@ -809,7 +818,13 @@ mod tests {
         let ready = render("game.quest", true, true);
         assert!(ready.contains("Register version 2") && !ready.contains("disabled"));
         assert!(render("game.quest", false, false).contains("registration is unavailable"));
-        assert!(render("atoll.motd", true, true).contains("built-in installer"));
+        for schema in atoll_kraken::builtin::BindingCatalog::default().schemas() {
+            assert!(
+                render(&schema.id, true, true).contains("built-in installer"),
+                "{}",
+                schema.id
+            );
+        }
     }
 
     #[test]

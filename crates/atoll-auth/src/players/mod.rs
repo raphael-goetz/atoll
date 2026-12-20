@@ -103,6 +103,20 @@ fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Unknown player")
 }
 
+impl atoll_ops::social::Directory for crate::Service {
+    fn verify(tx: &impl ReadTransaction, principal: &Principal) -> Result<(), ApiError> {
+        privacy::verify_request(tx, principal)
+    }
+
+    fn exists(
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        player: PlayerRef,
+    ) -> Result<bool, ApiError> {
+        Ok(tx.get(REFERENCES, &(network, player))?.is_some())
+    }
+}
+
 fn random<const N: usize>() -> Result<[u8; N], ApiError> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes)
@@ -249,6 +263,16 @@ impl Authenticator {
 // Proxy events have no staff principal or operation plan. Retain the resource
 // class only: the audit stream must not become a second player directory.
 fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result<(), ApiError> {
+    let request_id = audit_proxy(tx, subject, operation)?;
+    tx.append("operation.applied", (operation, request_id))?;
+    Ok(())
+}
+
+fn audit_proxy(
+    tx: &mut WriteTx,
+    subject: Subject,
+    operation: &'static str,
+) -> Result<OperationId, ApiError> {
     let request_id = OperationId::generate();
     audit::append(
         tx,
@@ -268,6 +292,5 @@ fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result
             },
         },
     )?;
-    tx.append("operation.applied", (operation, request_id))?;
-    Ok(())
+    Ok(request_id)
 }

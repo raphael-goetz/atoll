@@ -6,18 +6,57 @@ use model::Bounds;
 
 const WORLD: &str = "minecraft:overworld";
 
-fn arena() -> Metadata {
-    serde_json::from_value(json!({
+fn document() -> Value {
+    json!({
         "version": 1,
         "players": {"min": 2, "max": 8},
         "dimensions": {WORLD: {"bounds": {"min": [-8, 63, -8], "max": [7, 72, 7]}}},
         "teams": {"red": {"label": "West", "capacity": 4}, "blue": {"label": "East", "capacity": 4}},
+        "fields": {"target": {"type":"marker","value":"flag"}},
+        "paths": {}, "objectives": {}, "placements": {},
         "markers": {"flag": {"label": "Target <script>", "public": false,
             "position": {"dimension": WORLD, "xyz": [0.5, 65.5, 0.5]}}},
         "regions": {"safe": {"dimension": WORLD, "priority": 2,
             "shape": {"kind":"cuboid","bounds":{"min":[-1,64,-1],"max":[1,66,1]}},
             "rules": {"damage": {"type":"boolean","value":false}}}}
-    })).unwrap()
+    })
+}
+
+fn arena() -> Metadata {
+    Metadata::deserialize(&document()).unwrap()
+}
+
+fn selection() -> Selection {
+    Selection {
+        map: "arena".into(),
+        branch: "main".into(),
+        revision: "a".repeat(64),
+    }
+}
+
+#[test]
+fn marker_edit_preserves_read_only_shapes_rules_and_pinned_placements() {
+    let mut original = document();
+    original["regions"]["north"] = json!({
+        "dimension": WORLD, "priority": -8,
+        "shape": {"kind":"polygon", "vertices":[[1,2], [4,2], [1,6]], "min_y":64, "max_y":70},
+        "rules": {"limit":{"type":"integer","value":i64::MAX}}
+    });
+    original["placements"]["model"] = json!({
+        "position": original["markers"]["flag"]["position"],
+        "asset": atoll_types::ContentId::generate(), "item": atoll_types::ContentId::generate(),
+        "revision": "b".repeat(64), "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]]
+    });
+    let mut layers = Metadata::deserialize(&original).unwrap().layers;
+    layers.markers.get_mut("flag").unwrap().public = true;
+    let payload = input(&selection(), &original, &layers);
+    original["markers"]["flag"]["public"] = json!(true);
+    original["spawns"] = json!({});
+    assert_eq!(payload["metadata"], original);
+    serde_json::from_value::<atoll_world::MapMetadata>(original)
+        .unwrap()
+        .validate()
+        .unwrap();
 }
 
 #[test]
@@ -43,15 +82,19 @@ fn picked_spawns_are_above_ground_and_oriented_with_valid_teams() {
     }
     let restored = Layers::deserialize(&json!(layers)).unwrap();
     assert_eq!(restored, layers);
-    let payload = input(&layers, "arena", "main", "revision");
+    let original = document();
+    let payload = input(&selection(), &original, &layers);
     assert_eq!(payload["map"], "arena");
     assert_eq!(payload["branch"], "main");
-    assert_eq!(payload["revision"], "revision");
+    assert_eq!(payload["revision"], selection().revision);
     assert_eq!(
-        payload["spawns"]["blue"]["position"]["xyz"],
+        payload["metadata"]["spawns"]["blue"]["position"]["xyz"],
         json!([3.5, 65., 1.5])
     );
     assert!(payload.get("players").is_none());
+    for (field, value) in original.as_object().unwrap() {
+        assert_eq!(&payload["metadata"][field], value, "changed {field}");
+    }
     assert_eq!(
         changes(&source.layers, &layers),
         ["Add spawn blue", "Add spawn red"]
@@ -123,6 +166,7 @@ fn ListFixture() -> Element {
     rsx! {
         EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {}, on_locate: |_| {} }
         Editor { initial, source, dimension: WORLD, layers, on_stage: |_| {}, on_cancel: |_| {} }
+        DraftExport { selection: selection(), metadata: Rc::new(document()), layers }
     }
 }
 
@@ -143,6 +187,9 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         "map-entry-z",
         "Stage spawn",
         "A surface preview cannot set a position",
+        "Export JSON",
+        "Staged map.metadata.update input (JSON)",
+        "capacity",
     ] {
         assert!(html.contains(expected), "missing {expected}");
     }
@@ -206,4 +253,108 @@ fn server_diagnostic_reopens_the_referenced_entry_by_stable_id() {
     error.details = json!({"path":"/markers/a~1b~0c/position/xyz"});
     assert_eq!(problem_entry(&error, &layers).unwrap().id, "a/b~c");
     assert!(diagnostic(&error).contains("Outside playable bounds"));
+    error.details = json!({"path":"/metadata/markers/a~1b~0c/position/xyz"});
+    assert_eq!(problem_entry(&error, &layers).unwrap().id, "a/b~c");
+}
+
+// Construct the event handler inside the SSR runtime, just as Inspector does.
+#[component]
+fn ConflictFixture(selection: Selection, current: String) -> Element {
+    rsx! {
+        RevisionConflict { selection, current, connected: true, pending: false, on_reload: |_| {} }
+    }
+}
+
+#[tokio::test]
+async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conflicts() {
+    use crate::route_tests::{open, serve_raw};
+    use atoll_store::Store;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let selection = crate::maps::tests::fixture(&store);
+    let (client, server, _, _) = serve_raw(&store, atoll_api::Limits::default()).await;
+    let pinned = crate::maps::read_page(&client, &selection).await.unwrap();
+    let original = selection.head(&client).await.unwrap();
+    let source = Metadata::deserialize(&original.metadata).unwrap();
+    let mut layers = source.layers.clone();
+    let mut marker = layers.edit(Kind::Marker, "bridge").unwrap();
+    marker.title = "West crossing".into();
+    marker.pick([5, 69, 7], false);
+    marker.stage(&source, &mut layers).unwrap();
+    let first = Review::plan(&client, input(&selection, &original.metadata, &layers))
+        .await
+        .unwrap();
+    let mut region = Draft::new(Kind::Region, WORLD.into(), Some([3, 64, 5]));
+    region.id = "court".into();
+    region.pick([12, 72, 10], true);
+    region.stage(&source, &mut layers).unwrap();
+    let draft = input(&selection, &original.metadata, &layers);
+    let other = Review::plan(&client, draft.clone()).await.unwrap();
+
+    let revision = first.save(client.clone()).await.unwrap();
+    assert_ne!(revision, original.revision);
+    assert_eq!(first.save(client.clone()).await.unwrap(), revision);
+    let updated = selection.head(&client).await.unwrap();
+    assert_eq!(updated.revision, revision);
+    assert_eq!(updated.metadata, first.input["metadata"]);
+    assert_eq!(updated.metadata["spawns"], original.metadata["spawns"]);
+    let next = Selection {
+        revision: revision.clone(),
+        ..selection.clone()
+    };
+    open(
+        &client,
+        &next.route(None, None).to_string(),
+        &["West crossing", "Edit marker bridge", "Edit spawn gate"],
+    )
+    .await;
+
+    let apply_error = other.save(client.clone()).await.unwrap_err();
+    assert_eq!(other.input, draft);
+    let plan_error = Review::plan(&client, draft).await.err().unwrap();
+    for error in [apply_error, plan_error] {
+        assert_eq!(
+            newer_revision(&error, &selection.revision),
+            Some(revision.as_str())
+        );
+    }
+    let unrelated = ApiError::new(ErrorCode::Conflict, "Review expired");
+    assert_eq!(newer_revision(&unrelated, &selection.revision), None);
+    let html = dioxus::ssr::render_element(rsx! {
+        ConflictFixture { selection: selection.clone(), current: revision.clone() }
+    });
+    for expected in [
+        "Keep draft",
+        "Discard draft and reload latest",
+        &selection.revision,
+        &revision,
+    ] {
+        assert!(html.contains(expected), "missing {expected}");
+    }
+    let refreshed = pinned.with_preview(&client, &selection).await.unwrap();
+    assert!(Rc::ptr_eq(
+        pinned.metadata.as_ref().unwrap(),
+        refreshed.metadata.as_ref().unwrap()
+    ));
+    assert_eq!(
+        other.input,
+        input(&selection, refreshed.metadata.as_ref().unwrap(), &layers)
+    );
+    let latest = selection.head(&client).await.unwrap();
+    assert_eq!(latest.revision, revision);
+    assert_eq!(latest.metadata, updated.metadata);
+    let audit = client
+        .read::<Value>(
+            "audit.query",
+            &json!({"operation": OPERATION, "target": selection.map, "outcome": "success"}),
+        )
+        .await
+        .unwrap()
+        .output;
+    let rows = audit["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["metadata"]["plan_id"], json!(first.plan.plan_id));
+    assert!(!audit.to_string().contains("West crossing"));
+    server.abort();
 }

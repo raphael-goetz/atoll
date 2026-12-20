@@ -101,7 +101,8 @@ It cannot back a custom cell in the chunk model.
 uses stable family slots, independent of engine state numbers. The
 [pin test](../../crates/atoll-pack/tests/carrier_pin.rs) checks the selected
 states and substitutes against the vendored geometry. Compiler revision 4
-binds world and pool choices. Rebuild older releases from retained inputs.
+introduced world and pool bindings. Rebuild older releases with the
+[current compiler](../../crates/atoll-pack/README.md#custom-items) and retained inputs.
 Old allocations occupying the newly reserved note range require migration.
 Disable families in worlds where the adapter cannot isolate their simulation
 and client prediction. Mushroom substitution also needs the note visuals.

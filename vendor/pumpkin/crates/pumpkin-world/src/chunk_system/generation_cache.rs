@@ -1,11 +1,17 @@
-use super::chunk_state::{Chunk, StagedChunkEnum};
+use super::chunk_state::Chunk;
+#[cfg(feature = "worldgen")]
+use super::chunk_state::StagedChunkEnum;
 use crate::ProtoChunk;
 use crate::chunk::ChunkHeightmapType;
 use crate::generation::biome_coords;
+#[cfg(feature = "worldgen")]
 use crate::generation::generator;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
-use crate::world::{BlockAccessor, WorldPortalExt};
+use crate::world::BlockAccessor;
+#[cfg(feature = "worldgen")]
+use crate::world::WorldPortalExt;
+#[cfg(feature = "worldgen")]
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::biome::Biome;
 use pumpkin_data::block_properties::is_air;
@@ -22,6 +28,7 @@ pub struct Cache {
     pub z: i32,
     pub size: i32,
     pub chunks: Vec<Chunk>,
+    #[cfg(feature = "worldgen")]
     surface_biomes: Option<Box<SurfaceBiomeNeighborhood>>,
 }
 
@@ -157,6 +164,7 @@ impl SurfaceBiomeNeighborhood {
     }
 
     #[must_use]
+    #[cfg(any(feature = "worldgen", test))]
     pub(crate) fn is_complete(&self) -> bool {
         self.palettes.iter().all(Option::is_some)
     }
@@ -514,6 +522,7 @@ impl GenerationCache for Cache {
 }
 
 impl Cache {
+    #[cfg(feature = "worldgen")]
     pub fn advance_all(
         &mut self,
         stage: StagedChunkEnum,
@@ -526,6 +535,7 @@ impl Cache {
         }
     }
 
+    #[cfg(feature = "worldgen")]
     pub fn advance_index(
         &mut self,
         index: usize,
@@ -596,15 +606,18 @@ impl Cache {
             z,
             size,
             chunks: Vec::with_capacity((size * size) as usize),
+            #[cfg(feature = "worldgen")]
             surface_biomes: None,
         }
     }
 
+    #[cfg(feature = "worldgen")]
     pub(crate) fn set_surface_biomes(&mut self, biomes: SurfaceBiomeNeighborhood) {
         debug_assert!(biomes.is_complete());
         self.surface_biomes = Some(Box::new(biomes));
     }
 
+    #[cfg(feature = "worldgen")]
     fn prepare_surface_biomes(&mut self) {
         if self.surface_biomes.is_some() || self.size < 3 {
             return;
@@ -625,6 +638,7 @@ impl Cache {
         self.surface_biomes = Some(Box::new(neighborhood));
     }
     #[allow(clippy::too_many_lines)]
+    #[cfg(feature = "worldgen")]
     pub fn advance(
         &mut self,
         stage: StagedChunkEnum,
@@ -778,17 +792,20 @@ impl Cache {
                 }
             },
             StagedChunkEnum::Lighting => {
-                thread_local! {
-                    static LIGHT_ENGINE: std::cell::RefCell<crate::lighting::LightEngine> =
-                        std::cell::RefCell::new(crate::lighting::LightEngine::new());
+                #[cfg(feature = "dynamic-light")]
+                if *lighting_config == LightingEngineConfig::Default {
+                    thread_local! {
+                        static LIGHT_ENGINE: std::cell::RefCell<crate::lighting::LightEngine> =
+                            std::cell::RefCell::new(crate::lighting::LightEngine::new());
+                    }
+                    LIGHT_ENGINE.with(|engine| {
+                        engine.borrow_mut().initialize_light(
+                            self,
+                            lighting_config,
+                            generator.dimension().has_skylight,
+                        );
+                    });
                 }
-                LIGHT_ENGINE.with(|engine| {
-                    engine.borrow_mut().initialize_light(
-                        self,
-                        lighting_config,
-                        generator.dimension().has_skylight,
-                    );
-                });
                 // Only set stage to Lighting if it wasn't already at Lighting or higher
                 // (initialize_light may short-circuit for already-lit chunks)
                 let chunk = self.chunks[mid].get_proto_chunk_mut();

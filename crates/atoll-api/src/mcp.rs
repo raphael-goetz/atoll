@@ -4,11 +4,13 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use atoll_mcp::OperationServer;
+use atoll_ops::PrincipalKind;
 use atoll_types::{ApiError, OperationId, Scope};
 use axum::{
+    body::{Body, to_bytes},
     extract::{ConnectInfo, Request, State},
     http::{
-        HeaderValue, Uri,
+        HeaderValue, Method, Uri,
         header::{AUTHORIZATION, CACHE_CONTROL, COOKIE},
     },
     response::{IntoResponse, Response},
@@ -22,6 +24,31 @@ use crate::{Api, Failure, access, internal, invalid, trace_header};
 pub(super) struct Listener {
     tls: bool,
     host: String,
+}
+
+// Stateless MCP authenticates every request. Only inspect the tool name after
+// authentication and quota admission. Leave the original bytes and all call
+// validation to rmcp. This hint can only suppress a credential usage refresh.
+async fn write_free_scan(api: &Api, request: &mut Request) -> Result<bool, ApiError> {
+    #[derive(serde::Deserialize)]
+    struct Tool {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        method: String,
+        params: Tool,
+    }
+    let bytes = to_bytes(std::mem::take(request.body_mut()), api.limits.body_bytes)
+        .await
+        .map_err(|_| invalid("Invalid MCP request body"))?;
+    let scan = serde_json::from_slice::<Envelope>(&bytes)
+        .ok()
+        .filter(|rpc| rpc.method == "tools/call")
+        .and_then(|rpc| api.registry.descriptor_by_tool(&rpc.params.name))
+        .is_some_and(|op| api.registry.write_free_scan(op.name));
+    *request.body_mut() = Body::from(bytes);
+    Ok(scan)
 }
 
 impl Api {
@@ -77,14 +104,36 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
         let secret = secret.to_owned();
         request.headers_mut().remove(AUTHORIZATION);
         let auth = api.auth.clone();
-        let context = tokio::task::spawn_blocking(move || {
+        let registry = api.registry.clone();
+        let network_post = matches!(scope, Scope::Network(_)) && request.method() == Method::POST;
+        let (mut context, usage) = tokio::task::spawn_blocking(move || {
+            if network_post {
+                let principal =
+                    auth.authenticate_snapshot(&secret, PrincipalKind::Agent, Some(scope.clone()))?;
+                if registry
+                    .all_descriptors()
+                    .any(|op| registry.write_free_scan(op.name) && principal.allows(op.capability))
+                {
+                    return Ok((auth.context(principal), Some((auth, secret, scope))));
+                }
+            }
             auth.authenticate_agent(&secret, scope)
-                .map(|p| auth.context(p))
+                .map(|p| (auth.context(p), None))
         })
         .await
         .map_err(|_| internal())??;
-        let context = api.pack_context(context);
         let _permit = api.quotas.enter(&context.principal.id, &api)?;
+        if let Some((auth, secret, scope)) = usage
+            && !write_free_scan(&api, &mut request).await?
+        {
+            context = tokio::task::spawn_blocking(move || {
+                auth.authenticate_agent(&secret, scope)
+                    .map(|p| auth.context(p))
+            })
+            .await
+            .map_err(|_| internal())??;
+        }
+        let context = api.pack_context(context);
         let registry = api.registry.clone();
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)

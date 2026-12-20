@@ -380,6 +380,37 @@ fn invalid_pools_and_allocations_point_into_the_offending_inputs() {
 }
 
 #[test]
+fn renamed_fonts_keep_independent_reservations_in_permanent_id_order() {
+    let mut set = item_and_font();
+    let mut other = set.entries[1].clone();
+    other.id = id(2);
+    other.key = "demo:toolbar".parse().unwrap();
+    set.entries.push(other);
+    let first = build(&set, None);
+    set.entries.reverse();
+    assert_eq!(build(&set, None), first);
+    set.entries[1].key = "demo:renamed".parse().unwrap();
+    let Definition::Font(font) = &mut set.entries[1].definition else {
+        panic!()
+    };
+    font.glyphs.remove("right");
+    font.glyphs
+        .insert("ahead".into(), Glyph::Space { advance: 7 });
+    let second = build(&set, Some(&first.manifest.allocations));
+    let slots = &second.manifest.allocations.glyphs;
+    assert_eq!(slots.keys().copied().collect::<Vec<_>>(), [id(2), id(5)]);
+    assert_eq!(slots[&id(2)], first.manifest.allocations.glyphs[&id(2)]);
+    assert_eq!(slots[&id(5)]["left"], '\u{e000}');
+    assert_eq!(slots[&id(5)]["right"], '\u{e001}');
+    assert_eq!(slots[&id(5)]["ahead"], '\u{e002}');
+    let registry = second.manifest.hud_registry(&second.registry).unwrap();
+    let renamed = registry.font(id(5)).unwrap();
+    assert_eq!(renamed.key.as_str(), "demo:renamed");
+    assert!(!renamed.glyphs.contains_key("right"));
+    assert!(registry.font(id(2)).unwrap().glyphs.contains_key("right"));
+}
+
+#[test]
 fn glyph_collisions_and_exhaustion_are_not_silently_remapped() {
     let set = item_and_font();
     let mut previous = build(&set, None).manifest.allocations;

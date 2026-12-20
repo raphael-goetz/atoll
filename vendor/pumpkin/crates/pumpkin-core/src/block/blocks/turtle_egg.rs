@@ -195,7 +195,9 @@ impl BlockBehaviour for TurtleEggBlock {
                 &args.position.to_f64(),
             );
 
-            if args.world.level_info.load().game_rules.spawn_mobs {
+            if args.world.natural_spawning_enabled()
+                && args.world.level_info.load().game_rules.spawn_mobs
+            {
                 for i in 0..props.eggs {
                     let spawn_pos = Vector3::new(
                         args.position.0.x as f64 + 0.3 + f64::from(i) * 0.2,

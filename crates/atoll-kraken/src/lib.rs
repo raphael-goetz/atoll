@@ -6,8 +6,9 @@
 //! Supply authenticated account IDs, restrict draft edits to their author,
 //! and authorize access to all three payloads before exposing edit conflicts.
 //! Authoring heads are independent of every published environment.
-//! See [builtin] for localized messages and presentation schemas, validation,
-//! preview and the consumer's matching runtime compiler.
+//! See [builtin] for editor schemas and [builtin::validation] for the pure
+//! checks shared with Studio. On wasm32 only the editor and validation APIs
+//! are built. Persistence, publication and the runtime SDK are native.
 //!
 //! ```
 //! use atoll_kraken::{DraftEdit, Kraken, ReviewDecision, Schema};
@@ -129,44 +130,68 @@
 
 pub mod builtin;
 mod canonical;
-#[cfg(feature = "client")]
+#[cfg(all(feature = "client", not(target_arch = "wasm32")))]
 pub mod client;
+#[cfg(not(target_arch = "wasm32"))]
 mod conflicts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod distribution;
+#[cfg(not(target_arch = "wasm32"))]
 mod draft;
+#[cfg(not(target_arch = "wasm32"))]
 mod graph;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod history;
+#[cfg(not(target_arch = "wasm32"))]
 mod index;
 mod model;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod operations;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod privacy;
+#[cfg(not(target_arch = "wasm32"))]
 mod publish;
+#[cfg(not(target_arch = "wasm32"))]
 mod release;
+#[cfg(not(target_arch = "wasm32"))]
 mod restore;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod retention;
 mod schema;
+#[cfg(not(target_arch = "wasm32"))]
 mod storage;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
 
+#[cfg(not(target_arch = "wasm32"))]
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTransaction};
-use atoll_types::{ApiError, ContentId, Cursor, ErrorCode, NetworkId, Page};
+use atoll_types::ApiError;
+#[cfg(not(target_arch = "wasm32"))]
+use atoll_types::{ContentId, Cursor, ErrorCode, NetworkId, Page};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
 pub use canonical::canonical_json;
+#[cfg(not(target_arch = "wasm32"))]
 pub use draft::{Draft, DraftEdit, DraftId, DraftStatus, Review, ReviewDecision};
+#[cfg(not(target_arch = "wasm32"))]
 pub use index::ListFilter;
-pub use model::{
-    ContentKey, ContentRevision, Dependency, InvalidKey, RevisionMetadata, RevisionRef,
-};
+pub use model::{ContentKey, Dependency, InvalidKey, RevisionRef};
+#[cfg(not(target_arch = "wasm32"))]
+pub use model::{ContentRevision, RevisionMetadata};
+#[cfg(not(target_arch = "wasm32"))]
 pub use publish::Candidate;
+#[cfg(not(target_arch = "wasm32"))]
 pub use release::{
     BuildOutput, Compatibility, Environment, EnvironmentSettings, ReleaseAudit, ReleaseDiff,
     ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange,
 };
 pub use schema::{EditorMetadata, FieldHint, Schema};
 
+#[cfg(not(target_arch = "wasm32"))]
 use schema::invalid;
+#[cfg(not(target_arch = "wasm32"))]
 use storage::{Change, KEYS, SCHEMAS};
 
 /// An operation result with a typed error code and redacted diagnostic details.
@@ -176,13 +201,16 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 pub const MAX_PAGE_SIZE: usize = 100;
 
 /// A cloneable handle to the authored content of exactly one network.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct Kraken<S = Store> {
     store: S,
     network: NetworkId,
     attribution: history::Attribution,
+    binding_permissions: HashSet<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
     /// Bind operations to this network, including schema lookups and references.
     pub fn new(store: S, network: NetworkId) -> Self {
@@ -190,7 +218,19 @@ impl<S: Storage> Kraken<S> {
             store,
             network,
             attribution: history::Attribution::system(),
+            binding_permissions: HashSet::new(),
         }
+    }
+
+    /// Set the exact effective grants for authoring interaction bindings.
+    /// Supply trusted, network-scoped grants for this call, after delegation
+    /// checks. A fresh handle has no binding permissions.
+    pub fn with_binding_permissions(
+        mut self,
+        permissions: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.binding_permissions = permissions.into_iter().map(Into::into).collect();
+        self
     }
 
     /// Check a self-contained schema and reserve its version permanently.
@@ -240,7 +280,7 @@ impl<S: Storage> Kraken<S> {
         schema_version: u32,
         payload: Value,
     ) -> Result<ContentRevision> {
-        let schema = self.require_schema(schema, schema_version)?;
+        let schema = self.authored_schema(schema, schema_version)?;
         self.save(ContentId::generate(), key, None, schema, payload)
     }
 
@@ -254,14 +294,8 @@ impl<S: Storage> Kraken<S> {
         payload: Value,
     ) -> Result<ContentRevision> {
         let current = self.current(id, expected_revision)?;
-        let schema = self.require_schema(&current.schema, schema_version)?;
-        if current.schema_version != schema.version
-            && !schema.migrations.contains_key(&current.schema_version)
-        {
-            return Err(invalid(
-                "select a schema with a migration from the current version",
-            ));
-        }
+        let schema = self.authored_schema(&current.schema, schema_version)?;
+        schema.check_migration(id, current.schema_version)?;
         self.save(id, current.key, Some(expected_revision), schema, payload)
     }
 
@@ -364,6 +398,15 @@ impl<S: Storage> Kraken<S> {
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken schema version"))
     }
 
+    fn authored_schema(&self, id: &str, version: u32) -> Result<Schema> {
+        if id == builtin::MAP {
+            return Err(
+                builtin::Problem::new("/schema", "import a verified world release").error(),
+            );
+        }
+        self.require_schema(id, version)
+    }
+
     fn current(&self, id: ContentId, expected: u64) -> Result<RevisionMetadata> {
         let entry = self
             .store
@@ -389,7 +432,15 @@ impl<S: Storage> Kraken<S> {
         let bytes = canonical_json(&payload).map_err(|_| invalid("cannot encode payload"))?;
         let payload =
             serde_json::from_slice(&bytes).map_err(|_| invalid("cannot decode payload"))?;
-        let dependencies = schema.validate(id, &payload)?;
+        let dependencies = schema.validate_as(id, &payload, &|permission| {
+            self.binding_permissions.contains(permission)
+        })?;
+        if schema.id == builtin::GAME
+            && let Some(previous) = parent
+        {
+            let current = self.current(id, previous)?;
+            self.check_game_update(&current, &schema, &payload)?;
+        }
         let digest = self
             .store
             .blobs()
@@ -467,6 +518,7 @@ impl<S: Storage> Kraken<S> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn install(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
@@ -499,12 +551,14 @@ fn install(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn next_revision(current: u64) -> Result<u64> {
     current
         .checked_add(1)
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "revision exhausted"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn check_limit(limit: usize) -> Result<()> {
     if !(1..=MAX_PAGE_SIZE).contains(&limit) {
         return Err(invalid("page size must be between 1 and 100"));

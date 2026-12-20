@@ -1,5 +1,15 @@
 use super::*;
 
+fn destination<'a>(keys: &[&'a str], from: Option<&str>, key: Key) -> Option<&'a str> {
+    match key {
+        Key::ArrowRight => step(keys, from, true),
+        Key::ArrowLeft => step(keys, from, false),
+        Key::Home => keys.first().copied(),
+        Key::End => keys.last().copied(),
+        _ => None,
+    }
+}
+
 fn replacement<'a>(previous: &'a [String], remaining: &[String], old: &str) -> Option<&'a str> {
     let index = previous.iter().position(|id| id == old)?;
     previous[index + 1..]
@@ -19,6 +29,7 @@ pub fn Tabs(
     tabs: Vec<Choice>,
     selected: String,
     on_select: EventHandler<String>,
+    #[props(default)] size: ControlSize,
     children: Element,
 ) -> Element {
     let mut focused = use_signal(|| None::<String>);
@@ -50,21 +61,14 @@ pub fn Tabs(
     let group_id = id.clone();
     let empty = enabled.is_empty();
     rsx! {
-        div { class: "ui-tabs",
+        div { class: "ui-tabs", "data-size": (size != ControlSize::Medium).then_some(size.token()),
             h3 { id: "{id}-heading", class: if empty { "" } else { "ui-sr-only" }, tabindex: "-1", "{label}" }
             div {
                 class: "ui-tablist", role: "tablist", aria_labelledby: "{id}-heading",
                 onkeydown: move |event| {
                     if !owns_key(&event) { return; }
                     let keys = enabled.iter().map(String::as_str).collect::<Vec<_>>();
-                    let next = match event.key() {
-                        Key::ArrowRight => step(&keys, focused().as_deref(), true),
-                        Key::ArrowLeft => step(&keys, focused().as_deref(), false),
-                        Key::Home => keys.first().copied(),
-                        Key::End => keys.last().copied(),
-                        _ => return,
-                    };
-                    if let Some(next) = next {
+                    if let Some(next) = destination(&keys, focused().as_deref(), event.key()) {
                         event.prevent_default();
                         event.stop_propagation();
                         focus(&format!("{group_id}-tab-{next}"));
@@ -109,10 +113,22 @@ mod tests {
     #[test]
     fn navigation_wraps_enabled_keys_and_handles_an_empty_list() {
         let keys = ["first", "last"];
-        assert_eq!(step(&keys, Some("last"), true), Some("first"));
-        assert_eq!(step(&keys, Some("first"), false), Some("last"));
-        assert_eq!(step(&keys, Some("missing"), false), Some("last"));
-        assert_eq!(step(&[], None, true), None);
+        assert_eq!(
+            destination(&keys, Some("last"), Key::ArrowRight),
+            Some("first")
+        );
+        assert_eq!(
+            destination(&keys, Some("first"), Key::ArrowLeft),
+            Some("last")
+        );
+        assert_eq!(
+            destination(&keys, Some("missing"), Key::ArrowLeft),
+            Some("last")
+        );
+        assert_eq!(destination(&keys, None, Key::Home), Some("first"));
+        assert_eq!(destination(&keys, None, Key::End), Some("last"));
+        assert_eq!(destination(&keys, None, Key::Enter), None);
+        assert_eq!(destination(&[], None, Key::ArrowRight), None);
     }
 
     #[test]

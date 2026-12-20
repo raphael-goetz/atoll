@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 
-use atoll_types::{ApiError, ContentId, ErrorCode};
+#[cfg(not(target_arch = "wasm32"))]
+use atoll_types::ContentId;
+use atoll_types::{ApiError, ErrorCode};
 use jsonschema::{Retrieve, Uri, Validator, error::ValidationErrorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Dependency, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Dependency;
+use crate::Result;
 
 /// Editor guidance for one field, separate from validation constraints.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -67,12 +71,14 @@ impl Schema {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn check(&self) -> Result<()> {
         self.checked_validator().map(drop)
     }
 
     // A compatibility scan checks many heads against the same definition.
     // Compile its offline validator once per transaction.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn checked_validator(&self) -> Result<Validator> {
         let problem = |path: &str, message| {
             let mut error = invalid(message);
@@ -110,6 +116,18 @@ impl Schema {
         self.validator()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn check_migration(&self, id: ContentId, from: u32) -> Result<()> {
+        if self.version != from && !self.migrations.contains_key(&from) {
+            return Err(field_error(
+                id,
+                "/schema_version",
+                "select a schema with a migration from the current version",
+            ));
+        }
+        Ok(())
+    }
+
     fn validator(&self) -> Result<Validator> {
         jsonschema::options()
             .with_retriever(Offline)
@@ -130,14 +148,26 @@ impl Schema {
 
     fn validate_payload(validator: &Validator, payload: &Value) -> Result<()> {
         validator.validate(payload).map_err(|failure| {
-            // Optional records are emitted as anyOf(record, null). Prefer
-            // the failing field inside the supplied record to the wrapper.
+            // Descend through optional records and tagged variants. Branches
+            // with a failed discriminator describe a different action.
             let mut error = &failure;
-            while let ValidationErrorKind::AnyOf { context } = error.kind()
-                && let Some(nested) = context.iter().flatten().find(|child| {
-                    child.instance_path().as_str().len() > error.instance_path().as_str().len()
-                })
+            while let ValidationErrorKind::AnyOf { context }
+            | ValidationErrorKind::OneOfNotValid { context } = error.kind()
             {
+                let wrong_tag = |child: &jsonschema::ValidationError<'_>| {
+                    matches!(child.kind(), ValidationErrorKind::Constant { .. })
+                        && child.instance_path().as_str().ends_with("/kind")
+                };
+                let nested = context
+                    .iter()
+                    .filter(|branch| !branch.iter().any(wrong_tag))
+                    .flatten()
+                    .find(|child| {
+                        child.instance_path().as_str().len() > error.instance_path().as_str().len()
+                            || !matches!(child.kind(), ValidationErrorKind::Type { .. })
+                    })
+                    .or_else(|| context.iter().flatten().find(|child| wrong_tag(child)));
+                let Some(nested) = nested else { break };
                 error = nested;
             }
             let mut path = error.instance_path().to_string();
@@ -173,21 +203,35 @@ impl Schema {
         })
     }
 
+    // Historical data has already passed actor authorization at authoring.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn validate(&self, id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
-        self.validate_with(&self.validator()?, id, payload)
+        self.validate_as(id, payload, &|_| true)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn validate_as(
+        &self,
+        id: ContentId,
+        payload: &Value,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Dependency>> {
+        self.validate_with(&self.validator()?, id, payload, allows)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn validate_with(
         &self,
         validator: &Validator,
         id: ContentId,
         payload: &Value,
+        allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>> {
         Self::validate_payload(validator, payload).map_err(|mut error| {
             error.details["id"] = json!(id);
             error
         })?;
-        let mut edges = crate::builtin::validate(self, id, payload)?;
+        let mut edges = crate::builtin::validate(self, id, payload, allows)?;
         for (pointer, schema) in &self.references {
             let Some(field) = payload.pointer(pointer) else {
                 continue;
@@ -228,10 +272,12 @@ impl Retrieve for Offline {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn valid_pointer(pointer: &str) -> bool {
     (pointer.is_empty() || pointer.starts_with('/'))
         && pointer
@@ -244,6 +290,7 @@ pub(crate) fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidInput, message)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn field_error(id: ContentId, path: &str, message: &'static str) -> ApiError {
     let mut error = invalid(message);
     error.details = json!({ "id": id, "path": path });

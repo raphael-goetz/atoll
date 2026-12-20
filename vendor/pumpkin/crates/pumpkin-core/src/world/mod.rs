@@ -30,6 +30,7 @@ pub mod brightness;
 pub mod chunker;
 mod entity_index;
 pub(crate) use entity_index::EntityIndex;
+#[cfg(feature = "natural-spawning")]
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -38,7 +39,9 @@ pub mod generation_cache;
 pub mod loot;
 pub mod map;
 mod neighbor_updater;
+#[cfg(feature = "natural-spawning")]
 pub mod patrol_spawner;
+#[cfg(feature = "natural-spawning")]
 pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
@@ -49,9 +52,12 @@ pub mod sleep_status;
 pub mod stopwatches;
 pub mod time;
 pub(crate) mod vibration;
+#[cfg(feature = "natural-spawning")]
 pub mod village_siege;
+#[cfg(feature = "natural-spawning")]
 pub mod wandering_trader_spawner;
 
+#[cfg(any(feature = "block-ticks", feature = "fluids"))]
 use crate::block::RandomTickArgs;
 use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{block::BlockEvent, entity::item::ItemEntity};
@@ -181,7 +187,9 @@ use pumpkin_world::{
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
-use rand::seq::{IndexedRandom, SliceRandom};
+use rand::seq::IndexedRandom;
+#[cfg(feature = "natural-spawning")]
+use rand::seq::SliceRandom;
 use rand::{RngExt, rng};
 use scoreboard::Scoreboard;
 use time::LevelTime;
@@ -368,11 +376,15 @@ pub struct World {
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
     pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
-    /// Villager job sites and their current owners.
+    #[cfg(feature = "natural-spawning")]
     pub wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner,
+    #[cfg(feature = "natural-spawning")]
     pub patrol_spawner: patrol_spawner::PatrolSpawner,
+    #[cfg(feature = "natural-spawning")]
     pub phantom_spawner: phantom_spawner::PhantomSpawner,
+    #[cfg(feature = "natural-spawning")]
     pub cat_spawner: cat_spawner::CatSpawner,
+    #[cfg(feature = "natural-spawning")]
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
@@ -601,10 +613,15 @@ impl World {
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
             pending_mounts: crossbeam::queue::SegQueue::new(),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
+            #[cfg(feature = "natural-spawning")]
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
+            #[cfg(feature = "natural-spawning")]
             patrol_spawner: patrol_spawner::PatrolSpawner::default(),
+            #[cfg(feature = "natural-spawning")]
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
+            #[cfg(feature = "natural-spawning")]
             cat_spawner: cat_spawner::CatSpawner::default(),
+            #[cfg(feature = "natural-spawning")]
             village_siege: village_siege::VillageSiege::default(),
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
@@ -754,7 +771,9 @@ impl World {
             // Java ticks liquid blocks after their fluid. For sculk growth,
             // the neighbor shape pass schedules water without changing the block.
             if initial == Block::WATER.default_state.id {
-                if let Some(handler) = self.block_registry.get_pumpkin_block(Block::WATER.id) {
+                if self.level.capabilities.block_ticks
+                    && let Some(handler) = self.block_registry.get_pumpkin_block(Block::WATER.id)
+                {
                     handler.on_scheduled_tick(OnScheduledTickArgs {
                         world: self,
                         block: &Block::WATER,
@@ -902,9 +921,10 @@ impl World {
         reason = "active chunk tracking combines players and force tickets"
     )]
     pub fn update_active_chunks(self: &Arc<Self>) {
-        let sim_dist = self.server.upgrade().map_or(16, |s| {
-            s.advanced_config.networking.java.simulation_distance.get()
-        }) as i32;
+        let sim_dist = self
+            .server
+            .upgrade()
+            .map_or(16, |s| s.simulation_distance()) as i32;
         let players = self.players.load();
         let mut forced_chunks = self
             .forced_chunks
@@ -1000,12 +1020,6 @@ impl World {
         }
         drop(active_chunks);
         drop(tracker);
-        let spawnable_chunks = self.count_natural_spawn_chunks(
-            players
-                .iter()
-                .filter(|player| spectators_generate_chunks || !player.is_spectator())
-                .map(|player| player.get_entity().chunk_pos.load()),
-        );
         for &pos in &loaded_for_poi {
             self.index_test_instance_pois(pos);
         }
@@ -1031,7 +1045,9 @@ impl World {
 
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
-        self.finish_sculk_veins(&loaded_for_poi);
+        if cfg!(feature = "fluids") && self.level.capabilities.fluids {
+            self.finish_sculk_veins(&loaded_for_poi);
+        }
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self
@@ -1088,11 +1104,19 @@ impl World {
             }
         }
 
-        self.spawn_state.store(Arc::new(SpawnState::new(
-            spawnable_chunks,
-            &self.entities,
-            self,
-        )));
+        if self.natural_spawning_enabled() {
+            let spawnable_chunks = self.count_natural_spawn_chunks(
+                players
+                    .iter()
+                    .filter(|player| spectators_generate_chunks || !player.is_spectator())
+                    .map(|player| player.get_entity().chunk_pos.load()),
+            );
+            self.spawn_state.store(Arc::new(SpawnState::new(
+                spawnable_chunks,
+                &self.entities,
+                self,
+            )));
+        }
     }
 
     fn process_poi_chunks(&self) {
@@ -1119,6 +1143,12 @@ impl World {
         }
     }
 
+    /// Host ceiling on automatic spawning, independent of mutable game rules.
+    #[must_use]
+    pub fn natural_spawning_enabled(&self) -> bool {
+        cfg!(feature = "natural-spawning") && self.level.capabilities.natural_spawning
+    }
+
     fn count_natural_spawn_chunks(&self, player_chunks: impl Iterator<Item = Vector2<i32>>) -> i32 {
         self.natural_spawn_chunk_cache
             .lock()
@@ -1127,10 +1157,7 @@ impl World {
     }
 
     pub fn get_lighting_config(&self) -> LightingEngineConfig {
-        self.server
-            .upgrade()
-            .map(|s| s.advanced_config.world.lighting)
-            .unwrap_or_default()
+        self.level.lighting_config
     }
 
     /// Get the world folder name (e.g., `world`, `world_nether`, `world_the_end`).
@@ -1199,7 +1226,7 @@ impl World {
     }
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
-        if !self.level.capabilities.chunk_saving {
+        if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return Ok(());
         }
         let forced = self.save_forced_chunks().await;
@@ -1208,7 +1235,7 @@ impl World {
     }
 
     pub(crate) async fn close_storage(&self) -> Result<(), String> {
-        if !self.level.capabilities.chunk_saving {
+        if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return self.level.shutdown_result().await;
         }
         let result = self.save_auxiliary_data();
@@ -2618,7 +2645,7 @@ impl World {
         self.handling_tick.store(true, Ordering::Relaxed);
         self.update_active_chunks();
         self.tick_environment();
-        {
+        if self.natural_spawning_enabled() {
             let _raids_tick = self
                 .raids_tick_lock
                 .lock()
@@ -2647,7 +2674,9 @@ impl World {
         // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
-        self.level.light_engine.drain_queued(&self.level);
+        if self.level.capabilities.dynamic_light {
+            self.level.light_engine.drain_queued(&self.level);
+        }
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();
@@ -2850,35 +2879,41 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        if self.moving_blocks.is_empty() {
-            block_entities.par_chunks(16).for_each(|batch| {
-                for be in batch {
-                    if be.game_event_listener().is_none() {
-                        be.tick(self);
+        if cfg!(feature = "block-ticks") && self.level.capabilities.block_ticks {
+            if self.moving_blocks.is_empty() {
+                block_entities.par_chunks(16).for_each(|batch| {
+                    for be in batch {
+                        if be.game_event_listener().is_none() {
+                            be.tick(self);
+                        }
                     }
-                }
-            });
-        } else {
-            let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
-                .iter()
-                .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
-            other_block_entities.par_chunks(16).for_each(|batch| {
-                for be in batch {
-                    if be.game_event_listener().is_none() {
-                        be.tick(self);
+                });
+            } else {
+                let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
+                    .iter()
+                    .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
+                other_block_entities.par_chunks(16).for_each(|batch| {
+                    for be in batch {
+                        if be.game_event_listener().is_none() {
+                            be.tick(self);
+                        }
                     }
+                });
+                // Moving blocks push entities, so they tick one at a time like vanilla.
+                if self.level.capabilities.redstone {
+                    self.moving_blocks.tick(self, moving_blocks);
                 }
-            });
-            // Moving blocks push entities, so they tick one at a time like vanilla.
-            self.moving_blocks.tick(self, moving_blocks);
-        }
-        for be in &block_entities {
-            if be.game_event_listener().is_some() {
-                be.tick(self);
+            }
+            for be in &block_entities {
+                if be.game_event_listener().is_some() {
+                    be.tick(self);
+                }
             }
         }
-        // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_comparator_updates(&block_entities);
+        // Dirty block entities still need serialization when ticks are paused.
+        if cfg!(feature = "redstone") && self.level.capabilities.redstone {
+            self.flush_comparator_updates(&block_entities);
+        }
         self.flush_dirty_block_entities(&block_entities);
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
@@ -2891,7 +2926,9 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .send_change();
 
-        if let Some(ref fight_mutex) = self.dragon_fight {
+        if self.natural_spawning_enabled()
+            && let Some(ref fight_mutex) = self.dragon_fight
+        {
             dragon_fight::DragonFight::tick(fight_mutex, self);
         }
 
@@ -3314,63 +3351,66 @@ impl World {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
-    pub fn tick_chunks(self: &Arc<Self>) {
+    #[cfg(any(feature = "block-ticks", feature = "fluids"))]
+    fn tick_scheduled_updates(
+        self: &Arc<Self>,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+        random_tick_speed: i64,
+    ) {
         const BATCH_SIZE: usize = 32;
-        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
-        let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
+        let tick_data = self.level.get_tick_data(active_chunks, random_tick_speed);
 
-        let active_chunks = self
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
-
-        // 1. Ordered Block Ticks (vanilla `LevelTicks.runCollectedTicks` runs in
-        // `(TickPriority, sub_tick_order)` order; running chunks in parallel breaks priority
-        // ordering and `will_block_tick_this_tick` whenever more than 32 ticks are due).
-        self.pending_block_ticks_this_tick.clear();
-        for scheduled_tick in &tick_data.block_ticks {
-            self.pending_block_ticks_this_tick
-                .insert((scheduled_tick.position, scheduled_tick.value.id));
-        }
-        for scheduled_tick in &tick_data.block_ticks {
-            let pos = scheduled_tick.position;
-            let scheduled_block = scheduled_tick.value;
-            self.pending_block_ticks_this_tick
-                .remove(&(pos, scheduled_block.id));
-            let block = self.get_block(&pos);
-            if block.id != scheduled_block.id {
-                continue;
+        #[cfg(feature = "block-ticks")]
+        if self.level.capabilities.block_ticks {
+            // 1. Ordered Block Ticks (vanilla `LevelTicks.runCollectedTicks` runs in
+            // `(TickPriority, sub_tick_order)` order; running chunks in parallel breaks priority
+            // ordering and `will_block_tick_this_tick` whenever more than 32 ticks are due).
+            self.pending_block_ticks_this_tick.clear();
+            for scheduled_tick in &tick_data.block_ticks {
+                self.pending_block_ticks_this_tick
+                    .insert((scheduled_tick.position, scheduled_tick.value.id));
             }
-            if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
-                pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                    world: self,
-                    block,
-                    position: &pos,
-                });
-            }
-        }
-        self.pending_block_ticks_this_tick.clear();
-
-        // 2. Parallel Fluid Ticks via Rayon
-        let world = self.clone();
-        tick_data
-            .fluid_ticks
-            .par_chunks(BATCH_SIZE)
-            .for_each(|batch| {
-                let world = world.clone();
-                for scheduled_tick in batch {
-                    let pos = scheduled_tick.position;
-                    let fluid = world.get_fluid(&pos);
-                    if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
-                        pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
-                    }
+            for scheduled_tick in &tick_data.block_ticks {
+                let pos = scheduled_tick.position;
+                let scheduled_block = scheduled_tick.value;
+                self.pending_block_ticks_this_tick
+                    .remove(&(pos, scheduled_block.id));
+                let block = self.get_block(&pos);
+                if block.id != scheduled_block.id {
+                    continue;
                 }
-            });
+                if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
+                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                        world: self,
+                        block,
+                        position: &pos,
+                    });
+                }
+            }
+            self.pending_block_ticks_this_tick.clear();
+        }
 
-        // 3. Parallel Random Ticks via Rayon
+        #[cfg(feature = "fluids")]
+        if self.level.capabilities.fluids {
+            let world = self.clone();
+            tick_data
+                .fluid_ticks
+                .par_chunks(BATCH_SIZE)
+                .for_each(|batch| {
+                    let world = world.clone();
+                    for scheduled_tick in batch {
+                        let pos = scheduled_tick.position;
+                        let fluid = world.get_fluid(&pos);
+                        if let Some(pumpkin_fluid) =
+                            world.block_registry.get_pumpkin_fluid(fluid.id)
+                        {
+                            pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
+                        }
+                    }
+                });
+        }
+
+        // Parallel random ticks via Rayon
         let world = self.clone();
         tick_data
             .random_ticks
@@ -3390,7 +3430,8 @@ impl World {
                             (false, false) => (None, None),
                         };
 
-                    if let Some(block) = block
+                    if cfg!(feature = "block-ticks")
+                        && let Some(block) = block
                         && let Some(pumpkin_block) =
                             world.block_registry.get_pumpkin_block(block.id)
                     {
@@ -3401,7 +3442,8 @@ impl World {
                         });
                     }
 
-                    if let Some(fluid) = fluid
+                    if cfg!(feature = "fluids")
+                        && let Some(fluid) = fluid
                         && let Some(pumpkin_fluid) =
                             world.block_registry.get_pumpkin_fluid(fluid.id)
                     {
@@ -3409,47 +3451,65 @@ impl World {
                     }
                 }
             });
+    }
 
-        // 4. Calculate Spawn List (Sequential setup)
-        let spawn_state = self.spawn_state.load();
-        let (spawn_mobs, spawn_monsters, peaceful) = {
-            let lock = self.level_info.load();
-            (
-                lock.game_rules.spawn_mobs,
-                lock.game_rules.spawn_monsters,
-                lock.difficulty == Difficulty::Peaceful,
-            )
-        };
-        let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
-        let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
+    pub fn tick_chunks(self: &Arc<Self>) {
+        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
+        let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
-        // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
+        let active_chunks = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[cfg(any(feature = "block-ticks", feature = "fluids"))]
+        if self.level.capabilities.block_ticks || self.level.capabilities.fluids {
+            self.tick_scheduled_updates(&active_chunks, random_tick_speed);
         }
 
-        // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
-        if !spawn_list.is_empty() {
-            let mut spawning_chunks = Vec::new();
-            for pos in active_chunks.iter() {
-                if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
-                    spawning_chunks.push((*pos, chunk));
+        // Chunk weather can change blocks independently of scheduled updates.
+        if cfg!(feature = "block-ticks") && self.level.capabilities.block_ticks {
+            for &chunk_pos in active_chunks.iter() {
+                self.tick_chunk_weather(chunk_pos, random_tick_speed);
+            }
+        }
+
+        #[cfg(feature = "natural-spawning")]
+        if self.natural_spawning_enabled() {
+            let spawn_state = self.spawn_state.load();
+            let (spawn_mobs, spawn_monsters, peaceful) = {
+                let lock = self.level_info.load();
+                (
+                    lock.game_rules.spawn_mobs,
+                    lock.game_rules.spawn_monsters,
+                    lock.difficulty == Difficulty::Peaceful,
+                )
+            };
+            let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
+            let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
+
+            if !spawn_list.is_empty() {
+                let mut spawning_chunks = Vec::new();
+                for pos in active_chunks.iter() {
+                    if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
+                        spawning_chunks.push((*pos, chunk));
+                    }
+                }
+
+                spawning_chunks.shuffle(&mut rng());
+
+                for (pos, chunk) in spawning_chunks {
+                    self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
                 }
             }
 
-            spawning_chunks.shuffle(&mut rng());
-
-            for (pos, chunk) in spawning_chunks {
-                self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
+            if spawn_mobs && self.dimension == Dimension::OVERWORLD {
+                self.phantom_spawner.tick(self, spawn_enemies);
+                self.patrol_spawner.tick(self, spawn_enemies);
+                self.cat_spawner.tick(self);
+                self.village_siege.tick(self, spawn_enemies);
+                self.wandering_trader_spawner.tick(self);
             }
-        }
-
-        if spawn_mobs && self.dimension == Dimension::OVERWORLD {
-            self.phantom_spawner.tick(self, spawn_enemies);
-            self.patrol_spawner.tick(self, spawn_enemies);
-            self.cat_spawner.tick(self);
-            self.village_siege.tick(self, spawn_enemies);
-            self.wandering_trader_spawner.tick(self);
         }
 
         // Batch these cheap lookups and atomic increments to avoid waking Rayon
@@ -3944,7 +4004,8 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
-        if spawn_list.is_empty()
+        if !self.natural_spawning_enabled()
+            || spawn_list.is_empty()
             || !self
                 .worldborder
                 .lock()
@@ -3993,7 +4054,7 @@ impl World {
         let below_pos = top_pos.down();
         let biome = self.get_biome(&top_pos);
 
-        if self.should_freeze_at(biome, &below_pos) {
+        if self.level.capabilities.fluids && self.should_freeze_at(biome, &below_pos) {
             crate::block::fluid::form_from_fluid(self, &below_pos, &Block::WATER, &Block::ICE);
         }
 
@@ -4121,7 +4182,8 @@ impl World {
             return;
         }
         let difficulty = crate::entity::mob::equipment::RegionalDifficulty::at(self, pos.to_f64());
-        let is_trap = self.level_info.load().game_rules.spawn_mobs
+        let is_trap = self.natural_spawning_enabled()
+            && self.level_info.load().game_rules.spawn_mobs
             && rng().random::<f64>() < f64::from(difficulty.effective_difficulty) * 0.01
             && !pumpkin_data::tag::Taggable::has_tag(
                 self.get_block(&pos.down()),
@@ -4984,13 +5046,7 @@ impl World {
                     .view_distance
                     .get()
                     .into(), //  TODO: view distance
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .simulation_distance
-                    .get()
-                    .into(), // TODO: sim view dinstance
+                server.simulation_distance().into(),
                 false,
                 true,
                 false,
@@ -7596,6 +7652,9 @@ impl World {
         previous: BlockStateId,
         current: BlockStateId,
     ) {
+        if !self.level.capabilities.dynamic_light {
+            return;
+        }
         // Redstone re-routing, fences connecting, leaves updating their distance: most
         // block changes leave every light property alone and never reach the engine.
         let old_state = previous.to_state();
@@ -8888,6 +8947,9 @@ impl World {
         pos: &BlockPos,
         changed_block: &Block,
     ) {
+        if !cfg!(feature = "redstone") || !self.level.capabilities.redstone {
+            return;
+        }
         for direction in BlockDirection::horizontal() {
             let mut relative_pos = pos.offset(direction.to_offset());
             if self.is_loaded(&relative_pos) {
@@ -9124,13 +9186,16 @@ impl World {
 
     pub fn is_spawning_monsters(&self) -> bool {
         let level_data = self.level_info.load();
-        level_data.game_rules.spawn_mobs && level_data.game_rules.spawn_monsters
+        self.natural_spawning_enabled()
+            && level_data.game_rules.spawn_mobs
+            && level_data.game_rules.spawn_monsters
     }
 
     /// Returns whether monsters can be spawned in the world
     pub fn should_spawn_monsters(&self) -> bool {
         let level_data = self.level_info.load();
-        level_data.game_rules.spawn_mobs
+        self.natural_spawning_enabled()
+            && level_data.game_rules.spawn_mobs
             && level_data.game_rules.spawn_monsters
             && level_data.difficulty != Difficulty::Peaceful
     }
@@ -9628,6 +9693,9 @@ impl World {
         nbt.child_tags.remove("UUID");
         let explicit_variant = nbt.get_string("variant").map(ToString::to_string);
         if let Some(entity) = load_static_entity_from_nbt(&nbt, Vector3::default(), self) {
+            if !self.natural_spawning_enabled() && entity.get_mob().is_some() {
+                return;
+            }
             if finalize && let Some(mob) = entity.get_mob() {
                 let biome =
                     biome.unwrap_or_else(|| self.get_biome(&entity.get_entity().block_pos.load()));
@@ -10338,7 +10406,7 @@ impl World {
     pub async fn save(&self) -> Result<(), String> {
         // A persisted raid, dragon fight or POI index must not refer to
         // terrain or entities the host has chosen to discard.
-        if !self.level.capabilities.chunk_saving {
+        if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return Ok(());
         }
         // Attempt every flush. Events and successful replies must wait for all
@@ -10667,10 +10735,12 @@ impl NaturalSpawnChunkCache {
 
 /// Vanilla `ServerChunkCache.tickChunks` gates persistent categories on game
 /// time, so daylight changes do not shift the 400-tick schedule.
+#[cfg(any(feature = "natural-spawning", test))]
 fn spawn_persistent(world: &World) -> bool {
     world.get_world_age() % 400 == 0
 }
 
+#[cfg(any(feature = "natural-spawning", test))]
 fn spawn_list_for_tick(
     world: &World,
     spawn_state: &SpawnState,

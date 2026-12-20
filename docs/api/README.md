@@ -73,8 +73,8 @@ The host sends a revalidating index, immutable hashed assets and a policy
 allowing same-origin scripts and WebAssembly compilation without inline
 scripts or JavaScript string evaluation.
 
-The default **System** theme follows the device, including changes while
-Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
+Studio starts in **Dark**. Choose **System** to follow the device, including
+changes while Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
 first-party preference cookie. The host varies the index by cookie so the
 stylesheet can apply the chosen palette before the app loads. A blocked
 preference cookie leaves the choice active for the current page.
@@ -283,6 +283,25 @@ An unpublished release, unknown ID or mismatched world returns `NotFound`.
 Invalid or incomplete selectors return `InvalidInput`. See the
 [block definition and write contract](../development/custom-blocks.md).
 
+## Inspect fonts and preview a HUD
+
+The [six read operations](../../crates/atoll-ops/src/hud.rs) require
+`content.read` and a published `release` in the authorized scope. They use
+the pinned Java build. Projected Kraken consumers cannot read the full registry.
+
+| Operation | Additional input and result |
+| --- | --- |
+| `font.list` | List active IDs, keys and glyph counts in permanent ID order. |
+| `font.get` | Pass the font `id` for named characters, advances and source references. |
+| `font.preview` | Pass the font `id` and local `glyph` name for a Java component and metrics. |
+| `hud.list` | List active IDs, keys, surfaces and canvas widths in permanent ID order. |
+| `hud.get` | Pass the HUD `id` for all layers, elements and translations. |
+| `hud.preview` | Pass the HUD `id`, `locale` and optional typed `values` for the Java component and positioned drawing runs. |
+
+Unknown or retired IDs and missing glyphs return `NotFound`. Invalid locales,
+bindings or ratios return `InvalidInput`. Previews neither send packets nor
+return PNG bytes. See the [authoring and layout contract](../development/fonts-and-hud.md).
+
 ## Follow a job
 
 Applying a [long-running operation](../../crates/atoll-ops/src/jobs/worker.rs)
@@ -367,6 +386,13 @@ to `job.cancel` are disabled so cancellation uses the same visibility checks.
 The [client](../../crates/atoll-client/src/events.rs) acknowledges
 delivery, reconnects with bounded exponential backoff and resumes from the
 last cursor returned by `recv`. Consumers own durable progress across restarts.
+
+## Receive signed webhooks
+
+Plan and apply `webhook.create` in the source scope, save the one-time signing
+secret and use `webhook.test` to check the receiver. Inspect attempts with
+`webhook.history`. See [webhook delivery](../architecture/webhooks.md) for
+the Rust verification example, key rotation, retry limits and audited replay.
 
 ## Use the CLI or Rust client
 

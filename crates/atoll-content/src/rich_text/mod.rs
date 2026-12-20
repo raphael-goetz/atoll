@@ -11,6 +11,7 @@
 //! # Ok::<(), atoll_content::rich_text::Diagnostic>(())
 //! ```
 
+mod metrics;
 mod parse;
 mod render;
 
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Key;
 
+pub use metrics::{advance, advance_half_pixels};
 pub use parse::valid_placeholder;
 pub use render::Rendered;
 

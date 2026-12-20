@@ -8,10 +8,9 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, ITEM};
+use super::{BLOCK, FONT, HUD, ITEM};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
-const FONT: &str = "atoll.font";
 const SOUND: &str = "atoll.sound";
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
@@ -23,7 +22,7 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 
 // Content keys also forbid segments made up entirely of dots.
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
-    if matches!(row.schema.as_str(), ITEM | BLOCK) {
+    if matches!(row.schema.as_str(), ITEM | BLOCK | FONT | HUD) {
         key(row)?;
     }
     Ok(())
@@ -116,6 +115,7 @@ impl<S: Storage> Kraken<S> {
                 ITEM => serde_json::from_slice(&bytes).map(Definition::Item),
                 BLOCK => serde_json::from_slice(&bytes).map(Definition::Block),
                 FONT => serde_json::from_slice(&bytes).map(Definition::Font),
+                HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }

@@ -1,0 +1,201 @@
+# Chat dispatch and evidence
+
+Step 83A provides an engine-independent [pipeline](../../crates/atoll-chat/src/pipeline.rs),
+[shared contracts](../../crates/atoll-types/src/chat/mod.rs) and
+[registry handlers](../../crates/atoll-ops/src/chat.rs). The Java adapters in
+part B own validation, command handling, connection state and actual transport.
+The boundaries follow [MD-016–023](../requirements/moderation.md),
+[NW-010 and NW-052](../requirements/network.md) and [RT-015](../requirements/runtime.md).
+
+## Part B integration
+
+1. Bind one `Pipeline` to an authenticated network. Initialize it from
+   `config::load` in the control store or a trusted replica of that snapshot.
+   On a committed `operation.applied` for `chat.config.update` in this network,
+   fetch the current revision and call `install` for newer versions. Reconcile
+   on reconnect. Keep quota state across switches. Stop dispatch if a required
+   update cannot be verified or installed.
+2. Run the pinned engine's validation and secure-chat processing before mutable
+   handlers. Keep the immutable packet, chat session, signature chain, last-seen
+   data and message acknowledgements on the connection. Preserve cancellations.
+   Preprocess commands and resolve aliases, including namespaced forms, after
+   any rewrite. Apply [command policy](../../crates/atoll-moderation/src/policy.rs)
+   at the final command boundary. Every chat-producing command, extension and
+   programmatic send must enter the same final dispatch exactly once.
+3. Build `Message` with the network's authenticated `PlayerRef`, final `Route`,
+   final candidate UTF-8 body, original client timestamp and `Origin`. Build
+   `CheckContext` from the current host session including epoch, group, server,
+   locale and verified peer selectors. The server clock supplied separately to
+   `dispatch` controls sanctions, quotas and retention.
+4. Supply the same network's synchronized `Enforcement::Edge` or a complete
+   authority `Snapshot` of applicable unrevoked terms including address matches.
+   A disconnected edge can use its verified grace period. A stale or incomplete
+   edge denies dispatch. The pipeline replaces the producer's action with the
+   canonical channel check, even for an incoming command or help classification.
+5. Supply one consistent `Audience` view of the current social state. The
+   [social crate](../../crates/atoll-social/src/lib.rs) has no implementation in
+   this base. Resolve membership against the exact group, apply its local speaking
+   mute, and check blocks and identity visibility in both directions. Return
+   false for unknown membership or visibility. Omit hidden players and never
+   substitute a real identity for a disguise. Return `Preference::Hide` when
+   settings are unavailable.
+6. In the delivery callback recheck the current connection generation, enqueue
+   exactly the approved `Delivery` and return true only on success. A stale route
+   or failed enqueue returns false. No mutable handler may run after this gate.
+   The returned `Dispatch` groups acknowledged sends by exact display, and can
+   report both delivery and partial failure. It describes host acceptance.
+   Protocol acknowledgement and client rendering remain connection concerns.
+   Never send the record, recipient lists or per-recipient failures to the author.
+
+| Input | Canonical policy key | Recipient source |
+| --- | --- | --- |
+| Public chat | `public` | Active public audience |
+| Direct, including `/msg`, `/tell` and `/w` | `direct` | One resolved target |
+| Reply, including `/reply` and `/r` | `direct` | Last successful partner supplied by the session owner |
+| Party or clan | `party` or `clan` | Members of the specified group |
+| Registered custom route | Its registered name | Members of that channel |
+
+Update reply state only on a successful direct send. Resolve the partner again
+against live membership, blocks, preferences and visibility. Missing, blocked,
+hidden and unavailable destinations have identical sender feedback. Registered
+custom channels cannot impersonate built-in routes. Group administration belongs
+to the social authority. Removing a local mute cannot clear a network restriction.
+
+### Secure-chat provenance
+
+Only the verified adapter may create `Origin::Verified`. Supply the current
+session epoch, signed stream index, signature fingerprint and BLAKE3 of the
+**original validated body** before edits. The fingerprints correlate the packet.
+They confer no authenticity. The adapter must keep the original timestamp and
+signing metadata immutable and match the original packet on the same connection
+before forwarding it. An invalid or cancelled input, signed input without its
+timestamp or mismatched epoch receives no callback.
+
+- `PreserveOriginal` permits forwarding only that matching, untouched signed
+  body. Keep decoration separate from signed content. Never sign a replacement
+  on a player's behalf or reinterpret a signed command as signed public chat.
+- Use `Unsigned` for permitted unsigned sources. `Modified` covers rewritten
+  bodies and masking, including recipient-specific masking. Render these as
+  literal unsigned or system output. Never send the unmasked body alongside a
+  mask, including as a signed fallback, hover field or translation argument.
+- Maintain signed ordering and acknowledgement state across backend changes,
+  including suppressed messages. Reject late packets from former generations.
+  Do not reset the chain, fabricate receipts or replay a previously accepted
+  message. Preserve client settings and plugin registrations. Test malformed,
+  unsigned, cancelled, decorated and signed inputs across a switch at every pin
+  update. See [the pin](../adr/0003-minecraft-versions.md) and
+  [proxy boundary](../adr/0010-proxy-and-admission.md).
+
+## Configure and inspect
+
+Use the [registry workflow](operations.md) with an authenticated network scope.
+The default configuration starts at revision zero with an empty `default`
+profile at revision one. All four built-in channels use the same initial limits.
+A separate rule revision follows each publication of a named profile.
+
+| Operation | Grant | Input and result |
+| --- | --- | --- |
+| `chat.config.get` | `network.write` | Empty input returns active filters, channels, public limits and revision |
+| `chat.config.update` | `network.write` | Supply `expected_revision` and one `change`. Apply requires human confirmation and returns the new revision |
+| `chat.filter.get` | `network.write` | Read immutable rules by `name` and `revision`, including retired versions |
+| `chat.filter.evaluate` | `network.write` | Supply a candidate `profile` and synthetic `text`. Returns only the action without charging or dispatching |
+| `chat.delivery.list` | `moderation.evidence` | Latest public outcomes with `limit` from 1 to 100 |
+| `chat.evidence.public` | `moderation.evidence` | Resolve `id` to the public variants, confirmed recipients and any held text |
+| `chat.evidence.investigate` | `moderation.evidence` | Interactive staff submit `case_id` and `id` under a matching live case grant |
+| `chat.evidence.mine` | Linked player's `privacy.export` | Read `id` as its verified author or actual recipient, without the audience |
+
+Use `change.filter` to replace an ordered rule list. An example configuration
+proposal for the initial network follows.
+
+```json
+{
+  "expected_revision": 0,
+  "change": {
+    "filter": {
+      "name": "default",
+      "rules": [
+        {"matcher": {"exact": "approved phrase"}, "action": "allow"},
+        {"matcher": {"pattern": "sample"}, "action": "mask"},
+        {"matcher": {"fuzzy": {"text": "example", "distance": 1}}, "action": "hold"}
+      ]
+    }
+  }
+}
+```
+
+Use `change.channel` for a complete descriptor and `change.public_window` for
+public limits. A custom channel uses the `members` audience and private retention.
+Use `remove_channel` for a custom channel or `remove_filter` for an unused
+profile. The authority compiles the entire candidate before publication and
+commits policy, immutable filter revision, audit, receipt and outbox together.
+Reverting a rule set means publishing its old rules as a new revision.
+
+[Matching](../../crates/atoll-chat/src/filter.rs) uses NFKD, lowercase conversion,
+a curated set of confusables and digit substitutions, and removal of combining
+marks and separators. This lossy comparison can conflate unrelated words.
+It covers common substitutions, with no claim of full Unicode confusable coverage.
+Exact means whole folded message. Pattern means literal folded substring,
+including across punctuation and spaces. Fuzzy uses scalar Levenshtein distance
+one or two on substrings. The first matching rule wins across all indexes.
+A mask replaces the entire body with `***`. Holds never dispatch automatically.
+
+The filter accepts at most 4,096 input bytes and 4,096 expanded scalars.
+Each profile allows 8,192 rules, 256 KiB of folded keys and 64 fuzzy conditions.
+Over 8,192 pattern hits or 524,288 edit-distance cells fails the evaluation.
+A failure records only a diagnostic category and rule revision in tracing.
+The rejected attempt has no captured text. [Rate limits](../../crates/atoll-chat/src/limits.rs)
+charge a player-wide and a shared channel bucket before evaluating rules.
+The rolling flood window spans channels. A repeat fingerprint is specific to
+the sender and canonical channel, including replies. Full tracking tables deny
+new entries until space expires.
+
+## Evidence lifecycle
+
+Attach `pipeline.history()` to the correct network's authenticated request
+context with `Context::with_service`. Use `Authenticator::context` or a fresh
+`Authenticator::linked_context` and the real transactional audit sink. All
+user reads go through the registry. It audits successes and denials with hashed
+message and case references, rechecks authority and withholds results on audit
+failure. A linked player's request uses their authenticated reference. For a
+private investigation the case authority must also attach a fresh
+`Investigation` bound to this network, reviewer, exact message, case and
+exclusive deadline. Neither a case number nor a staff grant alone suffices.
+
+The [rolling buffers](../../crates/atoll-chat/src/evidence.rs) are memory-only.
+Public capture defaults to 900 seconds and 64 MiB. Private capture defaults to
+off and requires `moderation.evidence` for both proposer and confirmer to enable.
+Each enabled private channel gets a separate window. The maximum combined
+budget is 256 MiB per network. The budget counts encoded bodies, record metadata,
+audience references and queue nodes. Allocator overhead and temporary copies
+are outside this count. Oversized entries are discarded whole. Reads enforce
+the exclusive expiry instant. Call `History::expire` on idle maintenance ticks.
+Changing limits clears the affected buffer. Disabling collection drops that
+channel's data. A skipped configuration revision clears all buffers.
+
+Every attempt returns a delivery record. Disabled private channels retain no
+record or review body. For a public report call `freeze_public` with the
+authenticated reporter, case and message IDs. It requires a confirmed send to
+that reporter. The owned case copy includes the outcomes, exact displays,
+audiences, capture and preservation times and a BLAKE3 digest. Never send the
+case copy to the reporter. Missing and expired references are unavailable.
+Step 84 owns atomic case persistence, integrity checks and review access.
+Restarting the process discards ordinary buffers and local quota state.
+
+## Reproduce the checks
+
+```sh
+cargo test -p atoll-chat
+cargo test -p atoll-ops --test chat
+cargo test -p atoll-chat --test evidence public_burst -- --nocapture
+cargo run -p atoll-chat --release --example filter_bench
+```
+
+The [benchmark](../../crates/atoll-chat/examples/filter_bench.rs) times one
+thread evaluating 20,000 synthetic 500-byte messages with 5,000 literal
+patterns and 50% hits. Compilation, audience lookup and transport are excluded.
+The separate burst test drives the pipeline at 100 messages per virtual second
+and verifies early eviction against an 8 KiB public budget.
+
+The final step 83A release run processed 179,918 messages per second with 10,000
+matches. In the 1,000-dispatch burst test, seven entries occupied 7,581 bytes.
+Rerun on the intended host and with representative rules before sizing a network.

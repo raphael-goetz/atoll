@@ -131,7 +131,7 @@ fn syntax(mut line: &str) -> Element {
     let mut spans = Vec::new();
     while let Some(first) = line.chars().next() {
         let (end, role) = if line.starts_with('#') || line.starts_with("//") {
-            (line.len(), "muted")
+            (line.len(), "comment")
         } else if matches!(first, '"' | '\'') {
             let mut escaped = false;
             let mut end = line.len();
@@ -142,18 +142,24 @@ fn syntax(mut line: &str) -> Element {
                 }
                 escaped = c == '\\' && !escaped;
             }
-            (end, "success")
+            (end, "string")
         } else if first.is_alphanumeric() || first == '_' {
             let i = line
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
                 .unwrap_or(line.len());
             let role = match &line[..i] {
                 "true" | "false" | "null" | "let" | "fn" | "pub" | "mut" | "if" | "else"
-                | "return" => "accent",
-                _ if first.is_ascii_digit() => "info",
+                | "return" => "keyword",
+                _ if first.is_ascii_digit() => "number",
+                _ if line[i..].trim_start().starts_with(['=', ':']) => "key",
                 _ => "text",
             };
             (i, role)
+        } else if first.is_whitespace() {
+            let end = line
+                .find(|c: char| !c.is_whitespace())
+                .unwrap_or(line.len());
+            (end, "text")
         } else {
             (first.len_utf8(), "text")
         };
@@ -161,7 +167,12 @@ fn syntax(mut line: &str) -> Element {
         spans.push((part, role));
         line = rest;
     }
-    rsx! { for (text, role) in spans { span { color: "var(--{role})", "{text}" } } }
+    rsx! {
+        for (text, role) in spans {
+            if role == "text" { "{text}" }
+            else { span { class: "ui-code-token", "data-token": role, "{text}" } }
+        }
+    }
 }
 
 fn render_line(line: &str, diagnostic: Option<&Diagnostic>, query: &str) -> Element {
@@ -194,7 +205,7 @@ pub fn CodePane(
     diagnostic: Option<Diagnostic>,
     on_intent: EventHandler<CodeIntent>,
 ) -> Element {
-    let tools = use_tools(false);
+    let tools = use_tools(false, "");
     let mut active = use_signal(|| 1usize);
     let query = (tools.query)();
     let wrap = (tools.wrap)();
@@ -206,7 +217,7 @@ pub fn CodePane(
         .map(|(i, _)| i + 1)
         .collect();
     let found = matches.get(tools.index(matches.len())).copied();
-    use_effect(use_reactive((&id, &found), |(id, found)| {
+    use_effect(use_reactive((&id, &found, &query), |(id, found, _)| {
         if let Some(line) = found {
             reveal_line(&id, line);
         }
@@ -228,21 +239,25 @@ pub fn CodePane(
         move || active.set(current_line(&id))
     };
     rsx! {
-        section { class: "ui-pane", aria_label: "Code · {name}",
-            header { class: "ui-pane-bar",
-                h3 { "{name}" }
-                span { class: "ui-pane-meta", "{language}" }
-                if !editable { Icon { glyph: Glyph::Lock } "Read only" }
-                if unsaved { "Unsaved" }
-                TextTools { tools, count: matches.len(), text: value.clone() }
+        PaneFrame {
+            title: name.clone(),
+            label: "Code · {name}",
+            actions: rsx! {
+                span { class: "ui-code-language", "{language}" }
+                if !editable {
+                    span { class: "ui-code-state", Icon { glyph: Glyph::Lock } "Read only" }
+                }
+                if unsaved { span { class: "ui-code-state", "data-unsaved": "true", "Unsaved" } }
+                TextTools { tools, count: matches.len(), text: value.clone(), copy_label: "Copy code" }
                 if editable {
                     Button { label: "Indent", size: ControlSize::Small,
                         on_press: { let edit = change_indent.clone(); move |_| edit(false) } }
                     Button { label: "Outdent", size: ControlSize::Small, on_press: move |_| change_indent(true) }
-                    Button { label: "Save draft", size: ControlSize::Small, on_press: save.clone(),
+                    Button { label: "Save draft", variant: crate::ButtonVariant::Primary,
+                        size: ControlSize::Small, on_press: save.clone(),
                         pending: saving.then(|| "Saving".to_owned()) }
                 }
-            }
+            },
             div {
                 class: "ui-pane-body", class: if editable { "ui-code-editor" },
                 "data-wrap": "{wrap}", tabindex: (!editable).then_some("0"),
@@ -296,6 +311,112 @@ pub fn CodePane(
     }
 }
 
+/// A selectable code sample for documentation and onboarding. The filename
+/// takes precedence over the language in the caption. Highlighted lines are
+/// one-based. Copy always uses the original source, including line endings.
+#[component]
+pub fn CodeBlock(
+    code: String,
+    #[props(default)] language: String,
+    filename: Option<String>,
+    #[props(default)] mut highlight_lines: Vec<usize>,
+) -> Element {
+    let filename = filename.as_deref().filter(|name| !name.trim().is_empty());
+    let tab = filename
+        .or_else(|| (!language.trim().is_empty()).then_some(language.as_str()))
+        .unwrap_or("Text");
+    highlight_lines.sort_unstable();
+    rsx! {
+        figure { class: "ui-code-block",
+            figcaption {
+                span { class: "ui-code-tab", "data-filename": "{filename.is_some()}", "{tab}" }
+                div { role: "toolbar", aria_label: "Code actions · {tab}",
+                    CopyButton { text: code.clone(), label: "Copy code" }
+                }
+            }
+            pre { class: "ui-code-scroll", role: "region", aria_label: "Code · {tab}", tabindex: "0",
+                code {
+                    for (i, line) in code.split('\n').enumerate() {
+                        {
+                            let number = i + 1;
+                            let highlighted = highlight_lines.binary_search(&number).is_ok();
+                            rsx! {
+                                span { class: "ui-code-row", "data-highlighted": highlighted.then_some("true"),
+                                    span { class: "ui-code-gutter", aria_hidden: "true", "{number}" }
+                                    if highlighted {
+                                        span { class: "ui-sr-only", "Highlighted line {number}. " }
+                                    }
+                                    {syntax(line.strip_suffix('\r').unwrap_or(line))}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) const EDITOR_CSS: &str = r#"
+.ui-code-token[data-token=keyword] { color:var(--accent) }
+.ui-code-token[data-token=key] { color:var(--warning) }
+.ui-code-token[data-token=string] { color:var(--success) }
+.ui-code-token[data-token=number] { color:var(--info) }
+.ui-code-token[data-token=comment] { color:var(--muted) }
+.ui-code-state {
+  display:inline-flex; align-items:center; gap:var(--space-1);
+  font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; color:var(--muted);
+}
+.ui-code-state[data-unsaved=true] { color:var(--warning) }
+.ui-code-block {
+  margin:0; inline-size:100%; min-inline-size:0; max-inline-size:100%; contain:inline-size;
+  background:var(--card); color:var(--text); border-radius:var(--radius-panel);
+  border:var(--stroke-hairline) solid var(--card-edge,var(--border));
+}
+.ui-code-block figcaption,.ui-code-block [role=toolbar] {
+  display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2);
+}
+.ui-code-block figcaption {
+  padding-inline:var(--space-3); border-block-end:var(--stroke-hairline) solid var(--border);
+  min-block-size:var(--layout-toolbar); justify-content:space-between;
+}
+.ui-code-block [role=toolbar] { padding-block:var(--space-1h); overflow-wrap:anywhere }
+.ui-code-language,.ui-code-tab {
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  overflow-wrap:anywhere;
+}
+.ui-code-language { color:var(--muted) }
+.ui-code-tab {
+  align-self:stretch; display:flex; align-items:center; padding:var(--space-2);
+  border-block-end:var(--stroke-strong) solid var(--accent);
+}
+.ui-code-tab[data-filename=true] { font:var(--type-code); letter-spacing:var(--tracking-code); text-transform:none }
+.ui-code-scroll {
+  margin:0; padding-block:var(--space-3); max-inline-size:100%; overflow-x:auto;
+  overscroll-behavior-inline:contain; background:var(--canvas); tab-size:2;
+  font:var(--type-code); font-family:var(--font-mono,ui-monospace); user-select:text;
+}
+.ui-code-scroll > code {
+  display:block; min-inline-size:100%; inline-size:max-content; white-space:pre;
+  font:inherit; letter-spacing:var(--tracking-code);
+}
+.ui-code-row {
+  display:block; position:relative; min-block-size:1lh;
+  padding-inline:var(--layout-bar) var(--space-3); border-inline-start:var(--stroke-strong) solid transparent;
+}
+.ui-code-row .ui-code-gutter {
+  position:absolute; inset-inline-start:0; inline-size:var(--space-12); text-align:end;
+  color:var(--muted); user-select:none;
+}
+.ui-code-row .ui-sr-only { user-select:none }
+.ui-code-row[data-highlighted=true] { background:var(--raised); border-inline-start-color:var(--focus) }
+.ui-code-row[data-highlighted=true] .ui-code-gutter { color:var(--text) }
+@media (forced-colors:active) {
+  .ui-code-row[data-highlighted=true] { border-inline-start-color:Highlight }
+  .ui-code-row:not([data-highlighted]) { border-inline-start-color:Canvas }
+}
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +440,61 @@ mod tests {
         };
         let text = "🪸🌊é";
         assert_eq!(&text[d.range(text)], "é");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn code_pane_labels_copy_and_hides_its_line_numbers_from_speech() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                CodePane {
+                    id: "sample", name: "lobby.toml", language: "TOML",
+                    value: "limit = 24\nopen = true", on_intent: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("role=\"toolbar\"") && html.contains("Copy code"));
+        assert!(html.contains("Read only") && html.contains("data-token=\"number\""));
+        assert_eq!(
+            html.matches("class=\"ui-code-gutter\" aria-hidden=\"true\"")
+                .count(),
+            2
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn code_block_has_a_named_scroll_region_and_one_based_highlights() {
+        let html = dioxus::ssr::render_element(rsx! {
+            CodeBlock {
+                filename: "lobby.toml", language: "TOML",
+                code: "# <script>\r\nname = \"Driftwood\"\nlimit = 24\nopen = true",
+                highlight_lines: vec![3usize, 0, 3, 10, 1],
+            }
+        });
+        assert!(html.contains("<figure class=\"ui-code-block\""));
+        assert!(html.contains("role=\"toolbar\"") && html.contains("Copy code"));
+        assert!(
+            html.contains("aria-label=\"Code · lobby.toml\"") && html.contains("tabindex=\"0\"")
+        );
+        assert!(html.contains("<pre class=\"ui-code-scroll\"") && html.contains("<code>"));
+        assert_eq!(html.matches("data-highlighted=\"true\"").count(), 2);
+        assert!(html.contains("Highlighted line 1.") && html.contains("Highlighted line 3."));
+        assert_eq!(html.matches("class=\"ui-code-gutter\"").count(), 4);
+        for token in ["comment", "key", "string", "number", "keyword"] {
+            assert!(html.contains(&format!("data-token=\"{token}\"")));
+        }
+        assert!(!html.contains("<script>"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn code_block_falls_back_to_language_and_disables_empty_copy() {
+        let html = dioxus::ssr::render_element(rsx! { CodeBlock { language: "Rust", code: "" } });
+        assert!(html.contains("aria-label=\"Code · Rust\""));
+        assert!(html.contains("Copy code") && html.contains("disabled"));
+        assert!(!html.contains("data-highlighted="));
     }
 }

@@ -73,6 +73,7 @@ impl Default for Registry {
             agent::privacy::TABLES,
             &[audit::ROWS.name],
             atoll_moderation::privacy::TABLES.as_slice(),
+            atoll_social::privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,

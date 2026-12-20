@@ -252,8 +252,10 @@ fn check_page(
     let mut items = Vec::with_capacity(rows.items.len());
     for mut row in rows.items {
         let payload = cms.payload(row.digest)?;
+        // As in Schema::validate, these historical payloads have already
+        // passed author authorization. This scan does not edit any entry.
         let result = schema
-            .validate_with(validator, row.id, &payload)
+            .validate_with(validator, row.id, &payload, &|_| true)
             .and_then(|edges| {
                 row.dependencies = edges;
                 row.parent = Some(row.revision);
@@ -306,16 +308,20 @@ impl Change for RegisterSchema {
         }
         // These types have their own validators, renderer bindings or
         // compiler contracts. A custom document cannot install one of them.
-        if matches!(
-            schema.id.as_str(),
-            builtin::MESSAGE
-                | builtin::SIDEBAR
-                | builtin::TAB_LIST
-                | builtin::MOTD
-                | builtin::SERVER_LIST
-                | builtin::ITEM
-                | builtin::BLOCK
-        ) {
+        if builtin::validation::supported(&schema.id)
+            || matches!(
+                schema.id.as_str(),
+                builtin::MESSAGE
+                    | builtin::SIDEBAR
+                    | builtin::TAB_LIST
+                    | builtin::MOTD
+                    | builtin::SERVER_LIST
+                    | builtin::ITEM
+                    | builtin::BLOCK
+                    | builtin::FONT
+                    | builtin::HUD
+            )
+        {
             let mut error = invalid("choose a custom schema ID outside the built-in families");
             error.details = json!({"path":"/id", "schema":schema.id});
             return Err(error);

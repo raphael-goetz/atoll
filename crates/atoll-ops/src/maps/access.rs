@@ -125,6 +125,16 @@ struct UpdateMetadata;
 struct UpdateDependencies;
 struct Staged(Result<PreparedMetadata, ApiError>);
 
+// A write grant does not implicitly grant discovery of the latest manifest.
+// The world store checks the map and region restrictions on the same head.
+fn edit_error(ctx: &Context, error: WorldError) -> WorldError {
+    if matches!(error, WorldError::StaleRevision { .. }) && !ctx.principal.allows("maps.read") {
+        WorldError::Conflict
+    } else {
+        error
+    }
+}
+
 impl Staged {
     fn attach(
         ctx: &Context,
@@ -135,16 +145,16 @@ impl Staged {
         if matches!(staged, Err(WorldError::Forbidden)) {
             return Err(WorldError::Forbidden.into());
         }
-        Ok(ctx
-            .clone()
-            .with_service(Self(staged.map_err(super::releases::diagnostic))))
+        Ok(ctx.clone().with_service(Self(
+            staged.map_err(|error| super::releases::diagnostic(edit_error(ctx, error))),
+        )))
     }
 
     fn commit(ctx: &Context, id: MapId, tx: &mut WriteTx) -> Result<MetadataReceipt, ApiError> {
         let staged = ctx.service::<Self>()?.0.as_ref().map_err(ApiError::clone)?;
         Ok(MetadataReceipt {
             id,
-            revision: staged.commit(tx)?,
+            revision: staged.commit(tx).map_err(|error| edit_error(ctx, error))?,
         })
     }
 }
@@ -200,7 +210,7 @@ impl Operation for UpdateMetadata {
     type Output = MetadataReceipt;
     const NAME: &'static str = "map.metadata.update";
     const SUMMARY: &'static str = "Save a gameplay document against its exact branch revision";
-    const DESCRIPTION: &'static str = "Submit the complete metadata from map.metadata with your edits. Refresh after a conflict. Moves require access to both endpoints.";
+    const DESCRIPTION: &'static str = "Read map.metadata first. To edit one marker, change metadata.markers[id] and submit map, branch, the original revision and the full metadata document, including unchanged collections. Omitted entries are deleted. Moves require edit access at both positions. On conflict, read the current revision and reconcile your draft before planning again.";
     const CAPABILITY: &'static str = "maps.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -224,7 +234,7 @@ impl Mutation for UpdateMetadata {
     ) -> Result<Preview, ApiError> {
         let policy = input
             .observe(&maps(ctx)?, tx, &ctx.principal.scope, &ctx.principal.id)
-            .map_err(diagnostic)?;
+            .map_err(|error| diagnostic(edit_error(ctx, error)))?;
         Ok(Preview {
             observed: json!({"revision": input.revision, "policy": policy}),
             impact: Impact {

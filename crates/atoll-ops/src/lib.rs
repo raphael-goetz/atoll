@@ -8,18 +8,23 @@
 pub mod audit;
 pub mod auth;
 mod blocks;
+mod chat;
 mod context;
 pub mod control;
+mod hooks;
+mod hud;
 mod items;
 pub mod jobs;
 mod kraken;
 mod maps;
 mod mutation;
+mod octopus;
 mod packs;
 pub(crate) mod plans;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod social;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
@@ -159,6 +164,7 @@ pub struct Registry {
     tools: BTreeMap<String, &'static str>,
     workers: BTreeMap<&'static str, jobs::Worker>,
     maintenance: Vec<jobs::Maintenance>,
+    webhook_audit: Option<Arc<dyn AuditSink>>,
 }
 
 impl Registry {
@@ -168,21 +174,25 @@ impl Registry {
     }
 
     /// Build the shared catalog used by the local installation.
-    /// Item and block reads use the published pack in the caller's scope.
+    /// Item, block, font and HUD reads use the published pack in the caller's scope.
     pub fn standard() -> Result<Self, RegistrationError> {
         let mut registry = Self::new();
         registry.register_read(system::SystemInfo {
             started: Instant::now(),
         })?;
         jobs::register(&mut registry)?;
+        hooks::register(&mut registry)?;
         maps::register(&mut registry)?;
         packs::register(&mut registry)?;
         items::register(&mut registry)?;
         blocks::register(&mut registry)?;
+        hud::register(&mut registry)?;
         previews::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;
+        octopus::register(&mut registry)?;
         sanctions::register(&mut registry)?;
+        chat::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -264,6 +274,15 @@ impl Registry {
         self.entries.get(name).map(|e| &e.descriptor)
     }
 
+    /// An authorized scan must leave even credential activity and access
+    /// records untouched. Authorization failures still require an audit.
+    pub fn write_free_scan(&self, name: &str) -> bool {
+        name == octopus::PLAN
+            && self
+                .descriptor(name)
+                .is_some_and(|op| op.risk == Risk::Read)
+    }
+
     /// Exclude credential exchange and trusted approval controls from model
     /// context. The caller must additionally pass the live capability check.
     pub fn mcp_allowed(&self, name: &str) -> bool {
@@ -311,7 +330,8 @@ impl Registry {
         mut call: Call,
         resolve: impl FnOnce(&Descriptor, &mut Value) -> Result<(), ApiError>,
     ) -> Response {
-        let target = sanctions::audit_target(name, &call.input);
+        let target = sanctions::audit_target(name, &call.input)
+            .or_else(|| chat::audit_target(name, &call.input));
         let result = async {
             let entry = self
                 .entries
@@ -330,6 +350,17 @@ impl Registry {
                 .map_err(|_| context::timeout())?
         }
         .await;
+        // KR-041 requires a write-free scan even for unsupported sources.
+        // Keep access denials on the normal audit path.
+        let denied = result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::RateLimited
+            )
+        });
+        if self.write_free_scan(name) && !denied {
+            return result.map_err(|error| ctx.annotate(error));
+        }
         // Successful changes are audited inside apply. Denials and privileged
         // reads need their own transaction, even if a mutation rolled back.
         if let Some(entry) = self.entries.get(name)

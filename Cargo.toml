@@ -38,14 +38,19 @@ atoll-ops = { path = "crates/atoll-ops" }
 atoll-control = { path = "crates/atoll-control" }
 atoll-node = { path = "crates/atoll-node" }
 atoll-kraken = { path = "crates/atoll-kraken" }
+atoll-import = { path = "crates/atoll-import" }
 atoll-moderation = { path = "crates/atoll-moderation" }
+atoll-chat = { path = "crates/atoll-chat" }
+atoll-social = { path = "crates/atoll-social" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }
 atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
+aho-corasick = "1.1.5"
 argon2 = "0.5.3"
 blake3 = "1.8.9"
+bson = "3.1.0"
 console = { version = "0.16.8", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
@@ -68,6 +73,7 @@ toml = { version = "1.2", default-features = false, features = ["parse", "serde"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 ulid = { version = "3.0.0", default-features = false }
+unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["serde"] }
 
 # Control plane and clients.
@@ -76,14 +82,20 @@ axum-server = { version = "0.8.0", default-features = false }
 clap = "4.6.10"
 futures-channel = "0.3.34"
 gloo-timers = { version = "0.4.0", features = ["futures"] }
+prost = "0.14.6"
+prost-types = "0.14.6"
+tonic = { version = "0.14.11", default-features = false, features = ["channel", "tls-native-roots", "tls-ring"] }
+tonic-prost = "0.14.11"
 js-sys = "0.3.107"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+ring = "0.17.14"
 rcgen = { version = "0.14.12", default-features = false }
 rmcp = { version = "3.16.0", default-features = false, features = ["server", "transport-io"] }
 rustls = { version = "0.23.49", default-features = false }
 rustls-platform-verifier = "0.7.1"
 tower = "0.5.3"
 url = "2.5.9"
+zeroize = "1.9.2"
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = "0.3.107"

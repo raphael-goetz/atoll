@@ -7,14 +7,28 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["full"]
+full = ["construction", "mob-ai", "natural-spawning"]
+construction = ["worldgen", "world-write", "dynamic-light", "redstone", "block-ticks", "fluids"]
+worldgen = ["pumpkin-core/worldgen"]
+world-write = ["pumpkin-core/world-write"]
+dynamic-light = ["pumpkin-core/dynamic-light"]
+mob-ai = ["pumpkin-core/mob-ai"]
+natural-spawning = ["pumpkin-core/natural-spawning"]
+redstone = ["pumpkin-core/redstone"]
+block-ticks = ["pumpkin-core/block-ticks"]
+fluids = ["pumpkin-core/fluids"]
+
 [dependencies]
 atoll-observe.workspace = true
 atoll-types.workspace = true
 blake3.workspace = true
 pumpkin-config.workspace = true
-pumpkin-core.workspace = true
+# The workspace paths enable upstream defaults, including native plugins.
+pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
 pumpkin-util.workspace = true
-pumpkin-world.workspace = true
+pumpkin-world = { path = "../../vendor/pumpkin/crates/pumpkin-world", default-features = false }
 serde.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true

@@ -7,16 +7,26 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["lobby", "arena", "build", "survival", "dev"]
+lobby = []
+arena = []
+build = ["atoll-pumpkin/construction"]
+survival = ["atoll-pumpkin/full"]
+dev = ["atoll-pumpkin/full"]
+
 [dependencies]
 anyhow.workspace = true
 atoll-control.workspace = true
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-node.workspace = true
-atoll-pumpkin.workspace = true
+atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false }
 atoll-store.workspace = true
 atoll-types.workspace = true
 clap = { workspace = true, features = ["derive"] }
 serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 toml.workspace = true
 tracing.workspace = true
@@ -26,16 +36,17 @@ tracing-subscriber.workspace = true
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-client.workspace = true
-atoll-testkit = { path = "../atoll-testkit" }
+atoll-testkit = { path = "../atoll-testkit", default-features = false }
 atoll-wire.workspace = true
 axum = { workspace = true, features = ["tokio", "http1"] }
-serde_json.workspace = true
+sysinfo.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
 
 [[test]]
 name = "runtime_link"
 harness = false
+required-features = ["dev"]
 
 [lints]
 workspace = true

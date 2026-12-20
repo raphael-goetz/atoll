@@ -1,0 +1,180 @@
+//! Durable webhook subscriptions. The only paths to the signing key are
+//! credential issuance and the delivery worker, never a read or a receipt.
+
+pub(crate) mod events;
+mod operations;
+mod secrets;
+mod transport;
+mod worker;
+
+use std::collections::BTreeSet;
+
+use atoll_store::{ReadTransaction, Record, Table};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use events::{Envelope, EventType};
+pub(super) use operations::register;
+pub(super) use worker::run;
+
+type Id = OperationId;
+type DeliveryKey = (Id, String);
+
+const DESTINATIONS: Table<Id, Destination> = Table::new("webhooks.destinations", 1);
+const CURSOR: Table<(), u64> = Table::new("webhooks.cursor", 1);
+// The scheduler visits only outstanding work, never terminal history.
+const PENDING: Table<DeliveryKey, Timestamp> = Table::new("webhooks.pending", 1);
+const DELIVERIES: Table<DeliveryKey, Delivery> = Table::new("webhooks.deliveries", 1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Active,
+    Disabled,
+    Paused,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Destination {
+    scope: String,
+    // Prevent a new subscription from receiving a pre-existing outbox backlog.
+    after: u64,
+    // Keep only boundaries still ahead of the durable consumer cursor. A
+    // widening edit must not authorize earlier events retroactively.
+    previous: Vec<PreviousFilter>,
+    secrets: secrets::Secrets,
+    view: View,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PreviousFilter {
+    through: u64,
+    events: BTreeSet<EventType>,
+    environments: BTreeSet<String>,
+}
+
+impl Destination {
+    fn accepts(&self, sequence: u64, event: &Envelope) -> bool {
+        sequence > self.after
+            && self.view.state != State::Disabled
+            && self.view.accepts(event)
+            && self
+                .previous
+                .iter()
+                .find(|f| f.through >= sequence)
+                .is_none_or(|f| matches_filter(event, &f.events, &f.environments))
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct View {
+    id: Id,
+    owner: String,
+    url: String,
+    description: String,
+    events: BTreeSet<EventType>,
+    environments: BTreeSet<String>,
+    allow_private: bool,
+    development_http: bool,
+    overlap_until: Option<Timestamp>,
+    state: State,
+    pause_reason: Option<String>,
+    /// Unresolved persistent failures, including those from before a resume.
+    failed: u64,
+    consecutive_failures: u32,
+    last_failure_at: Option<Timestamp>,
+}
+
+impl View {
+    fn accepts(&self, event: &Envelope) -> bool {
+        matches_filter(event, &self.events, &self.environments)
+    }
+}
+
+fn matches_filter(
+    event: &Envelope,
+    events: &BTreeSet<EventType>,
+    environments: &BTreeSet<String>,
+) -> bool {
+    event.kind == EventType::Test
+        || events.contains(&event.kind)
+            && (environments.is_empty() || environments.contains(&event.environment))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Queued,
+    InFlight,
+    Delivered,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct Delivery {
+    sequence: u64,
+    event: Envelope,
+    status: Status,
+    updated_at: Timestamp,
+    next_attempt_at: Option<Timestamp>,
+    failure: Option<String>,
+    /// Attempts and age are bounded independently for each explicit replay.
+    cycle_started_at: Timestamp,
+    cycle_attempts: u8,
+    replays: u32,
+    attempts: Vec<Attempt>,
+}
+
+impl Delivery {
+    fn new(sequence: u64, event: Envelope, now: Timestamp) -> Self {
+        Self {
+            sequence,
+            cycle_started_at: event.occurred_at,
+            event,
+            status: Status::Queued,
+            updated_at: now,
+            next_attempt_at: Some(now),
+            failure: None,
+            cycle_attempts: 0,
+            replays: 0,
+            attempts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct Attempt {
+    at: Timestamp,
+    replay: u32,
+    status: Option<u16>,
+    latency_ms: Option<u64>,
+    excerpt: String,
+    error: Option<String>,
+}
+
+fn internal() -> ApiError {
+    ApiError::new(ErrorCode::Internal, "Webhook worker unavailable")
+}
+
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidInput, message)
+}
+
+fn conflict(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, message)
+}
+
+fn destination(
+    tx: &impl ReadTransaction,
+    scope: &str,
+    id: Id,
+) -> Result<Record<Destination>, ApiError> {
+    tx.get(DESTINATIONS, &id)?
+        .filter(|row| row.value.scope == scope)
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Webhook destination not found"))
+}
+
+#[cfg(test)]
+mod tests;
