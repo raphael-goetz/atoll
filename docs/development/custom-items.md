@@ -89,8 +89,9 @@ Review schema changes separately with
 4. Load `PackManifest::item_registry` from trusted manifest and registry
    bytes, or use `PackHost::item_registry` for a published release. Keep
    this immutable registry with the release and target. Switch the whole
-   set at a safe boundary. Rebuild compiler revisions before 3 using their
-   retained allocations to supply the new item bindings.
+   set at a safe boundary. Rebuild compiler revisions before 4 using their
+   retained allocations. For mixed releases check the
+   [world pool migration rules](custom-blocks.md#select-pools-per-world).
 
 ## RT-019 pre-write contract
 

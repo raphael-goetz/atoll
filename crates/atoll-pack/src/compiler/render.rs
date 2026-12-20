@@ -221,24 +221,33 @@ impl<'a> Renderer<'a> {
             match &entry.definition {
                 Definition::Block(block) => {
                     let default = BTreeMap::new();
-                    let mut appearances = vec![(&default, &block.model, path.clone())];
+                    let mut appearances =
+                        vec![(&default, &block.model, block.rotation, path.clone())];
+                    let base = if key.namespace() == "minecraft" {
+                        format!("atoll:block/{id}").to_ascii_lowercase()
+                    } else {
+                        format!("{}:block/{}", key.namespace(), key.path())
+                    };
                     for (i, variant) in block.variants.iter().enumerate() {
+                        let rotation = variant.rotation.unwrap_or(block.rotation);
                         if let Some(model) = &variant.model {
                             appearances.push((
                                 &variant.when,
                                 model,
+                                rotation,
                                 format!("{path}/variants/{i}"),
                             ));
+                        } else if variant.rotation.is_some() {
+                            models.insert(
+                                (*id, variant.when.clone()),
+                                carriers::application(&base, rotation),
+                            );
                         }
                     }
-                    for (when, source, pointer) in appearances {
+                    for (when, source, rotation, pointer) in appearances {
                         let slot = slots[&(*id, when.clone())];
                         let display = block.carrier == CarrierFamily::DisplayEntity;
-                        let mut model = if key.namespace() == "minecraft" {
-                            format!("atoll:block/{id}").to_ascii_lowercase()
-                        } else {
-                            format!("{}:block/{}", key.namespace(), key.path())
-                        };
+                        let mut model = base.clone();
                         if !when.is_empty() {
                             model.push_str(&format!("/variant_{slot}"));
                         }
@@ -252,7 +261,7 @@ impl<'a> Renderer<'a> {
                         if display {
                             self.item(&format!("atoll:display/{slot}"), &model, &pointer)?;
                         }
-                        models.insert((*id, when.clone()), model);
+                        models.insert((*id, when.clone()), carriers::application(&model, rotation));
                     }
                 }
                 Definition::Font(font) => self.font(*id, key, font, &path)?,
@@ -434,6 +443,7 @@ impl<'a> Renderer<'a> {
 
     pub(super) fn merge(&mut self, overlays: &[Overlay]) -> Result<(), Diagnostic> {
         let mut total = 0u64;
+        let mut protected = BTreeMap::new();
         for (index, (name, bytes)) in overlays.iter().flat_map(|o| &o.files).enumerate() {
             total += bytes.len() as u64;
             if total > self.profile.max_bytes
@@ -441,6 +451,14 @@ impl<'a> Renderer<'a> {
                 || name.len() > u16::MAX as usize
             {
                 return Err(limit("/overlays"));
+            }
+            // A valid model can still erase the release's custom selectors or
+            // the reserved equivalents for displaced vanilla mushroom faces.
+            if (name.starts_with("assets/minecraft/blockstates/")
+                || name.starts_with("assets/atoll/models/block/carrier/"))
+                && let Some(generated) = self.files.get(name)
+            {
+                protected.insert(name, BlobId::digest(generated));
             }
         }
         // Choose the client entry points first. Their models may come from
@@ -464,6 +482,15 @@ impl<'a> Renderer<'a> {
             )?;
         }
         overlay::merge_where(&mut self.files, overlays, |name| !is_entry(name))?;
+        for (name, digest) in protected {
+            if BlobId::digest(&self.files[name]) != digest {
+                return Err(Diagnostic::error(
+                    DiagnosticCode::OverlayConflict,
+                    "/overlays",
+                    format!("Overlay replaces allocated carrier mappings in {name}"),
+                ));
+            }
+        }
         self.size = self.files.values().map(|v| v.len() as u64).sum();
         if self.files.len() > self.profile.max_files || self.size > self.profile.max_bytes {
             return Err(limit("/pack"));

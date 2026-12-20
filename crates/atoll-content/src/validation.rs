@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AssetHash, AssetRef, ContentId, ContentSet, Definition, Glyph, GlyphRef, Item, JAVA_VERSION,
-    Key, Kind, RichText, SCHEMA_VERSION, Vec3,
+    AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Glyph, GlyphRef, Item,
+    JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
 };
 
 /// Whether a finding blocks publication.
@@ -163,23 +163,35 @@ impl Item {
     /// Validate one draft payload and extract all typed dependencies with
     /// payload-relative pointers. The frozen set resolves the edges and assets.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
-        let mut dependencies = Dependencies::default();
-        let mut diagnostics = Vec::new();
-        self.inspect(&mut Inspect {
-            path: String::new(),
-            definitions: &BTreeMap::new(),
-            available: &BTreeMap::new(),
-            dependencies: &mut dependencies,
-            diagnostics: &mut diagnostics,
-        });
-        diagnostics.retain(|d| {
-            !matches!(
-                d.code,
-                DiagnosticCode::UnresolvedReference | DiagnosticCode::MissingAsset
-            )
-        });
-        (dependencies, diagnostics)
+        analyze_draft(|cx| self.inspect(cx))
     }
+}
+
+impl Block {
+    /// Validate one draft block and collect its model, texture, loot and
+    /// sound dependencies. The release graph resolves their exact revisions.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+fn analyze_draft(inspect: impl FnOnce(&mut Inspect<'_>)) -> (Dependencies, Vec<Diagnostic>) {
+    let mut dependencies = Dependencies::default();
+    let mut diagnostics = Vec::new();
+    inspect(&mut Inspect {
+        path: String::new(),
+        definitions: &BTreeMap::new(),
+        available: &BTreeMap::new(),
+        dependencies: &mut dependencies,
+        diagnostics: &mut diagnostics,
+    });
+    diagnostics.retain(|d| {
+        !matches!(
+            d.code,
+            DiagnosticCode::UnresolvedReference | DiagnosticCode::MissingAsset
+        )
+    });
+    (dependencies, diagnostics)
 }
 
 impl ContentSet {

@@ -2227,6 +2227,1108 @@
         "title": "Batch",
         "type": "object"
       },
+      "block.get.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/block.get.Input/$defs/ContentId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/block.get.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id"
+        ],
+        "title": "GetInput",
+        "type": "object"
+      },
+      "block.get.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "Block": {
+            "additionalProperties": false,
+            "description": "A logical block, independent of the vanilla state used to display it.",
+            "properties": {
+              "carrier": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/CarrierFamily",
+                "description": "Required carrier family, retained across releases."
+              },
+              "collision": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/CollisionClass",
+                "description": "Physical collision required of every appearance and fallback."
+              },
+              "drops": {
+                "default": [],
+                "description": "Independent rolls on breaking the block.",
+                "items": {
+                  "$ref": "#/components/schemas/block.get.Output/$defs/DropEntry"
+                },
+                "type": "array"
+              },
+              "fallback": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/BlockFallback"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Collision-compatible presentation when the pack is unavailable."
+              },
+              "hardness": {
+                "description": "Resistance to mining. Zero means instant breaking.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              },
+              "light": {
+                "default": 0,
+                "description": "Emitted light level.",
+                "format": "uint8",
+                "maximum": 15,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "model": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/AssetRef",
+                "description": "Default block model."
+              },
+              "orientation": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/BlockOrientation",
+                "default": "none",
+                "description": "Select a property from the placement context."
+              },
+              "properties": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "Named properties and their finite sets of possible values.",
+                "type": "object"
+              },
+              "rotation": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/BlockRotation",
+                "default": {
+                  "x": 0,
+                  "y": 0
+                },
+                "description": "Java blockstate rotations, inherited by variants unless overridden."
+              },
+              "sounds": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/BlockSounds",
+                "default": {
+                  "break_sound": null,
+                  "fall": null,
+                  "hit": null,
+                  "interact": null,
+                  "place": null,
+                  "step": null
+                },
+                "description": "Sound event overrides."
+              },
+              "textures": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/block.get.Output/$defs/AssetRef"
+                },
+                "default": {},
+                "description": "Texture variables bound in this model and its variants.",
+                "type": "object"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ToolRequirement"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Preferred tool tag and the condition for rolling loot."
+              },
+              "variants": {
+                "default": [],
+                "description": "Exactly one entry per property combination, empty for stateless blocks.",
+                "items": {
+                  "$ref": "#/components/schemas/block.get.Output/$defs/BlockVariant"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "model",
+              "rotation",
+              "textures",
+              "carrier",
+              "collision",
+              "orientation",
+              "tool",
+              "fallback",
+              "hardness",
+              "drops",
+              "sounds",
+              "light",
+              "properties",
+              "variants"
+            ],
+            "type": "object"
+          },
+          "BlockFallback": {
+            "description": "Ordinary Java states with no custom model dependency.",
+            "oneOf": [
+              {
+                "const": "minecraft:stone",
+                "description": "Opaque full cube.",
+                "type": "string"
+              },
+              {
+                "const": "minecraft:glass",
+                "description": "Transparent full cube.",
+                "type": "string"
+              },
+              {
+                "const": "minecraft:air",
+                "description": "Invisible and passable.",
+                "type": "string"
+              },
+              {
+                "const": "minecraft:stone_slab",
+                "description": "Dry bottom stone slab.",
+                "type": "string"
+              }
+            ]
+          },
+          "BlockOrientation": {
+            "description": "Rule for choosing the initial logical state. Model rotations remain explicit.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Use the first value of every property.",
+                "type": "string"
+              },
+              {
+                "const": "facing",
+                "description": "Write the block's outward horizontal direction to `facing`.",
+                "type": "string"
+              },
+              {
+                "const": "axis",
+                "description": "Write the clicked face's axis to `axis`.",
+                "type": "string"
+              }
+            ]
+          },
+          "BlockRotation": {
+            "additionalProperties": false,
+            "description": "Java model rotations about the block center, in degrees.",
+            "properties": {
+              "x": {
+                "default": 0,
+                "description": "Rotation around the X axis.",
+                "enum": [
+                  0,
+                  90,
+                  180,
+                  270
+                ],
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "default": 0,
+                "description": "Rotation around the Y axis.",
+                "enum": [
+                  0,
+                  90,
+                  180,
+                  270
+                ],
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "BlockSounds": {
+            "additionalProperties": false,
+            "description": "Custom sound events for interactions with a block.",
+            "properties": {
+              "break_sound": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Destruction."
+              },
+              "fall": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Landing on the block."
+              },
+              "hit": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Mining hits."
+              },
+              "interact": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Successful custom interaction."
+              },
+              "place": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Placement."
+              },
+              "step": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Footsteps."
+              }
+            },
+            "required": [
+              "place",
+              "break_sound",
+              "step",
+              "hit",
+              "interact",
+              "fall"
+            ],
+            "type": "object"
+          },
+          "BlockVariant": {
+            "additionalProperties": false,
+            "description": "Appearance selected by one full assignment of a block's properties.",
+            "properties": {
+              "model": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Override the default model for this combination."
+              },
+              "rotation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/BlockRotation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Replace the default rotation, independently of the model."
+              },
+              "when": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Every declared property must have a single allowed value.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "when",
+              "model",
+              "rotation"
+            ],
+            "type": "object"
+          },
+          "CarrierAssignment": {
+            "additionalProperties": false,
+            "description": "A persistent reservation for one logical block appearance.",
+            "properties": {
+              "family": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/CarrierFamily",
+                "description": "Family in which the slot is reserved."
+              },
+              "id": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/ContentId",
+                "description": "Permanent identity, independent of the block's editable key."
+              },
+              "retired": {
+                "description": "The block or override is absent from this release. Its slot stays reserved.",
+                "type": "boolean"
+              },
+              "slot": {
+                "description": "Stable index within the family, independent of declaration order.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "when": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Empty for the block's default appearance, otherwise the complete\nproperty selector of an explicit model or rotation override.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "when",
+              "family",
+              "slot",
+              "retired"
+            ],
+            "type": "object"
+          },
+          "CarrierFamily": {
+            "description": "Visual representation requested by a custom block.",
+            "oneOf": [
+              {
+                "const": "note_block",
+                "description": "Instrument, note and power combinations.",
+                "type": "string"
+              },
+              {
+                "const": "mushroom",
+                "description": "Mushroom cap or stem face combinations.",
+                "type": "string"
+              },
+              {
+                "const": "tripwire",
+                "description": "Thin, non-solid decorations.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+                "type": "string"
+              },
+              {
+                "const": "display_entity",
+                "description": "A separately rendered display with a profile-defined backing.",
+                "type": "string"
+              }
+            ]
+          },
+          "CollisionClass": {
+            "description": "Required physical shape in local block coordinates, independent of geometry.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "One solid cube.",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "description": "No solid collision.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "A solid bottom half.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Axis-aligned bounds measured in sixteenths of a block, in XYZ order.\nOnly exact matches for supported carrier shapes are accepted.",
+                "properties": {
+                  "custom": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "description": "Upper corner.",
+                        "items": {
+                          "format": "uint8",
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "min": {
+                        "description": "Lower corner.",
+                        "items": {
+                          "format": "uint8",
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "min",
+                      "max"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "custom"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DropEntry": {
+            "additionalProperties": false,
+            "description": "A probabilistic drop of a custom item from a block or mob.",
+            "properties": {
+              "chance": {
+                "description": "Probability of a successful roll.",
+                "format": "float",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "item": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/ContentId",
+                "description": "Permanent item ID."
+              },
+              "max": {
+                "description": "Largest count on a successful roll, inclusive.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "min": {
+                "description": "Smallest count on a successful roll.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "item",
+              "min",
+              "max",
+              "chance"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "ToolRequirement": {
+            "additionalProperties": false,
+            "description": "Select tools by a trusted item tag on the server.",
+            "properties": {
+              "required_for_drops": {
+                "description": "Suppress loot rolls when the held item lacks the tag.",
+                "type": "boolean"
+              },
+              "tag": {
+                "$ref": "#/components/schemas/block.get.Output/$defs/Key",
+                "description": "Vanilla or authored tool tag, without a leading hash."
+              }
+            },
+            "required": [
+              "tag",
+              "required_for_drops"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "An active definition with only its live appearance reservations.",
+        "properties": {
+          "assignments": {
+            "description": "Default first, then explicit overrides in selector order.",
+            "items": {
+              "$ref": "#/components/schemas/block.get.Output/$defs/CarrierAssignment"
+            },
+            "type": "array"
+          },
+          "block": {
+            "$ref": "#/components/schemas/block.get.Output/$defs/Block",
+            "description": "Gameplay rules and authored appearances, ordered by selector."
+          },
+          "id": {
+            "$ref": "#/components/schemas/block.get.Output/$defs/ContentId",
+            "description": "Permanent logical ID."
+          },
+          "key": {
+            "$ref": "#/components/schemas/block.get.Output/$defs/Key",
+            "description": "Editable namespaced key."
+          },
+          "schema_version": {
+            "description": "Compatible payload version.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "schema_version",
+          "block",
+          "assignments"
+        ],
+        "title": "RegisteredBlock",
+        "type": "object"
+      },
+      "block.list.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/block.list.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "ListInput",
+        "type": "object"
+      },
+      "block.list.Output": {
+        "$defs": {
+          "BlockSummary": {
+            "properties": {
+              "carrier": {
+                "$ref": "#/components/schemas/block.list.Output/$defs/CarrierFamily"
+              },
+              "collision": {
+                "$ref": "#/components/schemas/block.list.Output/$defs/CollisionClass"
+              },
+              "id": {
+                "$ref": "#/components/schemas/block.list.Output/$defs/ContentId"
+              },
+              "key": {
+                "$ref": "#/components/schemas/block.list.Output/$defs/Key"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "carrier",
+              "collision"
+            ],
+            "type": "object"
+          },
+          "CarrierFamily": {
+            "description": "Visual representation requested by a custom block.",
+            "oneOf": [
+              {
+                "const": "note_block",
+                "description": "Instrument, note and power combinations.",
+                "type": "string"
+              },
+              {
+                "const": "mushroom",
+                "description": "Mushroom cap or stem face combinations.",
+                "type": "string"
+              },
+              {
+                "const": "tripwire",
+                "description": "Thin, non-solid decorations.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+                "type": "string"
+              },
+              {
+                "const": "display_entity",
+                "description": "A separately rendered display with a profile-defined backing.",
+                "type": "string"
+              }
+            ]
+          },
+          "CollisionClass": {
+            "description": "Required physical shape in local block coordinates, independent of geometry.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "One solid cube.",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "description": "No solid collision.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "A solid bottom half.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Axis-aligned bounds measured in sixteenths of a block, in XYZ order.\nOnly exact matches for supported carrier shapes are accepted.",
+                "properties": {
+                  "custom": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "description": "Upper corner.",
+                        "items": {
+                          "format": "uint8",
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "min": {
+                        "description": "Lower corner.",
+                        "items": {
+                          "format": "uint8",
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "min",
+                      "max"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "custom"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/block.list.Output/$defs/BlockSummary"
+        },
+        "title": "Array_of_BlockSummary",
+        "type": "array"
+      },
+      "block.pool_status.Input": {
+        "$defs": {
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/block.pool_status.Input/$defs/ReleaseId"
+          },
+          "world": {
+            "$ref": "#/components/schemas/block.pool_status.Input/$defs/Key"
+          }
+        },
+        "required": [
+          "release",
+          "world"
+        ],
+        "title": "PoolInput",
+        "type": "object"
+      },
+      "block.pool_status.Output": {
+        "$defs": {
+          "CarrierFamily": {
+            "description": "Visual representation requested by a custom block.",
+            "oneOf": [
+              {
+                "const": "note_block",
+                "description": "Instrument, note and power combinations.",
+                "type": "string"
+              },
+              {
+                "const": "mushroom",
+                "description": "Mushroom cap or stem face combinations.",
+                "type": "string"
+              },
+              {
+                "const": "tripwire",
+                "description": "Thin, non-solid decorations.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+                "type": "string"
+              },
+              {
+                "const": "display_entity",
+                "description": "A separately rendered display with a profile-defined backing.",
+                "type": "string"
+              }
+            ]
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "PoolStatus": {
+            "description": "Usage of one configured family, excluding vanilla-only slots.",
+            "properties": {
+              "active": {
+                "description": "Slots occupied by active appearances.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "capacity": {
+                "description": "Configured number of eligible slots.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "family": {
+                "$ref": "#/components/schemas/block.pool_status.Output/$defs/CarrierFamily",
+                "description": "Family in the world's selected profile."
+              },
+              "free": {
+                "description": "Slots available for new appearances.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "retired": {
+                "description": "Inactive reservations retained for rollback or restoration.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "family",
+              "capacity",
+              "active",
+              "retired",
+              "free"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "pools": {
+            "items": {
+              "$ref": "#/components/schemas/block.pool_status.Output/$defs/PoolStatus"
+            },
+            "type": "array"
+          },
+          "world": {
+            "$ref": "#/components/schemas/block.pool_status.Output/$defs/Key"
+          }
+        },
+        "required": [
+          "world",
+          "pools"
+        ],
+        "title": "WorldPools",
+        "type": "object"
+      },
+      "block.preview.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/block.preview.Input/$defs/ContentId"
+          },
+          "properties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Supply exactly one value for each property. Omit for a stateless block.",
+            "type": "object"
+          },
+          "release": {
+            "$ref": "#/components/schemas/block.preview.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id"
+        ],
+        "title": "PreviewInput",
+        "type": "object"
+      },
+      "block.preview.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/block.preview.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/block.preview.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "BlockRotation": {
+            "additionalProperties": false,
+            "description": "Java model rotations about the block center, in degrees.",
+            "properties": {
+              "x": {
+                "default": 0,
+                "description": "Rotation around the X axis.",
+                "enum": [
+                  0,
+                  90,
+                  180,
+                  270
+                ],
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "default": 0,
+                "description": "Rotation around the Y axis.",
+                "enum": [
+                  0,
+                  90,
+                  180,
+                  270
+                ],
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "CarrierFamily": {
+            "description": "Visual representation requested by a custom block.",
+            "oneOf": [
+              {
+                "const": "note_block",
+                "description": "Instrument, note and power combinations.",
+                "type": "string"
+              },
+              {
+                "const": "mushroom",
+                "description": "Mushroom cap or stem face combinations.",
+                "type": "string"
+              },
+              {
+                "const": "tripwire",
+                "description": "Thin, non-solid decorations.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+                "type": "string"
+              },
+              {
+                "const": "display_entity",
+                "description": "A separately rendered display with a profile-defined backing.",
+                "type": "string"
+              }
+            ]
+          },
+          "CarrierState": {
+            "additionalProperties": false,
+            "description": "Family-local state in the Java carrier catalog. Never a protocol state ID.",
+            "properties": {
+              "family": {
+                "$ref": "#/components/schemas/block.preview.Output/$defs/CarrierFamily",
+                "description": "Determines collision and how to interpret the slot."
+              },
+              "slot": {
+                "description": "Stable index, including genuine vanilla states outside the custom pool.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "family",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "description": "Resolved model and bindings for one complete property assignment.",
+        "properties": {
+          "carrier": {
+            "$ref": "#/components/schemas/block.preview.Output/$defs/CarrierState",
+            "description": "The release's presentation slot."
+          },
+          "model": {
+            "$ref": "#/components/schemas/block.preview.Output/$defs/AssetRef",
+            "description": "Frozen geometry selected by the variant, or the default geometry."
+          },
+          "rotation": {
+            "$ref": "#/components/schemas/block.preview.Output/$defs/BlockRotation",
+            "description": "Effective Java blockstate rotations in degrees."
+          },
+          "textures": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/block.preview.Output/$defs/AssetRef"
+            },
+            "description": "Authored texture substitutions.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "model",
+          "textures",
+          "rotation",
+          "carrier"
+        ],
+        "title": "BlockPreview",
+        "type": "object"
+      },
       "environment.create.Input": {
         "$defs": {
           "NetworkId": {
@@ -25961,6 +27063,350 @@
         ],
         "summary": "Inspect batch receipts and recovery instructions",
         "x-capability": "plans.batch",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/block.get": {
+      "post": {
+        "description": "Return the published definition and its carrier assignments.",
+        "operationId": "block.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/block.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/block.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect one custom block by permanent ID",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/block.list": {
+      "post": {
+        "description": "Return editable keys, carrier families and collision classes in permanent ID order.",
+        "operationId": "block.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/block.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/block.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List custom blocks in a published release",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/block.pool_status": {
+      "post": {
+        "description": "Count active, retired and available slots in each carrier pool of the published world.",
+        "operationId": "block.pool_status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/block.pool_status.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/block.pool_status.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect carrier capacity for one world",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/block.preview": {
+      "post": {
+        "description": "Return the model, textures, rotation and allocated carrier for a complete state.",
+        "operationId": "block.preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/block.preview.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/block.preview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Resolve a custom block appearance",
+        "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

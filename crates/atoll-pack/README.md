@@ -67,7 +67,7 @@ Use the previous manifest's `allocations` for the same target. The compiler
 keeps selectors reserved across renames and deletions. The manifest's
 `item_carriers` maps active item IDs to vanilla materials. The private
 registry stores the compiled `item_patches` alongside the source and retained
-selectors. Compiler revision 3 verifies these bindings on load. Rebuild older
+selectors. Compiler revision 4 verifies these bindings on load. Rebuild older
 releases with their retained allocations before using the item registry.
 
 An item can reference a Java model or a Blockbench project. The compiler
@@ -86,6 +86,21 @@ the definitions. `CompileOptions::fallbacks` can supply missing base fallbacks
 in the runtime registry without changing the frozen source. Both paths use
 the same material and label validation. Conflicting settings fail compilation.
 Settings for other layers remain in the manifest for the layer's renderer.
+
+## Custom blocks
+
+Compile one world per release and target. Set `CompileOptions::world` and
+`pools` and retain the same world's `previous` allocations. A world can narrow
+the target's slots. Each generated blockstate file preserves the vanilla
+variants and reserves alternatives for genuine states displaced by custom
+models. Overlays cannot replace those mappings. Declare collision-compatible
+fallback states directly on each block.
+
+Use `PackManifest::registries` with verified private registry bytes to load
+both blocks and items, or `PackHost::block_registry` for a published build.
+Pass `PackSession::base_usable(release)` to the chunk encoder after activation.
+See the [world and hook contract](../../docs/development/custom-blocks.md)
+for supported shapes, vanilla substitutions and migration from earlier builds.
 
 ## Publish and fetch
 

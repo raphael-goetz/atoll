@@ -8,6 +8,10 @@
 //! Publication requires no [`Severity::Error`] diagnostics and a successful
 //! [`ContentSet::plan_carriers`] for the world profile. The asset pipeline verifies
 //! blob contents, and the operation registry authorizes actions at execution.
+//!
+//! A [BlockRegistry] resolves permanent IDs and property sets for one world.
+//! [BlockChunk] keeps committed logical states and carriers together and
+//! supplies the shared encoder for chunk and block updates.
 
 mod actors;
 mod blocks;

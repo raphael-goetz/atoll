@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
-    ContentId, ContentSet, Definition, ItemComponents, ItemFallback, ItemRegistry, Key,
-    SCHEMA_VERSION,
+    BlockRegistry, ContentId, ContentSet, Definition, ItemComponents, ItemFallback, ItemRegistry,
+    Key, SCHEMA_VERSION,
 };
 use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
@@ -19,8 +19,8 @@ use super::{
 };
 
 // Increment when archive or registry generation changes independently of the
-// workspace version. Revision 3 binds compiled item patches to their carriers.
-const COMPILER_REVISION: u32 = 3;
+// workspace version. Revision 4 scopes block pools and reserves vanilla visuals.
+const COMPILER_REVISION: u32 = 4;
 
 // Step 33 records predate the versioned stack. Keep their allocations readable
 // for a rebuild, but only accept registries binding all downloads for hosting.
@@ -409,13 +409,24 @@ impl PackManifest {
                 .ok_or_else(|| integrity("/files"))?;
             verify_members(zip, files)?;
         }
-        self.item_registry(registry).map(|_| ())
+        self.registries(registry).map(|_| ())
     }
 
     /// Load the authoritative items from the private registry of this trusted
     /// manifest. Recheck the frozen source, target, allocations and every patch
     /// without needing to reopen the already verified ZIPs on a server.
     pub fn item_registry(&self, registry: &[u8]) -> Result<ItemRegistry, Diagnostic> {
+        self.registries(registry).map(|(items, _)| items)
+    }
+
+    /// Resolve active blocks and vanilla substitutions from a verified,
+    /// world-specific build. Recheck all pool restrictions and reservations.
+    pub fn block_registry(&self, registry: &[u8]) -> Result<BlockRegistry, Diagnostic> {
+        self.registries(registry).map(|(_, blocks)| blocks)
+    }
+
+    /// Load the matching gameplay registries together at a release boundary.
+    pub fn registries(&self, registry: &[u8]) -> Result<(ItemRegistry, BlockRegistry), Diagnostic> {
         if self.target != self.target.target.profile() {
             return Err(integrity("/target"));
         }
@@ -479,7 +490,8 @@ impl PackManifest {
                 return Err(integrity(&format!("/allocations/item_models/{}", entry.id)));
             }
         }
-        Ok(items)
+        let blocks = data.allocations.block_registry(&data.content)?;
+        Ok((items, blocks))
     }
 }
 

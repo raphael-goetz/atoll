@@ -2,13 +2,12 @@
 //! describe a proposed stack and recipient. They confer no inventory authority.
 
 use atoll_content::{ItemPreview, ItemRegistry, ItemStack, Key, RegisteredItem, StackError};
-use atoll_kraken::distribution::Grant;
-use atoll_pack::{compiler::Target, host::PackHost};
+use atoll_pack::host::PackHost;
 use atoll_types::{ApiError, ContentId, ErrorCode, PlayerId, ReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Context, Operation, ReadOperation, RegistrationError, Registry, Risk, WriteServices};
+use crate::{Context, Operation, ReadOperation, RegistrationError, Registry, Risk, packs};
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(List)?;
@@ -23,22 +22,7 @@ async fn query<T: Send + 'static>(
     release: ReleaseId,
     read: impl FnOnce(&ItemRegistry) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    // A projected Kraken consumer may only see selected fields. The compiled
-    // registry contains complete definitions and cannot honor that projection.
-    if ctx.service::<Grant>().is_ok() {
-        return Err(ApiError::new(
-            ErrorCode::Forbidden,
-            "Restricted content view",
-        ));
-    }
-    let host = PackHost::new(ctx.service::<WriteServices>()?.store.clone());
-    let scope = ctx.principal.scope.clone();
-    tokio::task::spawn_blocking(move || {
-        let items = host.item_registry(&scope, release, Target::Java26_4_1)?;
-        read(&items)
-    })
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal, "Item registry worker stopped"))?
+    packs::query_registry(ctx, release, PackHost::item_registry, read).await
 }
 
 fn rejection(reason: StackError) -> ApiError {

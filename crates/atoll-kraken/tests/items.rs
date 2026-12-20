@@ -113,6 +113,9 @@ fn draft_add_freezes_the_proposal_and_its_remainder_through_rollback() -> TestRe
     let expected = cms.draft(draft.id)?.edit_version;
     let candidate = cms.submit_with(draft.id, expected, |graph| {
         let content = cms.item_content(graph, assets.clone())?;
+        // A combined block build must see the same proposed loot items even
+        // before any of their authoring heads have been materialized.
+        assert_eq!(cms.block_content(graph, assets.clone())?, content);
         assert_eq!(content.entries.len(), 2);
         assert_eq!(content.entry(id).unwrap().key.as_str(), "port:pouch");
         assert_eq!(graph[&leaf.id].reference(), leaf.reference());

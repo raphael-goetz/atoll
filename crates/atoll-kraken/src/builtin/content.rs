@@ -1,0 +1,141 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_content::{
+    AssetHash, ContentId, ContentSet, Definition, Dependencies, Diagnostic, Entry, Key, Kind,
+    SCHEMA_VERSION, Severity,
+};
+use atoll_store::{BlobId, Storage};
+use atoll_types::{ApiError, ErrorCode};
+use serde_json::json;
+
+use super::{BLOCK, ITEM};
+use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
+
+const FONT: &str = "atoll.font";
+const SOUND: &str = "atoll.sound";
+
+fn key(row: &RevisionMetadata) -> Result<Key> {
+    row.key
+        .as_str()
+        .parse()
+        .map_err(|_| field_error(row.id, "/key", "use a valid namespaced content key"))
+}
+
+// Content keys also forbid segments made up entirely of dots.
+pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
+    if matches!(row.schema.as_str(), ITEM | BLOCK) {
+        key(row)?;
+    }
+    Ok(())
+}
+
+// Nullable references and references nested in lists cannot all be expressed
+// by the schema's list of fixed, non-null JSON Pointers.
+pub(super) fn dependencies(
+    id: ContentId,
+    (deps, diagnostics): (Dependencies, Vec<Diagnostic>),
+) -> Result<Vec<Dependency>> {
+    if let Some(problem) = diagnostics
+        .into_iter()
+        .find(|d| d.severity == Severity::Error)
+    {
+        return Err(super::Problem::new(problem.path, problem.message).api(id));
+    }
+    deps.references
+        .into_iter()
+        .map(|edge| {
+            let schema = match edge.expected {
+                Kind::Item => ITEM,
+                Kind::Font => FONT,
+                Kind::Sound => SOUND,
+                _ => {
+                    return Err(field_error(
+                        id,
+                        &edge.path,
+                        "unsupported content dependency",
+                    ));
+                }
+            };
+            Ok(Dependency {
+                path: edge.path,
+                id: edge.target,
+                schema: schema.into(),
+            })
+        })
+        .collect()
+}
+
+impl<S: Storage> Kraken<S> {
+    pub(super) fn frozen_content(
+        &self,
+        graph: &BTreeMap<ContentId, RevisionMetadata>,
+        assets: BTreeMap<Key, AssetHash>,
+        roots: &[&str],
+    ) -> Result<ContentSet> {
+        let mut pending: Vec<_> = graph
+            .values()
+            .filter(|row| roots.contains(&row.schema.as_str()))
+            .map(|row| row.id)
+            .collect();
+        let mut selected = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if selected.insert(id) {
+                let row = graph
+                    .get(&id)
+                    .filter(|row| row.id == id && !row.tombstone)
+                    .ok_or_else(|| field_error(id, "/id", "select a live release entry"))?;
+                pending.extend(row.dependencies.iter().map(|edge| edge.id));
+            }
+        }
+
+        let mut content = ContentSet {
+            assets,
+            ..ContentSet::default()
+        };
+        for id in selected {
+            let row = &graph[&id];
+            if row.schema_version != SCHEMA_VERSION {
+                return Err(field_error(
+                    id,
+                    "/schema_version",
+                    "unsupported content version",
+                ));
+            }
+            let bytes = self
+                .store
+                .blobs()
+                .get(row.digest)
+                .map_err(atoll_store::Error::from)?;
+            if BlobId::digest(&bytes) != row.digest {
+                return Err(ApiError::new(
+                    ErrorCode::Internal,
+                    "invalid content revision digest",
+                ));
+            }
+            let definition = match row.schema.as_str() {
+                ITEM => serde_json::from_slice(&bytes).map(Definition::Item),
+                BLOCK => serde_json::from_slice(&bytes).map(Definition::Block),
+                FONT => serde_json::from_slice(&bytes).map(Definition::Font),
+                SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
+                _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
+            }
+            .map_err(|_| field_error(id, "/payload", "invalid release payload"))?;
+            content.entries.push(Entry {
+                id,
+                key: key(row)?,
+                schema_version: row.schema_version,
+                definition,
+            });
+        }
+        if let Some(problem) = content
+            .validate()
+            .into_iter()
+            .find(|d| d.severity == Severity::Error)
+        {
+            let mut error = ApiError::new(ErrorCode::InvalidInput, problem.message);
+            error.details = json!({"path": problem.path, "code": problem.code});
+            return Err(error);
+        }
+        Ok(content)
+    }
+}

@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use atoll_content::{AllocationManifest, CarrierFamily, CarrierFamily::*, CarrierPools, ContentId};
+use atoll_content::{
+    AllocationManifest, BlockRotation, CarrierFamily, CarrierFamily::*, CarrierPools, CarrierState,
+    ContentId,
+};
 use serde_json::{Value, json};
 
 // Keep the 1.21.4 order for both targets. The pinned engine places the extra
@@ -43,6 +46,20 @@ const MUSHROOMS: [&str; 3] = [
     "minecraft:mushroom_stem",
 ];
 const FACES: [&str; 6] = ["down", "east", "north", "south", "up", "west"];
+// First five are candidates, last five their vanilla visual equivalents.
+// Only dry bottom states participate. No fluid or top state is substituted.
+const SLABS: [&str; 10] = [
+    "minecraft:petrified_oak_slab",
+    "minecraft:waxed_cut_copper_slab",
+    "minecraft:waxed_exposed_cut_copper_slab",
+    "minecraft:waxed_weathered_cut_copper_slab",
+    "minecraft:waxed_oxidized_cut_copper_slab",
+    "minecraft:oak_slab",
+    "minecraft:cut_copper_slab",
+    "minecraft:exposed_cut_copper_slab",
+    "minecraft:weathered_cut_copper_slab",
+    "minecraft:oxidized_cut_copper_slab",
+];
 
 fn note_states(pack_format: u32) -> u32 {
     let instruments = if pack_format == 46 {
@@ -54,14 +71,17 @@ fn note_states(pack_format: u32) -> u32 {
 }
 
 pub(super) fn pools(pack_format: u32) -> CarrierPools {
-    // Reserve the ordinary note block, each solid cap/stem, and every armed
-    // tripwire. Worlds can narrow this further. Genuine vanilla states that
-    // share an allocated selector need runtime substitution before delivery.
+    let slots = |family, count| {
+        (0..count)
+            .filter(|&slot| CarrierState { family, slot }.is_custom_slot())
+            .collect()
+    };
     CarrierPools {
         slots: BTreeMap::from([
-            (NoteBlock, (1..note_states(pack_format)).collect()),
-            (Mushroom, (0..192).filter(|n| n % 64 != 0).collect()),
-            (Tripwire, (64..128).collect()),
+            (NoteBlock, slots(NoteBlock, note_states(pack_format))),
+            (Mushroom, slots(Mushroom, 192)),
+            (Tripwire, slots(Tripwire, 128)),
+            (Slab, slots(Slab, SLABS.len() as u32)),
             (DisplayEntity, (0..4096).collect()),
         ]),
     }
@@ -105,11 +125,25 @@ pub fn carrier_state(family: CarrierFamily, slot: u32) -> Option<(&'static str, 
                 bit(8)
             ),
         )),
+        Slab => Some((
+            *SLABS.get(slot as usize)?,
+            "type=bottom,waterlogged=false".into(),
+        )),
         Tripwire | DisplayEntity => None,
     }
 }
 
-type Models = BTreeMap<(ContentId, BTreeMap<String, String>), String>;
+type Models = BTreeMap<(ContentId, BTreeMap<String, String>), Value>;
+
+pub(super) fn application(model: &str, rotation: BlockRotation) -> Value {
+    let mut value = json!({"model": model});
+    for (axis, degrees) in [("x", rotation.x), ("y", rotation.y)] {
+        if degrees != 0 {
+            value[axis] = json!(degrees);
+        }
+    }
+    value
+}
 
 /// Replacing a Java blockstate resource replaces the whole file. Supply one
 /// non-overlapping variant for every state of each affected vanilla block.
@@ -118,15 +152,31 @@ pub(super) fn blockstates(
     models: &Models,
     pack_format: u32,
 ) -> BTreeMap<String, Value> {
+    let mut files = BTreeMap::new();
     let mut custom = BTreeMap::new();
     for entry in &assignments.assignments {
         if !entry.retired
             && let Some(model) = models.get(&(entry.id, entry.when.clone()))
         {
-            custom.insert((entry.family, entry.slot), model);
+            if entry.family == Slab {
+                slab(&mut files, entry.state(), model);
+                continue;
+            }
+            custom.insert((entry.family, entry.slot), model.clone());
+            // A displaced mushroom needs its exact face mask, even beside
+            // a real note block occupying the same reserved visual slot.
+            if entry.family == Mushroom
+                && let Some(alias) = entry.state().vanilla_replacement()
+                && let Some((block, _)) = carrier_state(Mushroom, entry.slot)
+            {
+                let name = block.trim_start_matches("minecraft:");
+                custom.insert(
+                    (alias.family, alias.slot),
+                    mushroom_model(&mut files, name, entry.slot % 64),
+                );
+            }
         }
     }
-    let mut files = BTreeMap::new();
     for (family, range) in [
         (NoteBlock, 0..note_states(pack_format)),
         (Mushroom, 0..64),
@@ -146,13 +196,13 @@ pub(super) fn blockstates(
                 continue;
             };
             let name = block.trim_start_matches("minecraft:");
-            let apply = match custom.get(&(family, slot)) {
-                Some(model) => json!({"model": model}),
+            let apply = match custom.remove(&(family, slot)) {
+                Some(model) => model,
                 None => match family {
                     NoteBlock => json!({"model":"minecraft:block/note_block"}),
                     Mushroom => mushroom_model(&mut files, name, slot % 64),
                     Tripwire => tripwire_model(slot),
-                    DisplayEntity => continue,
+                    Slab | DisplayEntity => continue,
                 },
             };
             let file = files
@@ -162,6 +212,35 @@ pub(super) fn blockstates(
         }
     }
     files
+}
+
+fn slab(files: &mut BTreeMap<String, Value>, state: CarrierState, model: &Value) {
+    let Some((block, selector)) = carrier_state(Slab, state.slot) else {
+        return;
+    };
+    let Some((base, _)) = state
+        .vanilla_replacement()
+        .and_then(|s| carrier_state(s.family, s.slot))
+    else {
+        return;
+    };
+    let name = block.trim_start_matches("minecraft:");
+    let base = base.trim_start_matches("minecraft:");
+    let double = if base == "oak_slab" {
+        "oak_planks"
+    } else {
+        base.trim_end_matches("_slab")
+    };
+    let variants = json!({
+        (selector): model,
+        "type=bottom,waterlogged=true": {"model": format!("minecraft:block/{base}")},
+        "type=top": {"model": format!("minecraft:block/{base}_top")},
+        "type=double": {"model": format!("minecraft:block/{double}")},
+    });
+    files.insert(
+        format!("assets/minecraft/blockstates/{name}.json"),
+        json!({"variants": variants}),
+    );
 }
 
 // Vanilla mushrooms use six independently rotated multipart faces. A variants
@@ -247,7 +326,7 @@ mod tests {
     #[test]
     fn notes_include_only_the_targets_instruments_and_restore_retired_states() {
         let id = "cnt_00000000000000000000000001".parse().unwrap();
-        let models = Models::from([((id, BTreeMap::new()), "demo:block/custom".into())]);
+        let models = Models::from([((id, BTreeMap::new()), json!({"model":"demo:block/custom"}))]);
         let mut allocation = plan_carriers(
             [(id, NoteBlock)],
             &pools(46),
@@ -282,8 +361,8 @@ mod tests {
         let a = "cnt_00000000000000000000000001".parse().unwrap();
         let b = "cnt_00000000000000000000000002".parse().unwrap();
         let models = Models::from([
-            ((a, BTreeMap::new()), "demo:block/full".into()),
-            ((b, BTreeMap::new()), "demo:block/thin".into()),
+            ((a, BTreeMap::new()), json!({"model":"demo:block/full"})),
+            ((b, BTreeMap::new()), json!({"model":"demo:block/thin"})),
         ]);
         let allocation = plan_carriers(
             [(a, Mushroom), (b, Tripwire)],

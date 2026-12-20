@@ -49,7 +49,7 @@ mod rigs;
 
 use std::collections::{BTreeMap, HashMap};
 
-use atoll_content::{CarrierPools, ContentSet, Severity};
+use atoll_content::{CarrierPools, ContentSet, Key, Severity};
 use atoll_model::BakeProfile;
 use atoll_store::{BlobError, BlobId, BlobStore};
 use serde::{Deserialize, Serialize};
@@ -144,9 +144,12 @@ impl Target {
 pub struct CompileOptions<'a> {
     /// Explicit pack target.
     pub target: Target,
+    /// World that owns this build's block reservations. Defaults to the overworld.
+    pub world: Option<&'a Key>,
     /// Last successful allocations for this world and target.
     pub previous: Option<&'a Allocations>,
-    /// Optional subset of the target pools allowed by this world.
+    /// Subset of target pools allowed by this world. Omission retains a previous
+    /// restriction, or selects the target defaults on the first build.
     pub pools: Option<&'a CarrierPools>,
     /// In-memory base packs, in precedence order.
     pub overlays: &'a [Overlay],
@@ -165,6 +168,7 @@ impl CompileOptions<'_> {
     pub fn new(target: Target) -> Self {
         Self {
             target,
+            world: None,
             previous: None,
             pools: None,
             overlays: &[],

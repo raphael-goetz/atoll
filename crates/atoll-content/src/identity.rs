@@ -37,6 +37,11 @@ impl TryFrom<String> for Key {
 }
 
 impl Key {
+    /// Default world for builds that predate explicitly scoped block pools.
+    pub fn overworld() -> Self {
+        Self("minecraft:overworld".into())
+    }
+
     /// The full namespaced key.
     pub fn as_str(&self) -> &str {
         &self.0
