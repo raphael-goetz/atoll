@@ -12,6 +12,7 @@ pub mod control;
 pub mod jobs;
 mod maps;
 mod mutation;
+mod packs;
 pub(crate) mod plans;
 mod system;
 
@@ -163,6 +164,7 @@ impl Registry {
         })?;
         jobs::register(&mut registry)?;
         maps::register(&mut registry)?;
+        packs::register(&mut registry)?;
         plans::register(&mut registry)?;
         Ok(registry)
     }

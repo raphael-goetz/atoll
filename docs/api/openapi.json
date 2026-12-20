@@ -8681,6 +8681,449 @@
         "title": "Transition",
         "type": "object"
       },
+      "pack.delivery.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/pack.delivery.Input/$defs/ReleaseId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.delivery.Input/$defs/Target",
+            "default": "java-26.4.1"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "pack.delivery.Output": {
+        "$defs": {
+          "DeliveryPack": {
+            "description": "Delivery data for one layer. The URL and hashes are cache keys across pushes.",
+            "properties": {
+              "dependencies": {
+                "description": "Names of preceding layers this one requires.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "digest": {
+                "description": "BLAKE3 of the complete ZIP.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Layer name unique within this release.",
+                "type": "string"
+              },
+              "order": {
+                "description": "Zero-based load position.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "required": {
+                "description": "Block the content gate until this layer is applied.",
+                "type": "boolean"
+              },
+              "sha1": {
+                "description": "Lowercase Java SHA-1 of the complete ZIP.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Exact ZIP length in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "description": "Absolute, publicly reachable URL.",
+                "type": "string"
+              },
+              "uuid": {
+                "description": "Fresh protocol identifier for this push, never a storage key.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "uuid",
+              "name",
+              "order",
+              "required",
+              "dependencies",
+              "url",
+              "sha1",
+              "digest",
+              "size"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "One ordered offer for a single connection. Request a fresh one for a retry.",
+        "properties": {
+          "manifest": {
+            "description": "BLAKE3 address of the matching server-side manifest.",
+            "type": "string"
+          },
+          "packs": {
+            "description": "Base first, overlays in increasing precedence.",
+            "items": {
+              "$ref": "#/components/schemas/pack.delivery.Output/$defs/DeliveryPack"
+            },
+            "type": "array"
+          },
+          "release": {
+            "$ref": "#/components/schemas/pack.delivery.Output/$defs/ReleaseId",
+            "description": "Immutable release to register with the session."
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.delivery.Output/$defs/Target",
+            "description": "Compiler profile for the whole stack."
+          }
+        },
+        "required": [
+          "release",
+          "target",
+          "manifest",
+          "packs"
+        ],
+        "title": "Delivery",
+        "type": "object"
+      },
+      "pack.list.Input": {
+        "additionalProperties": false,
+        "title": "ListInput",
+        "type": "object"
+      },
+      "pack.list.Output": {
+        "$defs": {
+          "Artifact": {
+            "description": "Content address and exact byte length of an artifact or archive member.",
+            "properties": {
+              "blake3": {
+                "description": "Lowercase BLAKE3 storage address.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Number of bytes before any further compression.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "blake3",
+              "size"
+            ],
+            "type": "object"
+          },
+          "HostedRelease": {
+            "description": "Public delivery metadata. The private manifest also retains allocations,\nfallback representations, source revisions and rig data.",
+            "properties": {
+              "manifest": {
+                "description": "BLAKE3 of the canonical build manifest.",
+                "type": "string"
+              },
+              "packs": {
+                "description": "Ordered, separately cacheable ZIPs.",
+                "items": {
+                  "$ref": "#/components/schemas/pack.list.Output/$defs/PackLayer"
+                },
+                "type": "array"
+              },
+              "registry": {
+                "description": "BLAKE3 of the verified, server-only registry.",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/pack.list.Output/$defs/ReleaseId",
+                "description": "Immutable release identity assigned by the content owner."
+              },
+              "target": {
+                "$ref": "#/components/schemas/pack.list.Output/$defs/Target",
+                "description": "One release may be compiled for multiple profiles."
+              }
+            },
+            "required": [
+              "release",
+              "target",
+              "manifest",
+              "registry",
+              "packs"
+            ],
+            "type": "object"
+          },
+          "PackLayer": {
+            "description": "One immutable ZIP in a release's low-to-high priority stack.",
+            "properties": {
+              "dependencies": {
+                "description": "Earlier layers needed to use these resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Unique name within the release.",
+                "type": "string"
+              },
+              "order": {
+                "description": "Zero-based push order, starting with `base`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pack": {
+                "$ref": "#/components/schemas/pack.list.Output/$defs/Artifact",
+                "description": "Storage address and exact download size."
+              },
+              "required": {
+                "description": "Whether this layer gates dependent content.",
+                "type": "boolean"
+              },
+              "sha1": {
+                "description": "Forty lowercase hexadecimal digits for Java delivery.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "order",
+              "required",
+              "dependencies",
+              "pack",
+              "sha1"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/pack.list.Output/$defs/HostedRelease"
+        },
+        "title": "Array_of_HostedRelease",
+        "type": "array"
+      },
+      "pack.publish.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/pack.publish.Input/$defs/ReleaseId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.publish.Input/$defs/Target",
+            "default": "java-26.4.1"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "pack.publish.Output": {
+        "$defs": {
+          "Artifact": {
+            "description": "Content address and exact byte length of an artifact or archive member.",
+            "properties": {
+              "blake3": {
+                "description": "Lowercase BLAKE3 storage address.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Number of bytes before any further compression.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "blake3",
+              "size"
+            ],
+            "type": "object"
+          },
+          "PackLayer": {
+            "description": "One immutable ZIP in a release's low-to-high priority stack.",
+            "properties": {
+              "dependencies": {
+                "description": "Earlier layers needed to use these resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Unique name within the release.",
+                "type": "string"
+              },
+              "order": {
+                "description": "Zero-based push order, starting with `base`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pack": {
+                "$ref": "#/components/schemas/pack.publish.Output/$defs/Artifact",
+                "description": "Storage address and exact download size."
+              },
+              "required": {
+                "description": "Whether this layer gates dependent content.",
+                "type": "boolean"
+              },
+              "sha1": {
+                "description": "Forty lowercase hexadecimal digits for Java delivery.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "order",
+              "required",
+              "dependencies",
+              "pack",
+              "sha1"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Public delivery metadata. The private manifest also retains allocations,\nfallback representations, source revisions and rig data.",
+        "properties": {
+          "manifest": {
+            "description": "BLAKE3 of the canonical build manifest.",
+            "type": "string"
+          },
+          "packs": {
+            "description": "Ordered, separately cacheable ZIPs.",
+            "items": {
+              "$ref": "#/components/schemas/pack.publish.Output/$defs/PackLayer"
+            },
+            "type": "array"
+          },
+          "registry": {
+            "description": "BLAKE3 of the verified, server-only registry.",
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/pack.publish.Output/$defs/ReleaseId",
+            "description": "Immutable release identity assigned by the content owner."
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.publish.Output/$defs/Target",
+            "description": "One release may be compiled for multiple profiles."
+          }
+        },
+        "required": [
+          "release",
+          "target",
+          "manifest",
+          "registry",
+          "packs"
+        ],
+        "title": "HostedRelease",
+        "type": "object"
+      },
       "plan.approve.Input": {
         "$defs": {
           "PlanId": {
@@ -11212,6 +11655,141 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
   "paths": {
+    "/packs/{digest}.zip": {
+      "get": {
+        "operationId": "downloadPack",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "Complete pack",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "ETag": {
+                "description": "Quoted ZIP digest",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "Single byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Cached representation is current"
+          },
+          "404": {
+            "description": "Unknown public ZIP"
+          },
+          "416": {
+            "description": "Unsatisfiable byte range"
+          },
+          "429": {
+            "description": "Peer rate limit exceeded"
+          },
+          "503": {
+            "description": "Pack host unavailable or at capacity"
+          }
+        },
+        "security": [],
+        "summary": "Read an immutable published resource pack by BLAKE3 digest"
+      },
+      "head": {
+        "operationId": "statPack",
+        "responses": {
+          "200": {
+            "description": "Complete pack",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "ETag": {
+                "description": "Quoted ZIP digest",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Cached representation is current"
+          },
+          "404": {
+            "description": "Unknown public ZIP"
+          },
+          "429": {
+            "description": "Peer rate limit exceeded"
+          },
+          "503": {
+            "description": "Pack host unavailable or at capacity"
+          }
+        },
+        "security": [],
+        "summary": "Read an immutable published resource pack by BLAKE3 digest"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "digest",
+          "required": true,
+          "schema": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        {
+          "in": "header",
+          "name": "If-None-Match",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
     "/v1/events": {
       "get": {
         "description": "Offer both subprotocols. Acknowledge each event cursor. Reconnect with a new ticket after a reset.",
@@ -15951,6 +16529,305 @@
         "summary": "Acknowledge one lifecycle transition for this node's assignment",
         "x-capability": "node.report",
         "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/pack.delivery": {
+      "post": {
+        "description": "Returns public URLs, digests, Java SHA-1 hashes and fresh push UUIDs. Obtain a new offer for each connection or retry.",
+        "operationId": "pack.delivery",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/pack.delivery.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/pack.delivery.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Resolve an ordered pack offer for a published release",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/pack.list": {
+      "post": {
+        "description": "Return ordered layer metadata for published releases in the current scope.",
+        "operationId": "pack.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/pack.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/pack.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List hosted packs grouped by release and target",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/pack.publish": {
+      "post": {
+        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together without changing the environment head or offering packs to players.",
+        "operationId": "pack.publish",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/pack.publish.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/pack.publish.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Publish a verified release stack at immutable public URLs",
+        "x-capability": "content.publish",
+        "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
         "x-version": 1
