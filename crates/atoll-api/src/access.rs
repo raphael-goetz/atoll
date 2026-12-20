@@ -185,9 +185,17 @@ async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiEr
         .map_err(|_| invalid("Invalid scope"))?;
     let secret = secret.to_owned();
     let auth = api.auth.clone();
+    // The staff client obtains a stateless CSRF proof before every POST,
+    // including a write-free scan. Leave activity tracking to the operation.
+    let snapshot = operation.is_some_and(|name| api.registry.write_free_scan(name))
+        || (request.method() == Method::GET && request.uri().path() == "/v1/session/csrf");
     tokio::task::spawn_blocking(move || {
-        auth.authenticate(&secret, kind, scope)
-            .map(|p| auth.context(p))
+        let principal = if snapshot {
+            auth.authenticate_snapshot(&secret, kind, scope)?
+        } else {
+            auth.authenticate(&secret, kind, scope)?
+        };
+        Ok::<_, ApiError>(auth.context(principal))
     })
     .await
     .map_err(|_| internal())?

@@ -13167,6 +13167,789 @@
         "title": "Page",
         "type": "object"
       },
+      "kraken.import.octopus.apply.Input": {
+        "additionalProperties": false,
+        "description": "Small, exact approval input. The digest covers all decisions, the source,\nmapping configuration and the development state inspected by the planner.",
+        "properties": {
+          "create": {
+            "description": "First proposals for new entries.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "digest": {
+            "description": "Lowercase BLAKE3 of the reviewed scan.",
+            "type": "string"
+          },
+          "excluded": {
+            "description": "Transient or operational rows.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "Network-local, operator-defined source alias.",
+            "type": "string"
+          },
+          "quarantined": {
+            "description": "Rows requiring manual intervention.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unchanged": {
+            "description": "Versions already mapped with identical content.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "update": {
+            "description": "Replacements or additional versions.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profile",
+          "digest",
+          "create",
+          "update",
+          "unchanged",
+          "excluded",
+          "quarantined"
+        ],
+        "title": "Summary",
+        "type": "object"
+      },
+      "kraken.import.octopus.apply.Output": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/kraken.import.octopus.apply.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "kraken.import.octopus.plan.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "description": "Name of an operator-configured source and mapping for this network.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "kraken.import.octopus.plan.Output": {
+        "$defs": {
+          "Action": {
+            "description": "Disposition of one returned record.",
+            "oneOf": [
+              {
+                "const": "create",
+                "description": "First version for a new ID.",
+                "type": "string"
+              },
+              {
+                "const": "update",
+                "description": "New draft value for an entry.",
+                "type": "string"
+              },
+              {
+                "const": "unchanged",
+                "description": "Existing verified provenance.",
+                "type": "string"
+              },
+              {
+                "const": "exclude",
+                "description": "Deliberate policy exclusion.",
+                "type": "string"
+              },
+              {
+                "const": "quarantine",
+                "description": "Unverified or ambiguous content.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ContentKey": {
+            "description": "A human-readable lookup key such as `lobby:menu/navigator`.\n\nThe namespace and each slash-separated path component consist of lowercase\nASCII letters, digits, dots, underscores or hyphens. Empty components and\nthe special components `.` and `..` are forbidden.",
+            "type": "string"
+          },
+          "Decision": {
+            "description": "A payload-free decision. Untrusted and operational keys use opaque hashes.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/Action",
+                "description": "Intended effect."
+              },
+              "digest": {
+                "description": "Canonical source value digest.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Verified source key or redacted fingerprint.",
+                "type": "string"
+              },
+              "mapping": {
+                "description": "Mapping position (one-based), or zero for schema inference.",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Safe reason for a skipped record.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "revision": {
+                "description": "Octopus preserved revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Verified destination, absent for rejected rows."
+              },
+              "version": {
+                "description": "Octopus write version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "version",
+              "revision",
+              "digest",
+              "mapping",
+              "action",
+              "reason",
+              "target"
+            ],
+            "type": "object"
+          },
+          "Gap": {
+            "description": "Inclusive range of write versions absent from a source snapshot.",
+            "properties": {
+              "first": {
+                "description": "First unavailable version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "key": {
+                "description": "Verified authored source key.",
+                "type": "string"
+              },
+              "last": {
+                "description": "Last unavailable version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "Reconciliation": {
+            "description": "Reconcile accepted source rows with the same ordered set of draft revisions.",
+            "properties": {
+              "mapped_digest": {
+                "description": "Ordered digest after the declared conversion.",
+                "type": "string"
+              },
+              "mapping": {
+                "description": "Mapping number, with zero denoting inference.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source_count": {
+                "description": "Verified input versions.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source_digest": {
+                "description": "Ordered digest before field and reference conversion.",
+                "type": "string"
+              },
+              "target_count": {
+                "description": "Proposed or independently read-back target versions.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target_digest": {
+                "description": "Must equal the mapped digest.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mapping",
+              "source_count",
+              "source_digest",
+              "mapped_digest",
+              "target_count",
+              "target_digest"
+            ],
+            "type": "object"
+          },
+          "RevisionRef": {
+            "description": "A network-local pin for a draft or immutable release manifest.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/ContentId",
+                "description": "Permanent identity, independent of the current lookup key."
+              },
+              "revision": {
+                "description": "Exact, one-based revision of this identity.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "Summary": {
+            "additionalProperties": false,
+            "description": "Small, exact approval input. The digest covers all decisions, the source,\nmapping configuration and the development state inspected by the planner.",
+            "properties": {
+              "create": {
+                "description": "First proposals for new entries.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "digest": {
+                "description": "Lowercase BLAKE3 of the reviewed scan.",
+                "type": "string"
+              },
+              "excluded": {
+                "description": "Transient or operational rows.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "profile": {
+                "description": "Network-local, operator-defined source alias.",
+                "type": "string"
+              },
+              "quarantined": {
+                "description": "Rows requiring manual intervention.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unchanged": {
+                "description": "Versions already mapped with identical content.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "update": {
+                "description": "Replacements or additional versions.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "profile",
+              "digest",
+              "create",
+              "update",
+              "unchanged",
+              "excluded",
+              "quarantined"
+            ],
+            "type": "object"
+          },
+          "Target": {
+            "description": "One proposed or reconciled entry. The revision is provisional until the\nordinary Kraken review and publish workflow materializes the draft.",
+            "properties": {
+              "digest": {
+                "description": "Digest of the mapped payload.",
+                "type": "string"
+              },
+              "key": {
+                "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/ContentKey",
+                "description": "Namespaced Kraken lookup key."
+              },
+              "pin": {
+                "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/RevisionRef",
+                "description": "Permanent entry ID and provisional revision."
+              },
+              "schema": {
+                "description": "Exact target schema family.",
+                "type": "string"
+              },
+              "schema_version": {
+                "description": "Exact target schema version.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "pin",
+              "schema",
+              "schema_version",
+              "digest"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Complete migration preview with no embedded source values.",
+        "properties": {
+          "decisions": {
+            "description": "One decision per row in deterministic order.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/Decision"
+            },
+            "type": "array"
+          },
+          "gaps": {
+            "description": "Missing history cannot be reconstructed from overwritten values.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/Gap"
+            },
+            "type": "array"
+          },
+          "mappings": {
+            "description": "Expected counts and digests for accepted records.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/Reconciliation"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/kraken.import.octopus.plan.Output/$defs/Summary",
+            "description": "Copy exactly into the reviewed apply operation."
+          }
+        },
+        "required": [
+          "summary",
+          "decisions",
+          "gaps",
+          "mappings"
+        ],
+        "title": "Plan",
+        "type": "object"
+      },
+      "kraken.import.octopus.report.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "result_ref": {
+            "description": "The complete blake3-prefixed result_ref returned by job.get.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_ref"
+        ],
+        "title": "ReportRef",
+        "type": "object"
+      },
+      "kraken.import.octopus.report.Output": {
+        "$defs": {
+          "Action": {
+            "description": "Disposition of one returned record.",
+            "oneOf": [
+              {
+                "const": "create",
+                "description": "First version for a new ID.",
+                "type": "string"
+              },
+              {
+                "const": "update",
+                "description": "New draft value for an entry.",
+                "type": "string"
+              },
+              {
+                "const": "unchanged",
+                "description": "Existing verified provenance.",
+                "type": "string"
+              },
+              {
+                "const": "exclude",
+                "description": "Deliberate policy exclusion.",
+                "type": "string"
+              },
+              {
+                "const": "quarantine",
+                "description": "Unverified or ambiguous content.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ContentKey": {
+            "description": "A human-readable lookup key such as `lobby:menu/navigator`.\n\nThe namespace and each slash-separated path component consist of lowercase\nASCII letters, digits, dots, underscores or hyphens. Empty components and\nthe special components `.` and `..` are forbidden.",
+            "type": "string"
+          },
+          "Decision": {
+            "description": "A payload-free decision. Untrusted and operational keys use opaque hashes.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Action",
+                "description": "Intended effect."
+              },
+              "digest": {
+                "description": "Canonical source value digest.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Verified source key or redacted fingerprint.",
+                "type": "string"
+              },
+              "mapping": {
+                "description": "Mapping position (one-based), or zero for schema inference.",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Safe reason for a skipped record.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "revision": {
+                "description": "Octopus preserved revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Verified destination, absent for rejected rows."
+              },
+              "version": {
+                "description": "Octopus write version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "version",
+              "revision",
+              "digest",
+              "mapping",
+              "action",
+              "reason",
+              "target"
+            ],
+            "type": "object"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Gap": {
+            "description": "Inclusive range of write versions absent from a source snapshot.",
+            "properties": {
+              "first": {
+                "description": "First unavailable version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "key": {
+                "description": "Verified authored source key.",
+                "type": "string"
+              },
+              "last": {
+                "description": "Last unavailable version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "Plan": {
+            "description": "Complete migration preview with no embedded source values.",
+            "properties": {
+              "decisions": {
+                "description": "One decision per row in deterministic order.",
+                "items": {
+                  "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Decision"
+                },
+                "type": "array"
+              },
+              "gaps": {
+                "description": "Missing history cannot be reconstructed from overwritten values.",
+                "items": {
+                  "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Gap"
+                },
+                "type": "array"
+              },
+              "mappings": {
+                "description": "Expected counts and digests for accepted records.",
+                "items": {
+                  "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Reconciliation"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Summary",
+                "description": "Copy exactly into the reviewed apply operation."
+              }
+            },
+            "required": [
+              "summary",
+              "decisions",
+              "gaps",
+              "mappings"
+            ],
+            "type": "object"
+          },
+          "Reconciliation": {
+            "description": "Reconcile accepted source rows with the same ordered set of draft revisions.",
+            "properties": {
+              "mapped_digest": {
+                "description": "Ordered digest after the declared conversion.",
+                "type": "string"
+              },
+              "mapping": {
+                "description": "Mapping number, with zero denoting inference.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source_count": {
+                "description": "Verified input versions.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source_digest": {
+                "description": "Ordered digest before field and reference conversion.",
+                "type": "string"
+              },
+              "target_count": {
+                "description": "Proposed or independently read-back target versions.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target_digest": {
+                "description": "Must equal the mapped digest.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mapping",
+              "source_count",
+              "source_digest",
+              "mapped_digest",
+              "target_count",
+              "target_digest"
+            ],
+            "type": "object"
+          },
+          "RevisionRef": {
+            "description": "A network-local pin for a draft or immutable release manifest.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/ContentId",
+                "description": "Permanent identity, independent of the current lookup key."
+              },
+              "revision": {
+                "description": "Exact, one-based revision of this identity.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "Summary": {
+            "additionalProperties": false,
+            "description": "Small, exact approval input. The digest covers all decisions, the source,\nmapping configuration and the development state inspected by the planner.",
+            "properties": {
+              "create": {
+                "description": "First proposals for new entries.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "digest": {
+                "description": "Lowercase BLAKE3 of the reviewed scan.",
+                "type": "string"
+              },
+              "excluded": {
+                "description": "Transient or operational rows.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "profile": {
+                "description": "Network-local, operator-defined source alias.",
+                "type": "string"
+              },
+              "quarantined": {
+                "description": "Rows requiring manual intervention.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unchanged": {
+                "description": "Versions already mapped with identical content.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "update": {
+                "description": "Replacements or additional versions.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "profile",
+              "digest",
+              "create",
+              "update",
+              "unchanged",
+              "excluded",
+              "quarantined"
+            ],
+            "type": "object"
+          },
+          "Target": {
+            "description": "One proposed or reconciled entry. The revision is provisional until the\nordinary Kraken review and publish workflow materializes the draft.",
+            "properties": {
+              "digest": {
+                "description": "Digest of the mapped payload.",
+                "type": "string"
+              },
+              "key": {
+                "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/ContentKey",
+                "description": "Namespaced Kraken lookup key."
+              },
+              "pin": {
+                "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/RevisionRef",
+                "description": "Permanent entry ID and provisional revision."
+              },
+              "schema": {
+                "description": "Exact target schema family.",
+                "type": "string"
+              },
+              "schema_version": {
+                "description": "Exact target schema version.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "pin",
+              "schema",
+              "schema_version",
+              "digest"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Immutable receipt committed with development proposals and provenance.",
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent if no proposal was needed and the profile has no draft."
+          },
+          "plan": {
+            "$ref": "#/components/schemas/kraken.import.octopus.report.Output/$defs/Plan",
+            "description": "Committed decisions and actual reconciled totals."
+          }
+        },
+        "required": [
+          "draft_id",
+          "plan"
+        ],
+        "title": "Report",
+        "type": "object"
+      },
       "kraken.release.diff.Input": {
         "$defs": {
           "Cursor": {
@@ -39022,6 +39805,308 @@
         ],
         "summary": "Read redacted Kraken mutation evidence in reverse commit order",
         "x-capability": "audit.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.import.octopus.apply": {
+      "post": {
+        "description": "Plan with the exact dry-run summary. Staff must confirm this plan before apply. Poll job.get and use its committed result_ref with kraken.import.octopus.report.",
+        "operationId": "kraken.import.octopus.apply",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.import.octopus.apply.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/kraken.import.octopus.apply.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue a reviewed Octopus import into a development draft",
+        "x-capability": "content.import",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.import.octopus.plan": {
+      "post": {
+        "description": "Inspect the proposed development draft, exclusions and quarantines. Pass the returned summary unchanged to kraken.import.octopus.apply.",
+        "operationId": "kraken.import.octopus.plan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.import.octopus.plan.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.import.octopus.plan.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Preview an Octopus migration without writing to either store",
+        "x-capability": "content.import",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.import.octopus.report": {
+      "post": {
+        "description": "Resolve a committed job result within the authenticated network, including mappings, digests and history gaps.",
+        "operationId": "kraken.import.octopus.report",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.import.octopus.report.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.import.octopus.report.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read a finished Octopus reconciliation report",
+        "x-capability": "content.import",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

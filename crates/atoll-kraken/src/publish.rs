@@ -119,7 +119,7 @@ enum Inputs {
 // Provisional rows have no globally allocated revision until publication.
 // A concurrent save must invalidate the proposal, even when both branches
 // would otherwise use the same (id, revision) pair.
-fn check_pending(
+pub(crate) fn check_pending(
     tx: &impl ReadTransaction,
     network: NetworkId,
     item: &Draft,
