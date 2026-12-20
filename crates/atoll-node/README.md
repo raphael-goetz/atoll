@@ -2,8 +2,8 @@
 
 Run one unprivileged agent per environment. It starts one native game process
 and one small monitor per assignment. Control owns placement, the exact port
-and the process generation. The monitor owns the child handle, signals, probes
-and log pipes. Restarting the agent leaves the monitor and game running.
+and the process generation. The monitor owns the child handle, runtime link,
+probes and log pipes. Restarting the agent leaves the monitor and game running.
 
 ## Provision a host
 
@@ -93,8 +93,8 @@ replacing failed children.
   Writable worlds use the engine's writer fence. Mapless read-only and
   copy-on-write assignments use disposable generation-local terrain with
   chunk saving disabled. Explicit map pins fail closed until there is a
-  validated snapshot materializer. The node does not activate a Kraken
-  release or implement a distro switch on behalf of the runtime.
+  validated snapshot materializer. The server verifies any required Kraken
+  release against its provisioned cache before becoming ready.
 - An exclusive monitor lock and durable claim precede child launch. PID,
   parent PID, process start time, instance, generation and port are checked
   on adoption. Only the monitor signals its own unreaped child. A stale PID
@@ -107,17 +107,29 @@ replacing failed children.
   Uncordon and reconcile only after checking persistent world integrity.
   When using a service manager, preserve the monitors' process groups on
   agent restart.
-- Readiness requires the child log marker `Java listener ready` (or
-  `ATOLL_READY` for a test runtime) and a successful loopback TCP probe.
-  Losing the probe withdraws local readiness. Five seconds of continuous
-  failure or the startup deadline terminates the child. These process-level
-  checks precede the authenticated runtime link in roadmap step 16.
-- Drain and stop send SIGTERM. The rendered server grace leaves time for
-  shutdown within the monitor deadline. After the deadline the monitor
-  forces termination and waits for exit. Reasons distinguish cancellation,
-  graceful exit, force, startup and health timeouts, and abnormal exit.
-  The exit code or signal is preserved in `status.json`. Player counts, TPS
-  and explicit save or discard acknowledgements require the step 16 link.
+- The monitor opens a private loopback endpoint for each launch. It passes
+  the endpoint, a single-use random credential and the required runtime
+  settings through the child's standard input. Registration expires after
+  ten seconds or the startup budget, whichever comes first. The monitor
+  validates protocol version, instance, generation and Java port before
+  closing the registration listener. Further reports and commands use that
+  connection. No credential appears in arguments, environment or files.
+  See [the runtime protocol](src/runtime.rs).
+- Readiness requires authenticated registration, matching capabilities,
+  release and limits, at least two completed ticks and a successful TCP
+  probe of the assigned Java endpoint. Logs have no effect on readiness.
+  Losing the probe, connection or tick progress withdraws local readiness.
+  Five seconds without a healthy probe or the startup deadline terminates
+  the child. Combine the current assignment and fresh node health with
+  [the routing check](../atoll-control/src/health.rs) before offering seats.
+- Drain and stop withdraw capacity and return a drain instruction on the
+  runtime link. The child closes admission, allows connected players to
+  leave, then shuts down and acknowledges the verified checkpoint or
+  discard. The monitor enforces `grace_ms` from its first stop observation
+  even when the runtime stalls. It kills only its own child and waits for
+  exit. The exit code or signal, last runtime sample and drain and save
+  acknowledgements survive agent restarts in `status.json`. A forced stop
+  without a checkpoint receipt leaves durability unconfirmed.
 - A crash report withdraws readiness and requests a fresh generation in the
   same transaction. Control rechecks startup capacity and cordoning before
   retaining the port. Retries wait one, two and four seconds by default,
@@ -144,9 +156,13 @@ Read `node.health` with `network.read` and the network and node IDs. The
 agent sends observations after transitions and about every ten seconds.
 Control retains the latest sample in each of 30 rotating ten-second slots.
 It includes host CPU, memory, disk, Linux I/O pressure where available, up
-to 256 cached digests and up to 1024 process samples with RSS, CPU, readiness
-and enforcement status. Check sample timestamps for staleness. Heartbeats
-cannot allocate seats. Transition history is in `instance.list`.
+to 256 cached digests and up to 1024 process samples, subject to the API's
+request size limit. Samples include RSS, CPU, readiness, enforcement status
+and the [runtime observation](../atoll-control/src/runtime.rs). The
+observation includes connection and participant counts, TPS in thousandths,
+tick timings, missed deadlines, entities, chunk and network queue pressure.
+Check sample timestamps for staleness. Heartbeats cannot allocate seats.
+Transition history and terminal outcomes are in `instance.list`.
 
 Each output stream keeps a current log and one rotated file. A new launch
 keeps the previous generation for diagnosis and prunes older confirmed

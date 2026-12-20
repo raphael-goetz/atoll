@@ -1,0 +1,292 @@
+//! The node checks each local registration against the immutable launch inputs.
+//! Control checks the same contract before retaining observations.
+
+use std::collections::BTreeSet;
+
+use atoll_observe::RuntimeMetrics;
+use atoll_store::BlobId;
+use atoll_types::{ApiError, ReleaseId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Manifest, WorldPolicy, invalid};
+
+/// Non-secret launch requirements for a single template revision.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeRequirements {
+    /// Connection seats, including spectators.
+    pub connection_limit: u32,
+    /// Seats available for participation in gameplay.
+    pub participant_limit: u32,
+    /// Pinned publication that must be active before readiness.
+    pub release: Option<ReleaseId>,
+    /// Subsystems required by the template.
+    pub required_capabilities: BTreeSet<String>,
+    /// Persistent worlds require a verified checkpoint on shutdown.
+    pub writable: bool,
+    /// A game component must be available before readiness.
+    pub game: bool,
+    /// A resource pack must be available before readiness.
+    pub pack: bool,
+}
+
+impl From<&Manifest> for RuntimeRequirements {
+    fn from(manifest: &Manifest) -> Self {
+        let capacity = &manifest.capacity;
+        Self {
+            connection_limit: capacity.players,
+            participant_limit: capacity
+                .custom
+                .get("participants")
+                .copied()
+                .unwrap_or(capacity.players),
+            release: manifest.content_release,
+            required_capabilities: manifest.required_capabilities.clone(),
+            writable: manifest.world == WorldPolicy::Writable,
+            game: manifest.game.is_some(),
+            pack: manifest.pack.is_some(),
+        }
+    }
+}
+
+/// Phase observed inside the child, distinct from the node's process state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimePhase {
+    /// Registered and still starting.
+    #[default]
+    Preparing,
+    /// Initial ticks completed and accepting new work.
+    Ready,
+    /// Currently serving players.
+    Serving,
+    /// New admissions have been closed.
+    Draining,
+    /// Finishing world and player writes or discarding ephemeral changes.
+    Saving,
+    /// Engine teardown complete. The monitor confirms process exit separately.
+    Stopped,
+    /// Startup, execution or shutdown failed.
+    Failed,
+}
+
+impl RuntimePhase {
+    /// Whether this engine phase allows new sessions, subject to node health.
+    pub fn accepting(self) -> bool {
+        matches!(self, Self::Ready | Self::Serving)
+    }
+}
+
+/// Final engine acknowledgement, retained with its process generation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum RuntimeOutcome {
+    /// The coordinated checkpoint was committed and verified.
+    Saved {
+        /// World writer generation, independent of the assignment generation.
+        generation: u64,
+        /// BLAKE3 digest of the published checkpoint.
+        digest: String,
+    },
+    /// The world policy explicitly discarded changes.
+    Discarded,
+    /// Content, world or initial tick checks failed.
+    StartupFailed,
+    /// The running engine stopped abnormally.
+    EngineFailed,
+    /// The required final checkpoint could not be verified.
+    SaveFailed,
+}
+
+impl RuntimeOutcome {
+    pub(crate) fn valid_for(&self, phase: RuntimePhase, writable: bool) -> bool {
+        match self {
+            Self::Saved { generation, digest } => {
+                phase == RuntimePhase::Stopped
+                    && writable
+                    && *generation > 0
+                    && digest.parse::<BlobId>().is_ok()
+            }
+            Self::Discarded => phase == RuntimePhase::Stopped && !writable,
+            Self::StartupFailed | Self::EngineFailed | Self::SaveFailed => {
+                phase == RuntimePhase::Failed
+            }
+        }
+    }
+}
+
+/// One observation on an authenticated, generation-specific runtime link.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeReport {
+    /// Latest engine acknowledgement.
+    pub phase: RuntimePhase,
+    /// Fixed-size sample for this instance.
+    pub metrics: RuntimeMetrics,
+    /// Subsystems available in the running engine.
+    pub capabilities: BTreeSet<String>,
+    /// Effective content publication, if one is active.
+    pub release: Option<ReleaseId>,
+    /// Maximum simultaneous connections advertised to routing.
+    pub connection_limit: u32,
+    /// Maximum simultaneous participants.
+    pub participant_limit: u32,
+    /// Connected players including spectators. Missing means unknown.
+    pub connections: Option<u32>,
+    /// Confirmed participants. Zero is distinct from unknown occupancy.
+    pub participants: Option<u32>,
+    /// Present exactly in the stopped and failed phases.
+    pub outcome: Option<RuntimeOutcome>,
+}
+
+impl RuntimeReport {
+    /// Reject mismatched limits, premature readiness and invalid save receipts.
+    pub fn validate(&self, expected: &RuntimeRequirements) -> Result<(), ApiError> {
+        if self.capabilities.len() > 32
+            || self.capabilities.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 64
+                    || !name.bytes().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
+                    })
+            })
+        {
+            return Err(invalid(
+                "capabilities",
+                "Report up to 32 short subsystem names",
+            ));
+        }
+        let valid_outcome = match &self.outcome {
+            Some(outcome) => outcome.valid_for(self.phase, expected.writable),
+            None => !matches!(self.phase, RuntimePhase::Stopped | RuntimePhase::Failed),
+        };
+        if !valid_outcome {
+            return Err(invalid(
+                "outcome",
+                "Check the engine phase and world save policy",
+            ));
+        }
+        if self.phase.accepting()
+            && (self.metrics.tick_count < 2
+                || self.connection_limit != expected.connection_limit
+                || self.participant_limit != expected.participant_limit
+                || self.release != expected.release
+                || !expected.required_capabilities.is_subset(&self.capabilities))
+        {
+            return Err(invalid(
+                "runtime",
+                "Confirm initial ticks, release, capabilities and assigned limits",
+            ));
+        }
+        // Keep accurate over-limit samples for diagnostics. A full generation
+        // cannot be routed to, but is still a valid observation.
+        if self.metrics.participants > self.metrics.players
+            || self
+                .connections
+                .is_some_and(|count| count != self.metrics.players)
+            || self
+                .participants
+                .is_some_and(|count| count != self.metrics.participants)
+        {
+            return Err(invalid(
+                "runtime",
+                "Check connection and participant counts",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_requires_complete_ticks_and_the_published_inputs() {
+        let expected = RuntimeRequirements {
+            release: Some(ReleaseId::generate()),
+            connection_limit: 12,
+            participant_limit: 8,
+            required_capabilities: BTreeSet::from(["inventories".into()]),
+            ..RuntimeRequirements::default()
+        };
+        let mut report = RuntimeReport {
+            phase: RuntimePhase::Ready,
+            connections: Some(0),
+            participants: Some(0),
+            connection_limit: 12,
+            participant_limit: 8,
+            release: expected.release,
+            capabilities: expected.required_capabilities.clone(),
+            ..RuntimeReport::default()
+        };
+        report.metrics.tick_count = 1;
+        assert!(report.validate(&expected).is_err());
+        report.metrics.tick_count = 2;
+        report.validate(&expected).unwrap();
+        for invalid in [
+            RuntimeReport {
+                release: None,
+                ..report.clone()
+            },
+            RuntimeReport {
+                capabilities: BTreeSet::new(),
+                ..report.clone()
+            },
+            RuntimeReport {
+                connection_limit: 10,
+                ..report.clone()
+            },
+            RuntimeReport {
+                participant_limit: 10,
+                ..report.clone()
+            },
+            RuntimeReport {
+                participants: Some(1),
+                ..report.clone()
+            },
+            RuntimeReport {
+                outcome: Some(RuntimeOutcome::Discarded),
+                ..report.clone()
+            },
+        ] {
+            assert!(invalid.validate(&expected).is_err());
+        }
+        for participants in [Some(0), None] {
+            report.participants = participants;
+            let bytes = serde_json::to_vec(&report).unwrap();
+            let decoded: RuntimeReport = serde_json::from_slice(&bytes).unwrap();
+            decoded.validate(&expected).unwrap();
+            assert_eq!(decoded, report);
+        }
+    }
+
+    #[test]
+    fn shutdown_requires_a_receipt_matching_the_world_policy() {
+        let mut expected = RuntimeRequirements::default();
+        let mut report = RuntimeReport {
+            phase: RuntimePhase::Stopped,
+            ..RuntimeReport::default()
+        };
+        assert!(report.validate(&expected).is_err());
+        report.outcome = Some(RuntimeOutcome::Discarded);
+        report.validate(&expected).unwrap();
+        expected.writable = true;
+        assert!(report.validate(&expected).is_err());
+        report.outcome = Some(RuntimeOutcome::Saved {
+            generation: 1,
+            digest: "invalid".into(),
+        });
+        assert!(report.validate(&expected).is_err());
+        report.outcome = Some(RuntimeOutcome::Saved {
+            generation: 1,
+            digest: BlobId::digest(b"checkpoint").to_string(),
+        });
+        report.validate(&expected).unwrap();
+        report.phase = RuntimePhase::Failed;
+        assert!(report.validate(&expected).is_err());
+        report.outcome = Some(RuntimeOutcome::SaveFailed);
+        report.validate(&expected).unwrap();
+    }
+}

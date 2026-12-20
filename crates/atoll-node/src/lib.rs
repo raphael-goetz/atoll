@@ -8,6 +8,9 @@ mod artifacts;
 mod inventory;
 mod local;
 mod monitor;
+mod runtime;
+
+pub use runtime::RuntimeLink;
 
 use std::{
     collections::HashSet,
@@ -20,13 +23,13 @@ use std::{
 use atoll_client::Client;
 use atoll_control::{
     Assignments, Enroll, FetchArtifact, Intent, MAX_RESTARTS, Node, Phase, Poll, Report,
-    Transition, Work,
+    RuntimeOutcome, RuntimePhase, Transition, Work,
 };
 use atoll_ops::control::{
     NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT,
 };
 use atoll_store::{BlobError, BlobId, BlobStore};
-use atoll_types::{ApiError, ErrorCode, NetworkId, NodeId, Scope, Timestamp};
+use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, NodeId, Scope, Timestamp};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::{info, warn};
@@ -139,6 +142,7 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
+    last_ready: HashSet<(InstanceId, u64)>,
     _lease: File,
 }
 
@@ -182,6 +186,7 @@ impl Agent {
             processes,
             snapshot: None,
             last_sample: None,
+            last_ready: HashSet::new(),
             client: base.clone().bearer(identity),
             enrollment: enrollment.map(|token| base.bearer(token)),
             config,
@@ -290,6 +295,12 @@ impl Agent {
             .inventory
             .collect(&self.config, &self.processes, snapshot)?;
         let _: Timestamp = commit(&self.client, NODE_HEARTBEAT, &sample).await?;
+        self.last_ready = sample
+            .instances
+            .iter()
+            .filter(|s| s.ready)
+            .map(|s| (s.instance_id, s.generation))
+            .collect();
         self.last_sample = Some(Instant::now());
         Ok(())
     }
@@ -343,21 +354,43 @@ impl Agent {
 
     async fn stop(&mut self, work: &Work) -> Result<bool, Error> {
         let status = self.processes.stop(work)?;
+        // The engine may have completed several phases between polls. Replay
+        // the monitor's acknowledgements in order, even after agent restart.
         if matches!(work.phase, Phase::Ready | Phase::Allocated) {
+            if status.drained {
+                return self
+                    .report(work, Phase::Draining, "admission_closed", false, None)
+                    .await;
+            }
+            if status.exit.as_deref() == Some("forced_stop") {
+                return self
+                    .report(work, Phase::Draining, "drain_timeout", false, None)
+                    .await;
+            }
+        } else if work.phase == Phase::Draining && status.saving {
             return self
-                .report(work, Phase::Draining, "drain_requested", false)
+                .report(work, Phase::Saving, "runtime_saving", false, None)
                 .await;
         }
-        match status {
-            local::Stopping::Pending => Ok(false),
-            local::Stopping::Exited(reason) => {
-                let phase = match reason.as_str() {
-                    "graceful_stop" | "cancelled" | "forced_stop" => Phase::Stopped,
-                    _ => Phase::Failed,
-                };
-                self.report(work, phase, &reason, false).await
-            }
-        }
+        let Some(reason) = status.exit else {
+            return Ok(self
+                .last_ready
+                .contains(&(work.assignment.id, work.assignment.generation)));
+        };
+        let phase = match (reason.as_str(), &status.outcome) {
+            (
+                _,
+                Some(
+                    RuntimeOutcome::StartupFailed
+                    | RuntimeOutcome::EngineFailed
+                    | RuntimeOutcome::SaveFailed,
+                ),
+            ) => Phase::Failed,
+            ("graceful_stop" | "cancelled" | "forced_stop", _) => Phase::Stopped,
+            _ => Phase::Failed,
+        };
+        self.report(work, phase, &reason, false, status.outcome)
+            .await
     }
 
     async fn run_instance(&mut self, work: &Work) -> Result<bool, Error> {
@@ -370,7 +403,7 @@ impl Agent {
                 return Ok(false);
             }
             return self
-                .report(work, Phase::Preparing, "verifying_artifacts", false)
+                .report(work, Phase::Preparing, "verifying_artifacts", false, None)
                 .await;
         }
         if let Some(status) = self.processes.status(work)? {
@@ -379,23 +412,39 @@ impl Agent {
                     && matches!(
                         reason.as_str(),
                         "process_exit"
+                            | "engine_failed"
                             | "startup_timeout"
                             | "health_timeout"
                             | "spawn_failed"
                             | "port_busy"
                     );
-                return self.report(work, Phase::Failed, &reason, retry).await;
+                let outcome = status.runtime.and_then(|r| r.outcome);
+                return self
+                    .report(work, Phase::Failed, &reason, retry, outcome)
+                    .await;
             }
-            return match work.phase {
-                Phase::Preparing if status.pid.is_some() => {
-                    self.report(work, Phase::Starting, "process_started", false)
+            let runtime = status.runtime.as_ref().map(|r| r.phase);
+            let ready = status.ready && runtime.is_some_and(RuntimePhase::accepting);
+            return match (work.phase, runtime) {
+                (Phase::Preparing, _) if status.pid.is_some() => {
+                    self.report(work, Phase::Starting, "process_started", false, None)
                         .await
                 }
-                Phase::Starting if status.ready => {
-                    self.report(work, Phase::Ready, "listener_ready", false)
+                (Phase::Starting, _) if ready => {
+                    self.report(work, Phase::Ready, "runtime_ready", false, None)
                         .await
                 }
-                _ => Ok(false),
+                (Phase::Ready, Some(RuntimePhase::Serving)) if ready => {
+                    self.report(work, Phase::Allocated, "runtime_serving", false, None)
+                        .await
+                }
+                (Phase::Allocated, Some(RuntimePhase::Ready)) if ready => {
+                    self.report(work, Phase::Ready, "runtime_idle", false, None)
+                        .await
+                }
+                // Publish reachability changes immediately, independently of
+                // lifecycle transitions and the regular sampling interval.
+                _ => Ok(ready != self.last_ready.contains(&(a.id, a.generation))),
             };
         }
         if work.phase != Phase::Preparing {
@@ -410,12 +459,12 @@ impl Agent {
         if let Err(error) = self.fetch(work, &cache).await {
             return match error {
                 Error::Control(e) if e.code == ErrorCode::NotFound => {
-                    self.report(work, Phase::Failed, "artifact_unavailable", false)
+                    self.report(work, Phase::Failed, "artifact_unavailable", false, None)
                         .await
                 }
                 Error::Control(_) => Err(error),
                 _ => {
-                    self.report(work, Phase::Failed, "artifact_corrupt", false)
+                    self.report(work, Phase::Failed, "artifact_corrupt", false, None)
                         .await
                 }
             };
@@ -427,7 +476,7 @@ impl Agent {
             Ok(path) => path,
             Err(error) => {
                 return self
-                    .report(work, Phase::Failed, error.reason(), false)
+                    .report(work, Phase::Failed, error.reason(), false, None)
                     .await;
             }
         };
@@ -487,6 +536,7 @@ impl Agent {
         phase: Phase,
         reason: &str,
         restart: bool,
+        outcome: Option<RuntimeOutcome>,
     ) -> Result<bool, Error> {
         let a = &work.assignment;
         let request = Report {
@@ -496,7 +546,9 @@ impl Agent {
             generation: a.generation,
             phase,
             reason: reason.into(),
-            capacity: None,
+            capacity: matches!(phase, Phase::Ready | Phase::Allocated)
+                .then(|| work.manifest.capacity.clone()),
+            outcome,
             restart,
         };
         let plan = self.client.plan(NODE_REPORT, &request).await?;

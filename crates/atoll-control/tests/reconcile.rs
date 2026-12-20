@@ -86,6 +86,7 @@ fn report(a: &Assignment, phase: Phase, now: Timestamp) -> Transition {
         phase,
         at: now,
         reason: "test".into(),
+        outcome: None,
     }
 }
 
