@@ -1,0 +1,188 @@
+use super::*;
+use crate::Glyph;
+
+#[test]
+fn the_host_owns_main_and_the_page_has_one_title_and_a_named_footer_nav() {
+    let html = dioxus::ssr::render_element(rsx! {
+        main {
+            Hero { id: "welcome", media: HeroMedia::Image("bay.svg".into()),
+                title: "Build together", lead: "Start at the pier.",
+                primary: SectionLink::new("Visit", "#tour"), secondary: SectionLink::new("Listen", "#notes") }
+            Section { id: "tour", labelled_by: "tour-heading", band: true,
+                SectionHeader { id: "tour-heading", eyebrow: "Setup", title: "Tour", centered: true, tone: SectionTone::Yellow }
+                FeatureGrid {
+                    Feature { icon: Glyph::Map, title: "Map", copy: "Find the dock." }
+                }
+            }
+            CtaBand { id: "notes", title: "Field notes", lead: "See the next island.",
+                image: "sea.svg", action: SectionLink::new("Read", "#tour") }
+        }
+        Footer { brand: rsx! { "Island log" }, legal: "Project notices",
+            columns: vec![FooterColumn { heading: "Guides".into(), links: vec![SectionLink::new("Tour", "#tour")] }] }
+    });
+    let headings: Vec<_> = html
+        .split('<')
+        .filter_map(|tag| {
+            let rank = tag.strip_prefix('h')?.chars().next()?;
+            rank.is_ascii_digit().then_some(rank)
+        })
+        .collect();
+    assert_eq!(headings, ['1', '2', '3', '2', '2']);
+    assert_eq!(html.matches("<main").count(), 1);
+    assert!(html.contains("</main><footer"));
+    assert!(html.contains("<nav aria-label=\"Guides\""));
+    for id in ["welcome-title", "tour-heading", "notes-title"] {
+        assert!(html.contains(&format!("aria-labelledby=\"{id}\"")));
+        assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1);
+    }
+    assert!(html.contains("class=\"ui-section-container\""));
+    assert!(html.contains("data-band=\"true\""));
+    assert!(html.contains("data-centered=\"true\""));
+    assert!(html.contains("data-tone=\"Yellow\">Setup</span>"));
+    assert_eq!(html.matches("class=\"ui-section-action\"").count(), 3);
+    assert_eq!(
+        html.matches("class=\"ui-band-actions\" data-theme=\"dark\"")
+            .count(),
+        2
+    );
+    assert_eq!(html.matches("alt=\"\"").count(), 2);
+    assert!(!html.contains("<video"));
+}
+
+#[test]
+fn a_decorative_loop_has_a_real_poster_and_a_still_image_control() {
+    let html = dioxus::ssr::render_element(rsx! {
+        Hero { id: "intro", title: "Atoll", lead: "A new island",
+            media: HeroMedia::Video { poster: "moon.svg".into(), src: Some("sky.webm".into()) } }
+    });
+    let video = html
+        .split_once("<video ")
+        .unwrap()
+        .1
+        .split_once('>')
+        .unwrap()
+        .0;
+    for attr in [
+        "aria-hidden=\"true\"",
+        "tabindex=\"-1\"",
+        "muted",
+        "playsinline",
+        "autoplay",
+        "poster=\"moon.svg\"",
+    ] {
+        assert!(video.contains(attr), "missing {attr} in {video}");
+    }
+    assert!(html.contains("src=\"moon.svg\""));
+    assert!(html.contains("type=\"checkbox\""));
+    assert!(html.contains("Show still image"));
+    assert!(html.contains("src=\"sky.webm\""));
+    assert!(html.contains("media=\"(prefers-reduced-motion: no-preference)\""));
+    assert!(!html.contains("ui-band-actions"));
+    let reduced = hero::CSS
+        .split_once("@media (prefers-reduced-motion:reduce)")
+        .unwrap()
+        .1;
+    assert!(reduced.contains(".ui-hero-video,.ui-hero-still { display:none }"));
+    assert!(hero::CSS.contains(".ui-hero-still:has(:checked) ~ .ui-hero-video"));
+    assert!(hero::CSS.contains("grid-row:3; place-self:end"));
+    assert!(CSS.contains("@media (prefers-reduced-motion: no-preference)"));
+}
+
+#[test]
+fn fallback_chips_and_brightest_possible_media_meet_text_contrast() {
+    // Measure the component-owned fallbacks. The token checks cover the theme pairs.
+    fn luminance(hex: &str) -> f64 {
+        let [red, green, blue] = [0, 2, 4].map(|start| {
+            let byte = u8::from_str_radix(&hex[start..start + 2], 16).unwrap();
+            let value = f64::from(byte) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
+    let mut pairs = 0;
+    for rule in CSS
+        .lines()
+        .filter(|line| line.starts_with(".ui-section-tag[data-tone="))
+    {
+        let mut colors = rule.split('#').skip(1).map(luminance);
+        let fill = colors.next().unwrap();
+        let ink = colors.next().unwrap();
+        assert!(
+            (fill.max(ink) + 0.05) / (fill.min(ink) + 0.05) >= 4.5,
+            "{rule}"
+        );
+        pairs += 1;
+    }
+    assert_eq!(pairs, 6);
+    // White at 36% brightness rounds up to #5c5c5c even where the gradient is clear.
+    assert!(hero::CSS.contains("filter:brightness(.36)"));
+    assert!(hero::CSS.contains(".ui-media-band .ui-section-lead { color:#eee }"));
+    assert!((luminance("eeeeee") + 0.05) / (luminance("5c5c5c") + 0.05) >= 4.5);
+}
+
+#[test]
+fn rows_stack_image_first_and_bento_preserves_the_document_order() {
+    let html = dioxus::ssr::render_element(rsx! {
+        FeatureRow { image: "pier.svg", alt: "The pier", title: "North", copy: "Head north." }
+        FeatureRow { image: "bay.svg", alt: "The bay", title: "South", copy: "Head south.",
+            media_first: true, eyebrow: "Route", tone: SectionTone::Blue,
+            action: SectionLink::new("Sail", "#bay") }
+        BentoGrid {
+            BentoCard { title: "One", copy: "Wider", wide: true, icon: Glyph::Box,
+                media: rsx! { img { src: "boat.svg", alt: "Blue sail" } } }
+            BentoCard { title: "Two", copy: "Narrower", action: SectionLink::new("Return", "#pier") }
+        }
+    });
+    assert_eq!(html.matches("class=\"ui-feature-row\"").count(), 2);
+    assert_eq!(html.matches("data-media-first=").count(), 1);
+    assert!(html.contains("data-media-first=\"true\""));
+    for row in html.split("class=\"ui-feature-halves\"").skip(1) {
+        assert!(row.find("ui-feature-image").unwrap() < row.find("ui-feature-body").unwrap());
+    }
+    assert!(html.contains("alt=\"The pier\"") && html.contains("alt=\"Blue sail\""));
+    assert!(html.contains("data-wide=\"true\"") && html.contains("data-wide=\"false\""));
+    assert!(html.find(">One</h3>").unwrap() < html.find(">Two</h3>").unwrap());
+    assert!(html.contains("href=\"#pier\""));
+    let css = crate::stylesheet();
+    for cue in [
+        "@container ui-feature (width >= 44rem)",
+        ":nth-child(odd of .ui-feature-row)",
+        ".ui-feature-row[data-media-first=false] .ui-feature-image { order:1 }",
+        "repeat(auto-fit,minmax(min(100%,17rem),1fr))",
+        "@container ui-bento (width < 46rem)",
+        ".ui-bento-grid > .ui-bento-card { grid-column:1/-1 }",
+        "@container ui-section (width < 32rem)",
+        "var(--overlay-hero,",
+        "var(--glow-footer,",
+        "var(--canvas-band,",
+        "var(--card-edge-hover,",
+        "image-rendering:pixelated",
+    ] {
+        assert!(css.contains(cue), "missing {cue}");
+    }
+}
+
+#[cfg(feature = "gallery")]
+#[test]
+fn gallery_keeps_every_destination_local_and_uses_original_inline_art() {
+    let html = dioxus::ssr::render_element(rsx! { SectionsGallery {} });
+    for link in html.split(" href=\"").skip(1) {
+        let href = link.split_once('"').unwrap().0;
+        let id = href.strip_prefix('#').unwrap();
+        assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{href}");
+    }
+    for source in html.split(" src=\"").skip(1) {
+        assert!(source.starts_with("data:image/svg+xml,"));
+    }
+    for tone in ["Neutral", "Red", "Blue", "Yellow", "Green", "Pink", "Amber"] {
+        assert!(html.contains(&format!("data-tone=\"{tone}\"")));
+    }
+    assert!(!html.contains("<h1"));
+    assert!(!html.contains("<main"));
+    assert!(html.contains("<video") && !html.contains("<source "));
+}

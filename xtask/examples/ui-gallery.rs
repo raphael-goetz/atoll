@@ -258,6 +258,8 @@ fn Catalog() -> Element {
                     }
                 }
                 a { href:"#ui-page-title", class:"ui-row", Icon { glyph:Glyph::ArrowUp } "Back to top" }
+                SectionsGallery {}
+                p { class:"ui-caption", "Static examples with fictional data. Application actions are inactive." }
             }
         }
     }
