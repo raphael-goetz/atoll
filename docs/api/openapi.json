@@ -1726,6 +1726,534 @@
         "title": "TokenId",
         "type": "string"
       },
+      "player.history.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "$ref": "#/components/schemas/player.history.Input/$defs/PlayerRef"
+          }
+        },
+        "required": [
+          "reference"
+        ],
+        "title": "ByReference",
+        "type": "object"
+      },
+      "player.history.Output": {
+        "$defs": {
+          "Period": {
+            "description": "A half-open interval of observed identity, with an open end for current data.",
+            "properties": {
+              "valid_from": {
+                "$ref": "#/components/schemas/player.history.Output/$defs/Timestamp",
+                "description": "First observation, inclusive."
+              },
+              "valid_until": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.history.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First observation of its replacement, exclusive."
+              },
+              "value": {
+                "description": "Value observed during this interval.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "valid_from",
+              "valid_until"
+            ],
+            "type": "object"
+          },
+          "Period2": {
+            "description": "A half-open interval of observed identity, with an open end for current data.",
+            "properties": {
+              "valid_from": {
+                "$ref": "#/components/schemas/player.history.Output/$defs/Timestamp",
+                "description": "First observation, inclusive."
+              },
+              "valid_until": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.history.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First observation of its replacement, exclusive."
+              },
+              "value": {
+                "description": "Value observed during this interval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "value",
+              "valid_from",
+              "valid_until"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Names and skins change independently.",
+        "properties": {
+          "names": {
+            "description": "Oldest retained name through the current one.",
+            "items": {
+              "$ref": "#/components/schemas/player.history.Output/$defs/Period"
+            },
+            "type": "array"
+          },
+          "skins": {
+            "description": "Oldest retained skin through the current one.",
+            "items": {
+              "$ref": "#/components/schemas/player.history.Output/$defs/Period2"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "names",
+          "skins"
+        ],
+        "title": "IdentityHistory",
+        "type": "object"
+      },
+      "player.link.confirm.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "accept": {
+            "type": "boolean"
+          },
+          "confirmation": {
+            "type": "string"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/player.link.confirm.Input/$defs/PlayerRef"
+          }
+        },
+        "required": [
+          "reference",
+          "confirmation",
+          "accept"
+        ],
+        "title": "Confirmation",
+        "type": "object"
+      },
+      "player.link.confirm.Output": {
+        "enum": [
+          "linked",
+          "refused",
+          "unlinked"
+        ],
+        "title": "Outcome",
+        "type": "string"
+      },
+      "player.link.start.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/player.link.start.Input/$defs/PlayerRef"
+          }
+        },
+        "required": [
+          "reference",
+          "provider"
+        ],
+        "title": "ProviderInput",
+        "type": "object"
+      },
+      "player.link.start.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "confirmation": {
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/player.link.start.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "confirmation",
+          "expires_at"
+        ],
+        "title": "Challenge",
+        "type": "object"
+      },
+      "player.lookup.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ByName",
+        "type": "object"
+      },
+      "player.lookup.Output": {
+        "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "PlayerRef",
+        "type": "string"
+      },
+      "player.resolve.Input": {
+        "$defs": {
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "reference": {
+                "$ref": "#/components/schemas/player.resolve.Input/$defs/PlayerRef"
+              }
+            },
+            "required": [
+              "reference"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "player": {
+                "$ref": "#/components/schemas/player.resolve.Input/$defs/PlayerId"
+              }
+            },
+            "required": [
+              "player"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Selector"
+      },
+      "player.resolve.Output": {
+        "$defs": {
+          "AccountLink": {
+            "description": "A verified link. Re-linking always creates a new generation.",
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/player.resolve.Output/$defs/ExternalAccount",
+                "description": "Account controlled by this player."
+              },
+              "generation": {
+                "$ref": "#/components/schemas/player.resolve.Output/$defs/LinkId",
+                "description": "Identifies this particular binding."
+              },
+              "linked_at": {
+                "$ref": "#/components/schemas/player.resolve.Output/$defs/Timestamp",
+                "description": "Confirmation time."
+              }
+            },
+            "required": [
+              "account",
+              "generation",
+              "linked_at"
+            ],
+            "type": "object"
+          },
+          "ExternalAccount": {
+            "description": "Canonical provider namespace and provider-issued account identifier.",
+            "properties": {
+              "provider": {
+                "description": "Provider namespace.",
+                "type": "string"
+              },
+              "subject": {
+                "description": "Stable provider identifier, independent of display name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "subject"
+            ],
+            "type": "object"
+          },
+          "LinkId": {
+            "pattern": "^link_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Profile": {
+            "additionalProperties": false,
+            "description": "Current Minecraft identity as observed by an authenticated proxy.",
+            "properties": {
+              "name": {
+                "description": "Current game name, preserving case.",
+                "type": "string"
+              },
+              "skin": {
+                "description": "Skin asset identifier, absent when using the default skin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "skin"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Privileged lookup result.",
+        "properties": {
+          "links": {
+            "description": "Currently verified accounts.",
+            "items": {
+              "$ref": "#/components/schemas/player.resolve.Output/$defs/AccountLink"
+            },
+            "type": "array"
+          },
+          "player": {
+            "$ref": "#/components/schemas/player.resolve.Output/$defs/PlayerId",
+            "description": "Minecraft UUID."
+          },
+          "profile": {
+            "$ref": "#/components/schemas/player.resolve.Output/$defs/Profile",
+            "description": "Latest profile."
+          },
+          "reference": {
+            "$ref": "#/components/schemas/player.resolve.Output/$defs/PlayerRef",
+            "description": "Network-local, random public reference."
+          }
+        },
+        "required": [
+          "reference",
+          "player",
+          "profile",
+          "links"
+        ],
+        "title": "Identity",
+        "type": "object"
+      },
+      "player.sessions.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "$ref": "#/components/schemas/player.sessions.Input/$defs/PlayerRef"
+          }
+        },
+        "required": [
+          "reference"
+        ],
+        "title": "ByReference",
+        "type": "object"
+      },
+      "player.sessions.Output": {
+        "$defs": {
+          "Destination": {
+            "additionalProperties": false,
+            "description": "The exact route a staff action targets.",
+            "properties": {
+              "backend": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/InstanceId",
+                "description": "Game server instance."
+              },
+              "proxy": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/InstanceId",
+                "description": "Owning proxy instance."
+              },
+              "world": {
+                "description": "World on that server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "proxy",
+              "backend",
+              "world"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Session": {
+            "description": "Presence for one generation. An epoch is a concurrency guard, never a credential.",
+            "properties": {
+              "backend_confirmed_at": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/Timestamp",
+                "description": "Last confirmed server attachment."
+              },
+              "destination": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/Destination",
+                "description": "Route confirmed for this generation."
+              },
+              "ended_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.sessions.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Transfer, replacement or disconnection time."
+              },
+              "epoch": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/SessionEpoch",
+                "description": "Replaced on every login or move."
+              },
+              "proxy_confirmed_at": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/Timestamp",
+                "description": "Last confirmed proxy ownership."
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/Timestamp",
+                "description": "Start of this generation."
+              },
+              "world_confirmed_at": {
+                "$ref": "#/components/schemas/player.sessions.Output/$defs/Timestamp",
+                "description": "Last confirmed world."
+              }
+            },
+            "required": [
+              "epoch",
+              "destination",
+              "proxy_confirmed_at",
+              "backend_confirmed_at",
+              "world_confirmed_at",
+              "started_at",
+              "ended_at"
+            ],
+            "type": "object"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/player.sessions.Output/$defs/Session"
+        },
+        "title": "Array_of_Session",
+        "type": "array"
+      },
+      "player.unlink.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/player.unlink.Input/$defs/PlayerRef"
+          }
+        },
+        "required": [
+          "reference",
+          "provider"
+        ],
+        "title": "ProviderInput",
+        "type": "object"
+      },
+      "player.unlink.Output": {
+        "enum": [
+          "linked",
+          "refused",
+          "unlinked"
+        ],
+        "title": "Outcome",
+        "type": "string"
+      },
       "role.assign.Input": {
         "$defs": {
           "AccountId": {
@@ -3189,6 +3717,737 @@
         ],
         "summary": "Revoke the current staff session",
         "x-capability": "auth.logout",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.history": {
+      "post": {
+        "description": "Read the name and skin validity intervals for a reference",
+        "operationId": "player.history",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.history.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.history.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the name and skin validity intervals for a reference",
+        "x-capability": "players.identity",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.link.confirm": {
+      "post": {
+        "description": "Consume the current player's acceptance or refusal",
+        "operationId": "player.link.confirm",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/player.link.confirm.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/player.link.confirm.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Consume the current player's acceptance or refusal",
+        "x-capability": "players.links",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.link.start": {
+      "post": {
+        "description": "Issue a single-use challenge for a verified external account",
+        "operationId": "player.link.start",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/player.link.start.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/player.link.start.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Issue a single-use challenge for a verified external account",
+        "x-capability": "players.links",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.lookup": {
+      "post": {
+        "description": "Find an opaque network reference by current name",
+        "operationId": "player.lookup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.lookup.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.lookup.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Find an opaque network reference by current name",
+        "x-capability": "players.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.resolve": {
+      "post": {
+        "description": "Resolve a current name, reference or UUID to a profile and verified links",
+        "operationId": "player.resolve",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.resolve.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.resolve.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Resolve a current name, reference or UUID to a profile and verified links",
+        "x-capability": "players.identity",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.sessions": {
+      "post": {
+        "description": "Read retained session epochs and last confirmed locations",
+        "operationId": "player.sessions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.sessions.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.sessions.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read retained session epochs and last confirmed locations",
+        "x-capability": "players.sessions",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.unlink": {
+      "post": {
+        "description": "Remove a provider link and invalidate dependent sessions",
+        "operationId": "player.unlink",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/player.unlink.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/player.unlink.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Remove a provider link and invalidate dependent sessions",
+        "x-capability": "players.links",
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
