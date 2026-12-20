@@ -6,6 +6,7 @@
 mod controls;
 mod data;
 mod display;
+mod game;
 mod icons;
 mod overlay;
 mod palette;
@@ -20,6 +21,7 @@ pub(crate) use controls::focus as focus_id;
 pub use controls::*;
 pub use data::*;
 pub use display::*;
+pub use game::*;
 pub use icons::*;
 pub use overlay::*;
 pub use palette::*;
@@ -77,6 +79,7 @@ pub fn stylesheet() -> String {
         panes::EDITOR_CSS,
         panes::SPLIT_CSS,
         &sections::stylesheet(),
+        &game::stylesheet(),
     ]
     .join("\n")
 }
