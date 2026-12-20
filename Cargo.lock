@@ -888,6 +888,7 @@ dependencies = [
 name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "atoll-auth",
  "atoll-moderation",
  "atoll-observe",
@@ -901,6 +902,7 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "hex",
+ "md5",
  "serde_json",
  "sysinfo",
  "tempfile",

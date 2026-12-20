@@ -118,6 +118,21 @@ fn generate(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Benchmark hook, off unless `ATOLL_STATS_FILE` is set: replace the file with
+/// the current counters twice a second. It only reads metrics.
+async fn export_stats(path: PathBuf, render: impl Fn() -> String) {
+    let staging = path.with_extension("tmp");
+    let mut every = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        every.tick().await;
+        let written =
+            std::fs::write(&staging, render()).and_then(|()| std::fs::rename(&staging, &path));
+        if written.is_err() {
+            tracing::warn!("Could not write the stats file");
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -163,6 +178,13 @@ async fn main() -> Result<()> {
                 "Opened sanctions cache"
             );
         }
+    }
+    if let Some(path) = std::env::var_os("ATOLL_STATS_FILE") {
+        let registry = proxy.metrics();
+        tokio::spawn(export_stats(path.into(), move || {
+            let wire = atoll_wire::stats::snapshot().render_prometheus();
+            format!("{}{wire}", registry.render_prometheus())
+        }));
     }
     let listener = TcpListener::bind(address)
         .await

@@ -62,6 +62,9 @@ pub struct BotOptions {
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// Treat play packets that fail to decode as unobserved instead of
+    /// closing the connection. Load runs against other servers use this.
+    pub lenient: bool,
 }
 
 impl Default for BotOptions {
@@ -71,6 +74,7 @@ impl Default for BotOptions {
             protocol: PROTOCOL_VERSION,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            lenient: false,
         }
     }
 }
@@ -333,6 +337,52 @@ impl Bot {
             Change::Look(yaw, pitch),
         )
         .await
+    }
+
+    /// Send one client tick of movement: absolute position, view and ground state.
+    /// A server correction since the last step returns [`BotError::MovementInterrupted`].
+    pub async fn step(
+        &mut self,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    ) -> Result<(), BotError> {
+        let from = self.position();
+        self.send(
+            serverbound::move_look(position, yaw, pitch, on_ground)?,
+            Change::Step {
+                from,
+                to: position,
+                yaw,
+                pitch,
+            },
+        )
+        .await
+    }
+
+    /// Report held movement keys, see [`atoll_wire::serverbound::input`].
+    pub async fn input(&self, flags: i8) -> Result<(), BotError> {
+        self.send(serverbound::input(flags)?, Change::None).await
+    }
+
+    /// Start or stop sprinting.
+    pub async fn sprint(&self, start: bool) -> Result<(), BotError> {
+        self.send(serverbound::sprint(self.entity_id(), start)?, Change::None)
+            .await
+    }
+
+    /// Swing the main hand and attack an entity in the current world.
+    pub async fn attack(&self, entity_id: i32) -> Result<(), BotError> {
+        self.send(serverbound::swing()?, Change::None).await?;
+        self.send(serverbound::attack(entity_id)?, Change::None)
+            .await
+    }
+
+    /// End the client tick, as real clients do every 50 ms.
+    pub async fn tick_end(&self) -> Result<(), BotError> {
+        self.send(serverbound::client_tick_end()?, Change::None)
+            .await
     }
 
     /// Walk a straight line in steps of at most a quarter block per 50 ms tick.

@@ -71,6 +71,8 @@ pub enum PlayPacket {
     SystemMessage(String),
     /// Server-supplied disconnect reason.
     Disconnect(String),
+    /// The local player's health in half hearts. Zero or less means dead.
+    Health(f32),
     /// A remote player has come into view.
     EntitySpawned {
         /// World-local ID used in movement packets.
@@ -169,6 +171,12 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
             PlayPacket::SystemMessage(text)
         }
         id::DISCONNECT => PlayPacket::Disconnect(component(&mut input)?),
+        id::SET_HEALTH => {
+            let health = input.get_f32_be().map_err(WireError::codec)?;
+            let _food = read_varint(&mut input)?;
+            let _saturation = input.get_f32_be().map_err(WireError::codec)?;
+            PlayPacket::Health(health)
+        }
         id::ADD_ENTITY => {
             let spawn = CSpawnEntity::read_packet_data(&mut input, &CURRENT_MC_VERSION)
                 .map_err(WireError::codec)?;
