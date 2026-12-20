@@ -13,6 +13,7 @@ Start with the task the user needs to complete. These pages describe the compone
 | [Navigation](components/navigation.md) | App shell, navigation, breadcrumbs, pagination, steps and timelines | `#navigation` |
 | [Overlays and toasts](components/overlays.md) | Dialogs, drawers, confirmation, menus, command search and transient notices | `#overlays` |
 | [Panes](components/panes.md) | Editing code, issuing console commands and reading live logs | `#operations` |
+| [Content editors](components/editor.md) | Writing Markdown, reviewing revisions, inspecting JSON and editing configuration rows | `#editor` |
 | [Page sections](components/sections.md) | Heroes, feature rows, grids, marquees, media and page footers | `#sections` |
 
 ## Gallery
