@@ -9,7 +9,10 @@ use serde_json::Value;
 
 pub(super) fn add(cli: Command, descriptor: &Descriptor) -> Command {
     let path = descriptor.name;
-    if path.starts_with("ops.") || path.starts_with("mcp.") || path.split('.').any(|s| s == "help")
+    if path.starts_with("ops.")
+        || path.starts_with("mcp.")
+        || path.starts_with("api.")
+        || path.split('.').any(|s| s == "help")
     {
         return cli;
     }
@@ -62,7 +65,15 @@ fn fields(schema: &Value) -> Option<Vec<Arg>> {
         let mut flag = name.replace('_', "-");
         if matches!(
             flag.as_str(),
-            "help" | "version" | "json" | "plan" | "apply" | "dry-run"
+            "help"
+                | "version"
+                | "json"
+                | "plan"
+                | "apply"
+                | "dry-run"
+                | "server"
+                | "token"
+                | "scope"
         ) {
             flag = format!("input-{flag}");
         }

@@ -212,7 +212,7 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
 }
 
@@ -298,9 +298,17 @@ fn is_forced_ticket(ticket: &NbtCompound) -> bool {
     )
 }
 
-fn migrate_legacy_forced_chunks(
+/// Convert legacy forced tickets when explicitly importing a writable dimension.
+/// An existing ticket database is authoritative.
+pub fn migrate_legacy_forced_chunks(
     dimension_folder: &Path,
 ) -> Result<Vec<Vector2<i32>>, WorldInfoError> {
+    if minecraft_data_dir(dimension_folder)
+        .join(CHUNK_TICKETS_FILE)
+        .try_exists()?
+    {
+        return Ok(Vec::new());
+    }
     let path = minecraft_data_dir(dimension_folder).join("forced_chunks.dat");
     let file = match File::open(&path) {
         Ok(file) => file,
@@ -612,7 +620,7 @@ pub fn write_world_gen_settings(
 
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
 }
 
@@ -834,7 +842,7 @@ pub fn write_wandering_trader(
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
 }
 

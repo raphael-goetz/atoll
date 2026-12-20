@@ -105,6 +105,12 @@ fn vanilla(model: &Value, textures: &mut BTreeSet<String>) -> Result<(), Diagnos
     Ok(())
 }
 
+pub(super) fn embedded(entry: &Value) -> bool {
+    entry["source"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("data:image/png;base64,") || s.starts_with("iVBORw0KGgo"))
+}
+
 fn blockbench(model: &Value, textures: &mut BTreeSet<String>) -> Result<(), Diagnostics> {
     if model["meta"]["format_version"]
         .as_str()
@@ -120,6 +126,11 @@ fn blockbench(model: &Value, textures: &mut BTreeSet<String>) -> Result<(), Diag
         .as_array()
         .ok_or_else(|| invalid("expected Blockbench textures array"))?;
     for entry in entries {
+        // The importer validates inline pixels. Their stale editor links are
+        // not dependencies and must never be followed or exposed as keys.
+        if embedded(entry) {
+            continue;
+        }
         let field = |key: &str| match entry.get(key) {
             Some(value) => value
                 .as_str()
@@ -134,7 +145,7 @@ fn blockbench(model: &Value, textures: &mut BTreeSet<String>) -> Result<(), Diag
         let mut file = None;
         for key in ["relative_path", "path", "source"] {
             let path = field(key)?;
-            if path.is_empty() || (key == "source" && path.starts_with("data:image/png;base64,")) {
+            if path.is_empty() {
                 continue;
             }
             if !safe_path(path) {

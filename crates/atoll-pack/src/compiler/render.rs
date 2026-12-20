@@ -4,12 +4,13 @@ use atoll_content::{
     AssetRef, CarrierFamily, ContentId, ContentSet, Definition, Font, Glyph, Key, Sound,
     SoundSource,
 };
+use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
 use serde_json::{Value, json};
 
 use super::{
-    Allocations, AssetSource, Diagnostic, DiagnosticCode, Files, Overlay, Target, TargetProfile,
-    canonical_json, carriers, escape, overlay,
+    AssetSource, Diagnostic, DiagnosticCode, Files, Overlay, Target, TargetProfile,
+    allocation::Plan, canonical_json, carriers, escape, overlay,
 };
 use crate::assets::{self, DeclaredKind, Limits, TexturePurpose};
 
@@ -21,7 +22,9 @@ pub(super) struct Renderer<'a> {
     pub(super) roots: BTreeMap<String, (String, bool)>,
     pub(super) atlases: BTreeMap<&'static str, BTreeSet<String>>,
     blobs: &'a dyn AssetSource,
-    allocations: &'a Allocations,
+    pub(super) plan: Plan,
+    pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
+    pub(super) warnings: Vec<Diagnostic>,
     size: u64,
 }
 
@@ -55,13 +58,15 @@ impl<'a> Renderer<'a> {
         content: &'a ContentSet,
         blobs: &'a dyn AssetSource,
         profile: &'a TargetProfile,
-        allocations: &'a Allocations,
+        plan: Plan,
     ) -> Self {
         Self {
             content,
             blobs,
             profile,
-            allocations,
+            plan,
+            rigs: BTreeMap::new(),
+            warnings: Vec::new(),
             files: BTreeMap::new(),
             limits: Limits::default(),
             size: 0,
@@ -164,12 +169,13 @@ impl<'a> Renderer<'a> {
             .map(|(i, entry)| (entry.id, (i, entry)))
             .collect();
         let slots: BTreeMap<_, _> = self
+            .plan
             .allocations
             .blocks
             .assignments
             .iter()
             .filter(|a| !a.retired)
-            .map(|a| ((a.id, &a.when), a.slot))
+            .map(|a| ((a.id, a.when.clone()), a.slot))
             .collect();
         for (id, (index, entry)) in &entries {
             let path = format!("/entries/{index}/definition/data");
@@ -182,12 +188,28 @@ impl<'a> Renderer<'a> {
                 _ => None,
             };
             if let Some((source, bindings, kind)) = appearance {
-                let selector = &self.allocations.item_models[id];
+                let pointer = format!("{path}/model");
+                let bytes = self.read(source, &pointer, DiagnosticCode::UnresolvedModel)?;
+                // Use the importer's own bounded parser for .bbmodel projects,
+                // including deeper outliners and embedded texture payloads.
+                if kind != "item" && source.path.path().ends_with(".bbmodel") {
+                    self.rig(*id, source, bindings, &bytes, &path)?;
+                    continue;
+                }
+                let value = assets::json::parse(&bytes, &self.limits, self.limits.max_json_nodes)
+                    .map_err(|e| invalid(&pointer, e))?;
+                if kind != "item"
+                    && (value.get("meta").is_some() || value.get("outliner").is_some())
+                {
+                    self.rig(*id, source, bindings, &bytes, &path)?;
+                    continue;
+                }
+                let selector = self.plan.item(*id, key, &format!("/entries/{index}/key"))?;
                 let mut model = format!("{}:{kind}/{}", selector.namespace(), selector.path());
                 if kind == "rig" {
                     model.push_str("/root");
                 }
-                self.model(source, bindings, &model, &path, true, kind != "item")?;
+                self.model(value, bindings, &model, &path, true)?;
                 self.item(selector.as_str(), &model, &path)?;
                 continue;
             }
@@ -205,7 +227,7 @@ impl<'a> Renderer<'a> {
                         }
                     }
                     for (when, source, pointer) in appearances {
-                        let slot = slots[&(*id, when)];
+                        let slot = slots[&(*id, when.clone())];
                         let display = block.carrier == CarrierFamily::DisplayEntity;
                         let mut model = if key.namespace() == "minecraft" {
                             format!("atoll:block/{id}").to_ascii_lowercase()
@@ -215,7 +237,13 @@ impl<'a> Renderer<'a> {
                         if !when.is_empty() {
                             model.push_str(&format!("/variant_{slot}"));
                         }
-                        self.model(source, &block.textures, &model, &pointer, display, false)?;
+                        let asset_path = format!("{pointer}/model");
+                        let bytes =
+                            self.read(source, &asset_path, DiagnosticCode::UnresolvedModel)?;
+                        let value =
+                            assets::json::parse(&bytes, &self.limits, self.limits.max_json_nodes)
+                                .map_err(|e| invalid(&asset_path, e))?;
+                        self.model(value, &block.textures, &model, &pointer, display)?;
                         if display {
                             self.item(&format!("atoll:display/{slot}"), &model, &pointer)?;
                         }
@@ -238,13 +266,18 @@ impl<'a> Renderer<'a> {
                 "/entries",
             )?;
         }
-        for (name, value) in carriers::blockstates(&self.allocations.blocks, &models, major) {
+        for (name, value) in carriers::blockstates(&self.plan.allocations.blocks, &models, major) {
             self.json(name, &value, "/entries")?;
         }
         Ok(())
     }
 
-    fn item(&mut self, selector: &str, model: &str, path: &str) -> Result<(), Diagnostic> {
+    pub(super) fn item(
+        &mut self,
+        selector: &str,
+        model: &str,
+        path: &str,
+    ) -> Result<(), Diagnostic> {
         self.json(
             file(selector, "items", ".json"),
             &json!({
@@ -264,7 +297,7 @@ impl<'a> Renderer<'a> {
         let mut providers = Vec::new();
         let mut advances = BTreeMap::new();
         for (name, glyph) in &font.glyphs {
-            let ch = self.allocations.glyphs[&id][name];
+            let ch = self.plan.allocations.glyphs[&id][name];
             match glyph {
                 Glyph::Bitmap {
                     source,
@@ -345,14 +378,29 @@ impl<'a> Renderer<'a> {
         let resource = location(&asset.path, "textures/", ".png");
         let name = file(&resource, "textures", ".png");
         let bytes = self.read(asset, path, DiagnosticCode::MissingTexture)?;
+        let sidecar = self.texture_meta(asset);
+        self.write_texture(name, bytes, sidecar.as_ref(), path, purpose)?;
+        Ok(resource)
+    }
+
+    pub(super) fn texture_meta(&self, asset: &AssetRef) -> Option<AssetRef> {
         let meta_key = format!("{}.mcmeta", asset.path);
-        let sidecar = self.binding(&meta_key).or_else(|| {
+        self.binding(&meta_key).or_else(|| {
             (!asset.path.path().ends_with(".png"))
                 .then(|| self.binding(&format!("{}.png.mcmeta", asset.path)))
                 .flatten()
-        });
+        })
+    }
+
+    pub(super) fn write_texture(
+        &mut self,
+        name: String,
+        bytes: Vec<u8>,
+        sidecar: Option<&AssetRef>,
+        path: &str,
+        purpose: TexturePurpose,
+    ) -> Result<(), Diagnostic> {
         let meta = sidecar
-            .as_ref()
             .map(|sidecar| self.read(sidecar, path, DiagnosticCode::MissingAsset))
             .transpose()?;
         let kind = DeclaredKind::Texture {
@@ -365,8 +413,7 @@ impl<'a> Renderer<'a> {
                 .map_err(|e| invalid(path, e))?;
             self.json(format!("{name}.mcmeta"), &value, path)?;
         }
-        self.put(name, bytes, path)?;
-        Ok(resource)
+        self.put(name, bytes, path)
     }
 
     pub(super) fn binding(&self, name: &str) -> Option<AssetRef> {

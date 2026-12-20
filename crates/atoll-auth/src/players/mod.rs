@@ -1,0 +1,265 @@
+//! Network-scoped Minecraft identities. Proxy entry points trust the host's
+//! verified login. Staff queries and link changes go through the registry.
+//! Neither game handles nor external account sessions carry staff grants.
+//!
+//! # Host integration
+//!
+//! Authenticate the staff session with [crate::Scope::Network]. The principal
+//! supplies the network, so callers cannot choose it in the operation payload.
+//! Use a fresh request context for each operation phase.
+//!
+//! | Operation | Grant | Input |
+//! |---|---|---|
+//! | `player.lookup` | `players.read` | Current `name`, returns only a [PlayerRef] |
+//! | `player.resolve` | `players.identity` | One of `name`, `reference` or `player` (UUID) |
+//! | `player.history` | `players.identity` | `reference` |
+//! | `player.sessions` | `players.sessions` | `reference` |
+//! | `player.link.start` | `players.links` | `reference`, `provider` |
+//! | `player.link.confirm` | `players.links` | `reference`, `confirmation`, `accept` |
+//! | `player.unlink` | `players.links` | `reference`, `provider` and interactive staff approval |
+//!
+//! Keep the [PlayerSession] returned by [Authenticator::player_login] on the
+//! authenticated connection. Replace it on every transfer. An epoch is public
+//! to staff with session access and cannot serve as proof of account control.
+//!
+//! 1. Install an [ExternalVerifier]. Attach the result of [Authenticator::verify_external]
+//!    to the start context with [Context::with_service]. Use the same proof at
+//!    plan and apply. Deliver the single-use result privately to the player.
+//! 2. On their in-game response, attach [PlayerSession::link_decision] to the
+//!    confirmation context for both phases. A refusal consumes the challenge.
+//!    A transfer, disconnect or five-minute deadline invalidates it.
+//! 3. For an external login, verify a fresh assertion **after** the link exists.
+//!    Exchange it via [Authenticator::linked_session] and recheck the handle with
+//!    [Authenticator::linked_context] for each request.
+//!
+//! Declare new persistent player data in the table inventory below and register
+//! its handlers with [privacy::PrivacyRegistry]. The host privacy job owns
+//! requester verification, retention cutoffs and the surrounding audited write.
+
+mod links;
+mod operations;
+pub mod privacy;
+mod sessions;
+
+use atoll_ops::{
+    Context, Principal, PrincipalKind, Risk,
+    audit::{AuditMetadata, AuditRow, Outcome},
+};
+use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
+use atoll_types::{
+    ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp,
+    players::{AccountLink, ExternalAccount, IdentityHistory, Period, PlayerRef, Profile, Session},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Authenticator, audit, conflict, invalid};
+
+use links::Pending;
+pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
+pub(super) use operations::register;
+pub use sessions::{PlayerSession, PresenceComponent, with_current_session};
+
+/// Storage identity. A native Minecraft UUID is unique within one network.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subject {
+    /// Owning network.
+    pub network: NetworkId,
+    /// Authenticated Minecraft UUID.
+    pub player: PlayerId,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlayerRecord {
+    reference: PlayerRef,
+    profile: Profile,
+    history: IdentityHistory,
+}
+
+// Declare every player table here. The privacy inventory is generated from
+// storage declarations independently of the registered privacy handlers.
+macro_rules! player_tables {
+    ($($id:ident: $key:ty => $value:ty = $name:literal;)+) => {
+        $(const $id: Table<$key, $value> = Table::new(concat!("players.", $name), 1);)+
+        const PLAYER_TABLES: &[&str] = &[$($id.name),+];
+    };
+}
+
+player_tables! {
+    PROFILES: Subject => PlayerRecord = "profiles";
+    NAMES: (NetworkId, String) => PlayerId = "names";
+    REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
+    LIVE: Subject => Session = "live";
+    SESSIONS: Subject => Vec<Session> = "sessions";
+    LINKS: Subject => Vec<AccountLink> = "links";
+    EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";
+    PENDING: Subject => Pending = "pending";
+}
+
+fn missing() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "Unknown player")
+}
+
+fn random<const N: usize>() -> Result<[u8; N], ApiError> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Randomness unavailable"))?;
+    Ok(bytes)
+}
+
+fn resolve(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    reference: PlayerRef,
+) -> Result<Subject, ApiError> {
+    let player = tx
+        .get(REFERENCES, &(network, reference))?
+        .ok_or_else(missing)?
+        .value;
+    Ok(Subject { network, player })
+}
+
+fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Result<(), ApiError> {
+    if let Some(previous) = periods.last_mut() {
+        if previous.value == value {
+            return Ok(());
+        }
+        if now < previous.valid_from {
+            return Err(conflict("Profile observation predates current identity"));
+        }
+        previous.valid_until = Some(now);
+    }
+    periods.push(Period {
+        value,
+        valid_from: now,
+        valid_until: None,
+    });
+    Ok(())
+}
+
+fn upsert(
+    tx: &mut WriteTx,
+    subject: Subject,
+    profile: Profile,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    if profile.name.is_empty()
+        || profile.name.len() > 16
+        || !profile
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || profile
+            .skin
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.len() > 512 || s.contains(char::is_control))
+    {
+        return Err(invalid("Invalid Minecraft profile"));
+    }
+    let network = subject.network;
+    let key = (network, profile.name.to_ascii_lowercase());
+    let mut record = if let Some(row) = tx.get(PROFILES, &subject)? {
+        let old = row.value;
+        if old.profile == profile {
+            return Ok(());
+        }
+        let previous = (network, old.profile.name.to_ascii_lowercase());
+        if previous != key {
+            tx.delete(NAMES, &previous, None)?;
+        }
+        old
+    } else {
+        // Use all 128 bits of entropy. A public reference must not encode a
+        // creation time or be computable from a known UUID and network.
+        let reference = PlayerRef::from_ulid(u128::from_be_bytes(random()?).into());
+        tx.put(REFERENCES, &(network, reference), &subject.player, Some(0))?;
+        PlayerRecord {
+            reference,
+            profile: profile.clone(),
+            history: IdentityHistory::default(),
+        }
+    };
+    if tx
+        .get(NAMES, &key)?
+        .is_some_and(|row| row.value != subject.player)
+    {
+        return Err(conflict("Current player name already in use"));
+    }
+    observe(&mut record.history.names, profile.name.clone(), now)?;
+    observe(&mut record.history.skins, profile.skin.clone(), now)?;
+    record.profile = profile;
+    tx.put(NAMES, &key, &subject.player, None)?;
+    tx.put(PROFILES, &subject, &record, None)?;
+    Ok(())
+}
+
+impl Authenticator {
+    /// Apply a verified profile change from a current proxy connection.
+    pub fn update_profile(
+        &self,
+        session: &PlayerSession,
+        profile: Profile,
+    ) -> Result<(), ApiError> {
+        let subject = session.subject();
+        self.store
+            .write(|tx| {
+                sessions::current(tx, subject, session.session().epoch)?;
+                upsert(tx, subject, profile, Timestamp::now())?;
+                record(tx, subject, "player.profile")?;
+                Ok(())
+            })
+            .map_err(Into::into)
+    }
+
+    /// Build a player-only request after checking the live proxy session.
+    /// No staff or delegated operations are available on this context.
+    pub fn player_context(&self, session: &PlayerSession) -> Result<Context, ApiError> {
+        let subject = session.subject();
+        self.store
+            .read(|tx| {
+                sessions::current(tx, subject, session.session().epoch)?;
+                Ok(self.unprivileged(tx, subject)?)
+            })
+            .map_err(Into::into)
+    }
+
+    fn unprivileged(
+        &self,
+        tx: &impl ReadTransaction,
+        subject: Subject,
+    ) -> Result<Context, ApiError> {
+        let reference = tx
+            .get(PROFILES, &subject)?
+            .ok_or_else(missing)?
+            .value
+            .reference;
+        let mut principal = Principal::new(reference.to_string(), std::iter::empty::<String>());
+        principal.scope = format!("network:{}", subject.network);
+        Ok(self.context(principal))
+    }
+}
+
+// Proxy events have no staff principal or operation plan. Retain the resource
+// class only: the audit stream must not become a second player directory.
+fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result<(), ApiError> {
+    let request_id = OperationId::generate();
+    audit::append(
+        tx,
+        AuditRow {
+            actor: "proxy".into(),
+            kind: PrincipalKind::Server,
+            delegation: None,
+            operation: operation.into(),
+            scope: format!("network:{}", subject.network),
+            target: "player".into(),
+            request_id,
+            timestamp: Timestamp::now(),
+            outcome: Outcome::Success,
+            metadata: AuditMetadata {
+                risk: Some(Risk::Write),
+                ..Default::default()
+            },
+        },
+    )?;
+    tx.append("operation.applied", (operation, request_id))?;
+    Ok(())
+}

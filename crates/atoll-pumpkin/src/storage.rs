@@ -1,0 +1,639 @@
+//! Map immutable inputs into an instance-owned root before Pumpkin sees a path.
+
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+use pumpkin_config::chunk::ChunkConfig;
+use pumpkin_world::{
+    chunk::io::converter::{convert_world, force_upgrade_world, requires_conversion},
+    level::{MissingChunkPolicy as LevelPolicy, StoragePolicy},
+    world_info::{anvil::AnvilLevelInfo, data_files::migrate_legacy_forced_chunks},
+};
+use serde::Deserialize;
+use tempfile::TempDir;
+
+use crate::{
+    EngineError,
+    checkpoint::{Writer, copy_tree, digest},
+    instance, setup_error,
+};
+
+/// Persistence of one world's changes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum StorageMode {
+    /// Discard the private working directory at shutdown.
+    ReadOnly,
+    /// Read missing files from an immutable source and persist changes separately.
+    CopyOnWrite,
+    /// Persist directly in the selected directory.
+    #[default]
+    Writable,
+}
+
+/// How normal load tickets handle absent terrain.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MissingChunkPolicy {
+    /// Run the world's selected generator.
+    #[default]
+    Generate,
+    /// Return initialized air without starting a generator.
+    #[serde(alias = "void")]
+    Empty,
+    /// Refuse the request.
+    Reject,
+}
+
+impl From<MissingChunkPolicy> for LevelPolicy {
+    fn from(value: MissingChunkPolicy) -> Self {
+        match value {
+            MissingChunkPolicy::Generate => Self::Generate,
+            MissingChunkPolicy::Empty => Self::Empty,
+            MissingChunkPolicy::Reject => Self::Reject,
+        }
+    }
+}
+
+/// World storage settings for the Rust host and `[server.storage]`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    /// Defaults to a writable world.
+    pub mode: StorageMode,
+    /// Published world containing level.dat. Never used as a write target.
+    pub source: Option<PathBuf>,
+    /// Persistent world or overlay. Defaults to the instance's world directory.
+    pub directory: Option<PathBuf>,
+    /// Import source into a new writable world and explicitly convert that copy.
+    pub convert: bool,
+    /// Supplied ownership epoch. Defaults to the next persisted generation.
+    pub writer_generation: Option<u64>,
+    /// Policy for terrain outside saved regions.
+    pub missing_chunks: MissingChunkPolicy,
+}
+
+pub(crate) struct Storage {
+    pub root: PathBuf,
+    pub policy: StoragePolicy,
+    pub writer: Option<Writer>,
+    _instance: File,
+    #[cfg(unix)]
+    _source: Option<File>,
+    scratch: Option<TempDir>,
+}
+
+impl Storage {
+    pub(crate) fn publish(&self) -> Result<crate::SaveOutcome, EngineError> {
+        if self.writer.is_some()
+            && let Some(base) = self.policy.base()
+        {
+            let binding = fs::read_to_string(self.root.join(".atoll-base"))?;
+            if digest(base)?.to_hex().as_str() != binding {
+                return Err(EngineError::Checkpoint("immutable base changed".into()));
+            }
+        }
+        self.writer
+            .as_ref()
+            .map_or(Ok(crate::SaveOutcome::Discarded), Writer::publish)
+    }
+
+    pub(crate) fn finish(self, save_chunks: bool) -> Result<crate::SaveOutcome, EngineError> {
+        if let Some(scratch) = self.scratch {
+            scratch.close()?;
+            return Ok(crate::SaveOutcome::Discarded);
+        }
+        if !save_chunks {
+            return Ok(crate::SaveOutcome::Discarded);
+        }
+        self.publish()
+    }
+}
+
+impl StorageConfig {
+    pub(crate) fn open(&self, instance_root: &Path) -> Result<Storage, EngineError> {
+        let readonly = self.mode == StorageMode::ReadOnly;
+        match (self.mode, self.source.is_some(), self.convert) {
+            (StorageMode::Writable, false, false)
+            | (StorageMode::Writable, true, true)
+            | (StorageMode::ReadOnly | StorageMode::CopyOnWrite, true, false) => {}
+            _ => {
+                return Err(EngineError::InvalidConfig(
+                    "read-only and copy-on-write require a source, conversion requires a source and a new writable copy",
+                ));
+            }
+        }
+        if readonly && (self.directory.is_some() || self.writer_generation.is_some()) {
+            return Err(EngineError::InvalidConfig(
+                "read-only storage has no persistent writer or directory",
+            ));
+        }
+
+        // Resolve existing ancestors before creating even a lock file. A base
+        // reached via a symlink must be protected just like its canonical path.
+        let instance_root = resolve(instance_root)?;
+        let access_lists = instance_root.join("data");
+        let data = resolve(&access_lists)?;
+        let target = resolve(
+            &self
+                .directory
+                .clone()
+                .unwrap_or_else(|| instance_root.join("world")),
+        )?;
+        let source = self.source.as_ref().map(fs::canonicalize).transpose()?;
+        if source.as_ref().is_some_and(|base| {
+            instance_root.starts_with(base)
+                || overlaps(&data, base)
+                || (!readonly && overlaps(&target, base))
+        }) || (!readonly && (instance_root.starts_with(&target) || overlaps(&data, &target)))
+        {
+            return Err(EngineError::InvalidConfig(
+                "world source and writable paths must be disjoint",
+            ));
+        }
+        validate_tree(&access_lists, false)?;
+        validate_tree(&instance_root.join(".atoll.lock"), false)?;
+        let instance = instance::lock(&instance_root)?;
+        #[cfg(unix)]
+        let source_lock = source
+            .as_deref()
+            .map(|path| instance::lock_world(path, true))
+            .transpose()?;
+        let scratch = readonly
+            .then(|| TempDir::new_in(&instance_root))
+            .transpose()?;
+        let root = scratch
+            .as_ref()
+            .map_or(target, |temp| temp.path().to_owned());
+        validate_tree(&root, true)?;
+        if let Some(base) = &source {
+            validate_tree(base, true)?;
+            if base.join(".atoll-base").try_exists()? {
+                return Err(EngineError::InvalidConfig(
+                    "source must be a complete world, not a partial overlay",
+                ));
+            }
+            if !self.convert {
+                check_format(base)?;
+            }
+        }
+        let writer = if readonly {
+            None
+        } else {
+            Some(Writer::acquire(&root, self.writer_generation)?)
+        };
+
+        let binding = root.join(".atoll-base");
+        let base = if self.convert {
+            if let Some(source) = &source {
+                import(source, &root)?;
+            }
+            None
+        } else if let Some(source) = source {
+            // Small level metadata and datapacks are private from the outset.
+            // Region, entity, POI and player files are resolved on demand.
+            if readonly {
+                copy_tree(&source, &root, true)?;
+            } else {
+                let identity = digest(&source)?.to_hex();
+                if binding.try_exists()? {
+                    if fs::read_to_string(&binding)? != identity.as_str() {
+                        return Err(EngineError::InvalidConfig(
+                            "overlay belongs to another base",
+                        ));
+                    }
+                } else {
+                    require_empty(&root)?;
+                    copy_tree(&source, &root, true)?;
+                    fs::write(&binding, identity.as_bytes())?;
+                }
+            }
+            Some(source)
+        } else {
+            if binding.try_exists()? {
+                return Err(EngineError::InvalidConfig(
+                    "an overlay must be opened with its base",
+                ));
+            }
+            None
+        };
+        if root.join("level.dat").try_exists()? {
+            check_format(&root)?;
+        }
+        Ok(Storage {
+            root,
+            policy: StoragePolicy::Managed { base },
+            writer,
+            _instance: instance,
+            #[cfg(unix)]
+            _source: source_lock,
+            scratch,
+        })
+    }
+}
+
+fn require_empty(root: &Path) -> Result<(), EngineError> {
+    for entry in fs::read_dir(root)? {
+        if entry?.file_name() != ".atoll" {
+            return Err(EngineError::InvalidConfig(
+                "import or new overlay requires an empty directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn import(source: &Path, root: &Path) -> Result<(), EngineError> {
+    require_empty(root)?;
+    if !source.join("level.dat").is_file() {
+        return Err(EngineError::InvalidConfig(
+            "import source must contain level.dat",
+        ));
+    }
+    // A failed conversion cannot expose a half-converted map on the next boot.
+    let staging = TempDir::new_in(root.join(".atoll"))?;
+    copy_tree(source, staging.path(), false)?;
+    force_upgrade_world(staging.path(), &Default::default()).map_err(setup_error)?;
+    convert_world(staging.path(), &ChunkConfig::Pump, true).map_err(setup_error)?;
+    for directory in dimensions(staging.path())? {
+        migrate_legacy_forced_chunks(&directory).map_err(setup_error)?;
+    }
+    check_format(staging.path())?;
+    for entry in fs::read_dir(staging.path())? {
+        let entry = entry?;
+        if entry.file_name() != "level.dat" {
+            fs::rename(entry.path(), root.join(entry.file_name()))?;
+        }
+    }
+    fs::rename(staging.path().join("level.dat"), root.join("level.dat"))?;
+    Ok(())
+}
+
+fn check_format(root: &Path) -> Result<(), EngineError> {
+    if AnvilLevelInfo::requires_conversion(root).map_err(setup_error)? {
+        return Err(EngineError::ConversionRequired);
+    }
+    for directory in dimensions(root)? {
+        let data = directory.join("data/minecraft");
+        if data.join("forced_chunks.dat").try_exists()?
+            && !data.join("chunk_tickets.dat").try_exists()?
+        {
+            return Err(EngineError::ConversionRequired);
+        }
+        for folder in ["region", "entities"] {
+            let child = directory.join(folder);
+            if child.try_exists()?
+                && requires_conversion(&child, &ChunkConfig::Pump).map_err(setup_error)?
+            {
+                return Err(EngineError::ConversionRequired);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dimensions(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut result = vec![root.to_owned(), root.join("DIM-1"), root.join("DIM1")];
+    let dimensions = root.join("dimensions");
+    if dimensions.try_exists()? {
+        for namespace in fs::read_dir(dimensions)? {
+            let namespace = namespace?;
+            if namespace.file_type()?.is_dir() {
+                for dimension in fs::read_dir(namespace.path())? {
+                    let dimension = dimension?;
+                    if dimension.file_type()?.is_dir() {
+                        result.push(dimension.path());
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn resolve(path: &Path) -> io::Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::other("empty storage path"));
+    }
+    let absolute = std::path::absolute(path)?;
+    if absolute.try_exists()? {
+        return fs::canonicalize(absolute);
+    }
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| io::Error::other("invalid storage path"))?;
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| io::Error::other("missing parent"))?;
+    Ok(resolve(parent)?.join(name))
+}
+
+// Reject links before mounting a tree. In particular a pre-existing hard link
+// in the overlay must not let an in-place region write reach a published file.
+pub(crate) fn validate_tree(path: &Path, world: bool) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if world && entry.file_name() == ".atoll" {
+                continue;
+            }
+            validate_tree(&entry.path(), false)?;
+        }
+    } else {
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+            return Err(io::Error::other(
+                "linked files are unsupported in world storage",
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(io::Error::other(
+                "world storage requires regular files and directories",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Engine, EngineConfig, SaveOutcome, WorldKind, world};
+
+    type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    fn config(data_dir: PathBuf, storage: StorageConfig) -> EngineConfig {
+        EngineConfig {
+            data_dir,
+            storage,
+            online_mode: false,
+            port: 0,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn incompatible_regions_require_an_explicit_writable_import() -> Result {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("published");
+        world::prepare(&source, &Default::default(), WorldKind::Void)?;
+        let region = source.join("dimensions/minecraft/overworld/region");
+        fs::create_dir_all(&region)?;
+        fs::write(region.join("r.0.0.mca"), [0; 8192])?;
+        let original = digest(&source)?;
+        let instance = temp.path().join("server");
+        for mode in [StorageMode::ReadOnly, StorageMode::CopyOnWrite] {
+            let options = StorageConfig {
+                mode,
+                source: Some(source.clone()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                Engine::start(config(instance.clone(), options)).await,
+                Err(EngineError::ConversionRequired)
+            ));
+            assert_eq!(digest(&source)?, original);
+            assert!(!source.join(".atoll").exists());
+        }
+
+        let options = StorageConfig {
+            source: Some(source.clone()),
+            convert: true,
+            ..Default::default()
+        };
+        let server = Engine::start(config(instance.clone(), options.clone())).await?;
+        server.shutdown().await?;
+        assert_eq!(digest(&source)?, original);
+        assert!(
+            source
+                .join("dimensions/minecraft/overworld/region/r.0.0.mca")
+                .exists()
+        );
+        assert!(
+            !instance
+                .join("world/dimensions/minecraft/overworld/region/r.0.0.mca")
+                .exists()
+        );
+        assert!(matches!(
+            Engine::start(config(instance, options)).await,
+            Err(EngineError::InvalidConfig(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writer_generation_fences_restarts_across_instance_roots() -> Result {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("shared");
+        let settings = |name: &str, generation| {
+            config(
+                temp.path().join(name),
+                StorageConfig {
+                    directory: Some(root.clone()),
+                    writer_generation: generation,
+                    ..Default::default()
+                },
+            )
+        };
+        let owner = Engine::start(settings("a", Some(7))).await?;
+        assert!(matches!(
+            Engine::start(settings("b", Some(8))).await,
+            Err(EngineError::AlreadyRunning)
+        ));
+        owner.shutdown().await?;
+        let next = Engine::start(settings("b", None)).await?;
+        assert!(matches!(
+            next.checkpoint().await?,
+            SaveOutcome::Saved { generation: 8, .. }
+        ));
+        next.shutdown().await?;
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        let before = digest(&root)?;
+        for stale in [7, 8] {
+            assert!(matches!(
+                Engine::start(settings("a", Some(stale))).await,
+                Err(EngineError::StaleWriter)
+            ));
+        }
+        assert_eq!(digest(&root)?, before);
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn metadata_failure_leaves_the_previous_checkpoint_reopenable() -> Result {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("world");
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let SaveOutcome::Saved { digest: hash, .. } = owner.checkpoint().await? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        let manifest = fs::read(root.join(".atoll/CURRENT"))?;
+        let snapshot = root.join(".atoll/checkpoints").join(&hash);
+        let settings = root.join("data/minecraft/world_gen_settings.dat");
+        fs::remove_file(&settings)?;
+        fs::create_dir(&settings)?;
+        assert!(matches!(
+            owner.checkpoint().await,
+            Err(EngineError::Checkpoint(_))
+        ));
+        assert!(owner.shutdown().await.is_err());
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, manifest);
+        assert_eq!(digest(&snapshot)?.to_hex().as_str(), hash);
+        let recovered = temp.path().join("recovered");
+        fs::create_dir_all(recovered.join("world"))?;
+        copy_tree(&snapshot, &recovered.join("world"), false)?;
+        Engine::start(config(recovered, StorageConfig::default()))
+            .await?
+            .shutdown()
+            .await?;
+        Ok(())
+    }
+
+    #[test]
+    fn layered_regions_are_copied_on_mutation_and_deletions_mask_the_base() -> Result {
+        use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+        use pumpkin_world::{
+            chunk::{format::pump::PumpFile, io::RegionFile},
+            poi::PoiStorage,
+        };
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("base");
+        let overlay = temp.path().join("overlay");
+        fs::create_dir(&base)?;
+        fs::create_dir(&overlay)?;
+        let pos = Vector2::new(0, 0);
+        let region = base.join("r.0.0.pump");
+        let target = overlay.join("r.0.0.pump");
+        let mut file = PumpFile::open(&region, pos)?;
+        for index in 0..2 {
+            file.stage_chunk(index, PumpFile::encode_chunk(vec![3, 4, 5].into(), &())?);
+        }
+        file.flush(true)?;
+        drop(file);
+        let portal = BlockPos::new(1, 64, 1);
+        let mut poi = PoiStorage::new(base.join("poi"));
+        poi.add_portal(portal);
+        poi.save_all()?;
+        let before = digest(&base)?;
+        let open = || PumpFile::open_layered(&target, Some(&region), pos);
+        let mut layer = open()?;
+        assert!(layer.read_chunk(0)?.is_some());
+        assert!(!target.exists());
+        assert!(layer.delete_chunk(0)?);
+        layer.flush(true)?;
+        drop(layer);
+        let reopened = open()?;
+        assert!(reopened.read_chunk(0)?.is_none());
+        assert!(reopened.read_chunk(1)?.is_some());
+        let open_poi = || PoiStorage::new(overlay.join("poi")).with_base(Some(base.join("poi")));
+        let mut current = open_poi();
+        assert!(current.remove(&portal));
+        current.save_all()?;
+        assert!(!open_poi().remove(&portal));
+        assert_eq!(digest(&base)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_native_payload_and_ticket_migrations_are_detected_without_writes() -> Result {
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::{format::pump::PumpFile, io::RegionFile};
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("base");
+        world::prepare(&base, &Default::default(), WorldKind::Flat)?;
+        let tickets = base.join("data/minecraft/forced_chunks.dat");
+        fs::write(&tickets, b"legacy")?;
+        let original = digest(&base)?;
+        assert!(matches!(
+            check_format(&base),
+            Err(EngineError::ConversionRequired)
+        ));
+        assert_eq!(digest(&base)?, original);
+        fs::remove_file(tickets)?;
+        fs::create_dir(base.join("region"))?;
+        let mut file = PumpFile::open(&base.join("region/r.0.0.pump"), Vector2::new(0, 0))?;
+        file.stage_chunk(0, PumpFile::encode_chunk(b"PCHK\x01".to_vec().into(), &())?);
+        file.flush(true)?;
+        let original = digest(&base)?;
+        assert!(matches!(
+            check_format(&base),
+            Err(EngineError::ConversionRequired)
+        ));
+        assert_eq!(digest(&base)?, original);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn published_world_accepts_concurrent_readers_but_excludes_a_writer() -> Result {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("published");
+        world::prepare(&source, &Default::default(), WorldKind::Flat)?;
+        let before = digest(&source)?;
+        let reader = StorageConfig {
+            mode: StorageMode::ReadOnly,
+            source: Some(source.clone()),
+            ..Default::default()
+        };
+        let first = reader.open(&temp.path().join("first"))?;
+        let second = reader.open(&temp.path().join("second"))?;
+        let writer = StorageConfig {
+            directory: Some(source.clone()),
+            ..Default::default()
+        };
+        for lease in [first, second] {
+            assert!(matches!(
+                writer.open(&temp.path().join("writer")),
+                Err(EngineError::AlreadyRunning)
+            ));
+            drop(lease);
+        }
+        assert_eq!(digest(&source)?, before);
+        assert!(!source.join(".atoll").exists());
+        writer.open(&temp.path().join("writer"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_overlapping_and_linked_writes_before_touching_the_source() -> Result {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("published");
+        world::prepare(&base, &Default::default(), WorldKind::Flat)?;
+        let initial = digest(&base)?;
+        let mut storage = StorageConfig {
+            mode: StorageMode::CopyOnWrite,
+            source: Some(base.clone()),
+            ..Default::default()
+        };
+        assert!(storage.open(&base.join("instance")).is_err());
+        let instance = temp.path().join("server");
+        storage.directory = Some(base.join("overlay"));
+        assert!(storage.open(&instance).is_err());
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(&instance)?;
+            std::os::unix::fs::symlink(&base, instance.join("alias"))?;
+            storage.directory = Some(instance.join("alias/overlay"));
+            assert!(storage.open(&instance).is_err());
+            fs::create_dir_all(instance.join("world"))?;
+            std::os::unix::fs::symlink(&base, instance.join("world/players"))?;
+            storage.directory = None;
+            assert!(storage.open(&instance).is_err());
+        }
+        assert_eq!(digest(&base)?, initial);
+        Ok(())
+    }
+}

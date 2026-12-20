@@ -362,10 +362,14 @@ impl Server {
             gamemode: basic_config.default_gamemode,
         });
         let players_dir = world_path.join("players");
-        let player_data_storage = ServerPlayerData::new(
+        let player_data_storage = ServerPlayerData::with_base(
             players_dir.join("data"),
             Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
+            level_options
+                .storage
+                .base()
+                .map(|base| base.join("players/data")),
         );
         let advancement_manager = Arc::new(AdvancementManager::new(
             players_dir.clone(),
@@ -584,7 +588,9 @@ impl Server {
                 Err(error) => {
                     server.stop();
                     for world in worlds_vec {
-                        world.close_storage().await;
+                        if let Err(error) = world.close_storage().await {
+                            error!(%error, "Storage close failed after load error");
+                        }
                         world.release_references();
                     }
                     return Err(error);
@@ -1000,14 +1006,15 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        world_to_unload.close_storage().await;
+        let mut result = world_to_unload.close_storage().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
-        world_to_unload.level.flush_all_regions().await;
+        result = result.and(world_to_unload.level.flush_all_regions().await);
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
             && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
             error!("Failed to save level.dat for {name}: {err}");
+            result = result.and(Err(err.to_string()));
         }
         // Break the Level-to-World reference after the last unload callback.
         world_to_unload.release_references();
@@ -1018,7 +1025,7 @@ impl Server {
             new_list
         });
 
-        Ok(())
+        result
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1109,6 +1116,16 @@ impl Server {
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
+        self.checkpoint(|| Ok(())).await
+    }
+
+    /// Keep player writes quiescent through publication. Call between ticks
+    /// to keep simulation at the same boundary for all dimensions.
+    pub async fn checkpoint<T>(
+        &self,
+        publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _writes = self.player_data_storage.writes.lock().await;
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());
@@ -1151,6 +1168,7 @@ impl Server {
             }
         }
 
+        let result = result.and_then(|()| publish());
         if result.is_ok() {
             self.management_hub.broadcast_server_saved();
         }

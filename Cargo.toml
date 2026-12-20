@@ -36,6 +36,8 @@ atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-ops = { path = "crates/atoll-ops" }
 atoll-auth = { path = "crates/atoll-auth" }
+atoll-api = { path = "crates/atoll-api" }
+atoll-client = { path = "crates/atoll-client" }
 atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
 argon2 = "0.5.3"
@@ -43,6 +45,7 @@ blake3 = "1.8.9"
 console = { version = "0.16.8", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 hex = "0.4.3"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 jsonschema = { version = "0.60.2", default-features = false }
@@ -52,9 +55,11 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_path_to_error = "0.1.20"
 subtle = "2.6.1"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
@@ -63,10 +68,20 @@ uuid = { version = "1.29.3", features = ["serde"] }
 
 # Control plane and clients.
 axum = { version = "0.8.9", default-features = false }
+axum-server = { version = "0.8.0", default-features = false }
 clap = "4.6.10"
+futures-channel = "0.3.34"
+gloo-timers = { version = "0.4.0", features = ["futures"] }
+js-sys = "0.3.107"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+rcgen = { version = "0.14.12", default-features = false }
 rmcp = { version = "3.16.0", default-features = false, features = ["server", "transport-io"] }
+rustls = { version = "0.23.49", default-features = false }
+rustls-platform-verifier = "0.7.1"
 tower = "0.5.3"
+url = "2.5.9"
+wasm-bindgen = "0.2.130"
+web-sys = "0.3.107"
 
 # Studio, content and game components.
 atoll-content = { path = "crates/atoll-content" }

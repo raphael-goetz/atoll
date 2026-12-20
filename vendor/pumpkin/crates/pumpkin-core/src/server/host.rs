@@ -7,7 +7,7 @@ use super::{
 use crate::{data::VanillaData, logging::GzipRollingLogger, plugin::loader::PluginLoader};
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_world::{
-    level::{LevelOptions, SubsystemCapabilities},
+    level::{LevelOptions, MissingChunkPolicy, StoragePolicy, SubsystemCapabilities},
     world_info::WorldInfoError,
 };
 use std::{
@@ -96,8 +96,21 @@ impl PreparedServer {
             level_options: LevelOptions {
                 capabilities,
                 executors,
+                ..LevelOptions::default()
             },
         })
+    }
+
+    /// Select storage before opening metadata, player data or regions.
+    #[must_use]
+    pub fn with_storage(
+        mut self,
+        storage: StoragePolicy,
+        missing_chunks: MissingChunkPolicy,
+    ) -> Self {
+        self.level_options.storage = storage;
+        self.level_options.missing_chunks = missing_chunks;
+        self
     }
 
     /// Consume the preparation so worlds cannot be loaded twice.

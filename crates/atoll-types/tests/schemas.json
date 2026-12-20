@@ -45,6 +45,10 @@
             "type": "string"
           }
         ]
+      },
+      "OperationId": {
+        "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "type": "string"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -55,7 +59,14 @@
         "description": "Stable category for programmatic handling."
       },
       "details": {
-        "description": "Operation-specific, redacted diagnostic data, or `null` if absent."
+        "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+        "type": ["object", "null"],
+        "properties": {
+          "trace_id": {"$ref": "#/$defs/OperationId"},
+          "guidance": {"type": "string"},
+          "path": {"type": "string"},
+          "field_paths": {"type": "array", "items": {"type": "string"}}
+        }
       },
       "message": {
         "description": "A human-readable explanation safe to disclose to the caller.",

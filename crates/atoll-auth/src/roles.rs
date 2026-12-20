@@ -30,15 +30,30 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
         );
     };
     add("viewer", &[]);
-    add("supporter", &["support.read", "support.respond"]);
+    add(
+        "supporter",
+        &["support.read", "support.respond", "players.read"],
+    );
     add(
         "moderator",
         &[
             "moderation.read",
             "moderation.evidence",
             "moderation.sanction",
+            "players.read",
+            "players.sessions",
         ],
     );
+    // Custom role names cannot contain dots. Adding a duty must never turn
+    // an existing custom assignment into a more privileged built-in role.
+    // Identity access is a separate assignment even for case reviewers.
+    add("duty.evidence", &["players.read", "moderation.evidence"]);
+    add("duty.sanctions", &["players.read", "moderation.sanction"]);
+    add("duty.appeals", &["players.read", "moderation.appeal"]);
+    add("duty.privacy", &["privacy.export", "privacy.erase"]);
+    add("duty.audit", &["audit.read"]);
+    add("duty.identity", &["players.read", "players.identity"]);
+    add("duty.links", &["players.read", "players.links"]);
     add(
         "builder",
         &["maps.read", "maps.write", "content.read", "content.write"],
@@ -80,10 +95,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     capabilities.extend(
         [
             "ops.production",
-            "moderation.appeal",
             "moderation.permanent",
-            "privacy.export",
-            "privacy.erase",
             "audit.export",
             "audit.retention",
         ]

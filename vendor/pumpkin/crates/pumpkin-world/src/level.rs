@@ -29,13 +29,11 @@ use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
 };
-use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 // use tokio::runtime::Handle;
@@ -73,6 +71,49 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 pub struct LevelOptions {
     pub executors: ChunkExecutors,
     pub capabilities: SubsystemCapabilities,
+    pub missing_chunks: MissingChunkPolicy,
+    pub storage: StoragePolicy,
+}
+
+/// Standalone servers retain automatic conversion. A managed world is
+/// already in the target format and can read missing files from a snapshot.
+#[derive(Clone, Debug, Default)]
+pub enum StoragePolicy {
+    #[default]
+    Standalone,
+    Managed {
+        base: Option<PathBuf>,
+    },
+}
+
+impl StoragePolicy {
+    #[must_use]
+    pub fn base(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Standalone => None,
+            Self::Managed { base } => base.as_deref(),
+        }
+    }
+}
+
+/// What a load ticket may do when terrain is absent from storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MissingChunkPolicy {
+    /// Run the configured terrain generator and its dependency stages.
+    #[default]
+    Generate,
+    /// Supply an initialized air chunk without running the generator.
+    Empty,
+    /// Leave the chunk unloaded and fail requests for it.
+    Reject,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ChunkRequestError {
+    #[error("terrain generation is disabled for this level")]
+    GenerationDisabled,
+    #[error("could not load or generate chunk")]
+    Unavailable,
 }
 
 /// Host limits shared by every dimension of an instance. Game rules and
@@ -108,6 +149,7 @@ impl Default for SubsystemCapabilities {
 /// For more details on world generation, refer to the `WorldGenerator` module.
 pub struct Level {
     pub capabilities: SubsystemCapabilities,
+    pub missing_chunks: MissingChunkPolicy,
     pub(crate) executors: ChunkExecutors,
     pub seed: Seed,
     biome_zoom_seed: i64,
@@ -148,6 +190,11 @@ pub struct Level {
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
+    checkpoints: mpsc::Sender<oneshot::Sender<()>>,
+    checkpoint_lock: tokio::sync::Mutex<()>,
+    /// Background saves have no caller to return to. Report the first failure
+    /// at the next explicit checkpoint, even if a subsequent retry succeeds.
+    write_error: Mutex<Option<String>>,
     pub should_unload: AtomicBool,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
@@ -176,6 +223,9 @@ pub struct RandomTickSample {
 }
 
 pub struct LevelFolder {
+    /// Managed storage must never replace unreadable data with generated terrain or entities.
+    pub managed: bool,
+    pub base_dimension: Option<PathBuf>,
     pub root_folder: PathBuf,
     pub dim_folder: PathBuf,
     pub region_folder: PathBuf,
@@ -220,6 +270,28 @@ impl LevelFolder {
         chunk_config: &ChunkConfig,
         capabilities: SubsystemCapabilities,
     ) -> Result<Self, ChunkConversionError> {
+        Self::open_storage(
+            root_folder,
+            dimension,
+            chunk_config,
+            capabilities,
+            &StoragePolicy::Standalone,
+        )
+    }
+
+    fn open_storage(
+        root_folder: PathBuf,
+        dimension: &Dimension,
+        chunk_config: &ChunkConfig,
+        capabilities: SubsystemCapabilities,
+        storage: &StoragePolicy,
+    ) -> Result<Self, ChunkConversionError> {
+        let base_dimension = storage
+            .base()
+            .map(|base| Level::dimension_folder(base, dimension));
+        if base_dimension.is_some() && !matches!(chunk_config, ChunkConfig::Pump) {
+            return Err(std::io::Error::other("Only Pump storage supports base regions").into());
+        }
         let dim_folder = Level::dimension_folder(&root_folder, dimension);
         let region_folder = dim_folder.join("region");
         let entities_folder = dim_folder.join("entities");
@@ -231,7 +303,7 @@ impl LevelFolder {
 
         let target_format = RegionFormat::from_config(chunk_config);
         for folder in [&region_folder, &entities_folder] {
-            if !capabilities.chunk_saving {
+            if !capabilities.chunk_saving || !matches!(storage, StoragePolicy::Standalone) {
                 // Conversion can delete source regions. Refuse an incompatible
                 // world instead of treating its existing chunks as missing.
                 for entry in std::fs::read_dir(folder)? {
@@ -241,7 +313,7 @@ impl LevelFolder {
                     {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
-                            "Region conversion requires chunk saving",
+                            "Region conversion requires an explicit writable copy",
                         )
                         .into());
                     }
@@ -267,6 +339,8 @@ impl LevelFolder {
         }
 
         Ok(Self {
+            managed: matches!(storage, StoragePolicy::Managed { .. }),
+            base_dimension,
             root_folder,
             dim_folder,
             region_folder,
@@ -363,11 +437,12 @@ impl Level {
     ) -> Result<Arc<Self>, ChunkConversionError> {
         let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
         let folder = options.executors.install_io(|| {
-            LevelFolder::open_with_capabilities(
+            LevelFolder::open_storage(
                 root_folder,
                 world_gen.dimension(),
                 &level_config.chunk,
                 options.capabilities,
+                &options.storage,
             )
         })?;
         Ok(Self::from_folder_with_world_generator_and_options(
@@ -489,7 +564,9 @@ impl Level {
         }
         let level_folder = Arc::new(folder);
 
-        if let Some(cache) = world_gen.global_structure_cache() {
+        if options.missing_chunks == MissingChunkPolicy::Generate
+            && let Some(cache) = world_gen.global_structure_cache()
+        {
             if let Some(pool) = &executors.generation {
                 cache.prepare_strongholds_on(pool);
             } else {
@@ -502,6 +579,7 @@ impl Level {
 
         let pending_entity_generations = Arc::new(DashMap::new());
         let level_channel = Arc::new(LevelChannel::new());
+        let (checkpoints, checkpoint_rx) = mpsc::channel(1);
         let thread_tracker = Mutex::new(Vec::new());
         let listener = Arc::new(ChunkListener::new());
         let rt_handle = OnceLock::new();
@@ -512,6 +590,7 @@ impl Level {
         let level_ref = Arc::new(Self {
             executors: executors.clone(),
             capabilities: options.capabilities,
+            missing_chunks: options.missing_chunks,
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
@@ -537,6 +616,9 @@ impl Level {
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
+            checkpoints,
+            checkpoint_lock: tokio::sync::Mutex::new(()),
+            write_error: Mutex::default(),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
             autosave_ticks: if options.capabilities.chunk_saving {
@@ -555,6 +637,7 @@ impl Level {
             level_ref.clone(),
             level_channel,
             listener,
+            checkpoint_rx,
             level_ref
                 .thread_tracker
                 .lock()
@@ -622,6 +705,13 @@ impl Level {
     }
 
     pub async fn shutdown(&self) {
+        if let Err(error) = self.shutdown_result().await {
+            error!(%error, "Level shutdown failed");
+        }
+    }
+
+    pub async fn shutdown_result(&self) -> Result<(), String> {
+        let _checkpoint = self.checkpoint_lock.lock().await;
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
         self.cancel_token.cancel();
@@ -641,65 +731,105 @@ impl Level {
 
         let handle_count = handles.len();
         info!("Joining {} threads for {}...", handle_count, world_id);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = std::thread::Builder::new()
-            .name("Thread-Joiner".into())
-            .spawn(move || {
-                let mut failed_count = 0;
-                for handle in handles {
-                    if handle.join().is_err() {
-                        failed_count += 1;
-                    }
-                }
-                let _ = tx.send(failed_count);
-            });
-
-        match timeout(Duration::from_secs(3), rx).await {
-            Ok(Ok(failed_count)) => {
-                if failed_count > 0 {
-                    warn!(
-                        "{} threads failed to join properly for {}.",
-                        failed_count, world_id
-                    );
-                }
-            }
-            Ok(Err(_)) => {
-                warn!("Thread join task panicked for {}.", world_id);
-            }
-            Err(_) => {
-                warn!("Timed out waiting for threads to join for {}.", world_id);
-            }
+        // Never release a host's directory lease while the scheduler can enqueue writes.
+        let joined = tokio::task::spawn_blocking(move || {
+            handles
+                .into_iter()
+                .map(thread::JoinHandle::join)
+                .filter(Result::is_err)
+                .count()
+        })
+        .await;
+        if !matches!(joined, Ok(0)) {
+            self.record_write_error("Chunk scheduler failed during shutdown".into());
         }
 
         self.tasks.wait().await;
         self.chunk_system_tasks.wait().await;
 
-        // save all chunks currently in memory
+        if !self
+            .io_lock
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            self.record_write_error("Chunk writer stopped with outstanding writes".into());
+        }
+        self.save_entity_regions().await;
+        self.loaded_entity_chunks.clear();
+        self.flush_all_regions().await
+    }
+
+    /// Queue the barrier behind unloads and the scheduler's live block-entity
+    /// snapshot. Wait for the writer before syncing both sets of region files.
+    pub async fn checkpoint(&self) -> Result<(), String> {
+        if !self.capabilities.chunk_saving {
+            return Ok(());
+        }
+        let _checkpoint = self.checkpoint_lock.lock().await;
+        let (done, completion) = oneshot::channel();
+        self.checkpoints
+            .send(done)
+            .await
+            .map_err(|_| "Chunk scheduler stopped")?;
+        self.should_save.store(true, Ordering::SeqCst);
+        self.level_channel.notify();
+        completion
+            .await
+            .map_err(|_| "Chunk writer stopped before checkpoint")?;
+        self.save_entity_regions().await;
+        self.flush_all_regions().await
+    }
+
+    async fn save_entity_regions(&self) {
         let chunks_to_write = self
             .loaded_entity_chunks
             .iter()
             .map(|chunk| (*chunk.key(), chunk.value().clone()))
             .collect::<Vec<_>>();
-        self.loaded_entity_chunks.clear();
-
         self.write_entity_chunks(chunks_to_write).await;
+    }
 
-        self.flush_all_regions().await;
+    pub fn record_write_error(&self, error: String) {
+        error!(%error, "Background world write failed");
+        self.write_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(error);
     }
 
     /// Syncs block and entity region files and closes those with no pending I/O.
-    pub async fn flush_all_regions(&self) {
+    pub async fn flush_all_regions(&self) -> Result<(), String> {
         let world_id = self.level_folder.root_folder.display();
         info!("Flushing chunk data to disk for {}...", world_id);
-        self.chunk_saver.flush_all().await;
+        let terrain = self
+            .chunk_saver
+            .flush_all()
+            .await
+            .map_err(|err| format!("Failed to flush terrain: {err}"));
         info!("Flushing entity data to disk for {}...", world_id);
-        self.entity_saver.flush_all().await;
+        let entities = self
+            .entity_saver
+            .flush_all()
+            .await
+            .map_err(|err| format!("Failed to flush entities: {err}"));
+        let background = self
+            .write_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        background.map_or(Ok(()), Err).and(terrain).and(entities)
     }
 
     /// Writes region files whose saved chunks have waited long enough.
     pub async fn flush_due_regions(&self) {
-        self.chunk_saver.flush_due().await;
-        self.entity_saver.flush_due().await;
+        if let Err(error) = self.chunk_saver.flush_due().await {
+            self.record_write_error(format!("Failed to flush terrain: {error}"));
+        }
+        if let Err(error) = self.entity_saver.flush_due().await {
+            self.record_write_error(format!("Failed to flush entities: {error}"));
+        }
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
@@ -978,7 +1108,20 @@ impl Level {
             .unwrap_or_else(|| f(&ChunkData::empty_sync(pos.x, pos.y)))
     }
 
-    /// Returns None if a saved chunk cannot load, for example when its biome is unavailable.
+    /// An explicit generation request must respect the policy even on a cache hit.
+    pub async fn request_generation(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+    ) -> Result<SyncChunk, ChunkRequestError> {
+        if self.missing_chunks != MissingChunkPolicy::Generate {
+            return Err(ChunkRequestError::GenerationDisabled);
+        }
+        self.try_get_or_fetch_chunk(pos, Arc::clone)
+            .await
+            .ok_or(ChunkRequestError::Unavailable)
+    }
+
+    /// Returns None for a refused missing chunk or an unavailable saved chunk.
     pub async fn try_get_or_fetch_chunk<R, F: Fn(&SyncChunk) -> R>(
         self: &Arc<Self>,
         pos: Vector2<i32>,
@@ -1107,7 +1250,9 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
-                            LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                            LoadedData::Error((pos, err))
+                                if level.level_folder.managed || err.is_unsupported_data_version() =>
+                            {
                                 tracing::error!(
                                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                                     pos.x,
@@ -1154,7 +1299,11 @@ impl Level {
 
         match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
-            Err(err) if err.is_unsupported_data_version() => {
+            Err(err)
+                if err.is_unsupported_data_version()
+                    || (self.level_folder.managed
+                        && !matches!(err, ChunkReadingError::ChunkNotExist)) =>
+            {
                 error!(
                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                     pos.x, pos.y
@@ -1304,7 +1453,7 @@ impl Level {
             .save_chunks(&level_folder, chunks_to_write)
             .await
         {
-            error!("Failed writing Chunk to disk {error}");
+            self.record_write_error(format!("Failed to write terrain: {error}"));
         }
     }
 
@@ -1321,7 +1470,7 @@ impl Level {
             .save_chunks(&level_folder, chunks_to_write)
             .await
         {
-            error!("Failed writing Chunk to disk {error}");
+            self.record_write_error(format!("Failed to write entities: {error}"));
         }
     }
 
@@ -1632,6 +1781,7 @@ mod tests {
     use super::*;
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     #[tokio::test]
@@ -1715,7 +1865,7 @@ mod tests {
         saved.set_block_absolute_y(0, 64, 0, marker);
         saved.mark_dirty(true);
         level.write_chunks(vec![(pos, saved)]).await;
-        level.chunk_saver.flush_all().await;
+        level.chunk_saver.flush_all().await.unwrap();
 
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
         let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);

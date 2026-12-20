@@ -1,4 +1,4 @@
-//! Local staff authentication, exact role grants and transactional auditing.
+//! Local staff authentication, player identities, exact grants and transactional auditing.
 //!
 //! Open the store once and share clones of [Authenticator] across connections.
 //! Call blocking methods from a blocking worker. Authenticate each request with
@@ -11,6 +11,7 @@ mod audit;
 mod credentials;
 mod limiter;
 mod password;
+pub mod players;
 mod roles;
 
 use std::sync::Arc;
@@ -38,7 +39,8 @@ pub fn registry() -> Result<Registry, RegistrationError> {
 
 /// Install the identity operations into an existing control-plane registry.
 pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
-    auth::register::<Service>(registry)
+    auth::register::<Service>(registry)?;
+    players::register(registry)
 }
 
 // Keep the raw query and mutation callbacks private. External callers must
@@ -59,6 +61,7 @@ pub struct Authenticator {
     limiter: Arc<limiter::Limiter>,
     previews: Arc<limiter::Limiter>,
     second_factor: Option<Arc<dyn SecondFactor>>,
+    external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
 }
 
 struct Source(String);
@@ -71,6 +74,7 @@ impl Authenticator {
             limiter: Arc::default(),
             previews: Arc::default(),
             second_factor: None,
+            external_verifier: None,
         }
     }
 
@@ -154,7 +158,15 @@ impl AuditSink for AuditLog {
         )
     }
 
-    fn access(&self, tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+    fn access(&self, tx: &mut WriteTx, mut row: AuditRow) -> Result<(), ApiError> {
+        // Denied player calls must not copy erasable references into the audit log.
+        if row.kind == PrincipalKind::Local
+            && row
+                .actor
+                .starts_with(atoll_types::players::PlayerRef::PREFIX)
+        {
+            row.actor = "player".into();
+        }
         audit::append(tx, row)
     }
 }
