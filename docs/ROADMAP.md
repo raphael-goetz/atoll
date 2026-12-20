@@ -63,7 +63,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | 🔄 |
 | 38 | Furniture | Display plus interaction entities, collision, rotation, persistence | 35 | ⬜ |
-| 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | ⬜ |
+| 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | 🔄 |
 | 40 | Menus | Textured inventory menus, pagination, localization, bound to CMS data | 39 | ⬜ |
 
 ## Phase 5: Content II, models, mobs, scenes (M5 "ModelEngine-class mobs")
@@ -89,7 +89,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 52 | Reservations | Authoritative seat reservations across lobbies and replicas, global limits, reconnect grants | 51 | ⬜ |
 | 53 | Queues | Network admission queue and per-mode waiting rooms in the proxy limbo, with position display | 52 | ⬜ |
 | 54 | Matchmaking | Party-aware modes and team sizes, optional rating, dense arena packing, allocation | 52, 25 | ⬜ |
-| 55 | Social core | Friends, parties, blocks, presence, cross-server invites | 17 | ⬜ |
+| 55 | Social core | Friends, parties, blocks, presence, cross-server invites | 17 | 🔄 |
 | 56 | Multi-proxy | Shared presence and session ownership, global counts, consistent routing | 52 | ⬜ |
 | 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ⬜ |
 | 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ⬜ |
@@ -132,7 +132,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
 | 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | 🔄 |
-| 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | ⬜ |
+| 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | 🔄 |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ⬜ |
 | 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ⬜ |
