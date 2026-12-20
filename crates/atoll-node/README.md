@@ -113,15 +113,18 @@ replacing failed children.
 - An exclusive monitor lock and durable claim precede child launch. PID,
   parent PID, process start time, instance, generation and port are checked
   on adoption. Only the monitor signals its own unreaped child. A stale PID
-  never authorizes a signal. If the monitor itself dies without an exit
-  receipt, the health sample loses liveness and readiness. Other verified
-  siblings remain supervised. Cordon the host, stop the agent and confirm
-  that the child and any world writer have exited before recovery. Use the
-  node identity to report `failed` for that exact generation, archive its
-  generation directory outside the active inventory, then restart the agent.
-  Uncordon and reconcile only after checking persistent world integrity.
-  When using a service manager, preserve the monitors' process groups on
-  agent restart.
+  never authorizes a signal. The server inherits a locked `server.lock` at
+  spawn, so the OS releases that lease only after the whole server process
+  tree has exited, even if the monitor dies first. If the monitor dies
+  without an exit receipt, the health sample loses liveness and readiness
+  and the generation stays claimed. Other verified siblings remain
+  supervised. Once neither lock is held and no live process matches the
+  recorded PID and start time, the agent records `monitor_lost`, reports the
+  generation failed and requests a replacement. Records from monitors
+  without the lease rely on the recorded PID and start time alone.
+  [`orphans`](src/lib.rs) names any surviving process, and `atoll up` prints
+  it with instructions. Stop that process to continue. When using a service
+  manager, preserve the monitors' process groups on agent restart.
 - The monitor opens a private loopback endpoint for each launch. It passes
   the endpoint, a single-use random credential and the required runtime
   settings through the child's standard input. Registration expires after

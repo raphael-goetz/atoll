@@ -8,9 +8,9 @@ mod support;
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -30,6 +30,8 @@ use tokio::{
 };
 
 const WAIT: Duration = Duration::from_secs(60);
+/// Stated limit from a restart after a crash to a ready network.
+const RECOVERY: Duration = Duration::from_secs(60);
 
 fn atoll() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_atoll"));
@@ -110,38 +112,50 @@ struct Ready {
     limbo: bool,
     ready: bool,
     lobby: Vec<Value>,
+    #[serde(default)]
+    orphans: Vec<Value>,
+}
+
+// Keep the returned directory for the lifetime of the process.
+fn up(data: &Path, offline: bool, json: bool) -> Result<(Command, Option<tempfile::TempDir>)> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).to_string();
+    let mut command = atoll();
+    command
+        .args(["up", "--listen-api", &address])
+        .args(["--listen-public", &address, "--data-dir"])
+        .arg(data)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    if json {
+        command.arg("--json");
+    }
+    if offline {
+        command.arg("--offline-dev");
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut fixture = None;
+    if cfg!(feature = "embed-studio") {
+        // Exercise the standalone executable with no checkout or assets
+        // in the working directory.
+        command.current_dir(data);
+        println!("Studio bundle embedded");
+    } else if root.join("target/studio/index.html").exists() {
+        command.current_dir(&root);
+        println!("Studio bundle from target/studio");
+    } else {
+        // The native test job can run before the browser build.
+        let bundle = tempfile::tempdir()?;
+        support::studio_fixture(bundle.path());
+        command.arg("--studio-dir").arg(bundle.path());
+        println!("Studio bundle from native test fixture");
+        fixture = Some(bundle);
+    }
+    Ok((command, fixture))
 }
 
 impl Network {
     async fn start(data: &Path, offline: bool) -> Result<(Self, Ready)> {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).to_string();
-        let mut command = atoll();
-        command
-            .args(["up", "--json", "--listen-api", &address])
-            .args(["--listen-public", &address, "--data-dir"])
-            .arg(data)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped());
-        if offline {
-            command.arg("--offline-dev");
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let fixture;
-        if cfg!(feature = "embed-studio") {
-            // Exercise the standalone executable with no checkout or assets
-            // in the working directory.
-            command.current_dir(data);
-            println!("Studio bundle embedded");
-        } else if root.join("target/studio/index.html").exists() {
-            command.current_dir(&root);
-            println!("Studio bundle from target/studio");
-        } else {
-            // The native test job can run before the browser build.
-            fixture = tempfile::tempdir()?;
-            support::studio_fixture(fixture.path());
-            command.arg("--studio-dir").arg(fixture.path());
-            println!("Studio bundle from native test fixture");
-        }
+        let (mut command, _fixture) = up(data, offline, true)?;
         let mut network = Self(command.spawn()?);
         let mut out = BufReader::new(network.0.stdout.as_mut().unwrap()).lines();
         let line = timeout(Duration::from_secs(110), out.next_line())
@@ -676,4 +690,185 @@ async fn one_installation_serves_the_bot_studio_and_both_mcp_transports() -> Res
     check_players(&cleared, 0);
     timeout(WAIT, ready.check_mcp(data, &agent, &cleared, 0)).await??;
     network.shutdown().await
+}
+
+fn signal(pid: Pid, signal: Signal) -> Result<()> {
+    let system = processes();
+    let process = system.process(pid).context("process missing")?;
+    ensure!(
+        process.kill_with(signal) == Some(true),
+        "signal not delivered"
+    );
+    Ok(())
+}
+
+// The lobby's generation directory and the processes its monitor recorded.
+fn lobby(data: &Path, ready: &Ready) -> Result<(PathBuf, u64, Pid, Pid)> {
+    let lobby = &ready.lobby[0];
+    let generation = lobby["generation"].as_u64().context("missing generation")?;
+    let dir = data
+        .join("node/dev/instances")
+        .join(lobby["id"].as_str().context("missing instance")?)
+        .join(generation.to_string());
+    let record: Value = serde_json::from_slice(&fs::read(dir.join("status.json"))?)?;
+    let pid = |name: &str| -> Result<Pid> {
+        Ok(Pid::from_u32(u32::try_from(
+            record[name].as_u64().context("missing PID")?,
+        )?))
+    };
+    Ok((dir.clone(), generation, pid("monitor_pid")?, pid("pid")?))
+}
+
+fn exit_receipt(dir: &Path) -> Result<Value> {
+    let record: Value = serde_json::from_slice(&fs::read(dir.join("status.json"))?)?;
+    Ok(record["exit"].clone())
+}
+
+#[tokio::test]
+async fn a_killed_process_tree_restarts_with_a_new_generation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let (mut network, ready) = Network::start(data, true).await?;
+    let (old, generation, monitor, server) = lobby(data, &ready)?;
+    let agent = Pid::from_u32(ready.node_pid);
+    let owned = tree(&processes(), network.pid());
+    ensure!(owned.contains(&monitor) && owned.contains(&server));
+    // Like a supervisor's SIGKILL of the whole tree. The monitor dies before
+    // its server, so no exit can be recorded.
+    for pid in [agent, monitor] {
+        signal(pid, Signal::Kill)?;
+    }
+    confirm_exit(&[agent, monitor]).await?;
+    for pid in [server, network.pid()] {
+        signal(pid, Signal::Kill)?;
+    }
+    network.0.wait().await?;
+    confirm_exit(&owned).await?;
+    ensure!(exit_receipt(&old)?.is_null(), "an exit was recorded");
+
+    let restarted = Instant::now();
+    let (network, ready) = Network::start(data, true).await?;
+    let elapsed = restarted.elapsed();
+    println!("Restart to ready after SIGKILL of the tree: {elapsed:?}");
+    ensure!(elapsed < RECOVERY, "no ready network within {RECOVERY:?}");
+    let next = ready.lobby[0]["generation"]
+        .as_u64()
+        .context("generation")?;
+    ensure!(next > generation, "lobby generation did not advance");
+    assert_eq!(exit_receipt(&old)?, atoll_node::MONITOR_LOST);
+    assert!(ready.orphans.is_empty());
+    network.shutdown().await
+}
+
+// Ends a suspended server left behind by a failed assertion.
+struct Survivor(Pid, u64);
+
+impl Drop for Survivor {
+    fn drop(&mut self) {
+        if let Some(process) = processes().process(self.0)
+            && process.start_time() == self.1
+        {
+            process.kill_with(Signal::Kill);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_surviving_server_blocks_its_replacement_and_is_named() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let (mut network, ready) = Network::start(data, true).await?;
+    let (old, generation, monitor, server) = lobby(data, &ready)?;
+    let agent = Pid::from_u32(ready.node_pid);
+    let birth = processes()
+        .process(server)
+        .context("server missing")?
+        .start_time();
+    let _survivor = Survivor(server, birth);
+    // Kill the agent before suspending the server. Its exit orphans the
+    // monitor's process group. Had the server already been stopped, the
+    // kernel would hang it up. The monitor dies last, so nothing records an
+    // exit and the server cannot notice the lost link.
+    let host = network.pid();
+    for pid in [agent, host] {
+        signal(pid, Signal::Kill)?;
+    }
+    network.0.wait().await?;
+    confirm_exit(&[agent, host]).await?;
+    signal(server, Signal::Stop)?;
+    signal(monitor, Signal::Kill)?;
+    confirm_exit(&[monitor]).await?;
+    let suspended = |system: &System| {
+        system
+            .process(server)
+            .is_some_and(|p| p.start_time() == birth && p.status() == sysinfo::ProcessStatus::Stop)
+    };
+    ensure!(
+        suspended(&processes()),
+        "server did not survive its monitor"
+    );
+
+    let (mut command, _fixture) = up(data, true, false)?;
+    let mut child = command.stderr(Stdio::piped()).spawn()?;
+    let mut out = BufReader::new(child.stdout.take().context("stdout")?).lines();
+    let mut err = BufReader::new(child.stderr.take().context("stderr")?).lines();
+    let restarted = Network(child);
+    let advice = format!("kill -9 {server}");
+    let mut notice = String::new();
+    timeout(WAIT, async {
+        while !notice.contains(&advice) {
+            let line = err.next_line().await?.context("up exited while blocked")?;
+            notice.push_str(&line);
+            notice.push('\n');
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for the blocking process to be named")??;
+    // Keep draining stderr so logging can never block the process.
+    tokio::spawn(async move { while let Ok(Some(_)) = err.next_line().await {} });
+    let instance = ready.lobby[0]["id"].as_str().context("instance")?;
+    for expected in [
+        format!("Process {server}"),
+        format!("instance {instance}, generation {generation}"),
+        format!("group {}", ready.group_id),
+        format!("kill -CONT {server}"),
+    ] {
+        ensure!(
+            notice.contains(&expected),
+            "missing {expected:?} in {notice}"
+        );
+    }
+    // Give the node several polls to (wrongly) adopt or replace the server.
+    sleep(Duration::from_secs(5)).await;
+    let blocked = status(data).await?;
+    ensure!(!blocked.ready && blocked.lobby[0]["generation"] == generation);
+    ensure!(blocked.orphans.len() == 1 && blocked.orphans[0]["pid"] == server.as_u32());
+    let next = old.with_file_name((generation + 1).to_string());
+    ensure!(!next.exists(), "a replacement started");
+    ensure!(exit_receipt(&old)?.is_null());
+    ensure!(suspended(&processes()), "server no longer suspended");
+
+    signal(server, Signal::Kill)?;
+    let resolved = Instant::now();
+    timeout(RECOVERY, async {
+        loop {
+            let line = out.next_line().await?.context("up exited")?;
+            if line.starts_with("Atoll is ready") {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await
+    .context("waiting for readiness after the server exited")??;
+    println!(
+        "Ready {:?} after the blocking server exited",
+        resolved.elapsed()
+    );
+    tokio::spawn(async move { while let Ok(Some(_)) = out.next_line().await {} });
+    let current = status(data).await?;
+    ensure!(current.ready && current.orphans.is_empty());
+    ensure!(current.lobby[0]["generation"].as_u64() > Some(generation));
+    assert_eq!(exit_receipt(&old)?, atoll_node::MONITOR_LOST);
+    restarted.shutdown().await
 }

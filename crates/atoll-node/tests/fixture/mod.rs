@@ -125,7 +125,14 @@ pub(super) async fn server() -> io::Result<()> {
                     std::process::exit(42);
                 }
                 report.metrics.tick_count += 1;
-                link.report(&report).await?;
+                if let Err(error) = link.report(&report).await {
+                    // Outlive a lost monitor like a hung server, holding the
+                    // inherited lease until killed or the test directory goes.
+                    while Path::new("survive").try_exists()? && Path::new("launch.json").try_exists()? {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    return Err(error);
+                }
                 if link.draining() {
                     fs::File::create("term")?.sync_all()?;
                     report.phase = RuntimePhase::Draining;

@@ -10,6 +10,7 @@ use std::{
 };
 
 use atoll_control::Instance;
+use atoll_node::Orphan;
 use atoll_types::{ApiError, ErrorCode};
 use clap::ArgMatches;
 use serde_json::{Value, json};
@@ -42,6 +43,7 @@ pub(super) struct Status {
     custom_dir: bool,
     json: bool,
     offline: bool,
+    orphans: Vec<Value>,
     published: Option<(File, Value)>,
 }
 
@@ -58,6 +60,7 @@ impl Status {
             custom_dir: args.contains_id("data-dir"),
             json: args.get_flag("json"),
             offline: args.get_flag("offline-dev"),
+            orphans: Vec::new(),
             published: None,
         })
     }
@@ -90,6 +93,7 @@ impl Status {
             "network_id": seed.network_id, "group_id": seed.group_id, "node_id": seed.node_id,
             "routing_revision": routing_revision,
             "owner_exists": seed.owner_exists, "lobby": lobby, "limbo": true, "ready": ready,
+            "orphans": self.orphans,
         });
         if self
             .published
@@ -102,6 +106,38 @@ impl Status {
             publish(&self.data, &value).map_err(|_| unavailable("Cannot publish local status"))?;
         self.published = Some((file, value));
         Ok(())
+    }
+
+    /// Tell the operator which processes block a replacement and how to end
+    /// them. Log lines alone are easy to miss. Call this on every change.
+    pub(super) fn waiting(
+        &mut self,
+        orphans: &[Orphan],
+        instances: &[Instance],
+    ) -> Result<(), ApiError> {
+        let resolved = orphans.is_empty() && !self.orphans.is_empty();
+        self.orphans = orphans.iter().map(|o| describe(o, instances).0).collect();
+        let mut err = io::stderr().lock();
+        let failed = |_| unavailable("Cannot display blocked startup");
+        if self.json {
+            if !orphans.is_empty() || resolved {
+                writeln!(err, "{}", json!({"waiting_for": self.orphans})).map_err(failed)?;
+            }
+        } else if resolved {
+            writeln!(
+                err,
+                "The earlier game server has exited. Atoll is starting a replacement."
+            )
+            .map_err(failed)?;
+        } else if !orphans.is_empty() {
+            writeln!(err, "Waiting for a game server from an earlier run to exit. Its monitor is gone, so Atoll cannot stop it and will not start a replacement that could write the same world.").map_err(failed)?;
+            for orphan in orphans {
+                let (_, who, how) = describe(orphan, instances);
+                writeln!(err, "  {who}\n    {how}").map_err(failed)?;
+            }
+            writeln!(err, "Atoll continues as soon as it has exited.").map_err(failed)?;
+        }
+        err.flush().map_err(failed)
     }
 
     pub(super) fn announce(&self, seed: &Seed) -> Result<(), ApiError> {
@@ -159,6 +195,63 @@ impl Status {
         }
         out.flush().map_err(failed)
     }
+}
+
+/// A structured record, who blocks startup, and how to end it.
+fn describe(orphan: &Orphan, instances: &[Instance]) -> (Value, String, String) {
+    let group = instances
+        .iter()
+        .find(|i| i.assignment.id == orphan.instance)
+        .map(|i| i.assignment.group_id);
+    let record = json!({
+        "pid": orphan.pid, "suspended": orphan.suspended, "instance": orphan.instance,
+        "generation": orphan.generation, "group": group, "directory": orphan.directory,
+    });
+    let group = group.map_or_else(|| "unknown".into(), |g| g.to_string());
+    let lifetime = format!(
+        "instance {}, generation {}, group {group}",
+        orphan.instance, orphan.generation
+    );
+    let Some(pid) = orphan.pid else {
+        // Shell-quote the operator's directory, including spaces and apostrophes.
+        let path = orphan.directory.to_string_lossy().replace('\'', "'\\''");
+        return (
+            record,
+            format!("An unidentified process still runs for {lifetime}."),
+            format!("Find it with `lsof +D '{path}'` and stop it."),
+        );
+    };
+    if orphan.suspended {
+        (
+            record,
+            format!("Process {pid} ({lifetime}) is suspended."),
+            format!("End it with `kill -9 {pid}`, or let it shut down with `kill -CONT {pid}`."),
+        )
+    } else {
+        (
+            record,
+            format!("Process {pid} ({lifetime}) is still running."),
+            format!("Stop it with `kill {pid}`. If it keeps running, use `kill -9 {pid}`."),
+        )
+    }
+}
+
+/// Shutdown cannot confirm an exit that only the operator can bring about.
+pub(super) fn unconfirmed(orphans: &[Orphan], instances: &[Instance]) -> ApiError {
+    let causes: Vec<_> = orphans
+        .iter()
+        .map(|orphan| {
+            let (_, who, how) = describe(orphan, instances);
+            format!("{who} {how}")
+        })
+        .collect();
+    ApiError::new(
+        ErrorCode::Unavailable,
+        format!(
+            "Cannot confirm that a game server without its monitor has exited. {} Then start atoll up again.",
+            causes.join(" ")
+        ),
+    )
 }
 
 fn publish(data: &Path, value: &Value) -> io::Result<File> {

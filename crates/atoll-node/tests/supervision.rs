@@ -459,6 +459,8 @@ async fn acceptance() -> Result {
         .ok_or("replacement missing")?;
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    #[cfg(unix)]
+    lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
     host.until(&mut agent, |items| {
         items.iter().all(|i| i.phase == Phase::Stopped)
@@ -478,6 +480,98 @@ async fn acceptance() -> Result {
         matches!(agent.tick().await, Err(Error::Control(e)) if e.code == ErrorCode::Unauthorized)
     );
     service.abort();
+    Ok(())
+}
+
+// Send a signal to a live process. Without one, report whether it is alive.
+// Exited processes awaiting reaping hold no locks and do not count.
+#[cfg(unix)]
+fn signal(pid: u32, signal: Option<sysinfo::Signal>) -> Result<bool> {
+    use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().map_err(std::io::Error::other)?;
+    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+    let Some(process) = system
+        .process(pid)
+        .filter(|p| p.status() != ProcessStatus::Zombie)
+    else {
+        return Ok(false);
+    };
+    if let Some(signal) = signal
+        && process.kill_with(signal) != Some(true)
+    {
+        return Err("signal not delivered".into());
+    }
+    Ok(true)
+}
+
+// Kill a monitor while its server keeps running without it. The server holds
+// the lease it inherited, so the node must neither adopt nor replace it until
+// it exits. Suspending the server first would not work here: the monitor's
+// exit would orphan the server's process group, and the kernel then sends
+// SIGHUP and SIGCONT to its stopped members.
+#[cfg(unix)]
+async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Result {
+    let dir = host.dir(running);
+    let record = status(&dir)?;
+    let pid = |name: &str| -> Result<u32> {
+        Ok(u32::try_from(record[name].as_u64().ok_or("missing PID")?)?)
+    };
+    let (monitor, server) = (pid("monitor_pid")?, pid("pid")?);
+    fs::write(dir.join("survive"), [])?;
+    if !signal(monitor, Some(sysinfo::Signal::Kill))? {
+        return Err("monitor missing".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while signal(monitor, None)? {
+        if Instant::now() > deadline {
+            return Err("monitor survived SIGKILL".into());
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    for _ in 0..5 {
+        agent.tick().await?;
+        sleep(Duration::from_millis(100)).await;
+    }
+    let orphans = atoll_node::orphans(&host.root)?;
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].instance, running.assignment.id);
+    assert_eq!(orphans[0].generation, running.assignment.generation);
+    assert_eq!(orphans[0].pid, Some(server));
+    assert!(!orphans[0].suspended);
+    assert!(signal(server, None)?);
+    assert!(status(&dir)?["exit"].is_null());
+    let current = host.instances().await?;
+    assert!(
+        current
+            .iter()
+            .all(|i| i.assignment.id != running.assignment.id
+                || i.assignment.generation == running.assignment.generation)
+    );
+
+    if !signal(server, Some(sysinfo::Signal::Kill))? {
+        return Err("orphaned server missing".into());
+    }
+    let replaced = host
+        .until(agent, |items| {
+            items.iter().any(|i| {
+                i.assignment.id == running.assignment.id
+                    && i.assignment.generation > running.assignment.generation
+                    && i.phase == Phase::Ready
+            })
+        })
+        .await?;
+    assert_eq!(status(&dir)?["exit"], atoll_node::MONITOR_LOST);
+    let replacement = replaced
+        .iter()
+        .find(|i| i.assignment.id == running.assignment.id)
+        .ok_or("replacement missing")?;
+    assert!(replacement.transitions.iter().any(|t| {
+        t.generation == running.assignment.generation
+            && t.phase == Phase::Failed
+            && t.reason == atoll_node::MONITOR_LOST
+    }));
+    assert!(atoll_node::orphans(&host.root)?.is_empty());
     Ok(())
 }
 

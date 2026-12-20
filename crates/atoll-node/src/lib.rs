@@ -35,6 +35,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::{info, warn};
 
 use local::Processes;
+/// Failure reason reported for a generation whose monitor died. The node
+/// reports it only after confirming that no process of the generation runs.
+pub use monitor::MONITOR_LOST;
+use monitor::Survivor;
 #[doc(hidden)]
 pub use monitor::{exec_server, supervise};
 
@@ -103,6 +107,35 @@ impl Policy {
     }
 }
 
+/// A server process that outlived its monitor. The node keeps its generation
+/// claimed, and starts no replacement, until the process has exited. Two
+/// servers must never write one world.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Orphan {
+    /// Replica whose replacement is held back.
+    pub instance: InstanceId,
+    /// Process lifetime that outlived its monitor.
+    pub generation: u64,
+    /// Game server PID, if a live process matches the recorded PID and start
+    /// time. Absent when the lease alone shows a surviving process.
+    pub pid: Option<u32>,
+    /// Stopped by a signal. Only `SIGKILL` or `SIGCONT` reaches it.
+    pub suspended: bool,
+    /// Generation directory. Server processes start in it and hold its lease.
+    pub directory: PathBuf,
+}
+
+/// List server processes that outlived their monitors under a node data
+/// directory. This only reads. The agent releases each generation, and
+/// requests a replacement, as soon as every process of it has exited.
+pub fn orphans(data_dir: &Path) -> Result<Vec<Orphan>, Error> {
+    let config: Config = toml::from_str(&fs::read_to_string(data_dir.join("node.toml"))?)
+        .map_err(|_| Error::Config)?;
+    Ok(local::orphans(
+        &data_dir.canonicalize()?.join(&config.environment),
+    )?)
+}
+
 /// Failures omit credentials, host paths and child output.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -148,6 +181,7 @@ pub struct Agent {
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
     last_ready: HashMap<(InstanceId, u64), u32>,
+    orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
     _lease: File,
 }
@@ -226,6 +260,7 @@ impl Agent {
             snapshot: None,
             last_sample: None,
             last_ready: HashMap::new(),
+            orphans: HashMap::new(),
             local_forwarding,
             client: base.clone().bearer(identity),
             enrollment: enrollment.map(|token| base.bearer(token)),
@@ -416,8 +451,22 @@ impl Agent {
         Ok(())
     }
 
+    // Polls repeat every second. Log each orphaned server once per change.
+    fn orphaned(&mut self, work: &Work, orphan: Option<Survivor>) {
+        let key = (work.assignment.id, work.assignment.generation);
+        let Some(orphan) = orphan else {
+            self.orphans.remove(&key);
+            return;
+        };
+        if self.orphans.insert(key, orphan) != Some(orphan) {
+            warn!(instance = %key.0, generation = key.1, pid = orphan.pid, suspended = orphan.suspended,
+                "lost monitor, a server process still runs, withholding readiness and replacement until it exits");
+        }
+    }
+
     async fn stop(&mut self, work: &Work) -> Result<bool, Error> {
         let status = self.processes.stop(work)?;
+        self.orphaned(work, status.orphan);
         // The engine may have completed several phases between polls. Replay
         // the monitor's acknowledgements in order, even after agent restart.
         if matches!(work.phase, Phase::Ready | Phase::Allocated) {
@@ -471,10 +520,12 @@ impl Agent {
                 .await;
         }
         if let Some(status) = self.processes.status(work)? {
+            self.orphaned(work, status.orphan);
             if let Some(reason) = status.exit {
                 // Parent EOF can stop a bundled server before control records
                 // a drain. Only an authenticated Run intent reaches this path.
                 // Normal drains go through stop() and never consume a retry.
+                // A lost monitor is reported only after a confirmed exit.
                 let interrupted = self.local_forwarding.is_some()
                     && matches!(reason.as_str(), "graceful_stop" | "cancelled");
                 let retry = a.restarts < self.config.supervision.restart_limit
@@ -487,6 +538,7 @@ impl Agent {
                                 | "health_timeout"
                                 | "spawn_failed"
                                 | "port_busy"
+                                | MONITOR_LOST
                         ));
                 let outcome = status.runtime.and_then(|r| r.outcome);
                 return self
