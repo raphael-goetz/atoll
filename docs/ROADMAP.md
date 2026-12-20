@@ -19,7 +19,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 7 | Pumpkin vendored | `vendor/pumpkin` is a pinned squashed subtree with `vendor/PATCHES.md`; `atoll-pumpkin` and `atoll-wire` compile against it | 5 | ✅ |
 | 8 | Server boots | `atoll-server` embeds Pumpkin through `atoll-pumpkin`, boots a void world from `atoll.toml` and accepts a client on the pinned Java version | 7 | ✅ |
 | 9 | Shared foundations | `atoll-types`, `atoll-observe` and `atoll-store` v0 (redb tables, BLAKE3 blob store, outbox) with conformance tests | 5 | ✅ |
-| 10 | Operation registry | `atoll-ops` defines typed operations with permissions, risk, dry-run, plan and apply; one demo operation is reachable through REST, CLI and MCP from a single definition | 9 | ⬜ |
+| 10 | Operation registry | `atoll-ops` defines typed operations with permissions, risk, dry-run, plan and apply; one demo operation is reachable through REST, CLI and MCP from a single definition | 9 | ✅ |
 
 ## Phase 2: Walking skeleton (M2 "`atoll up` runs a network")
 
