@@ -184,7 +184,7 @@ contracts! {
         domain::ListTemplates => "template.list", "network.read", Read, "List retained template revisions and their pins";
         domain::ListGroups => "group.list", "network.read", Read, "List groups and scaling policies in a network";
         domain::GroupRef => "group.get", "network.read", Read, "Inspect a group and its scaling policy";
-        domain::ListInstances => "instance.list", "network.read", Read, "Inspect placements and observed lifecycle history";
+        domain::ListInstances => "instance.list", "network.read", Read, "Inspect placements, lifecycle history and live server reports including player counts";
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change {

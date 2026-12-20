@@ -19,12 +19,15 @@ pub(super) fn data_dir() -> clap::Arg {
         .value_parser(value_parser!(PathBuf))
 }
 
-pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
-    let data = args
-        .get_one::<PathBuf>("data-dir")
+pub(super) fn directory(args: &ArgMatches) -> Result<PathBuf, ApiError> {
+    args.get_one::<PathBuf>("data-dir")
         .cloned()
         .or_else(|| std::env::home_dir().map(|home| home.join(".atoll/control")))
-        .ok_or_else(|| invalid("Specify the control directory with --data-dir"))?;
+        .ok_or_else(|| invalid("Specify the control directory with --data-dir"))
+}
+
+pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
+    let data = directory(args)?;
     // Restrict newly created directories without changing existing permissions.
     #[cfg(unix)]
     {

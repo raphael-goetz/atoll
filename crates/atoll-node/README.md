@@ -5,6 +5,21 @@ and one small monitor per assignment. Control owns placement, the exact port
 and the process generation. The monitor owns the child handle, runtime link,
 probes and log pipes. Restarting the agent leaves the monitor and game running.
 
+## Integrated node
+
+`atoll up` uses [`Agent::open_local`](src/lib.rs) with a pre-enrolled identity.
+Its binding fixes the network, node and environment while allowing the
+loopback API port to change on restart. The template pins the versioned
+`LOCAL_RUNTIME` launch contract. The node [verifies that pin](src/artifacts.rs)
+and starts the installed executable as the server. Updating the executable
+also updates this local runtime. The integrated node rejects external
+executables and requires signed forwarding through the private node root's
+`forwarding.secret`. Only its path enters the rendered configuration.
+
+On shutdown the control process requests a drain, waits for terminal reports
+and reaps the monitors. Local cleanup can still request stops and wait for
+exit receipts during a control outage.
+
 ## Provision a host
 
 1. Start the management API and create the network and deployment environment
@@ -153,7 +168,8 @@ trusts the operator who publishes the executable. Same-user processes can
 access same-user files. Use independently isolated hosts for untrusted code.
 
 Read `node.health` with `network.read` and the network and node IDs. The
-agent sends observations after transitions and about every ten seconds.
+agent sends observations after transitions, on occupancy changes and about
+every ten seconds.
 Control retains the latest sample in each of 30 rotating ten-second slots.
 It includes host CPU, memory, disk, Linux I/O pressure where available, up
 to 256 cached digests and up to 1024 process samples, subject to the API's

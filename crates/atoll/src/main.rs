@@ -7,6 +7,7 @@ mod node;
 mod remote;
 mod serve;
 mod studio;
+mod up;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};
@@ -18,8 +19,14 @@ use atoll_types::{ApiError, ErrorCode};
 use clap::{ArgGroup, ArgMatches, Command, arg};
 use serde_json::Value;
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main]
 async fn main() -> anyhow::Result<ExitCode> {
+    // The node monitor supplies the same arguments and one-use registration
+    // pipe as it does to the standalone atoll-server binary.
+    if std::env::var_os("ATOLL_RUNTIME_LINK").is_some() {
+        atoll_server::run().await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let registry = atoll_auth::registry().context("building operation registry")?;
     let ctx = Context::local();
     let matches = match command(&registry, &ctx).try_get_matches() {
@@ -38,6 +45,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             .any(|s| matches.contains_id(s))
     {
         Err(invalid("Remote options require an ops or agent command"))
+    } else if let Some(args) = matches.subcommand_matches("up") {
+        match up::run(registry, args).await {
+            Ok(()) => return Ok(ExitCode::SUCCESS),
+            Err(error) => Err(error),
+        }
+    } else if let Some(args) = matches.subcommand_matches("status") {
+        up::status(args)
     } else if let Some(args) = matches
         .subcommand_matches("node")
         .filter(|args| node::handles(args))
@@ -176,6 +190,8 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .arg(arg!(--token <TOKEN> "API token for ops (prefer ATOLL_TOKEN)").global(true))
         .arg(arg!(--scope <JSON> "Exact scope for remote ops").global(true))
         .subcommand(serve::command())
+        .subcommand(up::command())
+        .subcommand(up::status_command())
         .subcommand(node::command())
         .subcommand(
             Command::new("auth")

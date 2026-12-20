@@ -464,6 +464,10 @@ async fn acceptance() -> Result {
         items.iter().all(|i| i.phase == Phase::Stopped)
     })
     .await?;
+    agent.shutdown().await?;
+    drop(agent);
+    local_recovery(&host, &store, &origin, token, network).await?;
+    let mut agent = open(None)?;
     change(
         &host.owner,
         "token.revoke",
@@ -474,5 +478,89 @@ async fn acceptance() -> Result {
         matches!(agent.tick().await, Err(Error::Control(e)) if e.code == ErrorCode::Unauthorized)
     );
     service.abort();
+    Ok(())
+}
+
+// Simulate the parent pipe closing while the desired assignment is still Run.
+// The test executable doubles as the integrated runtime just as it does for
+// the standalone test above, this time without a cached executable.
+async fn local_recovery(
+    previous: &Host,
+    store: &Store,
+    origin: &str,
+    token: &str,
+    network: NetworkId,
+) -> Result {
+    let root = tempfile::tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    }
+    fs::copy(
+        previous.root.join("node.toml"),
+        root.path().join("node.toml"),
+    )?;
+    fs::File::create_new(root.path().join("forwarding.secret"))?;
+    let open = || Agent::open_local(origin, root.path(), token.into());
+    let mut agent = open()?;
+    let owner = &previous.owner;
+    let template = change(
+        owner,
+        "template.create",
+        json!({
+            "network_id":network, "name":"integrated"
+        }),
+    )
+    .await?;
+    let runtime = store.blobs().put(atoll_node::LOCAL_RUNTIME)?;
+    let configuration = store
+        .blobs()
+        .put(b"[server.forwarding]\ntrusted_proxies = ['localhost']")?;
+    let budget = json!({"cpu_millis":500,"memory_mib":512});
+    change(
+        owner,
+        "template.publish",
+        json!({
+            "network_id":network,"template_id":template["id"],
+            "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
+                "distro":"lobby","capacity":{"players":10},
+                "resources":{"steady":budget,"startup":budget}}
+        }),
+    )
+    .await?;
+    let group = change(
+        owner,
+        "group.create",
+        json!({
+            "network_id":network,"name":"integrated","environment":"dev","kind":"lobby",
+            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+        }),
+    )
+    .await?;
+    let host = Host {
+        owner: owner.clone(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: root.path().to_owned(),
+    };
+    let ready = |items: &[Instance]| items.len() == 1 && items[0].phase == Phase::Ready;
+    let first = host.until(&mut agent, ready).await?;
+    agent.shutdown().await?;
+    drop(agent);
+    assert_eq!(status(&host.dir(&first[0]))?["exit"], "graceful_stop");
+
+    let mut agent = open()?;
+    let next = host
+        .until(&mut agent, |items| {
+            ready(items) && items[0].assignment.generation == 2
+        })
+        .await?;
+    assert_eq!(next[0].assignment.restarts, 1);
+    host.scale(0).await?;
+    let stopped = host
+        .until(&mut agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    assert_eq!(stopped[0].assignment.restarts, 1);
+    agent.shutdown().await?;
     Ok(())
 }

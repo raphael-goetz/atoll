@@ -84,6 +84,11 @@ fn create(
 }
 
 impl Authenticator {
+    /// Check the local bootstrap marker without disclosing any account details.
+    pub fn owner_exists(&self) -> Result<bool, ApiError> {
+        Ok(self.store.read(|tx| tx.get(OWNER, &()))?.is_some())
+    }
+
     /// Initialize an empty installation once. Only the local setup command
     /// should call this API. There is no remotely callable bootstrap operation.
     pub fn bootstrap(
@@ -93,7 +98,7 @@ impl Authenticator {
         password: &str,
     ) -> Result<AccountId, ApiError> {
         let used = || conflict("Owner already initialized");
-        if self.store.read(|tx| tx.get(OWNER, &()))?.is_some() {
+        if self.owner_exists()? {
             return Err(used());
         }
         validate(handle, display_name)?;

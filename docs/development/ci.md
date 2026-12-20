@@ -13,7 +13,7 @@ A newer run on the same ref cancels the previous one.
 | Weekly, Mondays 03:17 UTC | Skip | Skip | Run |
 
 An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
-`vendor/`, or the directory of one of the five packages in the engine commands
+`vendor/`, or the directory of one of the six packages in the engine commands
 below. Markdown is excluded here too. Use **Run workflow** to check changes
 to a shared dependency against the engine before the weekly run.
 
@@ -46,34 +46,55 @@ cargo deny --locked --all-features --manifest-path crates/atoll-game-sdk/Cargo.t
 
 cargo clippy --locked --workspace \
   --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
-  --exclude atoll-testkit --exclude atoll-proxy \
+  --exclude atoll-testkit --exclude atoll-proxy --exclude atoll \
   --all-targets -- -D warnings
 cargo test --locked --workspace \
   --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
-  --exclude atoll-testkit --exclude atoll-proxy
+  --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
 cargo build --locked --target wasm32-unknown-unknown \
   -p atoll-types -p atoll-client -p atoll-content -p atoll-model \
   -p atoll-mapview -p atoll-ui -p atoll-studio
 cargo check --locked --target wasm32-wasip2 -p atoll-game-sdk
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
   --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
-  --exclude atoll-testkit --exclude atoll-proxy --no-deps
+  --exclude atoll-testkit --exclude atoll-proxy --exclude atoll --no-deps
 ```
 
 ### Engine
 
 ```sh
 cargo clippy --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll \
   --all-targets -- -D warnings
 cargo build --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
 cargo test --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
 RUSTDOCFLAGS="-D warnings" cargo doc --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll \
   --no-deps
 ```
+
+### One-command network
+
+The [process test](../../crates/atoll/tests/up.rs) uses a native asset fixture
+when the browser bundle is absent. To exercise the embedded bundle and measure
+[CL-047](../requirements/cloud.md#acceptance-and-affordability) on a Unix host, run
+
+```sh
+cargo xtask studio
+cargo test -p atoll --features embed-studio --test up --test studio
+cargo test -p atoll --features embed-studio --test up idle_management_rss -- --ignored --nocapture
+```
+
+On macOS 27.2.1 (Apple M1, eight logical CPUs, 16 GiB RAM), the test build
+with embedded Studio measured **65.56 MiB combined RSS** in each of five
+samples, below the provisional 256 MiB target. The test scales the lobby to
+zero and waits for its confirmed exit. It samples once a second from 300
+through 304 idle seconds, summing the host (control, API, Studio, remote MCP,
+proxy and limbo) and its local node. These were the only two processes.
+The number excludes active worlds, browsers and the test driver. Summing RSS
+can count shared pages twice.
 
 ## Keeping runner minutes down
 

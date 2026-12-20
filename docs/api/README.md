@@ -53,7 +53,8 @@ JavaScript runtime or development server is needed.
 The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
 working directory at startup. Rebuild and restart after changes. Pass
 `--studio-dir <directory>` to load a different bundle. With no default bundle
-the development host continues to serve the API alone. For a self-contained
+`atoll api serve` continues to serve the API alone. [`atoll up`](../../README.md#run-a-network-in-one-command)
+requires the Studio bundle and enables authenticated MCP on the same origin. For a self-contained
 executable, build in this order and distribute the resulting `atoll` binary.
 
 ```sh
@@ -106,8 +107,10 @@ preference cookie leaves the choice active for the current page.
    `group.list` and `instance.list`. Running counts ready or allocated
    instances that still have run intent. The state breakdown includes
    starting, draining, stopped and failed instances. The installation view
-   reads up to four networks per page. Player totals and tick rate await
-   reports from connected servers.
+   reads up to four networks per page. Each instance shows its latest live
+   server-link phase, player count, tick rate and sample time. A dash in
+   the player total means the count is incomplete. A full but healthy
+   server still contributes its players. Stale reports expire after 30 seconds.
 6. Check keyboard navigation, the command palette, all three theme choices,
    reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
    session on the host. Reload to verify that the cookie no longer grants

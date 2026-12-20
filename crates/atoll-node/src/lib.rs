@@ -13,7 +13,7 @@ mod runtime;
 pub use runtime::RuntimeLink;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -37,6 +37,11 @@ use tracing::{info, warn};
 use local::Processes;
 #[doc(hidden)]
 pub use monitor::{exec_server, supervise};
+
+/// Versioned template pin for the server entry point bundled with `atoll up`.
+/// Publish these bytes as the runtime artifact only for a local node. This
+/// identifies the launch contract. The operator supplies the executable.
+pub const LOCAL_RUNTIME: &[u8] = b"atoll:local-server:v1";
 
 /// Non-secret installation settings from `node.toml`.
 #[derive(Deserialize)]
@@ -142,7 +147,8 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
-    last_ready: HashSet<(InstanceId, u64)>,
+    last_ready: HashMap<(InstanceId, u64), u32>,
+    local_forwarding: Option<PathBuf>,
     _lease: File,
 }
 
@@ -154,6 +160,34 @@ impl Agent {
         data_dir: &Path,
         identity: String,
         enrollment: Option<String>,
+    ) -> Result<Self, Error> {
+        Self::connect(control, data_dir, identity, enrollment, None)
+    }
+
+    /// Open the integrated node with a pre-enrolled identity. Its private root
+    /// and network binding survive changes to the loopback API's ephemeral port.
+    /// Only the bundled runtime can use this node's forwarding key.
+    pub fn open_local(control: &str, data_dir: &Path, identity: String) -> Result<Self, Error> {
+        if !control
+            .strip_prefix("http://")
+            .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
+            .is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0)
+        {
+            return Err(Error::Config);
+        }
+        let secret = data_dir.canonicalize()?.join("forwarding.secret");
+        if !secret.is_file() {
+            return Err(Error::Config);
+        }
+        Self::connect(control, data_dir, identity, None, Some(secret))
+    }
+
+    fn connect(
+        control: &str,
+        data_dir: &Path,
+        identity: String,
+        enrollment: Option<String>,
+        local_forwarding: Option<PathBuf>,
     ) -> Result<Self, Error> {
         let config: Config = toml::from_str(&fs::read_to_string(data_dir.join("node.toml"))?)
             .map_err(|_| Error::Config)?;
@@ -177,7 +211,12 @@ impl Agent {
             return Err(Error::Config);
         }
         let base = Client::new(control)?.with_scope(Scope::Network(config.network_id));
-        let (processes, lease) = Processes::open(data_dir, control, &config)?;
+        let binding = if local_forwarding.is_some() {
+            "atoll:local"
+        } else {
+            control
+        };
+        let (processes, lease) = Processes::open(data_dir, binding, &config)?;
         if config.cgroup_root.is_none() {
             warn!("no delegated cgroup, CPU, memory and process budgets lack hard kernel limits");
         }
@@ -186,12 +225,32 @@ impl Agent {
             processes,
             snapshot: None,
             last_sample: None,
-            last_ready: HashSet::new(),
+            last_ready: HashMap::new(),
+            local_forwarding,
             client: base.clone().bearer(identity),
             enrollment: enrollment.map(|token| base.bearer(token)),
             config,
             _lease: lease,
         })
+    }
+
+    /// Stop all locally owned children and wait for monitor exit receipts.
+    /// Normally the caller drains through control first to record each
+    /// transition. This final cleanup also works if control has stopped.
+    /// Dropping an agent without calling this method preserves running games.
+    pub async fn shutdown(&mut self) -> Result<(), Error> {
+        let grace = Duration::from_millis(self.config.supervision.grace_ms);
+        let started = Instant::now();
+        loop {
+            self.processes.reap()?;
+            if !self.processes.retire_absent(&[])? && self.processes.reaped() {
+                return Ok(());
+            }
+            if started.elapsed() > grace.saturating_add(Duration::from_secs(5)) {
+                return Err(Error::Local(io::Error::other("monitor exit unconfirmed")));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Keep polling. During an outage existing monitors keep their children
@@ -299,7 +358,12 @@ impl Agent {
             .instances
             .iter()
             .filter(|s| s.ready)
-            .map(|s| (s.instance_id, s.generation))
+            .filter_map(|s| {
+                Some((
+                    (s.instance_id, s.generation),
+                    s.runtime.as_ref()?.metrics.players,
+                ))
+            })
             .collect();
         self.last_sample = Some(Instant::now());
         Ok(())
@@ -375,7 +439,7 @@ impl Agent {
         let Some(reason) = status.exit else {
             return Ok(self
                 .last_ready
-                .contains(&(work.assignment.id, work.assignment.generation)));
+                .contains_key(&(work.assignment.id, work.assignment.generation)));
         };
         let phase = match (reason.as_str(), &status.outcome) {
             (
@@ -408,16 +472,22 @@ impl Agent {
         }
         if let Some(status) = self.processes.status(work)? {
             if let Some(reason) = status.exit {
+                // Parent EOF can stop a bundled server before control records
+                // a drain. Only an authenticated Run intent reaches this path.
+                // Normal drains go through stop() and never consume a retry.
+                let interrupted = self.local_forwarding.is_some()
+                    && matches!(reason.as_str(), "graceful_stop" | "cancelled");
                 let retry = a.restarts < self.config.supervision.restart_limit
-                    && matches!(
-                        reason.as_str(),
-                        "process_exit"
-                            | "engine_failed"
-                            | "startup_timeout"
-                            | "health_timeout"
-                            | "spawn_failed"
-                            | "port_busy"
-                    );
+                    && (interrupted
+                        || matches!(
+                            reason.as_str(),
+                            "process_exit"
+                                | "engine_failed"
+                                | "startup_timeout"
+                                | "health_timeout"
+                                | "spawn_failed"
+                                | "port_busy"
+                        ));
                 let outcome = status.runtime.and_then(|r| r.outcome);
                 return self
                     .report(work, Phase::Failed, &reason, retry, outcome)
@@ -442,9 +512,16 @@ impl Agent {
                     self.report(work, Phase::Ready, "runtime_idle", false, None)
                         .await
                 }
-                // Publish reachability changes immediately, independently of
-                // lifecycle transitions and the regular sampling interval.
-                _ => Ok(ready != self.last_ready.contains(&(a.id, a.generation))),
+                // Two consecutive samples can both be serving yet have
+                // different occupancy. Don't wait for the periodic heartbeat.
+                _ => {
+                    let players = status
+                        .runtime
+                        .as_ref()
+                        .filter(|_| ready)
+                        .map(|r| r.metrics.players);
+                    Ok(players != self.last_ready.get(&(a.id, a.generation)).copied())
+                }
             };
         }
         if work.phase != Phase::Preparing {
@@ -472,7 +549,13 @@ impl Agent {
         let directory = self.processes.directory(work);
         fs::create_dir_all(&directory)?;
         let policy = &self.config.supervision;
-        let executable = match artifacts::prepare(&cache, &directory, work, policy.grace_ms) {
+        let executable = match artifacts::prepare(
+            &cache,
+            &directory,
+            work,
+            policy.grace_ms,
+            self.local_forwarding.as_deref(),
+        ) {
             Ok(path) => path,
             Err(error) => {
                 return self
@@ -575,6 +658,40 @@ async fn commit<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        fs::write(
+            dir.join("node.toml"),
+            format!(
+                "network_id = '{}'\nnode_id = '{}'\nenvironment = 'dev'",
+                NetworkId::generate(),
+                NodeId::generate()
+            ),
+        )?;
+        File::create_new(dir.join("forwarding.secret"))?;
+        let identity = atoll_types::OperationId::generate().to_string();
+        let local = |control: &str| Agent::open_local(control, dir, identity.clone());
+        assert!(matches!(
+            local("https://control.example.invalid"),
+            Err(Error::Config)
+        ));
+        let origin = |port| format!("http://{}:{port}", std::net::Ipv4Addr::LOCALHOST);
+        drop(local(&origin(8080))?);
+        drop(local(&origin(8081))?);
+        assert!(matches!(
+            Agent::open(&origin(8081), dir, identity, None),
+            Err(Error::Config)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn retries_double_and_saturate() {

@@ -33,12 +33,13 @@ pub(super) fn command() -> Command {
         )
         .subcommand(helper("supervise"))
         .subcommand(helper("exec-server"))
+        .subcommand(Command::new("local").hide(true))
 }
 
 pub(super) fn handles(args: &ArgMatches) -> bool {
     matches!(
         args.subcommand_name(),
-        Some("run" | "supervise" | "exec-server")
+        Some("run" | "local" | "supervise" | "exec-server")
     )
 }
 
@@ -46,7 +47,7 @@ pub(super) async fn run(args: &ArgMatches) -> Result<Value, ApiError> {
     let (name, args) = args
         .subcommand()
         .ok_or_else(|| invalid("Choose a node command"))?;
-    if name != "run" {
+    if matches!(name, "supervise" | "exec-server") {
         let directory = args
             .get_one::<PathBuf>("directory")
             .ok_or_else(|| invalid("Missing instance directory"))?;
@@ -59,6 +60,14 @@ pub(super) async fn run(args: &ArgMatches) -> Result<Value, ApiError> {
             .map(|()| Value::Null)
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Instance monitor failed"));
     }
+    let _guard = atoll_observe::try_init(ObserveConfig {
+        format: LogFormat::Json,
+        ..ObserveConfig::default()
+    })
+    .map_err(|_| ApiError::new(ErrorCode::Internal, "Node logging unavailable"))?;
+    if name == "local" {
+        return crate::up::local().await.map(|()| Value::Null);
+    }
     let control = args
         .get_one::<String>("control")
         .ok_or_else(|| invalid("Supply --control"))?;
@@ -68,11 +77,6 @@ pub(super) async fn run(args: &ArgMatches) -> Result<Value, ApiError> {
     let identity = env::var("ATOLL_NODE_TOKEN")
         .map_err(|_| ApiError::new(ErrorCode::Unauthorized, "Supply ATOLL_NODE_TOKEN"))?;
     let enrollment = env::var("ATOLL_ENROLLMENT_TOKEN").ok();
-    let _guard = atoll_observe::try_init(ObserveConfig {
-        format: LogFormat::Json,
-        ..ObserveConfig::default()
-    })
-    .map_err(|_| ApiError::new(ErrorCode::Internal, "Node logging unavailable"))?;
     let failed = |e: atoll_node::Error| ApiError::new(e.code(), e.to_string());
     let mut agent = Agent::open(control, data, identity, enrollment).map_err(failed)?;
     agent.run().await.map_err(failed)?;

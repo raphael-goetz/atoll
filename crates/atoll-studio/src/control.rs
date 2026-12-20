@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use atoll_client::Client;
-use atoll_types::{ApiError, CallRequest, ErrorCode, GroupId, NetworkId, Timestamp};
+use atoll_types::{ApiError, CallRequest, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, Card, EmptyKind, EmptyState, Glyph, ReadState, Skeleton, Status, StatusPill,
 };
@@ -64,14 +64,42 @@ struct Override {
     expires_at: Timestamp,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Instance {
+    id: InstanceId,
     group_id: GroupId,
     intent: Intent,
     phase: Phase,
+    runtime: Option<Runtime>,
+    runtime_at: Option<Timestamp>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
+struct Runtime {
+    phase: RuntimePhase,
+    connections: Option<u32>,
+    metrics: Metrics,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum RuntimePhase {
+    Preparing,
+    Ready,
+    Serving,
+    Draining,
+    Saving,
+    Stopped,
+    Failed,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+struct Metrics {
+    tps_milli: u32,
+    tick_count: u64,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Intent {
     Run,
@@ -111,6 +139,7 @@ struct Counts {
     running: u32,
     allocated: u32,
     phases: BTreeMap<Phase, u32>,
+    instances: Vec<Instance>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -136,6 +165,7 @@ fn summarize(
             group.running += u32::from(matches!(instance.phase, Phase::Ready | Phase::Allocated));
             group.allocated += u32::from(instance.phase == Phase::Allocated);
         }
+        group.instances.push(instance);
     }
     let mut rows = Vec::with_capacity(groups.len());
     for group in groups {
@@ -252,8 +282,15 @@ fn Poll(targets: Targets) -> Element {
                     expired.call(());
                     return;
                 }
+                let quick = targets.len() == 1 && result.is_ok();
                 groups.write().update(&targets, result);
-                live::interval().await;
+                if quick {
+                    // Two reads per refresh for a small network. Back off
+                    // on errors and when polling several networks together.
+                    live::wait(2_000).await;
+                } else {
+                    live::interval().await;
+                }
             }
         }
     });
@@ -360,6 +397,12 @@ pub(super) fn ServerGroups() -> Element {
         [(id, _)] if network_count == 1 => Some(*id),
         _ => None,
     };
+    let can_create = allowed("group.create");
+    let guidance = match (can_create, create_in) {
+        (false, _) => "Groups and instance counts appear here once an operator adds a group.",
+        (true, None) => "Choose a network to add its first server group.",
+        (true, Some(_)) => "Add a server group to track its running instances here.",
+    };
     let mut groups = groups;
     rsx! {
         if !suspended {
@@ -388,15 +431,9 @@ pub(super) fn ServerGroups() -> Element {
                     EmptyState {
                         title: if network_count > NETWORKS_PER_PAGE { "No server groups on this page" } else { "No server groups yet" },
                         kind: EmptyKind::FirstUse, compact: true,
-                        guidance: if !allowed("group.create") {
-                            "Groups and instance counts appear here once an operator adds a group."
-                        } else if create_in.is_none() {
-                            "Choose a network to add its first server group."
-                        } else {
-                            "Add a server group to track its running instances here."
-                        },
+                        guidance,
                         action: rsx! {
-                            if allowed("group.create") && create_in.is_some() {
+                            if can_create && create_in.is_some() {
                                 Link { to: Route::operations(create_in, "group.create".into()), "Create group" }
                             }
                         }
@@ -439,14 +476,85 @@ fn Pager(
     }
 }
 
-fn phases(counts: &Counts) -> Element {
+// A missing report from any active instance makes the total unknown.
+// Terminal assignments hold no connections and never report again.
+fn players<'a>(instances: impl Iterator<Item = &'a Instance>) -> String {
+    let mut total = None;
+    for instance in instances.filter(|i| !matches!(i.phase, Phase::Stopped | Phase::Failed)) {
+        let Some(count) = instance.runtime.as_ref().and_then(|r| r.connections) else {
+            return "—".into();
+        };
+        *total.get_or_insert(0_u64) += u64::from(count);
+    }
+    total.map_or_else(|| "—".into(), |count| count.to_string())
+}
+
+fn observation(runtime: &Runtime, at: Option<Timestamp>) -> Element {
+    let occupancy = match runtime.connections {
+        Some(1) => "1 player".into(),
+        Some(n) => format!("{n} players"),
+        None => "Player count unknown".into(),
+    };
+    let tps = f64::from(runtime.metrics.tps_milli) / 1000.0;
+    let sample = at.map(|stamp| {
+        (
+            stamp,
+            stamp.into_jiff().strftime("%H:%M:%S UTC").to_string(),
+        )
+    });
     rsx! {
         div { class: "ui-row",
-            if counts.phases.is_empty() { span { class: "ui-caption", "No instances" } }
-            for (phase, count) in &counts.phases {
-                StatusPill { key: "{phase:?}", status: phase.status(), label: "{count} {phase:?}" }
+            strong { "{runtime.phase:?}" }
+            span { "{occupancy}" }
+            if runtime.metrics.tick_count >= 2 {
+                span { title: "Ticks per second", "{tps:.1} TPS" }
+            }
+            if let Some((at, time)) = sample {
+                time { class: "ui-caption", datetime: "{at}", title: "{at}", "{time}" }
             }
         }
+    }
+}
+
+fn instance_state(instance: &Instance, single: bool) -> Element {
+    let phase = instance.phase;
+    let label = if single {
+        format!("1 {phase:?}")
+    } else {
+        format!("{phase:?}")
+    };
+    rsx! {
+        div { class: "studio-instance",
+            div { class: "ui-row",
+                StatusPill { status: phase.status(), label }
+                code { "{instance.id}" }
+            }
+            if let Some(runtime) = &instance.runtime {
+                {observation(runtime, instance.runtime_at)}
+            } else if !matches!(phase, Phase::Stopped | Phase::Failed) {
+                span { class: "ui-caption", "No current server report" }
+            }
+        }
+    }
+}
+
+fn phases(counts: &Counts) -> Element {
+    match counts.instances.as_slice() {
+        [] => rsx! { span { class: "ui-caption", "No instances" } },
+        [instance] => instance_state(instance, true),
+        instances => rsx! {
+            div { class: "ui-row",
+                for (phase, count) in &counts.phases {
+                    StatusPill { key: "{phase:?}", status: phase.status(), label: "{count} {phase:?}" }
+                }
+            }
+            details {
+                summary { "View {instances.len()} instances" }
+                for instance in instances {
+                    div { key: "{instance.id}", {instance_state(instance, false)} }
+                }
+            }
+        },
     }
 }
 
@@ -456,11 +564,13 @@ fn GroupTable(rows: Vec<Row>) -> Element {
     let index = page().min(rows.len().saturating_sub(1) / ROWS_PER_PAGE);
     let running: u64 = rows.iter().map(|r| u64::from(r.counts.running)).sum();
     let desired: u64 = rows.iter().map(|r| u64::from(r.desired)).sum();
+    let online = players(rows.iter().flat_map(|r| &r.counts.instances));
     rsx! {
         div { class: "ui-stack studio-groups",
             div { class: "ui-row",
+                strong { "Players online · {online}" }
                 strong { "Running servers · {running} / {desired} desired" }
-                span { class: "ui-caption", "Counts ready and allocated instances unless asked to drain or stop." }
+                span { class: "ui-caption", "A dash means no complete player count. TPS measures ticks per second." }
             }
             div { class: "ui-data-scroll", role: "region", aria_label: "Server groups and instances", tabindex: "0",
                 table {
@@ -468,6 +578,7 @@ fn GroupTable(rows: Vec<Row>) -> Element {
                     thead { tr {
                         th { scope: "col", "Group" }
                         th { scope: "col", "Running / desired" }
+                        th { scope: "col", "Players" }
                         th { scope: "col", class: "studio-group-phases", "Instance states" }
                     } }
                     tbody {
@@ -482,6 +593,7 @@ fn GroupTable(rows: Vec<Row>) -> Element {
                                     }
                                 }
                                 td { "{row.counts.running} / {row.desired}" }
+                                td { {players(row.counts.instances.iter())} }
                                 td { class: "studio-group-phases", {phases(&row.counts)} }
                             }
                         }
@@ -518,7 +630,7 @@ mod tests {
         .into_iter()
         .map(|(phase, intent)| {
             serde_json::from_value(json!({
-                "group_id":id, "intent":intent, "phase":phase, "transitions":[]
+                "id":InstanceId::generate(), "group_id":id, "intent":intent, "phase":phase, "transitions":[]
             }))
             .unwrap()
         })
@@ -571,14 +683,63 @@ mod tests {
     #[test]
     fn conflicting_group_and_instance_lists_do_not_publish_incomplete_totals() {
         let instance = Instance {
+            id: InstanceId::generate(),
             group_id: GroupId::generate(),
             intent: Intent::Run,
             phase: Phase::Ready,
+            runtime: None,
+            runtime_at: None,
         };
         assert!(matches!(
             summarize("", Vec::new(), vec![instance], Timestamp::now()),
             Err(error) if error.code == ErrorCode::Conflict
         ));
+    }
+
+    #[test]
+    fn overview_renders_link_occupancy_and_distinguishes_zero_from_missing() {
+        let group = GroupId::generate();
+        let id = InstanceId::generate();
+        let now: Timestamp = "2026-01-03T03:04:05Z".parse().unwrap();
+        let render = |phase: &str, runtime: Value| {
+            let group_data = serde_json::from_value(json!({
+                "id":group, "name":"Lobby", "environment":"preview",
+                "policy":{"fixed":{"replicas":1}}
+            }))
+            .unwrap();
+            let instance = serde_json::from_value(json!({
+                "id":id, "group_id":group, "intent":"run", "phase":phase,
+                "runtime":runtime, "runtime_at":now,
+            }))
+            .unwrap();
+            let rows = summarize("Island", vec![group_data], vec![instance], now).unwrap();
+            dioxus::ssr::render_element(rsx! { GroupTable { rows } })
+        };
+        let report = |phase: &str, connections: u32| {
+            json!({
+                "phase":phase, "connections":connections,
+                "metrics":{"tick_count":100, "tps_milli":19_900}
+            })
+        };
+        let online = render("allocated", report("serving", 1));
+        for label in [
+            "Island · preview",
+            "Lobby",
+            &id.to_string(),
+            "1 Allocated",
+            "Serving",
+            "Players online · 1",
+            "1 player",
+            "19.9 TPS",
+            "03:04:05 UTC",
+        ] {
+            assert!(online.contains(label), "missing {label}");
+        }
+        let idle = render("ready", report("ready", 0));
+        assert!(idle.contains("Players online · 0") && idle.contains("0 players"));
+        let missing = render("ready", Value::Null);
+        assert!(missing.contains("No current server report"));
+        assert!(missing.contains("Players online · —") && !missing.contains("0 players"));
     }
 
     #[test]
