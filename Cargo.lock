@@ -693,6 +693,7 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "hex",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

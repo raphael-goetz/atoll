@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -10,7 +11,7 @@ use std::{
 use atoll_observe::Registry;
 use atoll_proxy::{
     Admission, AdmissionPolicy, AuthError, Backend, DirectoryPublisher, Profile, Property, Proxy,
-    ProxyConfig, SessionVerifier, Snapshot, StaticDirectory, Verification,
+    ProxyConfig, SessionVerifier, Snapshot, StaticDirectory, SwitchHandle, Verification,
 };
 use atoll_pumpkin::{Engine, EngineConfig, ForwardingConfig, RunningEngine};
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION, run_scenario};
@@ -47,10 +48,18 @@ async fn with_trust(
 ) -> Result {
     let dir = tempfile::tempdir()?;
     let key = secret()?;
-    let secret_file = dir.path().join("forwarding.key");
+    let server = forwarded_engine(dir.path(), &key, trusted).await?;
+    let result = timeout(Duration::from_secs(20), test(&server, key)).await;
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
+    result?
+}
+
+async fn forwarded_engine(root: &Path, key: &str, trusted: IpAddr) -> Result<RunningEngine> {
+    std::fs::create_dir_all(root)?;
+    let secret_file = root.join("forwarding.key");
     std::fs::write(&secret_file, format!("{key}\n"))?;
     let server = Engine::start(EngineConfig {
-        data_dir: dir.path().join("server"),
+        data_dir: root.join("server"),
         port: 0,
         online_mode: false,
         forwarding: Some(ForwardingConfig {
@@ -63,9 +72,7 @@ async fn with_trust(
         ..EngineConfig::default()
     })
     .await?;
-    let result = timeout(Duration::from_secs(20), test(&server, key)).await;
-    timeout(Duration::from_secs(10), server.shutdown()).await??;
-    result?
+    Ok(server)
 }
 
 // Only a digest registered by the test client can authenticate this profile.
@@ -104,6 +111,7 @@ struct Edge {
     addr: SocketAddr,
     listener: AbortHandle,
     metrics: Arc<Registry>,
+    switches: SwitchHandle,
 }
 
 impl Drop for Edge {
@@ -138,12 +146,235 @@ async fn start(
 fn launch(listener: TcpListener, proxy: Proxy) -> Result<Edge> {
     let addr = listener.local_addr()?;
     let metrics = proxy.metrics();
+    let switches = proxy.switches();
     let listener = tokio::spawn(proxy.serve(listener)).abort_handle();
     Ok(Edge {
         addr,
         listener,
         metrics,
+        switches,
     })
+}
+
+async fn chat_echo(bot: &mut Bot, message: &str) -> Result {
+    bot.chat(message).await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::Chat { text, .. } if text.contains(message)),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn switched(bot: &mut Bot, server: &RunningEngine) -> Result {
+    let event = bot
+        .wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
+        .await?;
+    assert_eq!(
+        event,
+        BotEvent::Reconfigured {
+            entity_id: bot.entity_id()
+        }
+    );
+    assert!(matches!(&*server.online_players(), [p] if p.uuid == bot.uuid()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn encrypted_switch_keeps_serving_until_login_and_preserves_a_terminal_kick() -> Result {
+    forwarded(async |lobby, key| {
+        let dir = tempfile::tempdir()?;
+        let game = forwarded_engine(dir.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+        let refusing = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let directory = StaticDirectory::new(vec![
+            Backend::ready("lobby", 1, lobby.local_addr(), 10),
+            Backend {
+                lobby: false,
+                ..Backend::ready("game", 1, game.local_addr(), 10)
+            },
+            Backend {
+                lobby: false,
+                ..Backend::ready("closed", 1, refusing.local_addr()?, 10)
+            },
+        ])?;
+        let config = ProxyConfig {
+            online_mode: true,
+            switch_staff: vec![ACCOUNT],
+            compression_threshold: 1,
+            ..offline()
+        };
+        let listener = TcpListener::bind(config.listen).await?;
+        let sessions = Arc::new(Sessions::default());
+        let proxy = Proxy::new(config, key, Arc::new(directory), sessions.clone()).await?;
+        let edge = launch(listener, proxy)?;
+        let mut bot = Bot::connect_encrypted(edge.addr, BotOptions::named("Verified"), |hash| {
+            assert!(sessions.joined.set(hash.to_owned()).is_ok());
+        })
+        .await?;
+        assert_eq!(bot.uuid(), ACCOUNT);
+
+        // Hold the destination after LoginStart. Only refuse it once a chat
+        // round trip through the original lobby has actually completed.
+        let pending = edge.switches.switch(ACCOUNT, "closed");
+        let refusal = async {
+            let (mut socket, _) = refusing.accept().await?;
+            edge::handshake(&read_frame(&mut socket, None).await?)?;
+            assert_eq!(
+                edge::login_name(&read_frame(&mut socket, None).await?)?,
+                "Verified"
+            );
+            chat_echo(&mut bot, "during preparation").await?;
+            write_frame(&mut socket, edge::login_disconnect("Server stopped")?, None).await?;
+            Ok::<_, Box<dyn Error>>(())
+        };
+        let (result, refusal) = tokio::join!(timeout(WAIT, pending), timeout(WAIT, refusal));
+        refusal??;
+        assert!(result?.is_err());
+        chat_echo(&mut bot, "after refusal").await?;
+        assert!(matches!(&*lobby.online_players(), [p] if p.uuid == ACCOUNT));
+
+        bot.command("/server game").await?;
+        switched(&mut bot, &game).await?;
+        chat_echo(&mut bot, "after switch").await?;
+        let [x, y, z] = bot.position();
+        bot.move_to(x + 0.5, y, z).await?;
+        timeout(WAIT, async {
+            while !lobby.online_players().is_empty()
+                || !game
+                    .online_players()
+                    .iter()
+                    .any(|p| (p.x - x - 0.5).abs() < 0.01)
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert_eq!(ping(edge.addr).await?.online_players, 1);
+        assert!(
+            edge.metrics
+                .render_prometheus()
+                .contains("atoll_proxy_switches_total 1\n")
+        );
+
+        let (_, found) = game
+            .commands()
+            .try_enqueue(|ctx| ctx.kick(ACCOUNT, "Banned by staff"))?
+            .wait()
+            .await?;
+        assert!(found);
+        bot.wait_for(
+            |event| matches!(event, BotEvent::Disconnect { reason } if reason == "Banned by staff"),
+            WAIT,
+        )
+        .await?;
+        assert!(lobby.online_players().is_empty());
+        game.shutdown().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let lobby = forwarded_engine(&dir.path().join("lobby"), &key, trusted).await?;
+    let game = forwarded_engine(&dir.path().join("game"), &key, trusted).await?;
+    // Cut both directions of the game connection without giving the engine
+    // a chance to send its normal shutdown disconnect.
+    let link = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let replica = Backend {
+        lobby: false,
+        ..Backend::ready("game", 1, link.local_addr()?, 10)
+    };
+    let endpoint = game.local_addr();
+    let bridge = tokio::spawn(async move {
+        let (mut edge, _) = link.accept().await?;
+        let mut backend = TcpStream::connect(endpoint).await?;
+        tokio::io::copy_bidirectional(&mut edge, &mut backend).await
+    });
+    let original = Backend::ready("lobby", 1, lobby.local_addr(), 10);
+    let (mut publisher, directory) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![original.clone(), replica])?);
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        key.clone(),
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?;
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Traveler")).await?;
+    timeout(WAIT, edge.switches.switch(bot.uuid(), "game")).await??;
+    switched(&mut bot, &game).await?;
+    bridge.abort();
+    assert!(bridge.await.is_err_and(|error| error.is_cancelled()));
+    switched(&mut bot, &lobby).await?;
+    chat_echo(&mut bot, "back in the lobby").await?;
+    assert!(
+        edge.metrics
+            .render_prometheus()
+            .contains("atoll_proxy_fallbacks_total 1\n")
+    );
+
+    // Each excluded replica points at a real, reachable engine. Accidentally
+    // selecting even one would join that engine instead of entering limbo.
+    let candidate = |name| Backend::ready(name, 1, endpoint, 10);
+    publisher.replace(Snapshot::new(
+        2,
+        vec![
+            original,
+            Backend {
+                ready: false,
+                ..candidate("starting")
+            },
+            Backend {
+                draining: true,
+                ..candidate("draining")
+            },
+            Backend {
+                protocol: PROTOCOL_VERSION - 1,
+                ..candidate("incompatible")
+            },
+            Backend {
+                connections: Some(10),
+                ..candidate("full")
+            },
+            Backend {
+                lobby: false,
+                ..candidate("arena")
+            },
+        ],
+    )?)?;
+    timeout(Duration::from_secs(10), lobby.shutdown()).await??;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        WAIT,
+    ).await?;
+    assert!(
+        edge.metrics
+            .render_prometheus()
+            .contains("atoll_proxy_limbo_players 1\n")
+    );
+    let next = forwarded_engine(&dir.path().join("replacement"), &key, trusted).await?;
+    publisher.replace(Snapshot::new(
+        3,
+        vec![Backend::ready("lobby", 2, next.local_addr(), 10)],
+    )?)?;
+    switched(&mut bot, &next).await?;
+    chat_echo(&mut bot, "new lobby generation").await?;
+    assert!(
+        edge.metrics
+            .render_prometheus()
+            .contains("atoll_proxy_limbo_players 0\n")
+    );
+    assert_eq!(ping(edge.addr).await?.online_players, 1);
+    bot.disconnect().await?;
+    tokio::try_join!(next.shutdown(), game.shutdown())?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -421,4 +652,41 @@ async fn backend_refuses_missing_mismatched_and_forged_forwarding() -> Result {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?;
+    let edge = launch(listener, proxy)?;
+    let mut first = Bot::connect(edge.addr, BotOptions::named("First")).await?;
+    let mut second = Bot::connect(edge.addr, BotOptions::named("Second")).await?;
+    second
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 2.")),
+            WAIT,
+        )
+        .await?;
+    first.command("/cancel").await?;
+    first
+        .wait_for(
+            |event| matches!(event, BotEvent::Disconnect { reason } if reason == "Cancelled"),
+            WAIT,
+        )
+        .await?;
+    second
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 1.")),
+            Duration::from_secs(15),
+        )
+        .await?;
+    second.disconnect().await?;
+    Ok(())
 }

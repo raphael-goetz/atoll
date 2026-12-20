@@ -56,7 +56,7 @@ pub struct BotOptions {
     pub name: String,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
-    /// Deadline covering TCP connect through initial position confirmation.
+    /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
 }
 
@@ -112,6 +112,13 @@ pub enum BotError {
 /// Client observations in wire order. Positions are absolute X, Y, Z in blocks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotEvent {
+    /// A new play login and first position were confirmed on this connection.
+    Reconfigured {
+        /// World-local ID assigned by the destination.
+        entity_id: i32,
+    },
+    /// A play keep-alive was received and answered.
+    KeepAlive,
     /// Chat received from the server.
     Chat {
         /// Profile ID if provided. Unsigned, decorated chat can omit it.
@@ -162,7 +169,7 @@ pub enum BotEvent {
 pub struct Bot {
     uuid: Uuid,
     compression: Option<usize>,
-    entity_id: i32,
+    entity_id: watch::Receiver<i32>,
     position: watch::Receiver<[f64; 3]>,
     actions: mpsc::Sender<Action>,
     events: broadcast::Receiver<BotEvent>,
@@ -209,9 +216,9 @@ impl Bot {
         self.uuid
     }
 
-    /// The world-local ID received in the play login packet.
+    /// World-local ID from the last fully joined backend or limbo.
     pub fn entity_id(&self) -> i32 {
-        self.entity_id
+        *self.entity_id.borrow()
     }
 
     /// Most recent local move or server correction. Use the engine for authoritative checks.

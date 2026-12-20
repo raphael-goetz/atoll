@@ -1,0 +1,515 @@
+//! Control the timing of both backend sockets, including the gap between
+//! Start Configuration and the last play packet sent by the client.
+
+use std::{error::Error, net::Ipv4Addr, sync::Arc, time::Duration};
+
+use atoll_proxy::{
+    Backend, DirectoryPublisher, MojangVerifier, Profile, Proxy, ProxyConfig, Snapshot,
+    SwitchError, SwitchHandle,
+};
+use atoll_wire::{
+    ConfigPacket, LoginPacket, PROTOCOL_VERSION, PlayPacket, decode_config, decode_login,
+    decode_play, edge, limbo, read_frame, serverbound as actions, switch, write_frame,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    task::{AbortHandle, JoinHandle},
+    time::timeout,
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+type Move = JoinHandle<std::result::Result<(), SwitchError>>;
+const NAME: &str = "Traveler";
+const DEADLINE: Duration = Duration::from_secs(8);
+
+struct Peer {
+    socket: TcpStream,
+    compression: Option<usize>,
+}
+
+impl Peer {
+    fn new(socket: TcpStream) -> Result<Self> {
+        socket.set_nodelay(true)?;
+        Ok(Self {
+            socket,
+            compression: None,
+        })
+    }
+
+    async fn receive(&mut self) -> Result<Vec<u8>> {
+        Ok(read_frame(&mut self.socket, self.compression).await?)
+    }
+
+    async fn send(&mut self, packet: Vec<u8>) -> Result {
+        Ok(write_frame(&mut self.socket, packet, self.compression).await?)
+    }
+
+    async fn backend(listener: &TcpListener, threshold: i32) -> Result<Self> {
+        let mut peer = Self::new(listener.accept().await?.0)?;
+        let profile = Profile::offline(NAME);
+        assert_eq!(
+            edge::handshake(&peer.receive().await?)?,
+            edge::Intent::Login(PROTOCOL_VERSION)
+        );
+        assert_eq!(
+            peer.receive().await?,
+            actions::login_start(NAME, profile.id)?
+        );
+        peer.send(edge::forwarding_request(17)?).await?;
+        let response = peer.receive().await?;
+        assert!(response.starts_with(&edge::plugin_response(17, Some(vec![]))?));
+        assert!(response.len() > 32);
+        peer.send(edge::set_compression(threshold)?).await?;
+        peer.send(limbo::login_success(profile.id, NAME, true, &[])?)
+            .await?;
+        assert_eq!(peer.receive().await?, actions::login_acknowledged()?);
+        peer.compression = Some(threshold.try_into()?);
+        Ok(peer)
+    }
+
+    async fn finish(&mut self, client: &mut Peer) -> Result {
+        self.finish_with_early(client, &[]).await
+    }
+
+    async fn finish_with_early(&mut self, client: &mut Peer, early: &[Vec<u8>]) -> Result {
+        self.send(edge::finish_configuration()?).await?;
+        assert_eq!(client.receive().await?, edge::finish_configuration()?);
+        client.send(actions::finish_configuration()?).await?;
+        assert_eq!(self.receive().await?, actions::finish_configuration()?);
+        for packet in early {
+            self.send(packet.clone()).await?;
+        }
+        let login = limbo::join(false)?.remove(0);
+        self.send(login.clone()).await?;
+        assert_eq!(client.receive().await?, login);
+        for packet in early {
+            assert_eq!(client.receive().await?, *packet);
+        }
+        Ok(())
+    }
+}
+
+struct Network {
+    client: Peer,
+    old: Peer,
+    target: TcpListener,
+    directory: DirectoryPublisher,
+    switches: SwitchHandle,
+    listener: AbortHandle,
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
+impl Network {
+    async fn start() -> Result<Self> {
+        let listen = (Ipv4Addr::LOCALHOST, 0);
+        let edge_listener = TcpListener::bind(listen).await?;
+        let address = edge_listener.local_addr()?;
+        let source = TcpListener::bind(listen).await?;
+        let target = TcpListener::bind(listen).await?;
+        let (directory, live) = DirectoryPublisher::new(Snapshot::new(
+            1,
+            vec![
+                Backend::ready("source", 1, source.local_addr()?, 1),
+                Backend {
+                    lobby: false,
+                    ..Backend::ready("target", 1, target.local_addr()?, 1)
+                },
+            ],
+        )?);
+        let proxy = Proxy::new(
+            ProxyConfig {
+                listen: address,
+                online_mode: false,
+                compression_threshold: -1,
+                ..Default::default()
+            },
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(live),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        let switches = proxy.switches();
+        let listener = tokio::spawn(proxy.serve(edge_listener)).abort_handle();
+        let mut client = Peer::new(TcpStream::connect(address).await?)?;
+        let profile = Profile::offline(NAME);
+        client
+            .send(actions::login_handshake(
+                "localhost",
+                address.port(),
+                PROTOCOL_VERSION,
+            )?)
+            .await?;
+        client.send(actions::login_start(NAME, profile.id)?).await?;
+        let mut old = Peer::backend(&source, 256).await?;
+        old.send(edge::known_packs()?).await?;
+        assert_eq!(
+            decode_login(&client.receive().await?)?,
+            LoginPacket::Success {
+                uuid: profile.id,
+                compression: false
+            }
+        );
+        client.send(actions::login_acknowledged()?).await?;
+        client.send(actions::client_information()?).await?;
+        assert_eq!(client.receive().await?, edge::known_packs()?);
+        client.send(actions::known_packs()?).await?;
+        assert_eq!(old.receive().await?, actions::client_information()?);
+        assert_eq!(old.receive().await?, actions::known_packs()?);
+        old.finish(&mut client).await?;
+        Ok(Self {
+            client,
+            old,
+            target,
+            directory,
+            switches,
+            listener,
+        })
+    }
+
+    async fn prepare(&self) -> Result<(Peer, Move)> {
+        let switches = self.switches.clone();
+        let requested =
+            tokio::spawn(async move { switches.switch(Profile::offline(NAME).id, "target").await });
+        let destination = Peer::backend(&self.target, 0).await?;
+        Ok((destination, requested))
+    }
+
+    async fn acknowledge(&mut self, destination: &mut Peer) -> Result {
+        self.client
+            .send(switch::configuration_acknowledged()?)
+            .await?;
+        assert_eq!(self.client.receive().await?, switch::reset_chat()?);
+        assert_eq!(self.client.receive().await?, edge::known_packs()?);
+        assert_eq!(destination.receive().await?, actions::client_information()?);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn malformed_configuration_opener_leaves_the_original_play_stream_intact() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let (mut destination, requested) = network.prepare().await?;
+        let mut truncated = edge::known_packs()?;
+        truncated.pop();
+        destination.send(truncated).await?;
+        assert_eq!(requested.await?, Err(SwitchError::Unavailable));
+        network.client.send(actions::chat_ack(2)?).await?;
+        assert_eq!(network.old.receive().await?, actions::chat_ack(2)?);
+        network.old.send(limbo::status("still connected")?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            limbo::status("still connected")?
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn ordered_cutover_replays_once_and_discards_the_superseded_stream() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let (mut destination, requested) = network.prepare().await?;
+
+        // Login succeeded, but the destination has yet to send valid configuration.
+        // Both directions of play on the original connection must still work.
+        let channels = ["test:menu", "test:profile"];
+        for packet in [
+            switch::registration(&channels, true, true)?,
+            actions::chat("in flight")?,
+            actions::chat_ack(3)?,
+        ] {
+            network.client.send(packet.clone()).await?;
+            assert_eq!(network.old.receive().await?, packet);
+        }
+        network.old.send(limbo::status("original")?).await?;
+        assert_eq!(network.client.receive().await?, limbo::status("original")?);
+
+        destination.send(edge::known_packs()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(network.old.receive().await?, actions::chat_ack(1)?);
+        // Deliver both stale packets in a single write while the old socket
+        // is still open. Neither packet may reach the client after cutover.
+        let mut stale = Vec::new();
+        for packet in [limbo::status("stale")?, limbo::disconnect("stale kick")?] {
+            write_frame(&mut stale, packet, network.old.compression).await?;
+        }
+        network.old.socket.write_all(&stale).await?;
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                network.client.socket.peek(&mut [0])
+            )
+            .await
+            .is_err()
+        );
+        assert!(!requested.is_finished());
+        network.acknowledge(&mut destination).await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(destination.receive().await?, actions::known_packs()?);
+        // Exact adjacent frames catch duplicate requests or replies on either link.
+        let early = [
+            limbo::status("first broadcast")?,
+            limbo::status("second broadcast")?,
+        ];
+        destination
+            .finish_with_early(&mut network.client, &early)
+            .await?;
+        requested.await??;
+        // Pumpkin only installs registrations on the play listener.
+        assert_eq!(
+            destination.receive().await?,
+            switch::registration(&channels, true, true)?
+        );
+        network.client.send(actions::player_loaded()?).await?;
+        assert_eq!(destination.receive().await?, actions::player_loaded()?);
+        let kick = limbo::disconnect("Access revoked")?;
+        destination.send(kick.clone()).await?;
+        assert_eq!(network.client.receive().await?, kick);
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn broken_registry_stream_is_discarded_before_fresh_limbo_configuration() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let (mut destination, requested) = network.prepare().await?;
+        destination.send(edge::known_packs()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network.acknowledge(&mut destination).await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(destination.receive().await?, actions::known_packs()?);
+
+        // Remove the old lobby. The target dies before it can finish its registries.
+        let bootstrap = limbo::configuration()?;
+        assert_eq!(decode_config(&bootstrap[1])?, ConfigPacket::RegistryData);
+        destination.send(bootstrap[1].clone()).await?;
+        network.directory.replace(Snapshot::new(
+            2,
+            vec![Backend {
+                lobby: false,
+                ..Backend::ready("target", 1, network.target.local_addr()?, 1)
+            }],
+        )?)?;
+        drop(destination);
+        let ConfigPacket::Ping(id) = decode_config(&network.client.receive().await?)? else {
+            return Err("expected a configuration barrier before recovery".into());
+        };
+        network.client.send(actions::config_pong(id)?).await?;
+        let mut first = network.client.receive().await?;
+        if first == switch::reset_chat()? {
+            first = network.client.receive().await?;
+        }
+        assert_eq!(first, bootstrap[0]);
+        for expected in &bootstrap[1..] {
+            assert!(
+                network.client.receive().await? == *expected,
+                "unexpected limbo configuration packet"
+            );
+        }
+        network
+            .client
+            .send(actions::finish_configuration()?)
+            .await?;
+        assert!(matches!(
+            decode_play(&network.client.receive().await?)?,
+            PlayPacket::Login { .. }
+        ));
+        assert!(requested.await?.is_err());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn early_known_packs_reply_waits_for_the_matching_destination_request() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let (mut destination, requested) = network.prepare().await?;
+        let opener = limbo::configuration()?[0].clone();
+        destination.send(opener.clone()).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network
+            .client
+            .send(switch::configuration_acknowledged()?)
+            .await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(network.client.receive().await?, switch::reset_chat()?);
+        assert_eq!(network.client.receive().await?, opener);
+        assert_eq!(destination.receive().await?, actions::client_information()?);
+        assert!(
+            timeout(Duration::from_millis(50), destination.socket.peek(&mut [0]))
+                .await
+                .is_err()
+        );
+        destination.send(edge::known_packs()?).await?;
+        assert_eq!(network.client.receive().await?, edge::known_packs()?);
+        assert_eq!(destination.receive().await?, actions::known_packs()?);
+        destination.finish(&mut network.client).await?;
+        requested.await??;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn shutdown_tries_the_next_lobby_without_losing_the_client() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        network.directory.replace(Snapshot::new(
+            2,
+            vec![Backend::ready("target", 1, network.target.local_addr()?, 1)],
+        )?)?;
+        network.old.send(switch::shutdown()?).await?;
+        let mut lobby = Peer::backend(&network.target, 256).await?;
+        lobby.send(edge::known_packs()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network.acknowledge(&mut lobby).await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(lobby.receive().await?, actions::known_packs()?);
+        lobby.finish(&mut network.client).await?;
+        let packet = actions::chat("after shutdown")?;
+        network.client.send(packet.clone()).await?;
+        assert_eq!(lobby.receive().await?, packet);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn three_failed_lobbies_yield_to_limbo_before_retrying_placement() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let mut lobbies = Vec::new();
+        let mut entries = Vec::new();
+        for name in ["first", "second", "third", "fourth"] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            entries.push(Backend::ready(name, 1, listener.local_addr()?, 1));
+            lobbies.push(listener);
+        }
+        network.directory.replace(Snapshot::new(2, entries)?)?;
+        network.old.send(switch::shutdown()?).await?;
+        for lobby in &lobbies[..3] {
+            // Each failed generation must be skipped on the next attempt.
+            drop(Peer::backend(lobby, 256).await?);
+        }
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network
+            .client
+            .send(switch::configuration_acknowledged()?)
+            .await?;
+        assert_eq!(network.client.receive().await?, switch::reset_chat()?);
+        for packet in limbo::configuration()? {
+            assert!(network.client.receive().await? == *packet);
+        }
+        network
+            .client
+            .send(actions::finish_configuration()?)
+            .await?;
+        for packet in limbo::join(false)? {
+            assert_eq!(network.client.receive().await?, packet);
+        }
+        assert!(matches!(
+            decode_play(&network.client.receive().await?)?,
+            PlayPacket::SystemMessage(_)
+        ));
+        let PlayPacket::KeepAlive(token) = decode_play(&network.client.receive().await?)? else {
+            return Err("missing limbo keepalive".into());
+        };
+        network.client.send(actions::keep_alive(token)?).await?;
+        let mut fourth = Peer::backend(&lobbies[3], 256).await?;
+        fourth.send(edge::known_packs()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network.acknowledge(&mut fourth).await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(fourth.receive().await?, actions::known_packs()?);
+        fourth.finish(&mut network.client).await
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn loss_after_finish_acknowledgement_restarts_from_play() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let (mut destination, requested) = network.prepare().await?;
+        destination.send(edge::known_packs()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network.acknowledge(&mut destination).await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(destination.receive().await?, actions::known_packs()?);
+        destination.send(edge::finish_configuration()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            edge::finish_configuration()?
+        );
+        network
+            .client
+            .send(actions::finish_configuration()?)
+            .await?;
+        assert_eq!(
+            destination.receive().await?,
+            actions::finish_configuration()?
+        );
+        network.directory.replace(Snapshot::new(2, vec![])?)?;
+        drop(destination);
+        assert!(requested.await?.is_err());
+        for packet in limbo::join(false)? {
+            assert_eq!(network.client.receive().await?, packet);
+        }
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network
+            .client
+            .send(switch::configuration_acknowledged()?)
+            .await?;
+        assert_eq!(network.client.receive().await?, switch::reset_chat()?);
+        for packet in limbo::configuration()? {
+            assert!(network.client.receive().await? == *packet);
+        }
+        network
+            .client
+            .send(actions::finish_configuration()?)
+            .await?;
+        assert!(matches!(
+            decode_play(&network.client.receive().await?)?,
+            PlayPacket::Login { .. }
+        ));
+        Ok(())
+    })
+    .await?
+}
