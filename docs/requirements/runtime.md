@@ -1,6 +1,6 @@
 # Runtime and server profiles
 
-The Steps column refers to `raphael-goetz/atoll/docs/ROADMAP.md`. The engine boundary and build ownership follow `raphael-goetz/atoll/docs/architecture/crate-map.md`. A distro is a server build with a declared set of capabilities and a runtime profile that selects which of them to use.
+The Steps column refers to `docs/ROADMAP.md`. The engine boundary and build ownership follow `docs/architecture/crate-map.md`. A distro is a server build with a declared set of capabilities and a runtime profile that selects which of them to use.
 
 ## Engine pin and integration
 

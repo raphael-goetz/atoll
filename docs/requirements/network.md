@@ -1,6 +1,6 @@
 # Network and player movement
 
-The proxy keeps the client connection, routing decides where a player may go, and the destination confirms arrival. In `raphael-goetz/atoll/docs/architecture/crate-map.md` these responsibilities span `atoll-wire`, `atoll-proxy`, `atoll-routing`, `atoll-social` and the server adapter. Steps refer to `raphael-goetz/atoll/docs/ROADMAP.md`.
+The proxy keeps the client connection, routing decides where a player may go, and the destination confirms arrival. In `docs/architecture/crate-map.md` these responsibilities span `atoll-wire`, `atoll-proxy`, `atoll-routing`, `atoll-social` and the server adapter. Steps refer to `docs/ROADMAP.md`.
 
 See [cloud](cloud.md) for replica lifecycle and scaling, [content](content.md) for pack response handling, [moderation](moderation.md) for sanctions and [runtime](runtime.md) for the distro benchmarks. Numeric workloads below are test inputs. Performance limits are provisional.
 

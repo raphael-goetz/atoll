@@ -1,6 +1,6 @@
 # Content, resource packs and live experiences
 
-The Steps column refers to `raphael-goetz/atoll/docs/ROADMAP.md`. The responsibilities of `atoll-content`, `atoll-model`, `atoll-pack` and `atoll-pumpkin` follow `raphael-goetz/atoll/docs/architecture/crate-map.md`. [Kraken](cms.md) owns editorial history and promotion. [Runtime](runtime.md) defines the pinned Java profile, tick boundaries and engine hooks.
+The Steps column refers to `docs/ROADMAP.md`. The responsibilities of `atoll-content`, `atoll-model`, `atoll-pack` and `atoll-pumpkin` follow `docs/architecture/crate-map.md`. [Kraken](cms.md) owns editorial history and promotion. [Runtime](runtime.md) defines the pinned Java profile, tick boundaries and engine hooks.
 
 ## Definitions, assets and releases
 

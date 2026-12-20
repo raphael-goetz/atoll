@@ -1,6 +1,6 @@
 # Architecture decision records
 
-The [architecture overview](../architecture/overview.md) shows how the decisions fit together. An accepted record defines a design commitment. Track implementation and verification separately in [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), starting at step 4. [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md) owns the crate inventory and dependency rules.
+The [architecture overview](../architecture/overview.md) shows how the decisions fit together. An accepted record defines a design commitment. Track implementation and verification separately in [docs/ROADMAP.md](../ROADMAP.md), starting at step 4. [docs/architecture/crate-map.md](../architecture/crate-map.md) owns the crate inventory and dependency rules.
 
 ## Index
 

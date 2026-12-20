@@ -33,8 +33,8 @@ Compare the release record to generated engine constants. Exercise login and swi
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 7–8, 11, 17–18, 33–34 and 51.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/content.md](../requirements/content.md), CT-009–011.
-- [raphael-goetz/atoll/docs/requirements/runtime.md](../requirements/runtime.md), RT-003–005.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 7–8, 11, 17–18, 33–34 and 51.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/content.md](../requirements/content.md), CT-009–011.
+- [docs/requirements/runtime.md](../requirements/runtime.md), RT-003–005.
 - [Pumpkin-MC/Pumpkin/crates/pumpkin-data/src/generated/game_version.rs](../../vendor/pumpkin/crates/pumpkin-data/src/generated/game_version.rs).

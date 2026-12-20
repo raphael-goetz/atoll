@@ -1,7 +1,7 @@
 # Atoll server
 
 `atoll-server` runs one embedded Java Edition server per process. The pin is
-`d93303e89fb90750181d11867d7492383399a1c2` ([raphael-goetz/atoll/vendor/PATCHES.md](../../vendor/PATCHES.md)).
+`d93303e89fb90750181d11867d7492383399a1c2` ([vendor/PATCHES.md](../../vendor/PATCHES.md)).
 It supports Java **26.4.1**, protocol **779**, world data **5141** and resource
 pack format **104.0**. [Pumpkin-MC/Pumpkin/crates/pumpkin-data/src/generated/game_version.rs](../../vendor/pumpkin/crates/pumpkin-data/src/generated/game_version.rs)
 supplies the version constants. The Atoll content schema is scheduled for step 31.
@@ -32,8 +32,8 @@ A server list ping needs no account or internet access.
 - Ctrl-C and, on Unix, SIGTERM stop admission and wait for Pumpkin to save
   and stop. Set `RUST_LOG` to change the tracing filter.
 
-See [raphael-goetz/atoll/crates/atoll-server/src/main.rs](src/main.rs) and
-[raphael-goetz/atoll/crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
+See [crates/atoll-server/src/main.rs](src/main.rs) and
+[crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
 ## Build inputs and offline test
 
@@ -58,7 +58,7 @@ cargo build --frozen -p atoll-server
 cargo test --frozen -p atoll-server --test boot
 ```
 
-[raphael-goetz/atoll/crates/atoll-server/tests/boot.rs](tests/boot.rs)
+[crates/atoll-server/tests/boot.rs](tests/boot.rs)
 starts a temporary offline void world on a loopback port, checks Java status
 and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 
@@ -77,7 +77,7 @@ the process working directory and rejects a second active engine. Other tasks
 in that process should use absolute paths. The original directory is restored
 after shutdown. See
 [Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/data/usercache.rs](../../vendor/pumpkin/crates/pumpkin-core/src/data/usercache.rs)
-and [raphael-goetz/atoll/crates/atoll-pumpkin/src/instance.rs](../atoll-pumpkin/src/instance.rs).
+and [crates/atoll-pumpkin/src/instance.rs](../atoll-pumpkin/src/instance.rs).
 
 ## Debug baseline
 
@@ -108,7 +108,7 @@ cargo build --frozen -p atoll-server --profile atoll-cold-s07 \
 A Rust probe launched the resulting executable with a fresh temporary
 directory, the example config with online mode disabled, and `--port 0`.
 It read the assigned port from the ready event and used
-[raphael-goetz/atoll/crates/atoll-wire/src/status.rs](../atoll-wire/src/status.rs)
+[crates/atoll-wire/src/status.rs](../atoll-wire/src/status.rs)
 to check version, protocol, MOTD, capacity and pong. It sampled the child
 process's RSS through `sysinfo` 30 seconds after that ping, with no players
 connected. SIGTERM stopped the void server cleanly. A separate flat-world

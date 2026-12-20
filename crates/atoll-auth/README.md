@@ -39,7 +39,7 @@ additional proof.
    sink. Check `Principal::allows` again for each stream delivery and replay.
    A principal may lose grants immediately. Authenticate again to acquire new
    grants. Login, listing and token operations are defined in
-   `raphael-goetz/atoll/crates/atoll-ops/src/auth.rs`.
+   `crates/atoll-ops/src/auth.rs`.
 5. Use dry-run, plan and explicit apply for changes. For a protected plan,
    show the exact effects from the trusted plan to the staff reviewer. Only
    after confirmation, attach `ctx.with_approval(&plan, &reviewer)` to the apply
@@ -79,6 +79,6 @@ transaction with audit, receipt and outbox. Privileged reads and denials are
 recorded separately. `audit.query` requires `audit.read`. Follow its cursor
 with unchanged filters even if a bounded scan returns an empty page.
 
-See `raphael-goetz/atoll/docs/adr/0005-operation-registry.md`,
-`raphael-goetz/atoll/docs/adr/0011-ai-clients.md` and
-`raphael-goetz/atoll/docs/adr/0013-security-and-privacy.md`.
+See `docs/adr/0005-operation-registry.md`,
+`docs/adr/0011-ai-clients.md` and
+`docs/adr/0013-security-and-privacy.md`.

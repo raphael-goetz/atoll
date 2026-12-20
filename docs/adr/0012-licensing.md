@@ -32,10 +32,10 @@ Compare package manifests and resolved dependencies, including optional features
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 5–7, 92, 98 and 100.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-036–038 and PL-041.
-- [raphael-goetz/atoll/Cargo.toml](../../Cargo.toml), workspace package defaults.
-- [raphael-goetz/atoll/crates/atoll-types/Cargo.toml](../../crates/atoll-types/Cargo.toml), [raphael-goetz/atoll/crates/atoll-client/Cargo.toml](../../crates/atoll-client/Cargo.toml) and [raphael-goetz/atoll/crates/atoll-game-sdk/Cargo.toml](../../crates/atoll-game-sdk/Cargo.toml).
+- [docs/ROADMAP.md](../ROADMAP.md), steps 5–7, 92, 98 and 100.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/platform.md](../requirements/platform.md), PL-036–038 and PL-041.
+- [Cargo.toml](../../Cargo.toml), workspace package defaults.
+- [crates/atoll-types/Cargo.toml](../../crates/atoll-types/Cargo.toml), [crates/atoll-client/Cargo.toml](../../crates/atoll-client/Cargo.toml) and [crates/atoll-game-sdk/Cargo.toml](../../crates/atoll-game-sdk/Cargo.toml).
 - [Pumpkin-MC/Pumpkin/LICENSE](../../vendor/pumpkin/LICENSE) and [Pumpkin-MC/Pumpkin/assets/NOTICE.md](../../vendor/pumpkin/assets/NOTICE.md).
 - [Pumpkin-MC/Pumpkin/crates/pumpkin-core/Cargo.toml](../../vendor/pumpkin/crates/pumpkin-core/Cargo.toml) and [Pumpkin-MC/Pumpkin/crates/pumpkin-protocol/Cargo.toml](../../vendor/pumpkin/crates/pumpkin-protocol/Cargo.toml), workspace license inheritance.

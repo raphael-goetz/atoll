@@ -29,7 +29,7 @@ With no provider configured, use each reference MCP client to inspect, draft, ve
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 12–13, 70, 87, 89 and 94–96.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/ai.md](../requirements/ai.md), AI-007–015, AI-020–027 and AI-039.
-- [raphael-goetz/atoll/docs/requirements/moderation.md](../requirements/moderation.md), MD-044.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 12–13, 70, 87, 89 and 94–96.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/ai.md](../requirements/ai.md), AI-007–015, AI-020–027 and AI-039.
+- [docs/requirements/moderation.md](../requirements/moderation.md), MD-044.

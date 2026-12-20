@@ -1,6 +1,6 @@
 # Moderation, live support and privacy
 
-The Steps column refers to `raphael-goetz/atoll/docs/ROADMAP.md`. Under `raphael-goetz/atoll/docs/architecture/crate-map.md`, `atoll-moderation` owns cases, sanctions, chat policy, evidence, appeals, support and privacy jobs. [Network](network.md) owns live session authority and admission routes. [Platform](platform.md) defines shared identity, authorization and audit controls.
+The Steps column refers to `docs/ROADMAP.md`. Under `docs/architecture/crate-map.md`, `atoll-moderation` owns cases, sanctions, chat policy, evidence, appeals, support and privacy jobs. [Network](network.md) owns live session authority and admission routes. [Platform](platform.md) defines shared identity, authorization and audit controls.
 
 ## Player records and staff authority
 
@@ -77,7 +77,7 @@ Pumpkin requires spectator mode and a target in the same world in `Pumpkin-MC/Pu
 
 ## Integrations, privacy and analytics
 
-These controls implement the privacy and analytics work of step 90 in `raphael-goetz/atoll/docs/ROADMAP.md`. [AI-013 and AI-038](ai.md) govern human confirmation and remote disclosure. [Kraken](cms.md) defines shared webhook delivery behavior.
+These controls implement the privacy and analytics work of step 90 in `docs/ROADMAP.md`. [AI-013 and AI-038](ai.md) govern human confirmation and remote disclosure. [Kraken](cms.md) defines shared webhook delivery behavior.
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|

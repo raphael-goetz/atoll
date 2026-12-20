@@ -4,7 +4,7 @@
 
 ## Context
 
-A single arena process should run several rounds independently. A guest that exceeds its budget or retains a handle from a finished round must not control another match. Game authors also need an API that survives Pumpkin updates. See [raphael-goetz/atoll/docs/requirements/runtime.md](../requirements/runtime.md), RT-033 and RT-038.
+A single arena process should run several rounds independently. A guest that exceeds its budget or retains a handle from a finished round must not control another match. Game authors also need an API that survives Pumpkin updates. See [docs/requirements/runtime.md](../requirements/runtime.md), RT-033 and RT-038.
 
 ## Decision
 
@@ -29,9 +29,9 @@ Run two matches in one arena. Deny a cross-match handle, exhaust one guest's bud
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 25, 29, 66 and 91–94.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/gameplay.md](../requirements/gameplay.md), GM-001–010 and GM-014.
-- [raphael-goetz/atoll/Cargo.toml](../../Cargo.toml), Wasmtime component support.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 25, 29, 66 and 91–94.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/gameplay.md](../requirements/gameplay.md), GM-001–010 and GM-014.
+- [Cargo.toml](../../Cargo.toml), Wasmtime component support.
 - [bytecodealliance/wasmtime/README.md](https://github.com/bytecodealliance/wasmtime/blob/main/README.md), Rust component target.
 - [Pumpkin-MC/Pumpkin/crates/pumpkin-wasm-host/src/worldgen_worker.rs](../../vendor/pumpkin/crates/pumpkin-wasm-host/src/worldgen_worker.rs), precedent for bounding guest and host work.

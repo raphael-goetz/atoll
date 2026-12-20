@@ -33,9 +33,9 @@ Run the bot workload with no collector. Add a slow final callback and a stalled 
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 9, 16, 21, 28, 30, 71 and 99.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-007, PL-018 and PL-026.
-- [raphael-goetz/atoll/docs/requirements/runtime.md](../requirements/runtime.md), RT-040–044.
-- [raphael-goetz/atoll/docs/requirements/cloud.md](../requirements/cloud.md), CL-043–046.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 9, 16, 21, 28, 30, 71 and 99.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/platform.md](../requirements/platform.md), PL-007, PL-018 and PL-026.
+- [docs/requirements/runtime.md](../requirements/runtime.md), RT-040–044.
+- [docs/requirements/cloud.md](../requirements/cloud.md), CL-043–046.
 - [prometheus/docs/docs/instrumenting/exposition_formats.md](https://github.com/prometheus/docs/blob/main/docs/instrumenting/exposition_formats.md), Prometheus text format.

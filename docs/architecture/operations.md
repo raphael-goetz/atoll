@@ -49,7 +49,7 @@ fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
 Call `register(&mut registry)?` in `Registry::standard` alongside `system.info`.
 The control host uses `atoll_auth::registry()` to add the identity contracts
 and their domain handlers. See
-[raphael-goetz/atoll/crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
+[crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
 for bootstrap, credential exchange and scoped request construction.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The
 registry filters discovery and checks the capability again before execution.
@@ -85,6 +85,6 @@ services. The local demo grants only `system.read`.
    commit with the same scoped request ID and payload. Credential issuance
    is single-use. Retrying it returns a conflict to avoid persisting secrets.
 
-See `raphael-goetz/atoll/crates/atoll-ops/tests/registry.rs` for a working
-mutation and `raphael-goetz/atoll/docs/adr/0005-operation-registry.md` for the
+See `crates/atoll-ops/tests/registry.rs` for a working
+mutation and `docs/adr/0005-operation-registry.md` for the
 shared client contract.

@@ -4,7 +4,7 @@
 
 ## Context
 
-A revoked moderator might still have a live subscription or a saved replay cursor. A sanction written without its audit event would leave a decision that staff could not reconstruct. Support conversations and evidence also need distinct access and retention policies. See [raphael-goetz/atoll/docs/requirements/moderation.md](../requirements/moderation.md), MD-004–009, MD-034 and MD-046–050.
+A revoked moderator might still have a live subscription or a saved replay cursor. A sanction written without its audit event would leave a decision that staff could not reconstruct. Support conversations and evidence also need distinct access and retention policies. See [docs/requirements/moderation.md](../requirements/moderation.md), MD-004–009, MD-034 and MD-046–050.
 
 ## Decision
 
@@ -30,9 +30,9 @@ Revoke a live reader and replay its cursor. Inject an audit write failure and ch
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 12–13, 67, 81–90 and 95–97.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-019–026.
-- [raphael-goetz/atoll/docs/requirements/cms.md](../requirements/cms.md), KR-008 and KR-021–023.
-- [raphael-goetz/atoll/docs/requirements/cloud.md](../requirements/cloud.md), CL-009 and CL-038–041.
-- [raphael-goetz/atoll/docs/requirements/ai.md](../requirements/ai.md), AI-007, AI-012–014 and AI-039.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 12–13, 67, 81–90 and 95–97.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/platform.md](../requirements/platform.md), PL-019–026.
+- [docs/requirements/cms.md](../requirements/cms.md), KR-008 and KR-021–023.
+- [docs/requirements/cloud.md](../requirements/cloud.md), CL-009 and CL-038–041.
+- [docs/requirements/ai.md](../requirements/ai.md), AI-007, AI-012–014 and AI-039.

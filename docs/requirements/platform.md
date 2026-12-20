@@ -1,6 +1,6 @@
 # Platform and Studio
 
-The Steps column cites `raphael-goetz/atoll/docs/ROADMAP.md`. `raphael-goetz/atoll/docs/architecture/crate-map.md` defines the workspace, shared services and licensing boundaries. These requirements apply across the product, including administrative commands issued in game. [Operations](ai.md) defines the common mutation protocol. [Cloud](cloud.md) owns placement, secret storage, recovery and cost measurements.
+The Steps column cites `docs/ROADMAP.md`. `docs/architecture/crate-map.md` defines the workspace, shared services and licensing boundaries. These requirements apply across the product, including administrative commands issued in game. [Operations](ai.md) defines the common mutation protocol. [Cloud](cloud.md) owns placement, secret storage, recovery and cost measurements.
 
 ## One installation and a free default
 
@@ -14,7 +14,7 @@ The Steps column cites `raphael-goetz/atoll/docs/ROADMAP.md`. `raphael-goetz/ato
 | PL-006 | MUST | Support the standard client for the pinned Java release with no required client modification for baseline play, reference games or support. | Complete a join, pack application, game, report and support conversation on an unmodified client. | 8, 34, 87, 93 |
 | PL-007 | MUST | Disable external telemetry, automatic update checks and third-party integrations by default and disclose network access required for enabled features. | Inspect outbound traffic on startup, local authoring and public login, separating account authentication from optional traffic. | 8, 17, 98 |
 
-The distribution is one user-facing executable. The node can start supervised `atoll-server` children as described in `raphael-goetz/atoll/docs/adr/0006-process-topology.md`. Local operation still uses hardware, power and connectivity. [CL-050 and CL-051](cloud.md) define the rented-host test and cost comparison.
+The distribution is one user-facing executable. The node can start supervised `atoll-server` children as described in `docs/adr/0006-process-topology.md`. Local operation still uses hardware, power and connectivity. [CL-050 and CL-051](cloud.md) define the rented-host test and cost comparison.
 
 ## Workspace, interfaces and storage
 
@@ -48,7 +48,7 @@ The distribution is one user-facing executable. The node can start supervised `a
 
 ## Studio and accessibility
 
-The acceptance thresholds and interaction patterns follow `raphael-goetz/atoll/docs/style-guide/README.md`, `raphael-goetz/atoll/docs/style-guide/components.md` and `raphael-goetz/atoll/design/tokens.json`. These are design criteria. Accessibility must be verified in the running product.
+The acceptance thresholds and interaction patterns follow `docs/style-guide/README.md`, `docs/style-guide/components.md` and `design/tokens.json`. These are design criteria. Accessibility must be verified in the running product.
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|

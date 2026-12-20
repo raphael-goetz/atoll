@@ -21,8 +21,8 @@ Running a network with `atoll up` is the milestone for [step 20](docs/ROADMAP.md
 
 ## Planned pillars
 
-The nine pillars in [raphael-goetz/atoll/docs/vision.md](docs/vision.md#one-game-maker-nine-parts)
-have acceptance checks in [raphael-goetz/atoll/docs/ROADMAP.md](docs/ROADMAP.md).
+The nine pillars in [docs/vision.md](docs/vision.md#one-game-maker-nine-parts)
+have acceptance checks in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 | Area | What teams will be able to do |
 | --- | --- |

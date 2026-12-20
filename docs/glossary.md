@@ -649,18 +649,18 @@ These definitions describe the [planned product](vision.md). The source column l
 
 ## Sources
 
-The vocabulary follows [`raphael-goetz/atoll/docs/ROADMAP.md`](ROADMAP.md) and [`raphael-goetz/atoll/docs/architecture/crate-map.md`](architecture/crate-map.md). [`raphael-goetz/atoll/docs/vision.md`](vision.md) defines the product targets. The detailed requirements cover each area below.
+The vocabulary follows [`docs/ROADMAP.md`](ROADMAP.md) and [`docs/architecture/crate-map.md`](architecture/crate-map.md). [`docs/vision.md`](vision.md) defines the product targets. The detailed requirements cover each area below.
 
-- [`raphael-goetz/atoll/docs/requirements/ai.md`](requirements/ai.md)
-- [`raphael-goetz/atoll/docs/requirements/cloud.md`](requirements/cloud.md)
-- [`raphael-goetz/atoll/docs/requirements/cms.md`](requirements/cms.md)
-- [`raphael-goetz/atoll/docs/requirements/content.md`](requirements/content.md)
-- [`raphael-goetz/atoll/docs/requirements/gameplay.md`](requirements/gameplay.md)
-- [`raphael-goetz/atoll/docs/requirements/maps.md`](requirements/maps.md)
-- [`raphael-goetz/atoll/docs/requirements/moderation.md`](requirements/moderation.md)
-- [`raphael-goetz/atoll/docs/requirements/network.md`](requirements/network.md)
-- [`raphael-goetz/atoll/docs/requirements/platform.md`](requirements/platform.md)
-- [`raphael-goetz/atoll/docs/requirements/runtime.md`](requirements/runtime.md)
+- [`docs/requirements/ai.md`](requirements/ai.md)
+- [`docs/requirements/cloud.md`](requirements/cloud.md)
+- [`docs/requirements/cms.md`](requirements/cms.md)
+- [`docs/requirements/content.md`](requirements/content.md)
+- [`docs/requirements/gameplay.md`](requirements/gameplay.md)
+- [`docs/requirements/maps.md`](requirements/maps.md)
+- [`docs/requirements/moderation.md`](requirements/moderation.md)
+- [`docs/requirements/network.md`](requirements/network.md)
+- [`docs/requirements/platform.md`](requirements/platform.md)
+- [`docs/requirements/runtime.md`](requirements/runtime.md)
 
 [AI]: requirements/ai.md
 [Cloud]: requirements/cloud.md

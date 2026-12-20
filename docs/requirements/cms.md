@@ -2,7 +2,7 @@
 
 Kraken manages authored content and desired configuration. The unit of publication is a complete release for one environment. Each consumer activates a consistent snapshot at its own safe boundary.
 
-The Steps column cites `raphael-goetz/atoll/docs/ROADMAP.md`. `raphael-goetz/atoll/docs/architecture/crate-map.md` assigns the CMS and its runtime client to `atoll-kraken`. See [content](content.md) for asset compilation, [platform](platform.md) for shared storage and access control, and [operations](ai.md) for change plans.
+The Steps column cites `docs/ROADMAP.md`. `docs/architecture/crate-map.md` assigns the CMS and its runtime client to `atoll-kraken`. See [content](content.md) for asset compilation, [platform](platform.md) for shared storage and access control, and [operations](ai.md) for change plans.
 
 ## Identity, history and schemas
 

@@ -37,8 +37,8 @@ Generate REST, CLI and MCP for one scale operation. Hold the actor, scope, state
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 9–14, 63, 70 and 95.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/ai.md](../requirements/ai.md), AI-001–015.
-- [raphael-goetz/atoll/Cargo.toml](../../Cargo.toml), axum, clap and rmcp.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 9–14, 63, 70 and 95.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/ai.md](../requirements/ai.md), AI-001–015.
+- [Cargo.toml](../../Cargo.toml), axum, clap and rmcp.
 - [modelcontextprotocol/rust-sdk/README.md](https://github.com/modelcontextprotocol/rust-sdk/blob/main/README.md), Rust MCP server interfaces.
