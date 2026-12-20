@@ -96,9 +96,10 @@ async fn runtime_moves_distinguish_missing_groups_from_full_instances() -> Resul
         let instance = InstanceId::generate();
         let group = GroupId::generate();
         let target = Backend {
-            group: group.to_string(),
+            group: Some(group),
+            instance: Some(instance),
             pending: 1,
-            ..Backend::ready(&instance.to_string(), 1, network.target.local_addr()?, 1)
+            ..Backend::ready("named-game", 1, network.target.local_addr()?, 1)
         };
         network.directory.replace(Snapshot::new(2, vec![target])?)?;
         let players = ResolvedPlayers {
@@ -308,7 +309,7 @@ async fn login_for_a_drained_virtual_host_enters_limbo_without_dialing() -> Resu
         let mut entries: Vec<_> = ["lobby-a", "lobby-b"]
             .into_iter()
             .map(|name| Backend {
-                group: "events".into(),
+                routing_group: "events".into(),
                 draining: true,
                 ..Backend::ready(name, 1, endpoint, 20)
             })

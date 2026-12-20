@@ -4,6 +4,7 @@
 use std::{net::IpAddr, time::Duration};
 
 use atoll_routing::RouteRequest;
+use atoll_types::moderation::Check;
 use atoll_wire::{
     ConfigPacket, LoginPacket, PROTOCOL_VERSION, decode_config, decode_login, edge, limbo,
     serverbound,
@@ -13,6 +14,7 @@ use tokio::{net::TcpStream, sync::watch, time::timeout};
 
 use crate::{
     Assignment, Profile, Proxy, ProxyError, forwarding, revoked,
+    sanctions::{Gate, Identity},
     transport::{Link, Peer, Phase, Side},
 };
 
@@ -38,12 +40,13 @@ impl Server<'_> {
 }
 
 pub(super) struct Target<'a> {
+    pub(super) gate: Gate,
     pub(super) server: Option<Box<Server<'a>>>,
     pub(super) admission: Option<watch::Receiver<bool>>,
 }
 
 impl Target<'_> {
-    pub(super) fn check(&self) -> Result<(), ProxyError> {
+    pub(super) async fn check(&self) -> Result<(), ProxyError> {
         if self
             .admission
             .as_ref()
@@ -54,7 +57,7 @@ impl Target<'_> {
         if self.server.as_ref().is_some_and(|server| !server.current()) {
             return Err(ProxyError::Backend);
         }
-        Ok(())
+        self.gate.verify().await
     }
 }
 
@@ -63,7 +66,14 @@ impl Proxy {
         Duration::from_millis(self.config.login_timeout_ms)
     }
 
-    pub(super) async fn waiting_room(&self, profile: &Profile) -> Result<Target<'_>, ProxyError> {
+    pub(super) async fn waiting_room(
+        &self,
+        profile: &Profile,
+        identity: Option<&Identity>,
+        action: Check,
+    ) -> Result<Target<'_>, ProxyError> {
+        let gate = Gate::new(identity, None, action);
+        gate.verify().await?;
         let admission = match &self.policy {
             None => None,
             Some(policy) => {
@@ -78,10 +88,11 @@ impl Proxy {
             }
         };
         let target = Target {
+            gate,
             server: None,
             admission,
         };
-        target.check()?;
+        target.check().await?;
         Ok(target)
     }
 
@@ -89,11 +100,16 @@ impl Proxy {
         &self,
         profile: &Profile,
         ip: IpAddr,
+        identity: Option<&Identity>,
         mut route: RouteRequest,
     ) -> Result<(Target<'_>, Vec<u8>), ProxyError> {
         let mut failed = Vec::new();
+        let action = identity.map_or(Check::Login, Identity::initial);
         for _ in 0..ATTEMPTS {
-            let Ok(assignment) = self.assign(route.clone(), None, &failed) else {
+            let Ok(assignment) = self
+                .assign(route.clone(), None, &failed, identity, action.clone())
+                .await
+            else {
                 break;
             };
             failed.push((
@@ -106,7 +122,7 @@ impl Proxy {
                 result => return result,
             }
         }
-        let target = self.waiting_room(profile).await?;
+        let target = self.waiting_room(profile, identity, action).await?;
         let properties: Vec<_> = profile
             .properties
             .iter()
@@ -123,7 +139,7 @@ impl Proxy {
 
     pub(super) async fn prepare<'a>(
         &'a self,
-        assignment: Assignment<'a>,
+        mut assignment: Assignment<'a>,
         profile: &Profile,
         ip: IpAddr,
     ) -> Result<(Target<'a>, Vec<u8>), ProxyError> {
@@ -146,16 +162,18 @@ impl Proxy {
                 () = revoked(&mut admission) => return Err(ProxyError::Denied),
                 result = self.forward(&assignment, profile, ip) => result?,
             };
+            let gate = std::mem::take(&mut assignment.gate);
             let server = Server {
                 link,
                 assignment,
                 first: Some(first),
             };
             let target = Target {
+                gate,
                 server: Some(Box::new(server)),
                 admission,
             };
-            target.check()?;
+            target.check().await?;
             Ok((target, success))
         })
         .await
@@ -194,6 +212,7 @@ impl Proxy {
         }
         // A missing or malformed forwarding query fails closed. Transport
         // failure after a valid query is a recoverable placement failure.
+        assignment.gate.verify().await?;
         let answer = forwarding::answer(&query, profile, ip, self.secret.as_bytes())?;
         backend
             .send(answer)

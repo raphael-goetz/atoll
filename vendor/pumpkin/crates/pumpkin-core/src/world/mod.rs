@@ -420,6 +420,7 @@ pub struct World {
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
+    pub(crate) static_chunks: crate::net::chunk_sender::StaticChunks,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
 }
@@ -539,6 +540,19 @@ impl World {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
         let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
+        let border = if let Some(settings) = level.static_world {
+            let center = settings.spawn_position();
+            Worldborder::new(
+                center.x,
+                center.z,
+                f64::from(settings.border_diameter),
+                0,
+                5,
+                300,
+            )
+        } else {
+            Worldborder::new(0.0, 0.0, 5.999_996_8E7, 0, 5, 300)
+        };
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
@@ -590,14 +604,7 @@ impl World {
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
-            worldborder: std::sync::Mutex::new(Worldborder::new(
-                0.0,
-                0.0,
-                5.999_996_8E7,
-                0,
-                5,
-                300,
-            )),
+            worldborder: std::sync::Mutex::new(border),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
@@ -645,8 +652,16 @@ impl World {
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
+            static_chunks: Default::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         }
+    }
+
+    /// Immutable chunk encoder invocations, cache hits, resident packets and
+    /// resident bytes. The cache's lifetime is the loaded dimension.
+    #[must_use]
+    pub fn chunk_cache_stats(&self) -> (u64, u64, usize, usize) {
+        self.static_chunks.stats()
     }
 
     fn finish_sculk_veins(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
@@ -1000,6 +1015,12 @@ impl World {
                 newly_active.push(pos);
             }
         }
+        // Drain load notifications even on a static host. Preserve the published
+        // block entity tags for chunk packets and lazy lookup, without indexing
+        // test POIs, repairing generated hearts or promoting every entity.
+        if self.level.static_world.is_some() {
+            newly_active.clear();
+        }
         for pos in newly_active {
             if loaded_for_poi.insert(pos)
                 && active_chunks.contains(&pos)
@@ -1011,7 +1032,9 @@ impl World {
         let activated = migrations.len();
         let mut pending_migrations = FxHashSet::default();
         while let Some(pos) = self.pending_block_entity_migrations.pop() {
-            pending_migrations.insert(pos);
+            if self.level.static_world.is_none() {
+                pending_migrations.insert(pos);
+            }
         }
         for pos in pending_migrations {
             if active_chunks.contains(&pos) && self.level.is_chunk_loaded(&pos) {
@@ -1105,6 +1128,7 @@ impl World {
         }
 
         if self.natural_spawning_enabled() {
+            self.level.work.spawn_censuses.fetch_add(1, Relaxed);
             let spawnable_chunks = self.count_natural_spawn_chunks(
                 players
                     .iter()
@@ -1401,6 +1425,9 @@ impl World {
         chunk: &ChunkData,
         block_entities: &[impl AsRef<dyn BlockEntity>],
     ) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         loop {
             let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
@@ -2912,6 +2939,7 @@ impl World {
         }
         // Dirty block entities still need serialization when ticks are paused.
         if cfg!(feature = "redstone") && self.level.capabilities.redstone {
+            self.level.work.comparator_passes.fetch_add(1, Relaxed);
             self.flush_comparator_updates(&block_entities);
         }
         self.flush_dirty_block_entities(&block_entities);
@@ -4328,6 +4356,9 @@ impl World {
     }
 
     pub fn set_time_of_day(&self, time: i64) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let level_time = {
             let mut guard = self
                 .level_time
@@ -5114,7 +5145,9 @@ impl World {
             client.send_packet(&packet).await;
         }
 
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if let Some(settings) = self.level.static_world {
+            (settings.spawn_position(), 0.0, 0.0)
+        } else if player.has_played_before.load(Ordering::Relaxed) {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -5146,6 +5179,14 @@ impl World {
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport(position, yaw, pitch);
+
+        // Flush the center batch and initial position before pairing the
+        // joining client with every other player on a busy static map.
+        let waits_for_chunks = client.version.load() >= JavaMinecraftVersion::V_1_20_2;
+        if self.level.static_world.is_some() && waits_for_chunks {
+            client.try_send_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0));
+            client.flush_channel();
+        }
 
         // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
         self.pair_new_player_with_tracked_entities(player);
@@ -5253,7 +5294,7 @@ impl World {
             player.get_inventory().get_selected_slot() as i8,
         ));
 
-        if client.version.load() >= JavaMinecraftVersion::V_1_20_2 {
+        if self.level.static_world.is_none() && waits_for_chunks {
             // Start waiting for level chunks. Sets the "Loading Terrain" screen (Added in 1.20.2)
             debug!("Sending waiting chunks to {}", player.gameprofile.name);
             client
@@ -5504,6 +5545,9 @@ impl World {
     }
 
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let position = explosion.center();
         let power = explosion.power();
         let Some(block_count) = explosion.explode_inner(self) else {
@@ -7346,6 +7390,11 @@ impl World {
         block_state_id: BlockStateId,
         flags: BlockFlags,
     ) -> BlockStateId {
+        if self.level.static_world.is_some() {
+            // The unconditional API returns the previous state. Do not let a
+            // denied write trigger callbacks, drops or neighbour updates.
+            return self.get_block_state_id(position);
+        }
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
@@ -7427,6 +7476,9 @@ impl World {
         condition: impl Fn(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
+        if self.level.static_world.is_some() {
+            return None;
+        }
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
@@ -7793,7 +7845,7 @@ impl World {
         breaker: Option<&dyn EntityBase>,
         mining_tool: Option<&ItemStack>,
     ) -> Option<BlockStateId> {
-        if self.reject_protected_break(cause, position) {
+        if self.level.static_world.is_some() || self.reject_protected_break(cause, position) {
             return None;
         }
 
@@ -8359,6 +8411,9 @@ impl World {
     }
 
     pub fn set_block_light_level(&self, position: &BlockPos, light_level: u8) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let _ = self
             .level
             .light_engine
@@ -8366,6 +8421,9 @@ impl World {
     }
 
     pub fn set_sky_light_level(&self, position: &BlockPos, light_level: u8) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let _ = self
             .level
             .light_engine
@@ -9061,6 +9119,9 @@ impl World {
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
+        if self.level.static_world.is_some() {
+            return None;
+        }
         let existing = self.get_block_entity(&pos)?;
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
@@ -9099,6 +9160,9 @@ impl World {
         input: &crate::command::argument_types::block::BlockInput,
         flags: BlockFlags,
     ) -> bool {
+        if self.level.static_world.is_some() {
+            return false;
+        }
         let mut state_id = if flags.contains(BlockFlags::UPDATE_KNOWN_SHAPE) {
             input.state_id
         } else {
@@ -9239,6 +9303,9 @@ impl World {
         &self,
         heart: &crate::block::entities::creaking_heart::CreakingHeartBlockEntity,
     ) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let pos = heart.get_position();
         let chunk_pos = pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
@@ -9299,7 +9366,8 @@ impl World {
                 }
                 self.promote_block_entity(chunk, pos).or_else(|| {
                     // A legacy protector can load a generated heart before chunk activation.
-                    if state.to_block() != &Block::CREAKING_HEART
+                    if self.level.static_world.is_some()
+                        || state.to_block() != &Block::CREAKING_HEART
                         || !CreakingHeartLikeProperties::from_state_id(state).natural
                         || chunk
                             .pending_block_entities
@@ -9473,6 +9541,9 @@ impl World {
     }
 
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
         }
@@ -9533,6 +9604,9 @@ impl World {
         nbt: &NbtCompound,
         expected: Option<&Arc<dyn BlockEntity>>,
     ) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let chunk_pos = block_pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
             let mut pending = chunk
@@ -9557,6 +9631,9 @@ impl World {
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let chunk_pos = block_pos.chunk_position();
         let remove_live = || {
             let removed = self
@@ -9648,6 +9725,9 @@ impl World {
     }
 
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
@@ -10491,6 +10571,9 @@ impl World {
         key: &str,
         value: pumpkin_nbt::tag::NbtTag,
     ) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         let mut entry = self.custom_block_entity_data.entry(*pos).or_default();
         let mut namespace_data = entry
             .child_tags
@@ -10523,6 +10606,9 @@ impl World {
     }
 
     pub fn remove_block_entity_custom_data(&self, pos: &BlockPos, namespace: &str, key: &str) {
+        if self.level.static_world.is_some() {
+            return;
+        }
         if let Some(mut entry) = self.custom_block_entity_data.get_mut(pos) {
             let Some(pumpkin_nbt::tag::NbtTag::Compound(mut namespace_data)) =
                 entry.child_tags.remove(namespace)

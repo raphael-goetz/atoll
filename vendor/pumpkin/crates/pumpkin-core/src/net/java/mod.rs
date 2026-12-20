@@ -191,6 +191,8 @@ pub struct JavaClient {
     outgoing_packet_queue_recv: Option<UnboundedReceiver<OutgoingPacket>>,
     /// Tracks total buffered payload bytes in the outgoing queue.
     pub pending_bytes: Arc<AtomicUsize>,
+    /// Fixed before the play writer starts. Part of the immutable world cache key.
+    pub(crate) compression: crate::net::chunk_sender::Compression,
     /// The packet encoder for outgoing packets.
     network_writer: std::sync::Mutex<Option<TCPNetworkEncoder<BufWriter<JavaWriteHalf>>>>,
     /// The packet decoder for incoming packets.
@@ -257,6 +259,7 @@ impl JavaClient {
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
             version: pending.version,
+            compression: pending.network_writer.compression(),
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
             brand: ArcSwap::from_pointee(pending.brand),
@@ -476,30 +479,54 @@ impl JavaClient {
 
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
+        let version = self.version.load();
+        let compression = self.compression;
         let (tx, rx) = oneshot::channel();
-        server.compute_pool.spawn(move || {
-            let mut serialized = Vec::with_capacity(valid_chunks.len());
-            for chunk in valid_chunks {
-                let pos = Vector2::new(chunk.x, chunk.z);
-                let mut buf = Vec::with_capacity(32 * 1024);
-                if let Err(err) = buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                {
-                    error!("Failed to write chunk data id: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
+        if level.static_world.is_some()
+            && let [chunk] = valid_chunks.as_slice()
+            && let Some(packet) = world.static_chunks.ready(chunk, version, compression)
+        {
+            let _ = tx.send(vec![(
+                Vector2::new(chunk.x, chunk.z),
+                Some((packet.payload, Some(packet.frame))),
+            )]);
+        } else {
+            server.compute_pool.spawn(move || {
+                let mut serialized = Vec::with_capacity(valid_chunks.len());
+                for chunk in valid_chunks {
+                    let pos = Vector2::new(chunk.x, chunk.z);
+                    if level.static_world.is_some() {
+                        let packet =
+                            world
+                                .static_chunks
+                                .packet(&chunk, &level, version, compression);
+                        serialized.push((
+                            pos,
+                            packet.map(|packet| (packet.payload, Some(packet.frame))),
+                        ));
+                        continue;
+                    }
+                    let mut buf = Vec::with_capacity(32 * 1024);
+                    if let Err(err) =
+                        buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
+                    {
+                        error!("Failed to write chunk data id: {err:?}");
+                        serialized.push((pos, None));
+                        continue;
+                    }
+                    let biomes = chunk_data::section_biomes(&chunk, &level);
+                    if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
+                        .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
+                    {
+                        error!("Failed to write chunk data: {err:?}");
+                        serialized.push((pos, None));
+                        continue;
+                    }
+                    serialized.push((pos, Some((Bytes::from(buf), None))));
                 }
-                let biomes = chunk_data::section_biomes(&chunk, &level);
-                if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
-                    .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
-                {
-                    error!("Failed to write chunk data: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
-                }
-                serialized.push((pos, Some(Bytes::from(buf))));
-            }
-            let _ = tx.send(serialized);
-        });
+                let _ = tx.send(serialized);
+            });
+        }
 
         let Ok(serialized) = rx.await else {
             // Encoding task died -> counts as an encode failure for every chunk
@@ -538,11 +565,11 @@ impl JavaClient {
 
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
-            let Some(chunk_data) = chunk_data else {
+            let Some((chunk_data, frame)) = chunk_data else {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            match self.send_tracked_chunk_packet(chunk_data).await {
+            match self.send_tracked_chunk_packet(chunk_data, frame).await {
                 Ok(()) => outcome.sent.push(pos),
                 Err(failure) => outcome.failed.push((pos, failure)),
             }
@@ -563,13 +590,17 @@ impl JavaClient {
         let start = self
             .serialize_packet(&CChunkBatchStart)
             .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start).await
+        self.send_tracked_chunk_packet(start, None).await
     }
 
-    async fn send_tracked_chunk_packet(&self, data: Bytes) -> Result<(), DeliveryFailure> {
+    async fn send_tracked_chunk_packet(
+        &self,
+        data: Bytes,
+        frame: Option<Bytes>,
+    ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
         if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false)
+            .send_and_wait(data, OutgoingPacket::high_priority, false, frame)
             .await
         {
             Ok(())
@@ -760,7 +791,7 @@ impl JavaClient {
 
     #[cfg(test)]
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
-        self.send_and_wait(packet, OutgoingPacket::high_priority, false)
+        self.send_and_wait(packet, OutgoingPacket::high_priority, false, None)
             .await
     }
 
@@ -806,7 +837,11 @@ impl JavaClient {
         let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
             return Enqueued::Dropped;
         };
-        self.try_enqueue_tracked(end, Some(ChunkBatchPacket::End(batch.clone(), queued)))
+        self.try_enqueue_tracked(
+            end,
+            Some(ChunkBatchPacket::End(batch.clone(), queued)),
+            None,
+        )
     }
 
     /// Tracks packets that can still be dropped by the writer. The result resolves to
@@ -816,13 +851,28 @@ impl JavaClient {
         packet_data: Bytes,
         batch: Option<&Arc<ChunkBatch>>,
     ) -> Enqueued {
+        self.try_enqueue_chunk(packet_data, None, batch)
+    }
+
+    pub(super) fn try_enqueue_chunk(
+        &self,
+        packet_data: Bytes,
+        frame: Option<Bytes>,
+        batch: Option<&Arc<ChunkBatch>>,
+    ) -> Enqueued {
         self.try_enqueue_tracked(
             packet_data,
             batch.map(|batch| ChunkBatchPacket::Chunk(batch.clone())),
+            frame,
         )
     }
 
-    fn try_enqueue_tracked(&self, data: Bytes, batch: Option<ChunkBatchPacket>) -> Enqueued {
+    fn try_enqueue_tracked(
+        &self,
+        data: Bytes,
+        batch: Option<ChunkBatchPacket>,
+        frame: Option<Bytes>,
+    ) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
             return Enqueued::Dropped;
@@ -840,7 +890,7 @@ impl JavaClient {
         if let Some(batch) = batch {
             packet = packet.with_chunk_batch(batch);
         }
-        if self.queue_outgoing(packet, packet_len) {
+        if self.queue_outgoing(packet.with_cached_frame(frame), packet_len) {
             outcome
         } else {
             Enqueued::Dropped
@@ -1008,6 +1058,7 @@ impl JavaClient {
                     data,
                     OutgoingPacket::flushed,
                     self.writer_in_transform.load(Ordering::Acquire),
+                    None,
                 ),
             )
             .await;
@@ -1031,6 +1082,7 @@ impl JavaClient {
             packet,
             OutgoingPacket::high_priority,
             self.writer_in_transform.load(Ordering::Acquire),
+            None,
         )
         .await
     }
@@ -1047,6 +1099,7 @@ impl JavaClient {
         packet: Bytes,
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
+        frame: Option<Bytes>,
     ) -> bool {
         let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
             return false;
@@ -1054,7 +1107,9 @@ impl JavaClient {
 
         let (completion_tx, completion_rx) = oneshot::channel();
         if !self.queue_outgoing(
-            make(packet, completion_tx).with_transform(transform),
+            make(packet, completion_tx)
+                .with_transform(transform)
+                .with_cached_frame(frame),
             packet_len,
         ) {
             return false;

@@ -756,6 +756,7 @@ impl ChunkData {
         let (random_tick_sections, randomly_ticking_mask) =
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
         let section = ChunkSections {
+            frozen: AtomicBool::new(false),
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -1632,6 +1633,7 @@ impl ChunkData {
         let (random_tick_sections, randomly_ticking_mask) =
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
         let section = ChunkSections {
+            frozen: AtomicBool::new(false),
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),

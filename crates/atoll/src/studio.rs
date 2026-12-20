@@ -49,19 +49,23 @@ fn bundle(dir: Option<&Path>) -> Result<Vec<(String, Bytes)>, ApiError> {
         .collect()
 }
 
-// Only the index varies by preference. Precompute both explicit palettes so
+// Only the index varies by preference. Precompute the explicit choices so
 // the browser can paint the right canvas before fetching the WASM. Missing,
-// unknown and ambiguous cookies all leave the system media query in charge.
+// unknown and ambiguous cookies all use the default dark palette.
 #[derive(Clone)]
 struct ThemedIndex {
     light: Bytes,
     dark: Bytes,
+    system: Bytes,
 }
 
 impl ThemedIndex {
     fn new(index: &[u8]) -> Result<Self, ApiError> {
         let html = std::str::from_utf8(index).map_err(|_| unavailable())?;
         Ok(Self {
+            system: html
+                .replacen("<html", "<html data-theme=\"system\"", 1)
+                .into(),
             light: html
                 .replacen("<html", "<html data-theme=\"light\"", 1)
                 .into(),
@@ -81,6 +85,7 @@ impl ThemedIndex {
         match (choices.next(), choices.next()) {
             (Some("light"), None) => Some(&self.light),
             (Some("dark"), None) => Some(&self.dark),
+            (Some("system"), None) => Some(&self.system),
             _ => None,
         }
     }

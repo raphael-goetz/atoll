@@ -1,5 +1,5 @@
 //! The host puts an explicit choice on the document before first paint.
-//! Without one, the stylesheet follows the system even while WASM loads.
+//! Without one, the stylesheet starts dark even while WASM loads.
 
 use atoll_ui::{ThemePicker, ThemePreference};
 use dioxus::prelude::*;
@@ -31,10 +31,7 @@ fn choose(preference: ThemePreference) {
     };
     let Some(doc) = window.document() else { return };
     if let Some(root) = doc.document_element() {
-        let _ = match preference {
-            ThemePreference::System => root.remove_attribute("data-theme"),
-            _ => root.set_attribute("data-theme", preference.name()),
-        };
+        let _ = root.set_attribute("data-theme", preference.name());
     }
 
     // Write only after a user action. A browser can block cookie access or

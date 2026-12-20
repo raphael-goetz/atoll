@@ -86,7 +86,15 @@ fn create(
 impl Authenticator {
     /// Check the local bootstrap marker without disclosing any account details.
     pub fn owner_exists(&self) -> Result<bool, ApiError> {
-        Ok(self.store.read(|tx| tx.get(OWNER, &()))?.is_some())
+        Ok(self.bootstrap_owner()?.is_some())
+    }
+
+    /// Resolve the original owner for trusted local installation setup.
+    pub fn bootstrap_owner(&self) -> Result<Option<AccountId>, ApiError> {
+        Ok(self
+            .store
+            .read(|tx| tx.get(OWNER, &()))?
+            .map(|row| row.value))
     }
 
     /// Initialize an empty installation once. Only the local setup command

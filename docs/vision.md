@@ -6,7 +6,7 @@ Atoll is a free, Rust-only game maker for Minecraft Java Edition. A small team s
 
 ## Why a good network can close
 
-HeldenInsel closed because hosting became too expensive. Bills can stay high between busy evenings. Each Paper server running in its own Java Virtual Machine (JVM) needs room for its heap and other memory. Spare servers multiply that cost across game modes. Kubernetes must fit those reservations even when servers sit empty.
+A well-loved community network closed because hosting became too expensive. Bills can stay high between busy evenings. Each Paper server running in its own Java Virtual Machine (JVM) needs room for its heap and other memory. Spare servers multiply that cost across game modes. Kubernetes must fit those reservations even when servers sit empty.
 
 The [Atoll cloud study](#evidence) compared **resource requests** for a previous network. The first two rows show the same ten groups, first as configured and then sized by autoscaling policy. Count only one of those rows.
 

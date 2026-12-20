@@ -1,0 +1,810 @@
+//! Sanction decisions cross the registry, durable feed, proxy and Java socket.
+
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    time::{Duration, Instant},
+};
+
+use atoll_auth::{Authenticator, Scope};
+use atoll_moderation::{
+    decisions::{NetworkPolicy, RoleLimits, configure},
+    edge::Status,
+    policy::address_range,
+};
+use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
+use atoll_proxy::{
+    Backend, Profile, Proxy, ProxyError, StaticDirectory, SwitchError, SwitchHandle,
+    sanctions::{EdgeConfig, EdgeStatus, authority},
+};
+use atoll_pumpkin::RunningEngine;
+use atoll_store::{Storage, Store};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
+use atoll_types::{
+    CaseId, GroupId, InstanceId, NetworkId, OperationId, Timestamp, TokenId,
+    moderation::{Explanation, SanctionId, SanctionKind, SanctionScope},
+    players::PlayerRef,
+    sanctions::{Details, Issue, Receipt},
+};
+use atoll_wire::{
+    LoginPacket, PROTOCOL_VERSION, decode_login, read_frame, serverbound, write_frame,
+};
+use axum::{
+    body::{Body, to_bytes},
+    extract::Request,
+    http::StatusCode,
+    middleware::{Next, from_fn},
+    response::IntoResponse,
+};
+use serde_json::{Value, json};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+
+use super::{
+    Result, Sessions, WAIT, chat_echo, forwarded, forwarded_engine, offline, secret, switched,
+};
+
+struct Control {
+    registry: Registry,
+    staff: Context,
+    shutdown: oneshot::Sender<()>,
+    task: JoinHandle<std::io::Result<()>>,
+    first_cursor: Arc<AtomicU64>,
+}
+
+impl Control {
+    async fn start<const N: usize>(root: &Path) -> Result<(Self, [EdgeConfig; N])> {
+        let network = NetworkId::generate();
+        let store = Store::open(root.join("control"))?;
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        let owner = auth.bootstrap("owner", "Owner", &password)?;
+        let session = auth.login("owner", &password, "fixture")?;
+        let admin = auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, None)?);
+        let staff = auth.context(auth.authenticate(
+            &session.token,
+            PrincipalKind::Staff,
+            Some(Scope::Network(network)),
+        )?);
+        let policy = NetworkPolicy {
+            staff: [(
+                owner,
+                RoleLimits {
+                    address_ranges: true,
+                    ..RoleLimits::network(1, 3600)
+                },
+            )]
+            .into(),
+            ..NetworkPolicy::default()
+        };
+        store.write(|tx| Ok(configure(tx, network, &policy, 0)?))?;
+        let registry = atoll_auth::registry()?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let mut address_key = [0; 32];
+        getrandom::fill(&mut address_key).map_err(|_| "test key generation failed")?;
+        let mut bindings = BTreeMap::new();
+        let mut configs = Vec::new();
+        for index in 0..N {
+            let input = json!({
+                "kind": "server", "label": format!("edge-{index}"),
+                "scope": Scope::Network(network), "capabilities": ["moderation.read"],
+                "expires_at": Timestamp::now().checked_add(Duration::from_secs(3600))
+            });
+            let (_, result) = confirmed(&registry, &admin, "token.create", input).await?;
+            let id: TokenId = serde_json::from_value(result["id"].clone())?;
+            bindings.insert(id, InstanceId::generate());
+            configs.push(EdgeConfig {
+                network,
+                endpoint: format!("http://{addr}"),
+                token: result["token"]
+                    .as_str()
+                    .ok_or("missing edge credential")?
+                    .into(),
+                data_dir: root.join(format!("edge-{index}")),
+                freshness: Duration::from_secs(10),
+                address_key,
+                channels: [("trade".into(), "game:trade".into())].into(),
+            });
+        }
+        // Observe the first replay request, independently of what the proxy
+        // reports. Rebuilding the entire cache would otherwise pass on restart.
+        let first_cursor = Arc::new(AtomicU64::new(u64::MAX));
+        let cursor = first_cursor.clone();
+        let router = authority(store, network, bindings).layer(from_fn(
+            move |request: Request, next: Next| {
+                let cursor = cursor.clone();
+                async move {
+                    if cursor.load(SeqCst) != u64::MAX || request.uri().path() != "/sanctions" {
+                        return next.run(request).await;
+                    }
+                    let (parts, body) = request.into_parts();
+                    let Ok(bytes) = to_bytes(body, 65536).await else {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    };
+                    if let Ok(input) = serde_json::from_slice::<Value>(&bytes)
+                        && let Some(after) = input["read"]["after"].as_u64()
+                    {
+                        let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
+                    }
+                    next.run(Request::from_parts(parts, Body::from(bytes)))
+                        .await
+                }
+            },
+        ));
+        let (shutdown, stop) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = stop.await;
+                })
+                .await
+        });
+        Ok((
+            Self {
+                registry,
+                staff,
+                shutdown,
+                task,
+                first_cursor,
+            },
+            configs.try_into().map_err(|_| "incorrect edge count")?,
+        ))
+    }
+
+    async fn issue(&self, terms: Issue) -> Result<(Instant, Receipt)> {
+        let (start, value) = confirmed(
+            &self.registry,
+            &self.staff,
+            "sanction.issue",
+            serde_json::to_value(&terms)?,
+        )
+        .await?;
+        let receipt: Receipt = serde_json::from_value(value)?;
+        assert_eq!(receipt.revision, terms.expected_revision + 1);
+        Ok((start, receipt))
+    }
+
+    async fn decided_at(&self, id: SanctionId) -> Result<Timestamp> {
+        let call = Call {
+            input: json!({"id": id}),
+            ..Call::default()
+        };
+        let value = self
+            .registry
+            .dispatch(&self.staff.fresh(), "sanction.explain", call)
+            .await?;
+        let details: Details = serde_json::from_value(value)?;
+        Ok(details.sanction.issuance.decided_at)
+    }
+
+    async fn stop(self) -> Result {
+        self.shutdown
+            .send(())
+            .map_err(|_| "authority already stopped")?;
+        timeout(WAIT, self.task).await???;
+        Ok(())
+    }
+}
+
+async fn confirmed(
+    registry: &Registry,
+    actor: &Context,
+    operation: &str,
+    input: Value,
+) -> Result<(Instant, Value)> {
+    let mut call = Call {
+        input,
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan: Plan = serde_json::from_value(
+        registry
+            .dispatch(&actor.fresh(), operation, call.clone())
+            .await?,
+    )?;
+    let approved = actor.fresh().with_approval(&plan, &actor.principal);
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    // Include the complete apply transaction in the propagation budget.
+    // Starting after the receipt would miss delivery concurrent with its return.
+    let start = Instant::now();
+    let receipt = registry.dispatch(&approved, operation, call).await?;
+    Ok((start, receipt))
+}
+
+fn route(name: &str, engine: &RunningEngine) -> Backend {
+    Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(InstanceId::generate()),
+        ..Backend::ready(name, 1, engine.local_addr(), 20)
+    }
+}
+
+struct Gateway {
+    addr: SocketAddr,
+    progress: EdgeStatus,
+    switches: SwitchHandle,
+    metrics: Arc<atoll_observe::Registry>,
+    task: JoinHandle<std::result::Result<(), ProxyError>>,
+}
+
+impl Gateway {
+    async fn start(config: EdgeConfig, key: &str, routes: Vec<Backend>) -> Result<Self> {
+        let mut settings = offline();
+        settings.switch_staff.push(Profile::offline("Visitor").id);
+        let listener = TcpListener::bind(settings.listen).await?;
+        let addr = listener.local_addr()?;
+        let directory = StaticDirectory::new(routes)?;
+        let proxy = Proxy::new(
+            settings,
+            key.into(),
+            Arc::new(directory),
+            Arc::new(Sessions::default()),
+        )
+        .await?
+        .with_sanctions(config)
+        .await?;
+        let progress = proxy.sanctions().ok_or("missing edge status")?;
+        let switches = proxy.switches();
+        let metrics = proxy.metrics();
+        let task = tokio::spawn(proxy.serve(listener));
+        let edge = Self {
+            addr,
+            progress,
+            switches,
+            metrics,
+            task,
+        };
+        edge.synced(0).await?;
+        Ok(edge)
+    }
+
+    async fn synced(&self, through: u64) -> Result {
+        timeout(WAIT, async {
+            while self.progress.cursor() < through || self.progress.status() != Status::Synchronized
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn connect(&self, name: &str) -> std::result::Result<Bot, BotError> {
+        Bot::connect(self.addr, BotOptions::named(name)).await
+    }
+
+    async fn rejected(&self, name: &str, message: &str) {
+        assert!(
+            matches!(self.connect(name).await, Err(BotError::Disconnected(reason)) if reason == message)
+        );
+    }
+
+    async fn transfer_rejected(&self, name: &str, message: &str) -> Result {
+        let mut client = TcpStream::connect(self.addr).await?;
+        let request =
+            serverbound::transfer_handshake("localhost", self.addr.port(), PROTOCOL_VERSION)?;
+        write_frame(&mut client, request, None).await?;
+        let login = serverbound::login_start(name, uuid::Uuid::nil())?;
+        write_frame(&mut client, login, None).await?;
+        let response = timeout(WAIT, read_frame(&mut client, None)).await??;
+        assert_eq!(
+            decode_login(&response)?,
+            LoginPacket::Disconnect(message.into())
+        );
+        Ok(())
+    }
+
+    async fn departed(&self, bot: &Bot, engine: &RunningEngine) -> Result {
+        timeout(WAIT, async {
+            while engine.online_players().iter().any(|p| p.uuid == bot.uuid())
+                || self.switches.identity(bot.uuid()).is_some()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn stop(self) {
+        self.task.abort();
+        assert!(self.task.await.is_err_and(|e| e.is_cancelled()));
+        assert!(timeout(WAIT, self.progress.closed()).await.is_ok());
+    }
+}
+
+fn decision(
+    subject: PlayerRef,
+    expected_revision: u64,
+    kind: SanctionKind,
+    message: &str,
+) -> Issue {
+    Issue {
+        subject,
+        expected_revision,
+        case_id: CaseId::generate(),
+        reason: "Internal case note".into(),
+        address: None,
+        kind,
+        scope: SanctionScope::Network,
+        explanation: Explanation::plain(message),
+        starts_at: Timestamp::now(),
+        expires_at: None,
+    }
+}
+
+async fn notice(bot: &mut Bot, expected: &str) -> Result {
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text == expected),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn disconnected(bot: &mut Bot, expected: &str) -> Result {
+    bot.wait_for(
+        |event| matches!(event, BotEvent::Disconnect { reason } if reason == expected),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warnings_and_kicks_follow_the_session_epoch() -> Result {
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let edge = Gateway::start(config, &key, vec![route("lobby", server)]).await?;
+        let mut bot = edge.connect("Visitor").await?;
+        let (player, epoch) = edge
+            .switches
+            .identity(bot.uuid())
+            .ok_or("missing session")?;
+
+        let mut warning = decision(player, 0, SanctionKind::Warn, "Default warning");
+        warning
+            .explanation
+            .translations
+            .insert("en-US".into(), "Review the rules".into());
+        control.issue(warning).await?;
+        notice(&mut bot, "Review the rules").await?;
+        control
+            .issue(decision(
+                player,
+                1,
+                SanctionKind::Kick { epoch },
+                "Session ended",
+            ))
+            .await?;
+        disconnected(&mut bot, "Session ended").await?;
+        edge.departed(&bot, server).await?;
+
+        let mut next = edge.connect("Visitor").await?;
+        let (same, current) = edge
+            .switches
+            .identity(next.uuid())
+            .ok_or("missing reconnect")?;
+        assert_eq!(same, player);
+        assert_ne!(current, epoch);
+        control
+            .issue(decision(
+                player,
+                2,
+                SanctionKind::Kick { epoch },
+                "Old session",
+            ))
+            .await?;
+        // A later marker proves the live receiver processed the old kick.
+        control
+            .issue(decision(player, 3, SanctionKind::Warn, "Current session"))
+            .await?;
+        next.wait_for(
+            |event| {
+                assert!(
+                    !matches!(event, BotEvent::SystemMessage(text) if text == "Review the rules")
+                );
+                matches!(event, BotEvent::SystemMessage(text) if text == "Current session")
+            },
+            WAIT,
+        )
+        .await?;
+        chat_echo(&mut next, "still connected").await?;
+        next.disconnect().await?;
+        edge.stop().await;
+        control.stop().await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> Result {
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [mut config]) = Control::start::<1>(dir.path()).await?;
+        config.freshness = Duration::from_secs(1);
+        let edge = Gateway::start(config, &key, vec![route("lobby", server)]).await?;
+        let mut bot = edge.connect("Speaker").await?;
+        let mut listener = edge.connect("Listener").await?;
+        let (speaker, _) = edge
+            .switches
+            .identity(bot.uuid())
+            .ok_or("missing speaker")?;
+        let direct = SanctionKind::Mute {
+            channels: ["direct".into()].into(),
+        };
+        control
+            .issue(decision(speaker, 0, direct, "Private chat muted"))
+            .await?;
+        edge.synced(1).await?;
+        for alias in ["msg", "tell", "w", "minecraft:tell", "reply", "r"] {
+            bot.command(&format!("/{alias} Listener forbidden")).await?;
+            notice(&mut bot, "Private chat muted").await?;
+        }
+        bot.chat("/w Listener forbidden").await?;
+        notice(&mut bot, "Private chat muted").await?;
+        chat_echo(&mut bot, "public still works").await?;
+
+        // Keep a known banned profile in the cache while the authority is down.
+        let mut banned = edge.connect("Excluded").await?;
+        let (subject, _) = edge
+            .switches
+            .identity(banned.uuid())
+            .ok_or("missing player")?;
+        control
+            .issue(decision(subject, 0, SanctionKind::Ban, "Access suspended"))
+            .await?;
+        disconnected(&mut banned, "Access suspended").await?;
+        edge.departed(&banned, server).await?;
+        edge.rejected("Excluded", "Access suspended").await;
+        let channels = ["public", "game:trade", "party", "clan"]
+            .map(String::from)
+            .into();
+        let mut mute = decision(
+            speaker,
+            1,
+            SanctionKind::Mute { channels },
+            "Chat suspended",
+        );
+        let expiry = mute
+            .starts_at
+            .checked_add(Duration::from_secs(3))
+            .ok_or("invalid expiry")?;
+        mute.expires_at = Some(expiry);
+        control.issue(mute).await?;
+        edge.synced(3).await?;
+        control.stop().await?;
+        edge.rejected("Excluded", "Access suspended").await;
+        assert_eq!(
+            edge.switches.switch(bot.uuid(), "another").await,
+            Err(SwitchError::Denied)
+        );
+        notice(&mut bot, "Unable to verify access").await?;
+        for alias in ["trade", "pc", "clan chat"] {
+            bot.command(&format!("/{alias} forbidden")).await?;
+            notice(&mut bot, "Chat suspended").await?;
+        }
+        timeout(WAIT, async {
+            while edge.progress.status() != Status::Stale {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        edge.rejected("Newcomer", "Unable to verify access").await;
+        bot.chat("forbidden").await?;
+        notice(&mut bot, "Chat suspended").await?;
+        sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;
+        bot.chat("delivery restored").await?;
+        // Inspect every message until the successful delivery, including
+        // private command responses. A denial notice alone is insufficient.
+        listener
+            .wait_for(
+                |event| {
+                    if let BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text) = event {
+                        assert!(!text.contains("forbidden"));
+                        return text.contains("delivery restored");
+                    }
+                    false
+                },
+                WAIT,
+            )
+            .await?;
+        bot.disconnect().await?;
+        listener.disconnect().await?;
+        edge.stop().await;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scoped_ban_skips_the_first_lobby_on_reconnect_switch_and_fallback() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let first = forwarded_engine(&dir.path().join("first"), &key, trusted).await?;
+    let second = forwarded_engine(&dir.path().join("second"), &key, trusted).await?;
+    let third = forwarded_engine(&dir.path().join("third"), &key, trusted).await?;
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    let blocked = route("first", &first);
+    let group = blocked.group.ok_or("missing group")?;
+    let allowed = route("second", &second);
+    let destination = allowed.instance.ok_or("missing destination")?;
+    let routes = vec![blocked, allowed, route("third", &third)];
+    let edge = Gateway::start(config, &key, routes).await?;
+    let mut bot = edge.connect("Visitor").await?;
+    let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+    assert!(matches!(&*first.online_players(), [p] if p.uuid == bot.uuid()));
+    let mut ban = decision(player, 0, SanctionKind::Ban, "Group unavailable");
+    ban.scope = SanctionScope::Group(group);
+    control.issue(ban).await?;
+    disconnected(&mut bot, "Group unavailable").await?;
+    edge.departed(&bot, &first).await?;
+    let mut bot = edge.connect("Visitor").await?;
+    assert!(matches!(&*second.online_players(), [p] if p.uuid == bot.uuid()));
+    let (_, second_epoch) = edge
+        .switches
+        .identity(bot.uuid())
+        .ok_or("missing lobby epoch")?;
+    assert_eq!(
+        timeout(WAIT, edge.switches.switch(bot.uuid(), "first")).await?,
+        Err(SwitchError::Denied)
+    );
+    assert_eq!(
+        timeout(WAIT, edge.switches.quick_join(bot.uuid(), "first")).await?,
+        Err(SwitchError::Denied)
+    );
+    assert_eq!(
+        timeout(WAIT, edge.switches.party_move(bot.uuid(), "first")).await?,
+        Err(SwitchError::Denied)
+    );
+    assert_eq!(
+        timeout(WAIT, edge.switches.follow(bot.uuid(), "first")).await?,
+        Err(SwitchError::Denied)
+    );
+    chat_echo(&mut bot, "allowed lobby").await?;
+
+    // The third lobby is available, but a temporary confinement holds the
+    // player on the second. Help remains usable through the same command path.
+    let mut confine = decision(
+        player,
+        1,
+        SanctionKind::Confine { destination },
+        "Stay here",
+    );
+    let expiry = confine
+        .starts_at
+        .checked_add(Duration::from_secs(2))
+        .ok_or("invalid expiry")?;
+    confine.expires_at = Some(expiry);
+    control.issue(confine).await?;
+    edge.synced(2).await?;
+    assert_eq!(
+        timeout(WAIT, edge.switches.switch(bot.uuid(), "third")).await?,
+        Err(SwitchError::Denied)
+    );
+    bot.command("/server third").await?;
+    notice(&mut bot, "Stay here").await?;
+    bot.command("/help").await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Help - Page")),
+        WAIT,
+    )
+    .await?;
+    sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;
+    timeout(Duration::from_secs(10), second.shutdown()).await??;
+    switched(&mut bot, &third).await?;
+    let (same, fallback_epoch) = edge
+        .switches
+        .identity(bot.uuid())
+        .ok_or("missing fallback epoch")?;
+    assert_eq!(same, player);
+    assert_ne!(second_epoch, fallback_epoch);
+    assert!(first.online_players().is_empty());
+    chat_echo(&mut bot, "fallback lobby").await?;
+    bot.disconnect().await?;
+    edge.stop().await;
+    control.stop().await?;
+    tokio::try_join!(first.shutdown(), third.shutdown())?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_ban_keeps_direct_and_staff_moves_in_limbo_until_expiry() -> Result {
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let lobby = route("lobby", server);
+        let instance = lobby.instance.ok_or("missing lobby")?;
+        let edge = Gateway::start(config, &key, vec![lobby]).await?;
+        let mut bot = edge.connect("Visitor").await?;
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        let mut ban = decision(player, 0, SanctionKind::Ban, "Lobby suspended");
+        ban.scope = SanctionScope::Server(instance);
+        ban.expires_at = ban.starts_at.checked_add(Duration::from_secs(2));
+        control.issue(ban).await?;
+        disconnected(&mut bot, "Lobby suspended").await?;
+        edge.departed(&bot, server).await?;
+        let mut waiting = edge.connect("Visitor").await?;
+        waiting.wait_for(|event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")), WAIT).await?;
+        assert_eq!(edge.switches.quick_join(waiting.uuid(), "lobby").await, Err(SwitchError::Denied));
+        notice(&mut waiting, "Lobby suspended").await?;
+        waiting.command("/server lobby").await?;
+        notice(&mut waiting, "Lobby suspended").await?;
+        assert!(server.online_players().is_empty());
+        switched(&mut waiting, server).await?;
+        chat_echo(&mut waiting, "released").await?;
+        waiting.disconnect().await?;
+        edge.stop().await;
+        control.stop().await
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_restarts_at_its_disk_cursor_and_replays_a_ban_before_login() -> Result {
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let lobby = route("lobby", server);
+        let edge = Gateway::start(config.clone(), &key, vec![lobby.clone()]).await?;
+        let mut bot = edge.connect("Traveler").await?;
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        control
+            .issue(decision(player, 0, SanctionKind::Warn, "Before restart"))
+            .await?;
+        notice(&mut bot, "Before restart").await?;
+        edge.synced(1).await?;
+        bot.disconnect().await?;
+        edge.stop().await;
+        control.first_cursor.store(u64::MAX, SeqCst);
+        let mut ban = decision(player, 1, SanctionKind::Ban, "Packaged fallback");
+        ban.explanation
+            .translations
+            .insert("en".into(), "Review your case".into());
+        let expiry = ban
+            .starts_at
+            .checked_add(Duration::from_secs(3))
+            .ok_or("invalid expiry")?;
+        ban.expires_at = Some(expiry);
+        control.issue(ban).await?;
+        let restarted = Gateway::start(config, &key, vec![lobby]).await?;
+        assert_eq!(control.first_cursor.load(SeqCst), 1);
+        assert_eq!(restarted.progress.cursor(), 2);
+        restarted.rejected("Traveler", "Review your case").await;
+        restarted
+            .transfer_rejected("Traveler", "Review your case")
+            .await?;
+        assert!(server.online_players().is_empty());
+        let metrics = restarted.metrics.render_prometheus();
+        assert!(metrics.contains("atoll_routing_decisions_total 0\n"));
+        sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;
+        let mut released = restarted.connect("Traveler").await?;
+        chat_echo(&mut released, "ban expired").await?;
+        let metrics = restarted.metrics.render_prometheus();
+        assert!(metrics.contains("atoll_routing_decisions_total 1\n"));
+        released.disconnect().await?;
+        restarted.stop().await;
+        control.stop().await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_scheduled_ban_reaches_direct_and_indirect_matches_on_different_proxies() -> Result {
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [a, b]) = Control::start::<2>(dir.path()).await?;
+        let selector = address_range(&a.address_key, a.network, Ipv4Addr::LOCALHOST.into(), 32)?;
+        let lobby = route("lobby", server);
+        let first = Gateway::start(a, &key, vec![lobby.clone()]).await?;
+        let second = Gateway::start(b, &key, vec![lobby]).await?;
+        let mut direct = first.connect("FirstBot").await?;
+        let mut indirect = second.connect("SecondBot").await?;
+        let (player, _) = first
+            .switches
+            .identity(direct.uuid())
+            .ok_or("missing player")?;
+        let mut ban = decision(player, 0, SanctionKind::Ban, "Scheduled suspension");
+        ban.address = Some(selector);
+        let start = ban
+            .starts_at
+            .checked_add(Duration::from_secs(1))
+            .ok_or("invalid start")?;
+        ban.starts_at = start;
+        control.issue(ban).await?;
+        tokio::try_join!(first.synced(1), second.synced(1))?;
+        // No further feed changes or client packets are needed at activation.
+        tokio::try_join!(
+            disconnected(&mut direct, "Scheduled suspension"),
+            disconnected(&mut indirect, "Scheduled suspension"),
+        )?;
+        assert!(Timestamp::now() >= start);
+        tokio::try_join!(
+            first.departed(&direct, server),
+            second.departed(&indirect, server)
+        )?;
+        for gateway in [&first, &second] {
+            let metrics = gateway.metrics.render_prometheus();
+            assert!(metrics.contains("atoll_proxy_sanction_feed_lag 0\n"));
+            assert!(metrics.contains("atoll_proxy_sanction_cache_age_seconds "));
+            assert!(metrics.contains("atoll_proxy_sanction_synchronized 1\n"));
+            assert!(metrics.contains("atoll_proxy_sanction_disconnect_seconds_count 1\n"));
+        }
+        first.stop().await;
+        second.stop().await;
+        control.stop().await
+    })
+    .await
+}
+
+/// Run alone to keep unrelated engine scenarios out of the latency sample.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "100 loopback logins, decisions, disconnects and two durable acknowledgements per decision"]
+async fn live_ban_p99_across_two_proxies() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let lobby = forwarded_engine(&dir.path().join("lobby"), &key, trusted).await?;
+    let (control, [a, b]) = Control::start::<2>(dir.path()).await?;
+    let route = route("lobby", &lobby);
+    let first = Gateway::start(a, &key, vec![route.clone()]).await?;
+    let second = Gateway::start(b, &key, vec![route]).await?;
+    let mut through_last_ack = Vec::new();
+    let mut to_disconnect = Vec::new();
+    for cursor in 1..=100 {
+        let edge = if cursor % 2 == 0 { &first } else { &second };
+        let mut bot = edge.connect(&format!("Trial{cursor}")).await?;
+        let (player, _) = edge
+            .switches
+            .identity(bot.uuid())
+            .ok_or("missing live subject")?;
+        let action = decision(player, 0, SanctionKind::Ban, "Access suspended");
+        let (start, receipt) = control.issue(action).await?;
+        let (closed_at, (), ()) = tokio::try_join!(
+            async {
+                disconnected(&mut bot, "Access suspended").await?;
+                Result::<_>::Ok(Timestamp::now())
+            },
+            first.synced(cursor),
+            second.synced(cursor),
+        )?;
+        through_last_ack.push(start.elapsed());
+        // Read the immutable decision timestamp after both timers stop.
+        // All processes in this loopback test share the same wall clock.
+        let decided_at = control.decided_at(receipt.id).await?;
+        to_disconnect.push(
+            closed_at
+                .duration_since(decided_at)
+                .ok_or("clock moved backwards")?,
+        );
+    }
+    println!("100 live bans, 2 proxies, 200 durable acknowledgements, 100 socket disconnects");
+    for (name, mut samples) in [
+        ("Decision to Java disconnect", to_disconnect),
+        ("Apply through last response", through_last_ack),
+    ] {
+        samples.sort_unstable();
+        println!(
+            "{name} p50 {:?}, p99 {:?}, max {:?}",
+            samples[49], samples[98], samples[99]
+        );
+        assert!(samples[98] < Duration::from_secs(1));
+    }
+    first.stop().await;
+    second.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
+    Ok(())
+}

@@ -1,11 +1,6 @@
 //! Atoll Studio. The browser owns the staff cookie. Every workspace is bound
 //! to one exact API scope for the lifetime of its requests and subscriptions.
 
-#![allow(
-    clippy::useless_format,
-    reason = "Dioxus generates format! for interpolated RSX text and attributes"
-)]
-
 mod auth;
 mod console;
 mod control;

@@ -3369,6 +3369,9 @@ impl Player {
         lines: [&str; 4],
     ) {
         let world = self.world();
+        if world.level.static_world.is_some() {
+            return;
+        }
         // Vanilla checks the chunk before looking up the block entity. The reusable
         // `may_update_text` gate repeats this for the Bedrock path, which has no pre-check.
         if !world.level.is_chunk_loaded(&location.chunk_position()) {
@@ -3710,9 +3713,41 @@ impl Player {
         (80.0 * gravity_ratio.max(1.0)).ceil() as i32
     }
 
+    /// Return from the void or outside the border without carrying fall velocity.
+    /// Host safety takes precedence over teleport callbacks.
+    pub(crate) fn return_to_static_spawn(
+        &self,
+        world: &World,
+        settings: pumpkin_world::level::StaticWorld,
+    ) {
+        let entity = self.get_entity();
+        if entity.has_vehicle() {
+            entity.stop_riding();
+        }
+        entity.velocity.store(Vector3::default());
+        entity.movement.store(Vector3::default());
+        entity.fall_distance.store(0.0);
+        self.send_teleport(settings.spawn_position(), Some(0.0), Some(0.0));
+        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
+            crate::world::chunker::update_position(&player);
+        }
+        self.sync_position_to_trackers();
+    }
+
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
+        // Cover server-side pushes and teleports too. The initial position
+        // before the spawn handshake can be far outside the configured border.
+        let world = self.world();
+        if let Some(settings) = world.level.static_world
+            && self.has_played_before.load(Ordering::Relaxed)
+        {
+            let pos = self.position();
+            if pos.y < f64::from(world.dimension.min_y) || !settings.inside_border(pos) {
+                self.return_to_static_spawn(&world, settings);
+            }
+        }
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
@@ -3891,18 +3926,21 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tick();
+        let world = self.world();
+        let static_chunks = world.level.static_world.is_some();
         if let Ok(listener) = self.chunk_listener.try_lock()
             && let Ok(mut sender) = self.chunk_sender.try_lock()
         {
             let watched = self.watched_section.load();
             while let Ok((pos, _)) = listener.try_recv() {
-                if watched.is_within_distance(pos.x, pos.y) {
+                if watched.is_within_distance(pos.x, pos.y)
+                    && !(static_chunks && sender.is_chunk_sent(&pos))
+                {
                     sender.enqueue_chunk(pos);
                 }
             }
         }
 
-        let world = self.world();
         let player_chunk = self.get_entity().chunk_pos.load();
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
@@ -3912,7 +3950,13 @@ impl Player {
         };
 
         let view_distance = self.watched_section.load().view_distance;
-        let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+        // Login sends the center chunk ahead of the spawn teleport. Do not
+        // race it with a second batch while the player is still joining.
+        let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+            || (static_chunks
+                && self.client.java().is_some()
+                && !self.has_played_before.load(Ordering::Relaxed))
+        {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
@@ -3922,7 +3966,7 @@ impl Player {
 
         if let Some(batch) = prepared_batch {
             match self.client.as_ref() {
-                ClientPlatform::Java(_) => {
+                ClientPlatform::Java(client) => {
                     let mut batch = batch;
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
@@ -3930,10 +3974,16 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
-                        &batch,
-                        &world.encoded_chunk_cache,
-                    );
+                    let encoded = if static_chunks {
+                        world
+                            .static_chunks
+                            .batch(&batch, &world.level, client.compression)
+                    } else {
+                        crate::net::ChunkSender::encode_batch_shared(
+                            &batch,
+                            &world.encoded_chunk_cache,
+                        )
+                    };
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
@@ -4129,7 +4179,9 @@ impl Player {
             }
         }
 
-        self.hunger_manager.tick(self);
+        if self.world().level.static_world.is_none() {
+            self.hunger_manager.tick(self);
+        }
 
         self.tick_fall_flying();
         // Vanilla updates pose in PlayerEntity#tick after super.tick().
@@ -6669,6 +6721,9 @@ impl Player {
     }
 
     pub fn add_exhaustion(&self, exhaustion: f32) {
+        if self.world().level.static_world.is_some() {
+            return;
+        }
         if self
             .abilities
             .lock()
@@ -6940,6 +6995,9 @@ impl Player {
     }
 
     pub fn set_food_level(&self, food_level: u8) {
+        if self.world().level.static_world.is_some() {
+            return;
+        }
         let mut food_event =
             crate::plugin::api::events::entity::food_level_change::FoodLevelChangeEvent::new(
                 self.living_entity.entity.entity_id,
@@ -7264,6 +7322,9 @@ impl Player {
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
+        if self.world().level.static_world.is_some() {
+            return false;
+        }
         // We could send the same gamemode without any problems. But why waste bandwidth?
         // assert_ne!(
         //    self.gamemode.load(),
@@ -7387,6 +7448,9 @@ impl Player {
     /// Breaks the block at `position` in `world`, the world the caller checked reach and
     /// progress in. Fails if the player is no longer in it.
     pub fn break_block(self: &Arc<Self>, world: &Arc<World>, position: &BlockPos) -> bool {
+        if world.level.static_world.is_some() {
+            return false;
+        }
         let Some(server) = world.server.upgrade() else {
             return false;
         };

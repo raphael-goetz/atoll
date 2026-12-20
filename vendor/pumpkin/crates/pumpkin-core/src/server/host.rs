@@ -114,6 +114,25 @@ pub struct PreparedServer {
 }
 
 impl PreparedServer {
+    /// Prepare a read-only host without creating access lists or a user cache.
+    pub fn new_read_only(
+        config: PumpkinConfig,
+        paths: ServerPaths,
+        budget: Option<ExecutorBudget>,
+        capabilities: SubsystemCapabilities,
+        plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+    ) -> io::Result<Self> {
+        let data = VanillaData::read_only(&paths.data)?;
+        Ok(Self::with_data(
+            config,
+            paths,
+            data,
+            budget,
+            capabilities,
+            plugin_loaders,
+        ))
+    }
+
     pub fn new(
         config: PumpkinConfig,
         paths: ServerPaths,
@@ -170,6 +189,13 @@ impl PreparedServer {
     ) -> Self {
         self.level_options.storage = storage;
         self.level_options.missing_chunks = missing_chunks;
+        self
+    }
+
+    /// Enforce static terrain and a fixed player environment from the first chunk load.
+    #[must_use]
+    pub fn with_static_world(mut self, settings: pumpkin_world::level::StaticWorld) -> Self {
+        self.level_options.static_world = Some(settings);
         self
     }
 

@@ -1,209 +1,167 @@
-# Atoll Studio design guide
+# Atoll Studio UI v2
 
-[Open the specimen](../../design/specimen.html) · [Component specifications](components.md) · [Screen layouts](screens.md) · [Source audit](o7-reference.md) · [Tokens](../../design/tokens.json) · [CSS](../../design/tokens.css)
+[Specimen](../../design/specimen.html) · [Component index](components.md) · [Screen layouts](screens.md) · [Design sources](design-sources.md) · [Tokens](../../design/tokens.json)
 
-Atoll Studio is the workspace for building and running a Minecraft network. Give an operator a clear reading of server health in a few seconds. Give a builder room to work on a map for hours. Both should know which network they are changing before they act.
-
-These are design decisions for Atoll. The source observations behind them, including the distinction between the public site, dashboard and editor references, live in [the reference notes](o7-reference.md). All Atoll examples use fictional data.
+Studio gives game art room to stand out. A builder can scan a map for hours on a dark canvas. An operator can read a warning, identify the affected network and see what to do next without interpreting a color.
 
 ## Principles
 
-1. **Keep the target visible.** Show network and environment in the shell. Repeat the affected group, version or player where a change is confirmed. Prefer “Restart Lobby” to “Continue”.
-2. **Make the next action obvious.** Give one action in the active task a warm yellow fill. Use violet to show where the user is. Keep destructive decisions visibly separate from routine work.
-3. **Preserve the operator’s place.** Align digits, reserve space for changing values and retain selection through refreshes. When telemetry stops, show the last update and explain the gap. A missing value is never zero.
-4. **Give the game the color.** Keep chrome quiet around item art, map tiles and animation rigs. Use a stepped silhouette for identity and crisp line icons for controls. Keep every piece of interactive text on an opaque, known background.
-5. **Make every edit reviewable.** Separate saved drafts from published changes. Show a diff, scope and recovery path before a consequential operation. Apply the same review to an AI suggestion as a hand edit.
+- **Keep the target visible.** Show the network, environment, connection and affected resource. Repeat the scope before confirming an operation. Prefer “Restart lobby” to “Continue”.
+- **Establish hierarchy with type and space.** Use a short pixel heading, a compact category label and plain body copy. Reserve the brightest neutral fill for one primary action per task.
+- **Preserve the reading position.** Align digits and reserve space for changing values. Keep the current row, log position and draft through refreshes. Show “No sample” for missing values and the last update for stale ones.
+- **Use color with words.** Pair status with a symbol and a specific label. Distinguish a saved draft from a published change. Give failures a recovery action.
+- **Keep the frame quiet.** Square, opaque panels surround the work. Save the strongest colors for game media, tags and state changes.
 
-## Identity and language
+## Applying the tokens
 
-Use **Atoll** for the project and **Atoll Studio** on first mention of the app. **Studio** works inside the app. Use sentence case for pages and actions, preserve user-chosen capitalization, and distinguish a server *group* from a running *instance*. Use **Copilot** for the assistant and **CMS** for versioned entries. Technical names stay selectable and retain their original case.
+Edit [tokens.json](../../design/tokens.json), run `cargo xtask tokens`, then run `cargo xtask tokens --check`. The generator validates paths, aliases, gradient stops, sRGB components and matching theme keys. The [generated stylesheet](../../design/tokens.css) contains the font faces. Each typography composite produces a `--type-*` shorthand and a `--tracking-*` property. Always apply both. The original `--font-ui` resolves to `--font-body`.
 
-The mark is a stepped island ring with an open channel and a small sun, drawn on a 32-unit square. Use the original `#atoll` symbol in [the specimen](../../design/specimen.html) as the master. At 24px or larger, place it 8px before the live word **Atoll** in Space Grotesk 700, 20/28px, tracking −0.4px. Keep half the symbol width clear on all sides of the lockup. Use a 32px mark in the shell and the symbol alone on the rail. At 16px, use the silhouette alone. Set the mark in `--action` on dark or `--accent` on light and the word in `--text`. Use a single ink for print. Keep the proportions, counters and horizontal baseline intact. Do not copy reference marks, pixel fonts or launch animations.
+The root defaults to dark. Set `data-theme="light"` or `data-theme="dark"` on the document or a preview container. A System choice follows the operating system through `prefers-color-scheme`. Declare it with `data-theme="system"`. A fixed choice wins over the system palette. Persist the choice, never the resolved color values.
 
-Use calm, specific language. Put the consequence first in an incident. Give the user a next step and state what survived. Omit blame, jokes during outages, opaque error codes as titles and promises about work that has only been queued.
+Load `atoll_ui::stylesheet()` once and give the document body class `ui`. A standalone Dioxus app can mount `UiRoot` instead. Keep component-specific properties under the component's own class. See [the foundation API](components/foundation.md) for sizing, theme events and font paths.
 
-| Situation | Studio copy |
-|---|---|
-| Saved locally | Draft saved. Players still see version 8. |
-| Partial failure | 2 of 12 servers could not update. Retry the failed servers. |
-| Confirmation | Restart Lobby? 184 players will return to the queue. |
-| Data unavailable | Metrics paused. Last update 4 minutes ago. |
-| Proposal | Review 3 changes to Survival before applying them. |
+## Surfaces and ink
 
-Use locale-aware numbers and dates. Show units in headers or beside values. Use an explicit time zone for charts and incident records. Pair “TPS” with “Ticks per second” on first use or in the metric description. Mask private data in screenshots, previews, logs and copy actions.
-
-## Token contract
-
-[`design/tokens.json`](../../design/tokens.json) is authoritative. It uses the [Design Tokens Community Group format](https://www.designtokens.org/tr/2025.10/format/) and [sRGB color objects](https://www.designtokens.org/tr/2025.10/color/). [`design/tokens.css`](../../design/tokens.css) is the browser projection. Change JSON first, then update the projection, pair tables and specimen in the same change.
-
-- Default to **System**. With no root `data-theme`, follow `prefers-color-scheme` before first paint and as it changes. Set `data-theme="light"` or `data-theme="dark"` on the root before first paint for a fixed choice. Save only an explicit user choice. Both groups have the same keys. Scoped previews can set either value on their own root.
-- Drop `theme.<mode>.` from each mode path. Join remaining segments with hyphens and prefix `--`. Thus `theme.dark.rarity.epic` becomes `--rarity-epic` and `space.4` becomes `--space-4`. Keep same-mode aliases as `var()`. Resolve cross-mode aliases to the referenced literal at build time. Emit sRGB as 8-bit hex, including alpha via `rgb()` where needed. Keep dimensions and durations in their declared units.
-- Emit each typography composite as a `font` shorthand and a separate tracking property. Apply both together. Use a unitless line height. CSS breakpoints are literal copies of `breakpoint.*`. CSS media and container conditions must be updated with them.
-- Load the CSS once at the Dioxus root. Render controls with typed size, intent and state props. Derive visual state from native attributes, `aria-*` or `data-*` on the same element. Use theme-independent enum variants for health and rarity. Never persist resolved hex values in Studio preferences or use a game-supplied color as a control style.
-
-## Color
-
-The dark theme is ink with a plum tint. The light theme uses cool paper and white panels. Each status row lists foreground followed by its `-soft` background. Semantic names describe the job the color does.
-
-| CSS role | Dark | Light | Use |
+| Token | Dark | Light | Role |
 |---|---|---|---|
-| `--canvas` | `#111018` | `#F6F5FA` | Workspace, fields and console bed |
-| `--surface` | `#1B1A25` | `#FFFFFF` | Navigation, cards, menus and dialogs |
-| `--raised` | `#262435` | `#EFEDF6` | Hover, inset toolbar and secondary grouping |
-| `--selected` | `#372B50` | `#E9E1FF` | Current route, row or option, with a mark |
-| `--text` | `#F6F5FC` | `#1D1A2C` | Titles, body and values |
-| `--muted` | `#B5B2C9` | `#57536B` | Metadata, axes, hints and unavailable labels |
-| `--accent` | `#C5ACFF` | `#5E36AE` | Underlined links, active labels and keyboard focus |
-| `--action` | `#FFDB66` | `#FFDB66` | Primary button and brand mark |
-| `--action-hover` | `#FFE590` | `#FFE590` | Hovered primary button |
-| `--action-pressed` | `#F2C34E` | `#F2C34E` | Depressed primary button |
-| `--on-action` | `#241B08` | `#241B08` | Text and icon on any primary fill |
-| `--border` | `#363347` | `#DCD9E7` | Decorative rule or panel edge |
-| `--edge` | `#827D9C` | `#77728D` | Input outline, resize handle or required boundary |
-| `--success` | `#70E2B1` / `#17382F` | `#086244` / `#D9F6EB` | Healthy, acknowledged or complete |
-| `--warning` | `#FFC180` / `#402D21` | `#87440D` / `#FFF0D7` | Degraded, delayed or needs review |
-| `--danger` | `#FF99A8` / `#462431` | `#AB2342` / `#FFE5EB` | Failed, blocked or destructive |
-| `--info` | `#8FCBFF` / `#1E334C` | `#195893` / `#DFEFFF` | Starting, queued or informational |
+| `--canvas` | `#000000` | `#FFFFFF` | Page and console background |
+| `--canvas-band` | `#101010` | `#F5F5F5` | Alternating full-width band |
+| `--surface` | `#1C1C1C` | `#FFFFFF` | Workspace panels and menus |
+| `--card` | `#202020` | `#FAFAFA` | Flat content card |
+| `--raised` | `#262626` | `#EDEDED` | Secondary controls and insets |
+| `--selected` | `#182D45` | `#DCEBFF` | Selected row or route with a visible indicator |
+| `--text` | `#FAFAFA` | `#0A0A0A` | Headings, copy and values |
+| `--muted` | `#A1A1A1` | `#565656` | Descriptions, timestamps and hints |
+| `--accent`, `--focus` | `#82BAFF` | `#054DA8` | Underlined links, active text and focus rings |
+| `--border` | white 15% | black 15% | Decorative divider |
+| `--card-edge` → `--card-edge-hover` | white 10% → 60% | black 10% → 60% | Card outline, including hover |
+| `--edge` | `#818181` | `#757575` | Required field boundary |
+| `--edge-strong` | `#D4D4D4` | `#404040` | Emphasized boundary |
+| `--scrim` | black 80% | black 44% | Behind a modal surface |
 
-Use `--focus`, an alias of `--accent`, on an uninterrupted neutral surround. Use `--action-edge` for the 1px primary button edge. It matches the fill at rest in dark mode and uses dark ink in light mode. Disabled controls retain full-contrast muted text on canvas. Links keep an underline outside navigation. Use `--accent` on `--selected` for text selection. A soft status fill only takes the corresponding status ink. Keep longer explanations on the adjacent neutral surface.
+All radii are zero except `--radius-pill` (999px), reserved for circular dots. Keep tags, status labels, tooltips, menus, images and avatars square. Use `--stroke-hairline` (1px) or `--stroke-strong` (2px). The legacy menu and dialog shadow properties resolve to `none`. Use a solid panel and a scrim to separate layers.
 
-### Data visualization
+### Contrast on neutral surfaces
 
-| Mark | Dark | Light | Line / symbol | On surface, dark / light |
-|---|---|---|---|---|
-| `--series-1` | `#B098FF` | `#7451C2` | Solid / circle | 7.19 / 5.68 |
-| `--series-2` | `#56D6D1` | `#007A78` | 6–3 dash / square | 9.77 / 5.18 |
-| `--series-3` | `#F7A4DC` | `#AA427F` | 2–3 dot / triangle | 9.25 / 5.53 |
-| `--series-4` | `#9CCAFD` | `#236AAC` | 10–3 dash / diamond | 10.06 / 5.63 |
-| `--series-5` | `#EFD080` | `#976812` | 6–2–2–2 dash / cross | 11.47 / 4.88 |
-| `--series-6` | `#C0D87E` | `#52770F` | 10–3–2–3 dash / plus | 10.95 / 5.24 |
+Ratios below are relative to 1, rounded to two decimals after the tests compare unrounded values. Each cell gives **dark / light**. The [contrast tests](../../xtask/src/tokens.rs) linearize the stored 8-bit sRGB channels, calculate relative luminance and divide the lighter luminance plus 0.05 by the darker plus 0.05. Studio requires 4.5 for all text and 3 for required graphics, including focus. Decorative dividers never identify a field on their own.
 
-Use slot 1 for a single quantity. Assign categorical series a stable slot by identity across filtering and reordering. When more than six are needed, split into labeled small multiples. Use a shared baseline and explicit units for quantities. Start bars at zero. If a line chart uses a narrower domain, label both limits. For missing data leave a gap and expose “No sample” in the table.
+| Ink | Canvas | Band | Surface | Card | Raised | Selected |
+|---|---|---|---|---|---|---|
+| Text | 20.12 / 19.80 | 18.23 / 18.16 | 16.33 / 19.80 | 15.61 / 18.97 | 14.50 / 16.91 | 13.41 / 16.38 |
+| Muted | 8.13 / 7.34 | 7.36 / 6.73 | 6.60 / 7.34 | 6.31 / 7.03 | 5.86 / 6.27 | 5.42 / 6.07 |
+| Accent and focus | 10.42 / 7.97 | 9.44 / 7.31 | 8.45 / 7.97 | 8.08 / 7.64 | 7.51 / 6.81 | 6.94 / 6.60 |
+| Success | 12.67 / 7.32 | 11.48 / 6.72 | 10.28 / 7.32 | 9.83 / 7.01 | 9.13 / 6.25 | 8.44 / 6.06 |
+| Warning | 14.51 / 7.97 | 13.15 / 7.31 | 11.78 / 7.97 | 11.26 / 7.63 | 10.46 / 6.81 | 9.67 / 6.59 |
+| Danger | 8.99 / 7.08 | 8.14 / 6.49 | 7.29 / 7.08 | 6.97 / 6.78 | 6.48 / 6.04 | 5.99 / 5.85 |
+| Info | 11.89 / 7.57 | 10.77 / 6.94 | 9.65 / 7.57 | 9.22 / 7.25 | 8.57 / 6.46 | 7.93 / 6.26 |
+| Edge | 5.39 / 4.61 | 4.88 / 4.23 | 4.37 / 4.61 | 4.18 / 4.41 | 3.88 / 3.94 | 3.59 / 3.81 |
+| Strong edge | 14.17 / 10.37 | 12.84 / 9.51 | 11.50 / 10.37 | 10.99 / 9.93 | 10.21 / 8.86 | 9.44 / 8.58 |
 
-Plot only on `--surface`. Keep the axis labels and legend text on plain surface, using `--muted` and `--text`. Series ink is for marks. Use the dash patterns above in CSS pixels and distinct symbols when lines overlap. Use 2.5px chart strokes, 1.75px sparks and a 1px dashed decorative grid. An optional vertical fill fades the first series from 26% under the line to 0% at the baseline. Never depend on this gradient to convey a value. Provide keyboard inspection and a data table with the same samples. Do not animate a chart back from zero on refresh.
+### Actions and status
 
-### Items and chat
+For a primary action use `--on-action` on all three fills. The resting outline `--action-edge` follows `--action`. Selection uses the same opaque ink and fill. A secondary control uses `--text` on `--raised`. Give destructive decisions a specific verb and a review step.
 
-Rarity is an Atoll content convention. Label the tier next to an item glyph. Reserve health dots for operational status. On neutral surfaces, `--rarity-common` maps to `text`, `uncommon` to `success`, `rare` to `info`, `epic` to `accent`, `legendary` to `warning` and `mythic` to `danger`. Each inherits the exact corresponding contrast row below. An unrecognized tier shows its plain name in `--text`.
-
-Preserve the following named colors in game content. The vocabulary and values come from `o7studios/cosmetics-3d/src/text/killMessage.ts:24–46`. In CSS use `--chat-` plus the name with underscores replaced by hyphens. Normalize `grey` and `dark_grey` to their gray spellings when looking up a swatch. Leave original messages intact.
-
-In support, moderation and logs, render the transcript in Studio ink and show a small swatch with a text name. For an isolated color sample, use the opaque backing below in either theme. Never apply arbitrary inline colors or formatting to the working transcript. For an unknown color, show a swatch and its escaped value in ordinary Studio text.
-
-| Chat attribute | sRGB | Sample backing | Contrast |
+| Fill | Dark fill / ink | Light fill / ink | Contrast, dark / light |
 |---|---|---|---|
-| `black` | `#000000` | `--chat-white` | 21.00:1 |
-| `dark_blue` | `#0000AA` | `--chat-white` | 13.29:1 |
-| `dark_green` | `#00AA00` | `--chat-black` | 6.75:1 |
-| `dark_aqua` | `#00AAAA` | `--chat-black` | 7.33:1 |
-| `dark_red` | `#AA0000` | `--chat-white` | 7.75:1 |
-| `dark_purple` | `#AA00AA` | `--chat-white` | 6.38:1 |
-| `gold` | `#FFAA00` | `--chat-black` | 11.00:1 |
-| `gray` | `#AAAAAA` | `--chat-black` | 9.04:1 |
-| `dark_gray` | `#555555` | `--chat-white` | 7.46:1 |
-| `blue` | `#5555FF` | `--chat-white` | 5.09:1 |
-| `green` | `#55FF55` | `--chat-black` | 15.82:1 |
-| `aqua` | `#55FFFF` | `--chat-black` | 17.13:1 |
-| `red` | `#FF5555` | `--chat-black` | 6.68:1 |
-| `light_purple` | `#FF55FF` | `--chat-black` | 8.00:1 |
-| `yellow` | `#FFFF55` | `--chat-black` | 19.69:1 |
-| `white` | `#FFFFFF` | `--chat-black` | 21.00:1 |
+| `--action` | `#E5E5E5` / `#171717` | `#171717` / `#FAFAFA` | 14.23 / 17.18 |
+| `--action-hover` | `#FFFFFF` / `#171717` | `#303030` / `#FAFAFA` | 17.93 / 12.64 |
+| `--action-pressed` | `#C4C4C4` / `#171717` | `#000000` / `#FAFAFA` | 10.28 / 20.12 |
+
+For the game button, `--game-accent` is blue `#1766CF`. Near-white `#FAFAFA` text measures 5.24 against it. The outer `--game-frame` uses that blue at 40% and the inner `--game-face-edge` uses white at 40%. Use 2px edges and the `--shadow-pixel-text` shadow of 2px right, 2px down, zero blur and black at 50%. Move the face into the frame depth on press while keeping the hit area fixed.
+
+Pair each status ink only with its own `-soft` fill or a neutral surface.
+
+| Ink | Dark ink / soft | Light ink / soft | On soft, dark / light |
+|---|---|---|---|
+| `--success` | `#46E2A3` / `#073729` | `#006344` / `#D7F9EA` | 7.98 / 6.49 |
+| `--warning` | `#FFD230` / `#3D2D07` | `#774500` / `#FFF1C2` | 9.20 / 7.06 |
+| `--danger` | `#FF858C` / `#451A20` | `#AF152D` / `#FFE2E5` | 6.32 / 5.82 |
+| `--info` | `#85CAFF` / `#102E46` | `#00588C` / `#DFF1FF` | 7.92 / 6.55 |
+
+### Tags, charts and game content
+
+A tag is a short category name. Use `--on-tag-<tone>` on `--tag-<tone>`. Saturated pairs stay constant between themes. Dark ink keeps red, blue and pink labels above the text threshold.
+
+| Tone | Fill | Ink | Contrast |
+|---|---|---|---|
+| Neutral, dark | `#373737` | `#FAFAFA` | 11.41 |
+| Neutral, light | `#E5E5E5` | `#171717` | 14.23 |
+| Red | `#FF3346` | `#190206` | 5.52 |
+| Blue | `#3385FF` | `#00122F` | 5.27 |
+| Yellow | `#FFD230` | `#351D00` | 10.94 |
+| Green | `#00D98B` | `#002716` | 8.68 |
+| Pink | `#F52A89` | `#210013` | 5.19 |
+| Amber | `#FFB900` | `#311600` | 9.79 |
+
+Use `--series-1` through `--series-6` in stable order on `--surface`. Distinguish lines with markers and dashes. Include units, time zone and the same samples in a table. Leave gaps where data is missing.
+
+| Series | Dark | Light | Surface contrast, dark / light |
+|---|---|---|---|
+| 1 | `#5094FF` | `#175BC4` | 5.70 / 6.31 |
+| 2 | `#0CD796` | `#007954` | 9.07 / 5.44 |
+| 3 | `#FFB900` | `#965700` | 9.89 / 5.74 |
+| 4 | `#BD88FF` | `#8041BF` | 6.60 / 6.13 |
+| 5 | `#FF627D` | `#C2274D` | 5.92 / 5.69 |
+| 6 | `#28D7F2` | `#007688` | 9.81 / 5.32 |
+
+The `--rarity-*` aliases for common, uncommon, rare, epic, legendary and mythic use text, success, info, accent, warning and danger respectively. Always show the tier name. Keep the sixteen `--chat-*` colors in labeled game swatches. Render transcripts in Studio ink and preserve the original message. Reserve `--art-*` for decorative artwork.
 
 ## Typography
 
-Dimensions and tracking below are CSS pixels at a 16px root. Font size and tracking scale with the user's root size. The fallback stacks in the tokens allow the specimen to run offline. Prefer locally served fonts in Studio. Keep game resource fonts inside game previews.
+All four faces are [self-hosted Latin and Latin Extended subsets](../../design/fonts/README.md) with local fallbacks. Measurements below assume a 16px root. Sizes use rem and unitless leading. Use normal weight for pixel type and limit uppercase to short labels.
 
-| Style | Family | Size / line | Weight | Tracking | Use |
-|---|---|---|---|---|---|
-| `display` | Space Grotesk | 48 / 56 | 700 | -1.5 | Welcome and specimen title |
-| `metric` | Space Grotesk | 32 / 40 | 600 | -0.8 | Tile values, tabular figures |
-| `title` | Space Grotesk | 28 / 36 | 700 | -0.7 | Page title |
-| `heading` | Space Grotesk | 20 / 28 | 600 | -0.4 | Section and modal titles |
-| `subhead` | Geist | 16 / 24 | 600 | -0.2 | Card heading |
-| `lead` | Geist | 16 / 24 | 400 | 0 | Introductory copy |
-| `body` | Geist | 14 / 20 | 400 | 0 | Rows, messages and forms |
-| `label` | Geist | 14 / 20 | 600 | 0 | Controls and field names |
-| `code` | Geist Mono | 13 / 20 | 400 | 0 | Commands, IDs and coordinates |
-| `caption` | Geist | 12 / 16 | 500 | 0 | Timestamps, hints and badges |
-| `eyebrow` | Geist Mono | 12 / 16 | 600 | 1 | Short group headings, uppercase |
+| Role | Face | Size / line in CSS px | Tracking |
+|---|---|---|---|
+| `--type-display` | Jersey 10 | 72 / 56 | −0.02rem |
+| `--type-title` · h1 | Jersey 10 | 60 / 48 | −0.02rem |
+| `--type-heading` · h2 | Jersey 10 | 48 / 40 | −0.02rem |
+| `--type-metric` · h3 | Jersey 10 | 36 / 32 | 0 |
+| `--type-subhead` · h4 | Jersey 10 | 30 / 24 | 0 |
+| h5, h6 | Jersey 10 | 24 / 21, 20 / 20 | 0 |
+| `--type-lead` | Noto Sans | 20 / 32 | 0 |
+| `--type-body` | Noto Sans | 16 / 24 | 0 |
+| `--type-label`, `--type-caption` | Tiny5 | 16 / 20 | 0 |
+| `--type-eyebrow` | Tiny5 | 16 / 16 | 0 |
+| `--type-code` | Noto Sans Mono | 14 / 20 | 0 |
 
-Use `font: var(--type-body)` with `letter-spacing: var(--tracking-body)`, substituting the same style name in both properties. Set `font-variant-numeric: tabular-nums` for measurements, time, counts and tables. Align decimals by column. Keep prose to 60–72 characters per line. Break long identifiers before they force page overflow and allow exact copying. Use monospace for commands and values where character identity matters. Limit uppercase to brief group labels. At narrow widths, step display down to title and wrap page actions below their heading.
+Below 768px step display, h1, h2 and h3 down one size. Lower-level headings have enough leading for accents and wrapped words. Keep running text within about 65 characters per line. Use tabular figures for counters and tables. Preserve capitalization and allow copying for names, paths, IDs and code.
 
-## Layout and spacing
+## Layout and motion
 
-Work from 4px. Use 2px for optical alignment and 6px between a field and its hint. Use 8px between related controls, 12px inside dense groups, 16px between columns, 20px inside cards, 24px between sections and 32px around desktop work. Reserve 40, 48, 64 and 80px for larger separations. The numeric suffix multiplies 4px. `--space-half` is 2px and `--space-1h` is 6px.
+Use a 4px grid. The number in `--space-6` means six steps, or 24px. Use 2px for optical alignment, 6px between a field and hint, 8px between controls, 12–16px within a group, 24px inside cards, 32px around desktop work, and 48–80px between editorial sections. Use 16px gutters on narrow application screens and 24–32px for reading pages.
 
-| Viewport | Navigation | Grid | Gap | Page gutter |
+| Width | Navigation | Columns | Gap | Gutter |
 |---|---|---|---|---|
 | ≥1200px | 224px sidebar | 12 | 16px | 32px |
 | 768–1199px | 64px rail | 8 | 16px | 24px |
 | <768px | 288px drawer capped to viewport | 4 | 12px | 16px |
 
-The 60px bar spans the workspace. Center ordinary content up to 1600px. Editors use the available width with an 8px spatial grid, 44px toolbar and optional 320px inspector. Reserve 384px for a docked Copilot and 240px for a timeline. Measure the remaining space before opening another pane. Fold secondary panes into drawers when a readable primary pane no longer fits. Use logical inline and block properties. Keep wide tables, code and timelines in their own named scroll regions.
+Give the header's first row at least 60px. Let the bar grow to fit the scope, connection state and wrapped tools. Cap regular workspaces at 1600px. Editors can use the full width. Fold an inspector into a drawer before the main view becomes unreadable. Let long tables and code scroll inside labeled regions. Stack layers in order from base (0), sticky (10), popover (20), scrim (30), dialog (40) to toast (50).
 
-## Shape, depth and icons
+## Shared interaction states
 
-| Surface | Corner | Treatment |
-|---|---|---|
-| Keycap, code chip | 4px | Raised fill, decorative hairline |
-| Control, nav row | 8px | 1px meaningful edge on fields or outlined controls |
-| Card, menu | 12px | Flat card, floating menu with `--shadow-menu` |
-| Modal | 16px | `--shadow-dialog` over `--scrim` |
-| Status pill | 999px | Opaque tint, icon and label |
+Use the [shared button](components/controls.md) for actions and button-style links. Keep its label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
 
-Use one 1px divider between adjacent panes. Avoid nested outlines. Menu shadow is `0 8px 24px -4px` in `#0C091B` at 42% dark or 16% light. Dialog shadow is `0 20px 64px -12px` in the same ink at 60% or 24%. Scrims use that ink at 68% or 44%. Every floating text surface is opaque. Layer values from back to front are base 0, sticky 10, popover 20, scrim 30, dialog 40 and toast 50. Keep dialog-owned UI in its own stacking context.
+Use muted ink, canvas fill and a fine border for a disabled control. Preserve the label's opacity and explain why an action is unavailable. Use native `disabled` where possible. If a disabled action must remain discoverable by keyboard, set `aria-disabled` and block activation.
 
-Draw interface icons on a 24×24 viewBox with a 2-unit safe inset, 1.8-unit `currentColor` strokes and round joins and caps. Use 16px inline, 20px in navigation and 24px for feature or empty-state glyphs. Mirror directional arrows in right-to-left layouts. Keep universal media and coordinate symbols fixed. Decorative SVGs use `aria-hidden="true"`. Name icon buttons by action and provide a tooltip on hover and focus. Pair operational marks with words, such as a check for Healthy, triangle for Degraded, cross for Failed and clock for Starting.
+Keep the current target focused during a write. Mark the action `aria-busy` and `aria-disabled`, reserve its space and expose a progress name. For a read, mark only the updating region busy. Keep the last confirmed value and timestamp visible while refreshing.
 
-## Motion
+Use `--motion-fast` (150ms) for hover and press, `--motion-base` (200ms) for small surfaces and `--motion-slow` (300ms) for a first reveal. Enter with `--ease-standard` and leave with `--ease-exit`. Limit a first reveal to a slight blur, fade and 4px shift. Offer pause for marquees. Never delay focus, telemetry or keyboard input. Reduced motion uses 0ms, disables transitions and animation, and shows the final state. Honor that preference in Rust render loops too.
 
-| Duration | Purpose | Movement |
-|---|---|---|
-| Fast · 120ms | Hover, edge, press | Color change, optional 1px press |
-| Base · 180ms | Menu, tooltip, toast | Fade and translate up to 4px |
-| Slow · 240ms | Drawer, inspector | Translate from its edge up to 16px and fade |
-| None · 0ms | Live readings, direct manipulation, reduced motion | Show final state immediately |
+## Imagery and identity
 
-Enter with `cubic-bezier(.2,0,0,1)` and exit with `cubic-bezier(.4,0,1,1)`. Never delay input, focus or layout until an animation ends. Respect `prefers-reduced-motion` in CSS and the Rust animation loop. Stop automatic camera movement, shimmer, looping indicators and chart reveals. Provide explicit play, pause and single-frame controls for authored animation. Write “Saving” or “Reconnecting” even when a progress icon moves.
+Pair the stepped island with the hand-drawn Atoll wordmark. Use the SVGs in [icons.rs](../../crates/atoll-ui/src/icons.rs) at heights of 16, 24, 32 or 48px. Give the pair a single accessible name. Keep a clear gap of at least 8px. Keep the orientation of the mark in right-to-left layouts.
 
-## Contrast and accessibility
+Render sprites and skins with `ui-pixelated`. Use integral zoom steps and square crops for avatars. Reserve a media aspect ratio before loading. For a hero, place `--overlay-hero` (80% black fading to transparent) over the artwork and darken the underlying media enough for the brightest frame. A gradient alone cannot guarantee contrast. Use an opaque fallback. The footer uses `--glow-footer`, a low warm glow at the bottom edge. Decorative media should have an empty text alternative.
 
-Target [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/). Apply [4.5:1 for text](https://www.w3.org/TR/WCAG22/#contrast-minimum) at every size and [3:1 for required graphical cues](https://www.w3.org/TR/WCAG22/#non-text-contrast) against their adjacent surface. This guide keeps the stricter text threshold even for large or disabled type. Decorative borders, gradients, art and shadows carry no essential information.
+## Do and don't
 
-The matrices enumerate the permitted pairings. Each number is the contrast ratio to 1, rounded to two decimals after checking the unrounded result. A dash means no pairing is defined. Status ink in the last column uses only its own soft background. Focus, links, selected text and rarity aliases use their underlying row. All disabled, placeholder and secondary labels use the muted row. Chat sample ratios are in [Items and chat](#items-and-chat).
+| Do | Don't |
+|---|---|
+| Underline links and show a 2px focus ring with a 2px offset on the surrounding surface. | Remove an outline or clip it at a scrolling edge. |
+| Keep interactive targets at least 32px square and 44px on coarse pointers. | Shrink the target to a 16px icon. |
+| Brighten the card edge on hover. | Lift, scale, round or shadow the card. |
+| Say “2 servers failed to start” and offer Retry. | Use a red dot as the whole message. |
+| Test both palettes at 320px, 390px, desktop and 200% text size. | Assume a desktop screenshot proves keyboard access, forced colors or text reflow. |
 
-| Dark theme ink | canvas | surface | raised | selected | matching soft |
-|---|---|---|---|---|---|
-| `text` | 17.45 | 15.88 | 13.98 | 11.94 | — |
-| `muted` | 9.16 | 8.33 | 7.34 | 6.27 | — |
-| `accent` | 9.65 | 8.78 | 7.73 | 6.60 | — |
-| `success` | 11.88 | 10.81 | 9.52 | 8.13 | 8.03 |
-| `warning` | 11.87 | 10.80 | 9.52 | 8.12 | 8.17 |
-| `danger` | 9.34 | 8.50 | 7.48 | 6.39 | 6.66 |
-| `info` | 10.94 | 9.95 | 8.77 | 7.48 | 7.44 |
-
-| Light theme ink | canvas | surface | raised | selected | matching soft |
-|---|---|---|---|---|---|
-| `text` | 15.66 | 16.99 | 14.65 | 13.49 | — |
-| `muted` | 6.78 | 7.36 | 6.35 | 5.84 | — |
-| `accent` | 7.40 | 8.03 | 6.93 | 6.38 | — |
-| `success` | 6.81 | 7.39 | 6.38 | 5.87 | 6.45 |
-| `warning` | 6.76 | 7.34 | 6.33 | 5.83 | 6.53 |
-| `danger` | 6.35 | 6.88 | 5.94 | 5.47 | 5.79 |
-| `info` | 6.77 | 7.35 | 6.34 | 5.83 | 6.27 |
-
-| Both themes | action | action-hover | action-pressed |
-|---|---|---|---|
-| `on-action` | 12.61 | 13.65 | 10.27 |
-
-For non-text boundaries, `--edge` against canvas, surface, raised and selected measures **4.83, 4.39, 3.87, 3.30** dark and **4.23, 4.59, 3.96, 3.64** light. The `--focus` ring uses the accent ratios above. Keep 2px of neutral space between a control and its 2px ring. The decorative `--border` cannot substitute for either. Use system colors for outlines, active indicators and controls in forced-colors mode.
-
-To reproduce the [relative luminance calculation](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance), divide each sRGB byte by 255. Linearize channel `c` as `c / 12.92` when `c ≤ 0.04045`, otherwise `((c + 0.055) / 1.055)^2.4`. Compute `L = 0.2126R + 0.7152G + 0.0722B`. Divide the larger `L + 0.05` by the smaller. Recompute from the final opaque colors when changing a token. Do not place labels on arbitrary blended backgrounds.
-
-### Release checks
-
-- Navigate from the skip link through the page, menus and dialogs by keyboard. Verify focus return, visible focus under sticky UI, logical order, Escape and a way out of every canvas. Give drag operations equivalent buttons or numeric inputs.
-- Keep targets at least 32px square on desktop and 44px on coarse pointers. Keep labels and accessible names aligned. Use a persistent inline error with a correction and a link from any error summary.
-- Check dark, light, forced colors and reduced motion. Test at 200% text size and 320 CSS pixels wide. Verify wrapping with long translations. Allow the user to pause a stream without losing their reading position.
-- Test screen-reader names, values, busy and selected states. Announce state changes once, batch high-frequency counts and provide a quiet equivalent to live charts and game previews. Never send every tick or log line into a live region.
-- Check that undo, review and confirmation match the scope of the operation. Verify permissions at execution time. A passing color matrix alone cannot establish accessibility for a running application.
+Run `cargo test -p xtask` to check contrast and the generated files. Run `cargo xtask ui-gallery` and open `target/ui-gallery/index.html` to inspect the component families. Check keyboard navigation, reduced motion and forced colors against [PL-028–034](../requirements/platform.md).

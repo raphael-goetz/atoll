@@ -271,6 +271,21 @@ impl Player {
         }
 
         let pos = target.unwrap_or(last_pos);
+        // Check the final destination before publishing movement or requesting
+        // any chunks there. A client cannot walk through a static world's border.
+        if let Some(pos) = target {
+            let world = self.world();
+            if let Some(settings) = world.level.static_world {
+                if pos.y < f64::from(world.dimension.min_y) {
+                    self.return_to_static_spawn(&world, settings);
+                    return ClientMoveOutcome::Rejected;
+                }
+                if !settings.inside_border(pos) {
+                    self.reject_client_move();
+                    return ClientMoveOutcome::Rejected;
+                }
+            }
+        }
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
 

@@ -14,9 +14,17 @@ fn scope() -> Scope {
 
 fn history(draft: &str) -> ConsoleSession {
     let history = [
-        ("list", "64 players online", CommandState::Completed),
-        ("map check", "Choose a map revision.", CommandState::Failed),
-        ("pack verify", "Checking the pack", CommandState::Running),
+        (
+            "list",
+            "§a64§r players online in §bDriftwood",
+            CommandState::Completed,
+        ),
+        (
+            "map check",
+            "§cChoose a map revision.",
+            CommandState::Failed,
+        ),
+        ("pack verify", "Checking §6lobby.zip", CommandState::Running),
         (
             "status",
             "Waiting for acknowledgement",
@@ -45,10 +53,14 @@ fn history(draft: &str) -> ConsoleSession {
 fn feed() -> LogWindow {
     let mut feed = LogWindow::new(scope());
     for (i, (level, source, message)) in [
-        (LogLevel::Info, "Lobby", "Loading lobby"),
-        (LogLevel::Warning, "Map sync", "Retrying map sync"),
-        (LogLevel::Error, "Map sync", "Revision 5 unavailable"),
-        (LogLevel::Info, "Lobby", "Lobby online with revision 4"),
+        (LogLevel::Info, "Lobby", "Loading §bDriftwood"),
+        (
+            LogLevel::Warning,
+            "Map sync",
+            "Retrying map sync in §e5 seconds",
+        ),
+        (LogLevel::Error, "Map sync", "§cRevision 5§r unavailable"),
+        (LogLevel::Info, "Lobby", "Lobby §aonline§r with revision 4"),
     ]
     .into_iter()
     .enumerate()
@@ -89,7 +101,36 @@ pub fn PanesGallery() -> Element {
     };
     let sample = "# Lobby defaults\nname = \"Driftwood\"\ncapacity = 64\nopen = true";
     rsx! {
-        div { class: "ui-stack",
+        div { class: "ui-stack ui-pane-examples",
+            PaneFrame {
+                title: "Work panes",
+                actions: rsx! {
+                    span { class: "ui-preview-hover",
+                        Button { label: "Hover", size: ControlSize::Small, on_press: |_| {} }
+                    }
+                    span { class: "ui-preview-focus",
+                        Button { label: "Focus", size: ControlSize::Small, on_press: |_| {} }
+                    }
+                    span { class: "ui-preview-press",
+                        Button { label: "Active", size: ControlSize::Small, on_press: |_| {} }
+                    }
+                    Button { label: "Disabled", size: ControlSize::Small, disabled: true, on_press: |_| {} }
+                    Button { label: "Reload", size: ControlSize::Small, pending: "Loading", on_press: |_| {} }
+                },
+                PaneSplit {
+                    id: "sample-split", label: "Lobby configuration", initial_percent: 55,
+                    primary: rsx! {
+                        CodeBlock { filename: "lobby.toml", language: "TOML", code: sample,
+                            highlight_lines: vec![3usize, 4] }
+                    },
+                    secondary: rsx! {
+                        CodeBlock { language: "Rust", code: "fn open(capacity: usize) -> bool {{\n  capacity > 0\n}}" }
+                    },
+                }
+            }
+            CodeBlock { filename: "install.sh", code: "atoll up", highlight_lines: vec![1usize] }
+            CodeBlock { language: "Text", code: "One long line stays inside the sample, even when the preview shrinks to the width of a phone. Scroll this line to read the end." }
+            CodeBlock { code: "" }
             CodePane { id: "sample-config", name: "lobby.toml", language: "TOML", value: sample, on_intent: |_| {} }
             CodePane { id: "draft-config", name: "capacity.toml", language: "TOML",
                 value: "min = 2\nmax = 1", editable: true, unsaved: true,
@@ -99,6 +140,8 @@ pub fn PanesGallery() -> Element {
                 editable: true, saving: true, on_intent: |_| {} }
             ConsolePane { id: "sample-console", session: history("list"), active_scope: scope(), can_run: true,
                 direct_commands: vec!["list".into()], connection: Connection::Connected, on_intent: |_| {} }
+            ConsolePane { id: "paused-console", session: history(""), active_scope: scope(), can_run: true,
+                start_paused: true, initial_query: "players online", connection: Connection::Connected, on_intent: |_| {} }
             ConsolePane { id: "empty-console", session: ConsoleSession { history: vec![], ..history("") },
                 active_scope: scope(), can_run: true, connection: Connection::Connected, on_intent: |_| {} }
             ConsolePane { id: "read-console", session: history(""), connection: offline, on_intent: |_| {} }
@@ -112,10 +155,17 @@ pub fn PanesGallery() -> Element {
                 connection: reconnecting, start_paused: true, initial_query: "Lobby", on_intent: |_| {} }
             LogViewer { id: "text-logs", scope: scope(), zone: "UTC", feed: feed(),
                 connection: Connection::Connected, text_view: true, on_intent: |_| {} }
-            LogViewer { id: "unmatched-logs", scope: scope(), zone: "UTC", feed: feed(),
-                connection: Connection::Connected, initial_query: "inventory", on_intent: |_| {} }
-            LogViewer { id: "empty-logs", scope: scope(), zone: "UTC", feed: LogWindow::new(scope()),
-                connection: Connection::Connected, on_intent: |_| {} }
+            PaneSplit {
+                id: "sample-stack", label: "Filtered logs", stacked: true, initial_percent: 50,
+                primary: rsx! {
+                    LogViewer { id: "unmatched-logs", scope: scope(), zone: "UTC", feed: feed(),
+                        connection: Connection::Connected, initial_query: "inventory", on_intent: |_| {} }
+                },
+                secondary: rsx! {
+                    LogViewer { id: "empty-logs", scope: scope(), zone: "UTC", feed: LogWindow::new(scope()),
+                        connection: Connection::Connected, on_intent: |_| {} }
+                }
+            }
         }
     }
 }

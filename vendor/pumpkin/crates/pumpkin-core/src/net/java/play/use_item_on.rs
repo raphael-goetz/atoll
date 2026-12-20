@@ -100,6 +100,14 @@ impl JavaClient {
             return Ok(());
         }
 
+        // Keep PlayerInteractEvent for menus, signs and buttons, but skip all
+        // vanilla actions (including waterlogging and block entity changes).
+        if world.level.static_world.is_some() {
+            player.sync_block_state(&world, position);
+            player.sync_block_state(&world, position.offset(face.to_offset()));
+            return Ok(());
+        }
+
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction

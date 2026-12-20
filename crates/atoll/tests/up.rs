@@ -15,8 +15,11 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use atoll_client::Client;
-use atoll_testkit::{Bot, BotEvent, BotOptions};
-use atoll_types::{ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
+use atoll_types::{
+    CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp, moderation::Explanation,
+    players::PlayerRef,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
@@ -101,6 +104,7 @@ struct Ready {
     node_pid: u32,
     network_id: NetworkId,
     group_id: GroupId,
+    routing_revision: u64,
     owner_exists: bool,
     online_mode: bool,
     limbo: bool,
@@ -517,6 +521,77 @@ async fn lobby_echo(bot: &mut Bot, message: &str) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn bundled_proxy_enforces_an_owner_ban_on_reconnect() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    // Sharing the loopback listener must not grant access to the feed.
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()?
+        .post(format!("{}/sanctions", ready.origin()))
+        .header("x-atoll-network", ready.network_id.to_string())
+        .bearer_auth(OperationId::generate())
+        .json(&"snapshot")
+        .send()
+        .await?;
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    // Publishing a new rule set must reach the running proxy without
+    // replacing its sanction feed or interrupting established players.
+    assert_eq!(ready.routing_revision, 0);
+    change(
+        &staff,
+        "routing.policy.publish",
+        json!({
+            "network_id": ready.network_id,
+            "expected_revision": 0,
+            "policy": {"rules": [{"name": "pause-joins", "selection": "deny"}]}
+        }),
+    )
+    .await?;
+    timeout(WAIT, async {
+        while status(data.path()).await?.routing_revision != 1 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for routing policy at bundled proxy")??;
+    lobby_echo(&mut bot, "before ban").await?;
+    let subject = staff
+        .read::<PlayerRef>("player.lookup", &json!({"name":"Visitor"}))
+        .await?
+        .output;
+    let message = "Access suspended";
+    change(
+        &staff,
+        "sanction.issue",
+        json!({
+            "subject": subject, "expected_revision": 0, "case_id": CaseId::generate(),
+            "kind": "ban", "scope": "network", "starts_at": Timestamp::now(),
+            "reason": "Launcher test", "explanation": Explanation::plain(message)
+        }),
+    )
+    .await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::Disconnect { reason } if reason == message),
+        WAIT,
+    )
+    .await?;
+    assert!(matches!(
+        Bot::connect(ready.public, BotOptions::named("Visitor")).await,
+        Err(BotError::Disconnected(reason)) if reason == message
+    ));
+    network.shutdown().await
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 
 Use these as implementation layouts for Atoll Studio. Driftwood, its activity and all records below are fictional fixtures. Brackets indicate controls, `>` marks the selection and `v` opens a list. A box represents a region, so a line in a wireframe does not require a visible border. The first example includes the shell. Subsequent examples show the workspace only, except for setup.
 
-The [visual foundations](README.md) and [component specifications](components.md) govern every screen. Read dimensions from [design/tokens.json](../../design/tokens.json). These are proposed Atoll workflows. The wrapping header takes its cue from `o7studios/shop-admin/components/page-header.tsx` and the time-series crosshair from `hoprift/components/src/charts/charts.css`. See the [reference notes](o7-reference.md) for the visual research.
+The [visual foundations](README.md) and [component index](components.md) govern every screen. Read dimensions from [design/tokens.json](../../design/tokens.json). These are proposed Atoll workflows. See the [design sources](design-sources.md) for the visual rationale.
 
 ## Shared layout and behavior
 
@@ -12,7 +12,7 @@ The [visual foundations](README.md) and [component specifications](components.md
 | 768–1199 | 64 px rail | 8 equal columns, 16 px gap | 24 px |
 | Below 768 | Menu in a drawer | 4 equal columns, 12 px gap | 16 px |
 
-- Place the 60 px top bar over the workspace. Center ordinary page content at a maximum of 1600 px. Editors, maps and conversations fill the available space. Use `minmax(0, 1fr)` for tracks that hold variable text. Give long labels a second line before truncating them.
+- Put the header above the sidebar and workspace. Its first row is at least 60 px tall. The next row shows the active scope and connection. Center ordinary page content at a maximum of 1600 px. Editors, maps and conversations fill the available space. Use `minmax(0, 1fr)` for variable text. Let descriptions wrap. Keep each action label on one line and expose its full text in a tooltip if it needs an ellipsis.
 - Use one page heading. Align actions to its right with an 8 px gap and wrap them below it when space runs out. Separate sections by 24 px. Keep a single primary action per task. Status always includes words. Pair the selection fill with a leading mark and a programmatic current or selected state.
 - Make the network, selected entity, tab and non-sensitive filters addressable through the Dioxus router. Key draft state by network and entity. Cancel stale loads when the target changes. Browser Back must restore scroll, filters and the control that opened a detail view. Never put message text or draft values in the URL.
 - On a route change, focus the heading with `tabindex="-1"`. On local changes, retain the active control. When an editor closes, return focus to the invoking row or, if removed, its successor. Preserve logical DOM order when panes stack. Inactive panes leave the tab order.

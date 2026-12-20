@@ -735,6 +735,9 @@ impl BlockRegistry {
         let entity = &player.get_entity();
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
+        if world.level.static_world.is_some() {
+            return Ok(None);
+        }
         let clicked_block = world.get_block(&clicked_block_pos);
 
         match player.gamemode.load() {

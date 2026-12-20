@@ -2,6 +2,10 @@
 
 #![cfg(unix)]
 
+#[cfg(all(feature = "lobby", feature = "build"))]
+#[path = "support/lobby_load.rs"]
+mod lobby_load;
+
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
@@ -78,11 +82,20 @@ async fn listener(stdout: &mut ChildStdout, distro: &str) -> Result<SocketAddr> 
 }
 
 fn server(root: &Path, distro: &str, overrides: &str) -> Result<Command> {
+    server_binary(
+        root,
+        distro,
+        overrides,
+        Path::new(env!("CARGO_BIN_EXE_atoll-server")),
+    )
+}
+
+fn server_binary(root: &Path, distro: &str, overrides: &str, executable: &Path) -> Result<Command> {
     fs::write(
         root.join("atoll.toml"),
         format!("[server]\nport = 0\nonline_mode = false\n{overrides}\n"),
     )?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_atoll-server"));
+    let mut command = Command::new(executable);
     command
         .env_clear()
         .env("NO_COLOR", "1")

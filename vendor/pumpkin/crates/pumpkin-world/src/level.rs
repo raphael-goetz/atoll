@@ -67,9 +67,47 @@ pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
+/// Host policy for a fixed overworld. A read-only storage provider alone
+/// still allows ephemeral edits, whereas this policy freezes terrain in RAM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StaticWorld {
+    /// Feet block. Players stand at the horizontal center.
+    pub spawn: [i32; 3],
+    /// Width in blocks, centered on the spawn.
+    pub border_diameter: u32,
+    /// Frozen time of day in game ticks.
+    pub time: u32,
+}
+
+impl StaticWorld {
+    #[must_use]
+    pub fn spawn_position(self) -> pumpkin_util::math::vector3::Vector3<f64> {
+        let [x, y, z] = self.spawn.map(f64::from);
+        pumpkin_util::math::vector3::Vector3::new(x + 0.5, y, z + 0.5)
+    }
+
+    /// The border itself is outside the playable square.
+    #[must_use]
+    pub fn inside_border(self, position: pumpkin_util::math::vector3::Vector3<f64>) -> bool {
+        let center = self.spawn_position();
+        let radius = f64::from(self.border_diameter) / 2.0;
+        (position.x - center.x).abs() < radius && (position.z - center.z).abs() < radius
+    }
+}
+
+/// Cumulative work at the dispatch sites, independent of host settings.
+#[derive(Default)]
+pub struct SubsystemWork {
+    pub generation_jobs: AtomicU64,
+    pub mob_ai_steps: AtomicU64,
+    pub spawn_censuses: AtomicU64,
+    pub comparator_passes: AtomicU64,
+}
+
 /// Host-provided settings applied before opening storage or starting workers.
 #[derive(Clone, Default)]
 pub struct LevelOptions {
+    pub static_world: Option<StaticWorld>,
     pub executors: ChunkExecutors,
     pub capabilities: SubsystemCapabilities,
     pub missing_chunks: MissingChunkPolicy,
@@ -170,6 +208,8 @@ impl Default for SubsystemCapabilities {
 ///
 /// For more details on world generation, refer to the `WorldGenerator` module.
 pub struct Level {
+    pub work: SubsystemWork,
+    pub static_world: Option<StaticWorld>,
     pub capabilities: SubsystemCapabilities,
     pub missing_chunks: MissingChunkPolicy,
     pub(crate) executors: ChunkExecutors,
@@ -299,6 +339,7 @@ impl LevelFolder {
             chunk_config,
             capabilities,
             &StoragePolicy::Standalone,
+            false,
         )
     }
 
@@ -308,6 +349,7 @@ impl LevelFolder {
         chunk_config: &ChunkConfig,
         capabilities: SubsystemCapabilities,
         storage: &StoragePolicy,
+        diskless: bool,
     ) -> Result<Self, ChunkConversionError> {
         let base_dimension = storage
             .base()
@@ -320,12 +362,23 @@ impl LevelFolder {
         let entities_folder = dim_folder.join("entities");
         let poi_folder = dim_folder.join("poi");
 
-        std::fs::create_dir_all(&region_folder)?;
-        std::fs::create_dir_all(&entities_folder)?;
-        std::fs::create_dir_all(&poi_folder)?;
+        if diskless {
+            if capabilities.chunk_saving || root_folder.try_exists()? {
+                return Err(
+                    std::io::Error::other("static world requires an absent upper layer").into(),
+                );
+            }
+        } else {
+            std::fs::create_dir_all(&region_folder)?;
+            std::fs::create_dir_all(&entities_folder)?;
+            std::fs::create_dir_all(&poi_folder)?;
+        }
 
         let target_format = RegionFormat::from_config(chunk_config);
         for folder in [&region_folder, &entities_folder] {
+            if diskless {
+                continue;
+            }
             if !capabilities.chunk_saving || !matches!(storage, StoragePolicy::Standalone) {
                 // Conversion can delete source regions. Refuse an incompatible
                 // world instead of treating its existing chunks as missing.
@@ -481,6 +534,7 @@ impl Level {
                 &level_config.chunk,
                 options.capabilities,
                 &options.storage,
+                options.static_world.is_some(),
             )
         })?;
         Ok(Self::from_folder_with_world_generator_and_options(
@@ -675,7 +729,9 @@ impl Level {
         capabilities.chunk_saving &= cfg!(feature = "world-write");
         capabilities.dynamic_light &= cfg!(feature = "dynamic-light");
         let level_ref = Arc::new(Self {
+            work: SubsystemWork::default(),
             executors: executors.clone(),
+            static_world: options.static_world,
             capabilities,
             missing_chunks,
             seed,
@@ -684,8 +740,10 @@ impl Level {
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
             level_folder,
-            // The scheduler fills static light sections as it installs each chunk.
+            // A static world already has validated light. Preserve it, including
+            // the empty-chunk policy's open sky and zero block light.
             lighting_config: match level_config.lighting {
+                _ if options.static_world.is_some() => LightingEngineConfig::Default,
                 LightingEngineConfig::Default if !capabilities.dynamic_light => {
                     LightingEngineConfig::Full
                 }
@@ -1479,6 +1537,9 @@ impl Level {
         position: &BlockPos,
         block_state_id: BlockStateId,
     ) -> BlockStateId {
+        if self.static_world.is_some() {
+            return self.get_block_state(position);
+        }
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.read_chunk_sync(&chunk_coordinate, |chunk| {
             let replaced_block_state_id = chunk.set_block_absolute_y(

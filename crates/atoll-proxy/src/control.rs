@@ -8,7 +8,11 @@ use std::{
 };
 
 use atoll_routing::{Purpose, RouteRequest, Target};
-use atoll_types::social::{MoveOutcome, MoveRequest, MoveTarget};
+use atoll_types::{
+    moderation::Check,
+    players::{PlayerRef, SessionEpoch},
+    social::{MoveOutcome, MoveRequest, MoveTarget},
+};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -59,6 +63,7 @@ struct Guard {
 }
 
 pub(crate) struct Request {
+    action: Check,
     instance: Option<String>,
     group: Option<String>,
     guard: Option<Guard>,
@@ -66,15 +71,23 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    pub(crate) fn apply(&self, route: &mut RouteRequest) {
+    /// Keep the routing purpose and the sanction check tied to the same move.
+    pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
         route.group.clone_from(&self.group);
-        route.purpose = match &self.guard {
-            None => Purpose::StaffMove,
-            Some(guard) if guard.destination.is_some() => Purpose::Follow,
-            Some(_) if route.party_size > 1 => Purpose::PartyMove,
-            Some(_) => Purpose::QuickJoin,
+        let action =
+            if self.guard.is_some() && self.action == Check::QuickJoin && route.party_size > 1 {
+                Check::PartyMove
+            } else {
+                self.action.clone()
+            };
+        route.purpose = match action {
+            Check::Follow => Purpose::Follow,
+            Check::PartyMove => Purpose::PartyMove,
+            Check::QuickJoin => Purpose::QuickJoin,
+            _ => Purpose::StaffMove,
         };
+        action
     }
 
     pub(crate) fn check(
@@ -86,12 +99,39 @@ impl Request {
             return Ok(());
         };
         let players = (guard.resolve)(guard.request).ok_or(SwitchError::Unavailable)?;
-        if players != guard.players {
+        // Read both epochs and the confirmed destination under one listener
+        // lock. The resolver runs outside the lock and can consult the handle.
+        let sessions = handle.sessions();
+        let source = sessions
+            .active
+            .get(&players.player)
+            .ok_or(SwitchError::Offline)?;
+        if players != guard.players
+            || source
+                .identity
+                .is_some_and(|identity| identity != (guard.request.player, guard.request.epoch))
+        {
             return Err(SwitchError::Stale);
         }
+        if let MoveTarget::Instance(expected) = guard.request.target
+            && let Some(actual) = backend.and_then(|candidate| candidate.instance)
+            && actual != expected
+        {
+            return Err(SwitchError::Unavailable);
+        }
         if let (Some(leader), Some(expected)) = (players.leader, &guard.destination) {
-            let current = handle.destination(leader).ok_or(SwitchError::Unavailable)?;
-            if !Arc::ptr_eq(&current, expected)
+            let MoveTarget::PartyLeader(follow) = guard.request.target else {
+                return Err(SwitchError::Unavailable);
+            };
+            let entry = sessions
+                .active
+                .get(&leader)
+                .ok_or(SwitchError::Unavailable)?;
+            let current = entry.destination.as_ref().ok_or(SwitchError::Unavailable)?;
+            if !Arc::ptr_eq(current, expected)
+                || entry
+                    .identity
+                    .is_some_and(|identity| identity != (follow.leader, follow.leader_epoch))
                 || backend.is_some_and(|b| {
                     b.replica != expected.replica || b.generation != expected.generation
                 })
@@ -104,6 +144,7 @@ impl Request {
 }
 
 struct Entry {
+    identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
     destination: Option<Arc<Target>>,
@@ -157,13 +198,18 @@ impl SwitchHandle {
             }
             _ => return MoveOutcome::Unavailable,
         };
+        let action = if destination.is_some() {
+            Check::Follow
+        } else {
+            Check::QuickJoin
+        };
         let guard = Guard {
             request,
             players,
             resolve,
             destination,
         };
-        let Ok(result) = self.enqueue(players.player, instance, group, Some(guard)) else {
+        let Ok(result) = self.enqueue(players.player, instance, group, action, Some(guard)) else {
             return MoveOutcome::Unavailable;
         };
         match result.await {
@@ -177,20 +223,46 @@ impl SwitchHandle {
     /// Wait until the target sends its play login, or until the move fails.
     /// Dropping the caller does not cancel an already submitted move.
     pub async fn switch(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
-        self.submit(player, replica)?
+        self.request(player, replica, Check::Transfer).await
+    }
+
+    /// Direct join from the player's current server or the waiting room.
+    pub async fn quick_join(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::QuickJoin).await
+    }
+
+    /// Move an individual party member after the host authorizes the party move.
+    pub async fn party_move(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::PartyMove).await
+    }
+
+    /// Move a follower after the host resolves and authorizes the destination.
+    pub async fn follow(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::Follow).await
+    }
+
+    async fn request(&self, player: Uuid, replica: &str, action: Check) -> Result<(), SwitchError> {
+        self.submit(player, replica, action)?
             .await
             .map_err(|_| SwitchError::Offline)?
+    }
+
+    /// Last confirmed registry reference and epoch on this listener.
+    /// Callers must authorize access to session data separately.
+    pub fn identity(&self, player: Uuid) -> Option<(PlayerRef, SessionEpoch)> {
+        self.sessions().active.get(&player)?.identity
     }
 
     fn submit(
         &self,
         player: Uuid,
         replica: &str,
+        action: Check,
     ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
         if replica.is_empty() || replica.len() > 128 {
             return Err(SwitchError::Unavailable);
         }
-        self.enqueue(player, Some(replica.into()), None, None)
+        self.enqueue(player, Some(replica.into()), None, action, None)
     }
 
     fn enqueue(
@@ -198,6 +270,7 @@ impl SwitchHandle {
         player: Uuid,
         instance: Option<String>,
         group: Option<String>,
+        action: Check,
         guard: Option<Guard>,
     ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
         let (reply, result) = oneshot::channel();
@@ -206,6 +279,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                action,
                 instance,
                 group,
                 guard,
@@ -248,11 +322,13 @@ impl SwitchHandle {
         let (Some(replica), None) = (words.next(), words.next()) else {
             return Some("Use /server <replica> or /send <player> <replica>");
         };
-        Some(if self.submit(target, replica).is_ok() {
-            "Switch requested"
-        } else {
-            "Switch unavailable"
-        })
+        Some(
+            if self.submit(target, replica, Check::StaffTransfer).is_ok() {
+                "Switch requested"
+            } else {
+                "Switch unavailable"
+            },
+        )
     }
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
@@ -275,12 +351,14 @@ impl SwitchHandle {
         sessions.active.insert(
             profile.id,
             Entry {
+                identity: None,
                 name: profile.name.clone(),
                 send,
                 destination: None,
             },
         );
         Ok(Registration {
+            identity: None,
             owner: self.clone(),
             id: profile.id,
             requests,
@@ -291,6 +369,7 @@ impl SwitchHandle {
 }
 
 pub(crate) struct Registration {
+    pub(crate) identity: Option<crate::sanctions::Identity>,
     owner: SwitchHandle,
     id: Uuid,
     pub(crate) requests: mpsc::Receiver<Request>,
@@ -316,6 +395,12 @@ impl Registration {
             });
         }
     }
+
+    pub(crate) fn publish(&self, subject: PlayerRef, epoch: SessionEpoch) {
+        if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
+            entry.identity = Some((subject, epoch));
+        }
+    }
 }
 
 impl Drop for Registration {
@@ -334,10 +419,48 @@ impl Drop for Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_types::{
-        players::{PlayerRef, SessionEpoch},
-        social::{FollowRequest, PartyId},
-    };
+    use atoll_types::InstanceId;
+    use atoll_types::social::{FollowRequest, PartyId};
+
+    #[tokio::test]
+    async fn a_replica_name_cannot_impersonate_a_different_managed_instance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = SwitchHandle::default();
+        let mut session = handle.register(&Profile::offline("Visitor"))?;
+        let players = ResolvedPlayers {
+            player: session.id,
+            leader: None,
+        };
+        let expected = InstanceId::generate();
+        let request = MoveRequest {
+            player: PlayerRef::generate(),
+            epoch: SessionEpoch::generate(),
+            target: MoveTarget::Instance(expected),
+        };
+        let mut backend = Backend::ready(
+            &expected.to_string(),
+            1,
+            (std::net::Ipv4Addr::LOCALHOST, 25566).into(),
+            5,
+        );
+        let (outcome, check) = tokio::join!(
+            handle.request_move(request, Arc::new(move |_| Some(players))),
+            async {
+                let directed = session.requests.recv().await.ok_or("move missing")?;
+                directed.check(&handle, Some(&backend))?;
+                backend.instance = Some(expected);
+                directed.check(&handle, Some(&backend))?;
+                backend.instance = Some(InstanceId::generate());
+                let result = directed.check(&handle, Some(&backend));
+                assert_eq!(result, Err(SwitchError::Unavailable));
+                let _ = directed.reply.send(result);
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+        );
+        check?;
+        assert_eq!(outcome, MoveOutcome::Unavailable);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn hidden_or_moving_leaders_never_expose_a_destination()
@@ -373,10 +496,16 @@ mod tests {
             async {
                 let directed = follower.requests.recv().await.ok_or("move missing")?;
                 let mut route = RouteRequest::default();
-                directed.apply(&mut route);
+                assert_eq!(directed.apply(&mut route), Check::Follow);
                 assert_eq!(route.instance.as_deref(), Some("lobby"));
                 assert_eq!(route.purpose, Purpose::Follow);
                 directed.check(&handle, Some(&backend))?;
+                follower.publish(request.player, SessionEpoch::generate());
+                assert_eq!(
+                    directed.check(&handle, Some(&backend)),
+                    Err(SwitchError::Stale)
+                );
+                follower.publish(request.player, request.epoch);
                 leader.moving();
                 assert_eq!(
                     directed.check(&handle, Some(&backend)),
@@ -425,20 +554,26 @@ mod tests {
             Some("Switch requested")
         );
         assert!(matches!(
-            handle.submit(profile.id, "other"),
+            handle.submit(profile.id, "other", Check::Transfer),
             Err(SwitchError::Busy)
         ));
-        assert_eq!(
-            session
-                .requests
-                .recv()
-                .await
-                .ok_or("no move")?
-                .instance
-                .as_deref(),
-            Some("game")
-        );
-        let reply = handle.submit(profile.id, "lobby")?;
+        let directed = session.requests.recv().await.ok_or("no move")?;
+        let mut route = RouteRequest::default();
+        assert_eq!(directed.apply(&mut route), Check::StaffTransfer);
+        assert_eq!(route.purpose, Purpose::StaffMove);
+        assert_eq!(route.instance.as_deref(), Some("game"));
+        for (action, purpose) in [
+            (Check::Transfer, Purpose::StaffMove),
+            (Check::QuickJoin, Purpose::QuickJoin),
+            (Check::PartyMove, Purpose::PartyMove),
+            (Check::Follow, Purpose::Follow),
+        ] {
+            let _result = handle.submit(profile.id, "game", action.clone())?;
+            let request = session.requests.recv().await.ok_or("no directed move")?;
+            assert_eq!(request.apply(&mut route), action);
+            assert_eq!(route.purpose, purpose);
+        }
+        let reply = handle.submit(profile.id, "lobby", Check::Transfer)?;
         drop(session);
         let mut newer = handle.register(&profile)?;
         assert!(reply.await.is_err());

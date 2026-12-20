@@ -7,6 +7,7 @@ use std::{
 };
 
 use atoll_routing::{CompiledPolicy, Replica};
+use atoll_types::{GroupId, InstanceId};
 use serde::Deserialize;
 use tokio::sync::watch;
 
@@ -18,11 +19,16 @@ use crate::ProxyError;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
+    /// Trusted routing group. Required for moderated placements.
+    pub group: Option<GroupId>,
+    /// Control-plane instance identifier. Required for moderated placements.
+    pub instance: Option<InstanceId>,
     /// Stable replica identifier.
     pub replica: String,
-    /// Routing group. Standalone replicas may omit it.
+    /// Optional group name for standalone replicas without a trusted group ID.
+    /// A control-plane group ID takes precedence for routing and sanctions.
     #[serde(default)]
-    pub group: String,
+    pub routing_group: String,
     /// Monotonic lifetime number for this replica.
     pub generation: u64,
     /// Trusted destination, independent of the client's handshake host.
@@ -91,8 +97,10 @@ impl Backend {
     /// A ready, empty static destination.
     pub fn ready(replica: &str, generation: u64, endpoint: SocketAddr, capacity: u32) -> Self {
         Self {
+            group: None,
+            instance: None,
             replica: replica.into(),
-            group: String::new(),
+            routing_group: String::new(),
             generation,
             endpoint,
             ready: true,
@@ -117,12 +125,15 @@ impl Backend {
     }
 
     /// Attach an authority-supplied endpoint to a managed directory entry.
+    /// Moderated publishers must supply the trusted group and instance separately.
     pub fn from_replica(replica: Replica, endpoint: SocketAddr) -> Self {
         Self {
+            group: None,
+            instance: None,
             endpoint,
             includes_local: true,
             replica: replica.replica,
-            group: replica.group,
+            routing_group: replica.group,
             generation: replica.generation,
             ready: replica.ready,
             online: replica.online,
@@ -144,6 +155,11 @@ impl Backend {
         }
     }
 
+    pub(crate) fn effective_group(&self) -> String {
+        self.group
+            .map_or_else(|| self.routing_group.clone(), |id| id.to_string())
+    }
+
     pub(crate) fn candidate(&self, assigned: u32) -> Replica {
         // A managed heartbeat already counts established local players.
         // Static entries report external occupancy only. Neither can erase
@@ -157,7 +173,7 @@ impl Backend {
         };
         Replica {
             replica: self.replica.clone(),
-            group: self.group.clone(),
+            group: self.effective_group(),
             generation: self.generation,
             ready: self.ready,
             online: self.online,
@@ -199,6 +215,7 @@ impl Snapshot {
                     || b.generation == 0
                     || b.endpoint.port() == 0
                     || b.endpoint.ip().is_unspecified()
+                    || b.group.is_some() != b.instance.is_some()
             })
         {
             return Err(ProxyError::Config("invalid or duplicate backend"));
@@ -335,6 +352,20 @@ mod tests {
 
     fn lobby() -> Backend {
         Backend::ready("lobby", 1, (Ipv4Addr::LOCALHOST, 25566).into(), 5)
+    }
+
+    #[test]
+    fn routing_and_sanctions_share_the_trusted_group() -> Result<(), ProxyError> {
+        let mut backend = lobby();
+        backend.routing_group = "standalone".into();
+        assert_eq!(backend.candidate(0).group, "standalone");
+        let group = GroupId::generate();
+        backend.group = Some(group);
+        assert!(Snapshot::new(1, vec![backend.clone()]).is_err());
+        backend.instance = Some(InstanceId::generate());
+        let snapshot = Snapshot::new(1, vec![backend])?;
+        assert_eq!(snapshot.backends()[0].candidate(0).group, group.to_string());
+        Ok(())
     }
 
     #[test]

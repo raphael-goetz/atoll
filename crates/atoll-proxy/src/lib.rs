@@ -5,6 +5,7 @@
 //! The standalone binary uses [`StaticDirectory`] and [`MojangVerifier`].
 
 mod auth;
+mod commands;
 mod config;
 mod configuration;
 mod control;
@@ -13,6 +14,7 @@ mod forwarding;
 mod metrics;
 mod placement;
 mod routing;
+pub mod sanctions;
 mod session;
 mod transport;
 mod waiting;
@@ -78,12 +80,21 @@ pub enum ProxyError {
     /// No eligible backend, or it failed the forwarding exchange.
     #[error("backend unavailable")]
     Backend,
+    /// Eligible destinations lack seats for the requested party.
+    #[error("destination full")]
+    Full,
     /// A backend refused this login. The reason is for the client only.
     #[error("backend refused login")]
     Refused(String),
     /// The effective admission policy refused this connection.
     #[error("admission denied")]
     Denied,
+    /// Literal player-facing policy response. Never include it in diagnostics.
+    #[error("sanction policy denied access")]
+    Restricted(String),
+    /// Local enforcement storage unavailable.
+    #[error("sanction cache unavailable")]
+    Cache,
     /// Work or concurrency limit exhausted.
     #[error("connection limit exceeded")]
     Limit,
@@ -123,6 +134,7 @@ pub struct Proxy {
     routing_context: Option<Arc<RoutingContext>>,
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
+    sanctions: Option<sanctions::Edge>,
     rsa: Option<RsaKeys>,
     metrics: Metrics,
     online: AtomicU32,
@@ -163,6 +175,7 @@ impl Proxy {
             routing_context: None,
             verifier,
             policy: None,
+            sanctions: None,
             rsa,
             metrics: Metrics::new()?,
             online: AtomicU32::new(0),
@@ -281,8 +294,10 @@ impl Proxy {
                 client.send(edge::pong(&ping)?).await?;
                 return Ok(None);
             }
-            Intent::Login(PROTOCOL_VERSION) => client.transition(Phase::Login)?,
-            Intent::Login(_) => {
+            Intent::Login(PROTOCOL_VERSION) | Intent::Transfer(PROTOCOL_VERSION) => {
+                client.transition(Phase::Login)?
+            }
+            Intent::Login(_) | Intent::Transfer(_) => {
                 client.send(edge::incompatible_version()?).await?;
                 return Err(ProxyError::Version);
             }
@@ -298,14 +313,23 @@ impl Proxy {
             }
         };
         let prepared = async {
-            let registration = self.switches.register(&profile)?;
+            let mut registration = self.switches.register(&profile)?;
+            if let Some(edge) = &self.sanctions {
+                registration.identity = Some(
+                    edge.login(&profile, ip, matches!(intent, Intent::Transfer(_)))
+                        .await?,
+                );
+            }
+            let identity = registration.identity.as_ref();
+            // Routing recognizes only recent, confirmed sessions. The
+            // sanction edge independently chooses its login check.
             let purpose = if registration.reconnect {
                 Purpose::Reconnect
             } else {
                 Purpose::Join
             };
             let route = self.route_request(profile.id, &host, purpose);
-            let target = self.initial(&profile, ip, route).await?;
+            let target = self.initial(&profile, ip, identity, route).await?;
             Ok::<_, ProxyError>((registration, target))
         }
         .await;
@@ -314,7 +338,7 @@ impl Proxy {
             Err(error) => {
                 let reason = match &error {
                     ProxyError::Denied => "Access denied",
-                    ProxyError::Refused(reason) => reason,
+                    ProxyError::Refused(reason) | ProxyError::Restricted(reason) => reason,
                     _ => "Backend unavailable",
                 };
                 client.send(edge::login_disconnect(reason)?).await?;

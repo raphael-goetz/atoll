@@ -18,6 +18,7 @@ atoll-auth.workspace = true
 atoll-client.workspace = true
 atoll-control.workspace = true
 atoll-mcp.workspace = true
+atoll-moderation.workspace = true
 atoll-node.workspace = true
 atoll-observe.workspace = true
 atoll-ops.workspace = true

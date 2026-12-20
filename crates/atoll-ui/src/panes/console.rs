@@ -1,5 +1,6 @@
 use super::*;
-use crate::ButtonVariant;
+use crate::{ButtonVariant, Choice, Select};
+use std::rc::Rc;
 
 /// Server-reported state of one console request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,9 +18,10 @@ pub enum CommandState {
 impl CommandState {
     fn mark(self) -> (&'static str, Glyph) {
         match self {
-            Self::Submitted | Self::Running => ("info", Glyph::Clock),
-            Self::Completed => ("success", Glyph::Check),
-            Self::Failed => ("danger", Glyph::Close),
+            Self::Submitted => ("Submitted", Glyph::Clock),
+            Self::Running => ("Running", Glyph::Clock),
+            Self::Completed => ("Completed", Glyph::Check),
+            Self::Failed => ("Failed", Glyph::Close),
         }
     }
 }
@@ -137,14 +139,76 @@ pub fn ConsolePane(
     #[props(default)] can_run: bool,
     #[props(default)] pending: bool,
     #[props(default)] direct_commands: Vec<String>,
+    #[props(default)] start_paused: bool,
+    #[props(default)] initial_query: String,
     on_intent: EventHandler<ConsoleIntent>,
 ) -> Element {
-    let tools = use_tools(true);
+    // A changed identity or target discards frozen output, search and recall.
+    let key = format!("{id}:{}:{:?}", session.id, session.scope);
+    let view = rsx! {
+        ConsoleView {
+            key: "{key}", id, session, active_scope, connection, can_run,
+            pending, direct_commands, start_paused, initial_query, on_intent,
+        }
+    };
+    // Dioxus reconciles keys within a fragment, not on the scope root.
+    rsx! { {view} }
+}
+
+fn changed_entries(snapshot: &[CommandEntry], live: &[CommandEntry]) -> u64 {
+    live.iter()
+        .filter(|row| {
+            snapshot
+                .binary_search_by_key(&row.id, |old| old.id)
+                .map_or(true, |index| &snapshot[index] != *row)
+        })
+        .count() as u64
+}
+
+#[component]
+fn ConsoleView(
+    id: String,
+    session: ConsoleSession,
+    active_scope: Option<Scope>,
+    connection: Connection,
+    can_run: bool,
+    pending: bool,
+    direct_commands: Vec<String>,
+    start_paused: bool,
+    initial_query: String,
+    on_intent: EventHandler<ConsoleIntent>,
+) -> Element {
+    let mut tools = use_tools(true, &initial_query);
     let query = (tools.query)();
+    let live = Rc::new(session.history);
+    let mut frozen =
+        use_signal(|| (start_paused || !initial_query.is_empty()).then(|| live.clone()));
+    let mut filter = use_signal(String::new);
+    let state = filter();
+    let paused = frozen.read().is_some();
+    let history = frozen().unwrap_or_else(|| live.clone());
+    let incoming = if paused {
+        changed_entries(&history, &live)
+    } else {
+        0
+    };
+    let pause = {
+        let live = live.clone();
+        move |_| {
+            if frozen.peek().is_none() {
+                frozen.set(Some(live.clone()));
+            }
+        }
+    };
+    let jump = move |_| {
+        frozen.set(None);
+        tools.query.set(String::new());
+        tools.cursor.set(0);
+    };
     let mut recall = use_signal(Recall::default);
     let scope = &session.scope;
     let available = active_scope.as_ref() == Some(scope) && connection.is_connected() && can_run;
-    let last = session.history.last().map(|row| row.id);
+    let last = live.last().map(|row| row.id);
     use_effect(use_reactive(
         (&available, &last),
         move |(available, last)| {
@@ -158,8 +222,14 @@ pub fn ConsolePane(
     ));
     let mut transcript = String::new();
     let mut matches = Vec::new();
-    for row in &session.history {
-        let start = transcript.len();
+    let rows = history
+        .iter()
+        .filter(|row| state.is_empty() || state == row.state.mark().0)
+        .collect::<Vec<_>>();
+    for row in &rows {
+        let mut matched = row.timestamp.contains(&query)
+            || row.state.mark().0.contains(&query)
+            || row.command.as_str().contains(&query);
         transcript.push_str(&format!(
             "{} {:?} > {}\n",
             row.timestamp,
@@ -167,20 +237,29 @@ pub fn ConsolePane(
             row.command.as_str()
         ));
         for line in &row.output {
-            transcript.push_str(line.as_str());
+            let output = chat::plain(line.as_str());
+            matched |= output.contains(&query);
+            transcript.push_str(&output);
             transcript.push('\n');
         }
-        if !query.is_empty() && transcript[start..].contains(&query) {
+        if !query.is_empty() && matched {
             matches.push(row.id);
         }
     }
     let found = matches.get(tools.index(matches.len())).copied();
     let result_id = found.map(|n| format!("{id}-command-{n}"));
-    use_effect(use_reactive((&result_id,), |(result_id,)| {
-        if let Some(row) = result_id {
-            reveal(&row);
-        }
-    }));
+    let mut pause_search = pause.clone();
+    use_effect(use_reactive(
+        (&query, &result_id),
+        move |(query, result_id)| {
+            if !query.is_empty() {
+                pause_search(());
+            }
+            if let Some(row) = result_id {
+                reveal(&row);
+            }
+        },
+    ));
     let enabled = available && !pending && !session.draft.trim().is_empty();
     let action = action_for(&session.draft, &direct_commands);
     let send = {
@@ -208,30 +287,44 @@ pub fn ConsolePane(
     let mut keyboard_submit = submit.clone();
     let edit = send.clone();
     rsx! {
-        section { class: "ui-pane", aria_label: "Console · {scope.target}",
-            header { class: "ui-pane-bar",
-                h3 { "Console" }
-                TextTools { tools, count: matches.len(), text: transcript }
-            }
-            div { class: "ui-console-target",
-                strong { "{scope.network}" } "{session.group} / {scope.target} · {scope.environment}"
+        PaneFrame {
+            title: "Console", label: "Console · {scope.target}",
+            actions: rsx! {
                 ConnectionStatus { connection: connection.clone() }
+                span { class: "ui-pane-meta",
+                    "{scope.network} · {scope.environment} · {session.group} / {scope.target}" }
+            },
+            div { class: "ui-pane-bar ui-pane-filters",
+                Select {
+                    id: "{id}-state", label: "State", size: ControlSize::Small, value: state,
+                    options: std::iter::once(Choice::new("", "All states"))
+                        .chain([CommandState::Submitted, CommandState::Running, CommandState::Completed, CommandState::Failed]
+                            .map(|state| Choice::new(state.mark().0, state.mark().0)))
+                        .collect::<Vec<_>>(),
+                    on_select: move |value| { filter.set(value); tools.cursor.set(0); }
+                }
+                PaneToolbar { label: "Console controls",
+                    TextTools { tools, count: matches.len(), text: transcript, copy_label: "Copy history" }
+                    FollowControls { paused, on_pause: pause.clone(), on_jump: jump }
+                }
             }
-            div { class: "ui-pane-body", tabindex: "0", role: "region", aria_label: "Command history",
-                "data-wrap": "{(tools.wrap)()}",
-                if session.history.is_empty() { "No commands run" }
-                for row in &session.history {
+            Terminal {
+                id: "{id}-history", label: "Command history", paused, wrap: (tools.wrap)(),
+                incoming, on_pause: pause, on_jump: jump,
+                if history.is_empty() { "No commands run" }
+                else if rows.is_empty() { "No commands in this state" }
+                for row in rows {
                     article { class: "ui-console-entry", key: "{row.id}", id: "{id}-command-{row.id}",
                         "data-match": "{found == Some(row.id)}",
                         div {
-                            time { "{row.timestamp}" }
-                            span { color: "var(--{row.state.mark().0})",
-                                Icon { glyph: row.state.mark().1 } "{row.state:?}" }
+                            time { {highlighted(&row.timestamp, &query)} }
+                            span { class: "ui-log-level", "data-level": row.state.mark().0,
+                                Icon { glyph: row.state.mark().1 } {highlighted(row.state.mark().0, &query)} }
                         }
                         pre { class: "ui-plain",
-                            span { aria_hidden: "true", color: "var(--accent)", "> " }
+                            span { aria_hidden: "true", class: "ui-command-prefix", "> " }
                             {highlighted(row.command.as_str(), &query)}
-                            for line in &row.output { "\n" {highlighted(line.as_str(), &query)} }
+                            for line in &row.output { "\n" {chat::formatted(line.as_str(), &query)} }
                         }
                     }
                 }
@@ -262,7 +355,7 @@ pub fn ConsolePane(
                                 if event.key() == Key::Enter {
                                     event.prevent_default();
                                     if !event.is_auto_repeating() { keyboard_submit(()); }
-                                } else if let Some(value) = recall.write().navigate(&session.history, &session.draft, event.key()) {
+                                } else if let Some(value) = recall.write().navigate(&live, &session.draft, event.key()) {
                                     event.prevent_default();
                                     event.stop_propagation();
                                     send(ConsoleAction::Edit, value);

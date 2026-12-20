@@ -28,6 +28,16 @@ pub fn login_handshake(host: &str, port: u16, protocol: i32) -> Result<Vec<u8>, 
     })
 }
 
+/// Request fresh admission at the receiving proxy after a native transfer.
+pub fn transfer_handshake(host: &str, port: u16, protocol: i32) -> Result<Vec<u8>, WireError> {
+    encode(&SHandShake {
+        protocol_version: VarInt(protocol),
+        server_address: host.into(),
+        server_port: port,
+        next_state: ConnectionState::Transfer,
+    })
+}
+
 /// Introduce the client. An offline server assigns its own UUID from the name.
 pub fn login_start(name: &str, uuid: Uuid) -> Result<Vec<u8>, WireError> {
     if name.is_empty() || name.len() > 16 || name.chars().any(|c| c.is_control() || c == ' ') {

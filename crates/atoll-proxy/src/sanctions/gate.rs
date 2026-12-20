@@ -1,0 +1,357 @@
+//! Verified connection facts stay with the socket. Each candidate gets a
+//! separate gate so preparing a move cannot change the active route.
+
+use std::{net::IpAddr, sync::Arc};
+
+use atoll_moderation::{edge::EdgeDecision, policy};
+use atoll_types::{
+    GroupId, InstanceId, PlayerId, Timestamp,
+    moderation::{Check, CheckContext, PolicyDecision, SanctionKind},
+    players::{PlayerRef, SessionEpoch},
+};
+use atoll_wire::switch::ClientPacket;
+use tokio::{
+    sync::{mpsc, watch},
+    task::spawn_blocking,
+};
+
+use super::{Edge, Request, replica::Shared};
+use crate::{Backend, Profile, ProxyError, commands, control::Registration};
+
+type Binding = (PlayerRef, SessionEpoch, InstanceId);
+
+pub(crate) struct Identity {
+    live: watch::Sender<CheckContext>,
+    shared: Arc<Shared>,
+    player: PlayerId,
+    holding: InstanceId,
+    context: CheckContext,
+}
+
+fn unavailable() -> ProxyError {
+    ProxyError::Restricted("Unable to verify access".into())
+}
+
+impl Edge {
+    pub(crate) async fn login(
+        &self,
+        profile: &Profile,
+        ip: IpAddr,
+        transfer: bool,
+    ) -> Result<Identity, ProxyError> {
+        let shared = &self.shared;
+        let addresses = policy::address_tokens(&shared.key, shared.network, ip);
+        let player = PlayerId(profile.id);
+        let previous = shared.known.lock().await.get(&profile.id).cloned();
+        let result = shared
+            .remote
+            .request::<Binding>(Request::Login {
+                player,
+                name: profile.name.clone(),
+                addresses: addresses.clone(),
+            })
+            .await;
+        let (subject, epoch, holding) = match result {
+            Ok(binding) => binding,
+            Err(_) => {
+                if let Some((subject, holding, locale)) = previous {
+                    let mut context = CheckContext::new(subject, Check::Reconnect);
+                    context.addresses = addresses;
+                    context.locale = locale;
+                    context.server = Some(holding);
+                    context.group = Some(GroupId::from_ulid(holding.into_ulid()));
+                    // Keep the cached explanation even if registration is down.
+                    // A previous reference is never proof of current ownership.
+                    verify(shared, &context).await?;
+                }
+                return Err(unavailable());
+            }
+        };
+        let mut context = CheckContext::new(
+            subject,
+            if transfer {
+                Check::Transfer
+            } else if previous.is_some() {
+                Check::Reconnect
+            } else {
+                Check::Login
+            },
+        );
+        if let Some((old, _, locale)) = previous
+            && old == subject
+        {
+            context.locale = locale;
+        }
+        context.epoch = Some(epoch);
+        context.addresses = addresses;
+        let identity = Identity {
+            live: watch::channel(context.clone()).0,
+            shared: shared.clone(),
+            player,
+            holding,
+            context,
+        };
+        identity.remember().await;
+        identity.checkpoint().await?;
+        Ok(identity)
+    }
+}
+
+impl Identity {
+    pub(crate) async fn checkpoint(&self) -> Result<(), ProxyError> {
+        let epoch = self.context.epoch.ok_or_else(unavailable)?;
+        self.shared
+            .checkpoint(self.player, epoch)
+            .await
+            .map_err(|_| unavailable())
+    }
+
+    async fn remember(&self) {
+        let mut known = self.shared.known.lock().await;
+        if known.len() >= 4096
+            && let Some(id) = known.keys().next().copied()
+        {
+            known.remove(&id);
+        }
+        known.insert(
+            self.player.0,
+            (
+                self.context.subject,
+                self.holding,
+                self.context.locale.clone(),
+            ),
+        );
+    }
+
+    pub(crate) fn initial(&self) -> Check {
+        self.context.check.clone()
+    }
+
+    /// Run beside the whole session, including configuration, fallback and
+    /// blocked writes. Only this loop claims one-shot effects on this socket.
+    pub(crate) fn monitor(
+        &self,
+        warnings: mpsc::Sender<String>,
+    ) -> impl Future<Output = Result<(String, Option<Timestamp>), ProxyError>> + use<> {
+        let mut current = self.live.subscribe();
+        let mut changes = self.shared.events.subscribe();
+        let cache = self.shared.local.clone();
+        async move {
+            loop {
+                let mut context = current.borrow_and_update().clone();
+                let epoch = context.epoch;
+                context.check = Check::Live;
+                let local = cache.clone();
+                let (decision, issued) = spawn_blocking(move || {
+                    let mut local = local.blocking_lock();
+                    let decision = local
+                        .cache
+                        .check(&context, Timestamp::now())
+                        .map_err(|_| ProxyError::Cache)?;
+                    let issued = decision
+                        .policy
+                        .effects
+                        .iter()
+                        .filter(|e| e.blocks)
+                        .filter_map(|e| local.decisions.get(&e.id).copied())
+                        .max();
+                    Ok::<_, ProxyError>((decision, issued))
+                })
+                .await
+                .map_err(|_| ProxyError::Cache)??;
+                // A transfer can complete while the durable claim is pending.
+                // Never let an old epoch's kick evict the replacement.
+                if current.borrow().epoch == epoch && !decision.policy.allowed {
+                    return Ok((reason(&decision), issued));
+                }
+                for effect in decision.policy.effects {
+                    if effect.kind == SanctionKind::Warn {
+                        warnings
+                            .try_send(effect.message)
+                            .map_err(|_| ProxyError::Limit)?;
+                    }
+                }
+                tokio::select! {
+                    result = changes.changed() => result.map_err(|_| ProxyError::Cache)?,
+                    result = current.changed() => result.map_err(|_| ProxyError::Denied)?,
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Identity {
+    fn drop(&mut self) {
+        if let Some(epoch) = self.context.epoch {
+            let remote = self.shared.remote.clone();
+            let player = self.player;
+            tokio::spawn(async move {
+                if remote
+                    .request::<()>(Request::Disconnect { player, epoch })
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!("Could not retire proxy epoch at authority");
+                }
+            });
+        }
+    }
+}
+
+struct Route {
+    shared: Arc<Shared>,
+    context: CheckContext,
+    live: watch::Sender<CheckContext>,
+}
+
+#[derive(Default)]
+pub(crate) struct Gate(Option<Route>);
+
+impl Gate {
+    pub(crate) fn new(
+        identity: Option<&Identity>,
+        backend: Option<&Backend>,
+        action: Check,
+    ) -> Self {
+        Self(identity.map(|identity| {
+            let mut context = identity.live.borrow().clone();
+            context.check = action;
+            (context.group, context.server) = match backend {
+                Some(b) => (b.group, b.instance),
+                None => (
+                    Some(GroupId::from_ulid(identity.holding.into_ulid())),
+                    Some(identity.holding),
+                ),
+            };
+            Route {
+                shared: identity.shared.clone(),
+                context,
+                live: identity.live.clone(),
+            }
+        }))
+    }
+
+    pub(crate) async fn verify(&self) -> Result<(), ProxyError> {
+        if let Some(route) = &self.0 {
+            verify(&route.shared, &route.context).await?;
+        }
+        Ok(())
+    }
+
+    /// The backend has accepted this player. Rotate the registry epoch before
+    /// exposing Join Game or an actionable destination to a staff caller.
+    pub(crate) async fn arrive(
+        &mut self,
+        registration: &mut Registration,
+        locale: &str,
+    ) -> Result<(), ProxyError> {
+        let Some(route) = &mut self.0 else {
+            return Ok(());
+        };
+        let identity = registration.identity.as_mut().ok_or(ProxyError::Denied)?;
+        let context = &mut route.context;
+        context.locale = locale.to_owned();
+        verify(&route.shared, context).await?;
+        let server = context.server.ok_or_else(unavailable)?;
+        if server != identity.holding || identity.context.server.is_some() {
+            let (subject, epoch, proxy) = route
+                .shared
+                .remote
+                .request::<Binding>(Request::Transfer {
+                    player: identity.player,
+                    epoch: identity.context.epoch.ok_or_else(unavailable)?,
+                    server,
+                    addresses: context.addresses.clone(),
+                })
+                .await
+                .map_err(|_| unavailable())?;
+            if subject != context.subject || proxy != identity.holding {
+                return Err(unavailable());
+            }
+            context.epoch = Some(epoch);
+        }
+        identity.context = context.clone();
+        identity.live.send_replace(context.clone());
+        identity.remember().await;
+        verify(&route.shared, context).await?;
+        registration.publish(context.subject, context.epoch.ok_or_else(unavailable)?);
+        Ok(())
+    }
+
+    /// Keep the viewer language current even when settings change in play.
+    pub(crate) fn set_locale(&mut self, locale: &str) {
+        if let Some(route) = &mut self.0
+            && route.context.locale != locale
+        {
+            route.context.locale = locale.to_owned();
+            route
+                .live
+                .send_modify(|current| current.locale = locale.to_owned());
+        }
+    }
+
+    /// A denied packet is consumed locally. Never re-sign, rewrite or send
+    /// even a prefix of its original bytes to the backend.
+    pub(crate) async fn blocked(
+        &self,
+        packet: ClientPacket<'_>,
+        locale: &str,
+    ) -> Result<Option<String>, ProxyError> {
+        let Some(route) = &self.0 else {
+            return Ok(None);
+        };
+        let action = match packet {
+            ClientPacket::Chat => Check::Chat {
+                channel: "public".into(),
+            },
+            ClientPacket::Command(command) | ClientPacket::ChatCommand(command) => {
+                commands::check(command, &route.shared.channels)
+            }
+            _ => return Ok(None),
+        };
+        let mut context = route.context.clone();
+        context.check = action;
+        context.locale = locale.to_owned();
+        let decision = route
+            .shared
+            .local
+            .lock()
+            .await
+            .cache
+            .check(&context, Timestamp::now())
+            .map_err(|_| ProxyError::Cache)?;
+        Ok((!decision.policy.allowed).then(|| reason(&decision)))
+    }
+}
+
+pub(super) async fn verify(shared: &Shared, context: &CheckContext) -> Result<(), ProxyError> {
+    if context.group.is_none() || context.server.is_none() {
+        return Err(unavailable());
+    }
+    let mut local = shared.local.lock().await;
+    let decision = local
+        .cache
+        .check(context, Timestamp::now())
+        .map_err(|_| ProxyError::Cache)?;
+    if !decision.policy.allowed {
+        return Err(ProxyError::Restricted(reason(&decision)));
+    }
+    if local.catching_up() {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+fn reason(decision: &EdgeDecision) -> String {
+    let PolicyDecision { effects, .. } = &decision.policy;
+    let messages: Vec<_> = effects
+        .iter()
+        .filter(|e| e.blocks || e.kind == SanctionKind::Warn)
+        .map(|e| e.message.as_str())
+        .collect();
+    if messages.is_empty() {
+        "Unable to verify access".into()
+    } else {
+        messages.join("\n")
+    }
+}

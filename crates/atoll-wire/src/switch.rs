@@ -53,8 +53,8 @@ pub fn shutdown() -> Result<Vec<u8>, WireError> {
     encode(&CPlayDisconnect::new(&reason))
 }
 
-/// A packet from the authenticated client. Chat packets and receipts are
-/// forwarded unchanged, in arrival order, only to the backend for that play phase.
+/// A packet from the authenticated client. Forward allowed chat packets and
+/// receipts unchanged, in order, only to the backend for that play phase.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientPacket<'a> {
     /// An unsigned command, without a leading slash.
@@ -67,8 +67,11 @@ pub enum ClientPacket<'a> {
     KnownPacks,
     /// Echoed challenge, in the specified phase.
     KeepAlive(i64),
-    /// Chat message or signed command carrying last-seen metadata.
+    /// Public chat carrying last-seen metadata.
     Chat,
+    /// A signed command or slash-prefixed chat that Pumpkin dispatches as a
+    /// command. Check its route before forwarding the original packet.
+    ChatCommand(&'a str),
     /// Standalone last-seen offset.
     ChatAck,
     /// Initial or renewed signing session.
@@ -340,8 +343,19 @@ impl ClientState {
                     decode::<play::SChatCommand>(packet)?.command,
                 ));
             }
-            (true, sb::play::CHAT_COMMAND_SIGNED | sb::play::CHAT) => {
-                return Ok(ClientPacket::Chat);
+            (true, sb::play::CHAT_COMMAND_SIGNED) => {
+                return Ok(ClientPacket::ChatCommand(
+                    decode::<play::SChatCommandSigned>(packet)?.command,
+                ));
+            }
+            (true, sb::play::CHAT) => {
+                // Match handle_chat_message in the pinned engine. A direct
+                // message sent this way must pass the same check as /msg.
+                let chat = decode::<play::SChatMessage>(packet)?;
+                return Ok(chat
+                    .message
+                    .strip_prefix('/')
+                    .map_or(ClientPacket::Chat, ClientPacket::ChatCommand));
             }
             (true, sb::play::CHAT_ACK) => {
                 if decode::<play::SChatAck>(packet)?.offset.0 < 0 {
@@ -514,6 +528,50 @@ mod tests {
             data: &[b'x'; MAX_CHANNEL_BYTES + 1],
         })?;
         assert!(state.observe(&bad, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn classify_the_command_pumpkin_will_dispatch_before_forwarding() -> Result<(), WireError> {
+        let mut state = ClientState::default();
+        let command = "minecraft:tell Bot hello";
+        assert_eq!(
+            state.observe(&serverbound::command(command)?, true)?,
+            ClientPacket::Command(command)
+        );
+        let mut signed = encode(&play::SChatCommandSigned {
+            command,
+            timestamp: 5,
+            salt: 3,
+            argument_signatures: vec![play::ArgumentSignature {
+                name: "message",
+                signature: &[7; 256],
+            }],
+            message_count: VarInt(1),
+            acknowledged: &[1, 0, 0],
+            checksum: 27,
+        })?;
+        assert_eq!(
+            state.observe(&signed, true)?,
+            ClientPacket::ChatCommand(command)
+        );
+        signed.pop();
+        assert!(state.observe(&signed, true).is_err());
+        let mut slash = serverbound::chat(&format!("/{command}"))?;
+        assert_eq!(
+            state.observe(&slash, true)?,
+            ClientPacket::ChatCommand(command)
+        );
+        slash.push(0);
+        assert!(state.observe(&slash, true).is_err());
+        assert_eq!(
+            state.observe(&serverbound::chat("//wand")?, true)?,
+            ClientPacket::ChatCommand("/wand")
+        );
+        assert_eq!(
+            state.observe(&serverbound::chat(" /msg")?, true)?,
+            ClientPacket::Chat
+        );
         Ok(())
     }
 

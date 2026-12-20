@@ -11,6 +11,7 @@ pub(crate) struct Traffic {
 }
 
 pub(crate) struct Metrics {
+    pub(crate) sanctions: Enforcement,
     pub(crate) registry: Arc<Registry>,
     pub(crate) client: Traffic,
     pub(crate) backend: Traffic,
@@ -33,6 +34,14 @@ pub(crate) struct Metrics {
     io: Counter,
 }
 
+#[derive(Clone)]
+pub(crate) struct Enforcement {
+    pub(crate) lag: Gauge,
+    pub(crate) age: Gauge,
+    pub(crate) synchronized: Gauge,
+    pub(crate) latency: Histogram,
+}
+
 impl Metrics {
     pub(crate) fn new() -> Result<Self, MetricError> {
         let mut registry = Registry::default();
@@ -40,6 +49,15 @@ impl Metrics {
         limbo.set(0.0);
         Ok(Self {
             routing: RoutingMetrics::new(&mut registry)?,
+            sanctions: Enforcement {
+                lag: registry.gauge("atoll_proxy_sanction_feed_lag")?,
+                age: registry.gauge("atoll_proxy_sanction_cache_age_seconds")?,
+                synchronized: registry.gauge("atoll_proxy_sanction_synchronized")?,
+                latency: registry.histogram(
+                    "atoll_proxy_sanction_disconnect_seconds",
+                    LATENCY_BUCKETS_SECONDS,
+                )?,
+            },
             switches: registry.counter("atoll_proxy_switches_total")?,
             switch_failures: registry.counter("atoll_proxy_switch_failures_total")?,
             fallbacks: registry.counter("atoll_proxy_fallbacks_total")?,
@@ -80,10 +98,13 @@ impl Metrics {
         let (counter, reason) = match error {
             ProxyError::Version => (&self.version, "version"),
             ProxyError::Auth(_) => (&self.auth, "auth"),
-            ProxyError::Backend => (&self.unavailable, "backend"),
+            ProxyError::Backend | ProxyError::Full => (&self.unavailable, "backend"),
             ProxyError::Timeout => (&self.timeout, "timeout"),
             ProxyError::Limit => (&self.overload, "limit"),
-            ProxyError::Refused(_) | ProxyError::Denied => (&self.denied, "denied"),
+            ProxyError::Refused(_) | ProxyError::Restricted(_) | ProxyError::Denied => {
+                (&self.denied, "denied")
+            }
+            ProxyError::Cache => (&self.unavailable, "sanctions"),
             ProxyError::Io(_) | ProxyError::Wire(atoll_wire::WireError::Io(_)) => (&self.io, "io"),
             _ => (&self.protocol, "protocol"),
         };

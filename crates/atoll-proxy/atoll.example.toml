@@ -9,7 +9,7 @@ login_timeout_ms = 10000
 max_connections = 512
 secret_file = "data/forwarding.secret"
 
-# Order matters. Mark ready only after the backend is up and reachable.
+# Mark ready only after the backend is up and reachable. Ties use replica IDs.
 [[backends]]
 replica = "lobby"
 generation = 1
@@ -17,6 +17,25 @@ endpoint = "localhost:25566"
 ready = true
 capacity = 20
 connections = 0
+# When enabling sanctions, set both IDs from the control directory on
+# every backend. Keep the replica name for /server and /send.
+# group = "<group id>"
+# instance = "<instance id>"
+
+# Optional. Replace the placeholders and provision the two private files
+# before enabling this table. Give each proxy its own writable data directory.
+# [sanctions]
+# network = "<network id>"
+# endpoint = "https://control.example"
+# data_dir = "data/proxy"
+# freshness_ms = 30000
+# token_file = "data/proxy.token"
+# address_key_file = "data/address.key"
+#
+# Map every custom chat command and alias to its canonical channel.
+# [sanctions.channels]
+# auction = "market"
+# "trade:offer" = "market"
 
 [server]
 data_dir = "data/lobby"

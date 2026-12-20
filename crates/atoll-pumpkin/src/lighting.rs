@@ -1,0 +1,311 @@
+//! Validate native light once, before admitting players. No generator or
+//! propagation queues are needed by a static server.
+
+use std::{fs, path::Path, sync::atomic::Ordering};
+
+use pumpkin_data::{BlockDirection, BlockStateId, chunk::ChunkStatus, dimension::Dimension};
+use pumpkin_world::{
+    chunk::{
+        ChunkData, ChunkLight,
+        format::{
+            anvil::{CHUNK_COUNT, REGION_SIZE},
+            pump::PumpFile,
+        },
+        io::{
+            RegionFile,
+            converter::{RegionFormat, parse_region_file_name},
+        },
+        palette::BlockPalette,
+    },
+    chunk_system::ChunkPos,
+    level::Level,
+    lighting::{LightEngine, decayed, sky_descended},
+};
+
+use crate::{EngineError, RunningEngine, setup_error};
+
+/// The adapter enables only the overworld. Visit one chunk at a time from the
+/// locked base, using the same legacy/canonical path selection as the loader.
+/// Return whether a complete chunk covers the configured spawn.
+pub(crate) fn validate_snapshot(root: &Path, [sx, _, sz]: [i32; 3]) -> Result<bool, EngineError> {
+    let spawn = ChunkPos::new(sx.div_euclid(16), sz.div_euclid(16));
+    let mut present = false;
+    let regions = Level::dimension_folder(root, &Dimension::OVERWORLD).join("region");
+    if !regions.try_exists()? {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(regions)? {
+        let entry = entry?;
+        let Some((region, RegionFormat::Pump)) =
+            entry.file_name().to_str().and_then(parse_region_file_name)
+        else {
+            continue;
+        };
+        let first = |coord: i32| {
+            coord
+                .checked_mul(REGION_SIZE as i32)
+                .ok_or(EngineError::InvalidConfig("region coordinate out of range"))
+        };
+        let (x, z) = (first(region.x)?, first(region.y)?);
+        let file = PumpFile::open_read_only(&entry.path(), region).map_err(setup_error)?;
+        for index in 0..CHUNK_COUNT {
+            let Some(frame) = file.read_chunk(index).map_err(setup_error)? else {
+                continue;
+            };
+            let pos = ChunkPos::new(
+                x + (index % REGION_SIZE) as i32,
+                z + (index / REGION_SIZE) as i32,
+            );
+            let bytes = PumpFile::decode_chunk(frame).map_err(setup_error)?;
+            let chunk = ChunkData::internal_from_pump_bytes(&bytes, pos).map_err(setup_error)?;
+            // Generation saves unfinished neighbours. A stored-only worker
+            // refuses those tickets before publishing any terrain.
+            if chunk.status == ChunkStatus::Full {
+                validate_chunk(&chunk)?;
+                present |= pos == spawn;
+            }
+        }
+    }
+    Ok(present)
+}
+
+fn validate_chunk(chunk: &ChunkData) -> Result<(), EngineError> {
+    let dimension = Dimension::OVERWORLD;
+    let count = dimension.height as usize / 16;
+    let light = chunk
+        .light_engine
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let blocks = chunk
+        .section
+        .block_sections
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !chunk.light_populated.load(Ordering::Relaxed)
+        || chunk.section.min_y != dimension.min_y
+        || blocks.len() != count
+        || light.sky_light.len() != count
+        || light.block_light.len() != count
+    {
+        return Err(EngineError::InvalidConfig(
+            "lobby requires baked overworld light in every complete chunk",
+        ));
+    }
+
+    // Skip the common run of empty sections above the map. A source just
+    // below an empty section may still light its bottom cells.
+    let mut open = true;
+    for section in (0..count).rev() {
+        open &= blocks[section].non_air_block_count() == 0
+            && light.sky_light[section].uniform_level() == Some(15)
+            && light.block_light[section].uniform_level() == Some(0);
+        if open && (section == 0 || light.block_light[section - 1].uniform_level() == Some(0)) {
+            continue;
+        }
+        for y in section * 16..(section + 1) * 16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    if !valid_cell(&blocks, &light, x, y, z) {
+                        return Err(EngineError::InvalidConfig(
+                            "lobby snapshot light disagrees with block opacity, emission or propagation",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Check the local fixed point of both vanilla light layers. Incoming light
+// across a horizontal chunk edge is bounded by the brightest possible neighbour.
+// This keeps validation independent of region order and map size.
+fn valid_cell(blocks: &[BlockPalette], light: &ChunkLight, x: usize, y: usize, z: usize) -> bool {
+    let at = |x: usize, y: usize, z: usize| {
+        (
+            blocks[y / 16].get(x, y % 16, z).to_state(),
+            light.sky_light[y / 16].get(x, y % 16, z),
+            light.block_light[y / 16].get(x, y % 16, z),
+        )
+    };
+    let (state, sky, block) = at(x, y, z);
+    if state.opacity == 15 {
+        return (sky, block) == (0, state.luminance);
+    }
+    let (mut expected_sky, mut expected_block, mut outside) = (0, state.luminance, 0);
+    for face in BlockDirection::all() {
+        let delta = face.to_offset();
+        let (nx, ny, nz) = (x as i32 + delta.x, y as i32 + delta.y, z as i32 + delta.z);
+        if !(0..16).contains(&nx) || !(0..16).contains(&nz) {
+            outside = decayed(15, state.opacity);
+            continue;
+        }
+        if ny < 0 {
+            continue;
+        }
+        let (from, source_sky, source_block) = if ny as usize == blocks.len() * 16 {
+            (BlockStateId::AIR.to_state(), 15, 0)
+        } else {
+            at(nx as usize, ny as usize, nz as usize)
+        };
+        let opacity =
+            if from.use_shape_for_light_occlusion() || state.use_shape_for_light_occlusion() {
+                LightEngine::get_light_dampening_into(from, state, face.opposite(), state.opacity)
+            } else {
+                state.opacity
+            };
+        expected_block = expected_block.max(decayed(source_block, opacity));
+        expected_sky = expected_sky.max(if face == BlockDirection::Up {
+            sky_descended(source_sky, opacity)
+        } else {
+            decayed(source_sky, opacity)
+        });
+    }
+    (expected_sky..=expected_sky.max(outside)).contains(&sky)
+        && (expected_block..=expected_block.max(outside)).contains(&block)
+}
+
+impl RunningEngine {
+    /// Sample the overworld's raw (sky, block) light levels at a block. Each
+    /// value is in 0..=15 before time-of-day or weather darkening.
+    pub async fn light_at(&self, x: i32, y: i32, z: i32) -> Result<(u8, u8), EngineError> {
+        let worlds = self.server.worlds.load_full();
+        let level = &worlds.first().ok_or(EngineError::ChunkUnavailable)?.level;
+        let pos = ChunkPos::new(x.div_euclid(16), z.div_euclid(16));
+        let (x, z) = (x.rem_euclid(16) as usize, z.rem_euclid(16) as usize);
+        level
+            .try_get_or_fetch_chunk(pos, |chunk| {
+                let y = usize::try_from(y.checked_sub(chunk.section.min_y)?).ok()?;
+                let light = chunk
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Some((
+                    light.sky_light.get(y / 16)?.get(x, y % 16, z),
+                    light.block_light.get(y / 16)?.get(x, y % 16, z),
+                ))
+            })
+            .await
+            .flatten()
+            .ok_or(EngineError::ChunkUnavailable)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::sync::PoisonError;
+
+    use pumpkin_data::Block;
+    use pumpkin_world::chunk::format::LightContainer;
+
+    use super::*;
+    use crate::{WorldKind, world};
+
+    // Two stone pillars for the collision lanes, plus an isolated opaque
+    // emitter above them. In air the block layer is a Manhattan-distance
+    // gradient. Each shadowed column has an open neighbour (sky 14).
+    fn terrain() -> ChunkData {
+        let mut chunk = ChunkData::empty(0, 0);
+        for z in [8, 10] {
+            for y in [64, 65] {
+                chunk.set_block_absolute_y(7, y, z, Block::STONE.default_state.id);
+            }
+        }
+        chunk.set_block_absolute_y(8, 80, 8, Block::GLOWSTONE.default_state.id);
+        let light = chunk
+            .light_engine
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+        light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+        for (x, z, bottom, top) in [(7, 8, 128, 129), (7, 10, 128, 129), (8, 8, 144, 144)] {
+            for y in 0..=top {
+                light.sky_light[y / 16].set(x, y % 16, z, if y < bottom { 14 } else { 0 });
+            }
+        }
+        for y in 130_usize..=158 {
+            for z in 0_usize..16 {
+                for x in 0_usize..16 {
+                    let distance = x.abs_diff(8) + y.abs_diff(144) + z.abs_diff(8);
+                    light.block_light[y / 16].set(
+                        x,
+                        y % 16,
+                        z,
+                        15_u8.saturating_sub(distance as u8),
+                    );
+                }
+            }
+        }
+        chunk.light_populated.store(true, Ordering::Relaxed);
+        chunk
+    }
+
+    pub(crate) fn publish(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        write_snapshot(root, &terrain())
+    }
+
+    fn write_snapshot(root: &Path, chunk: &ChunkData) -> Result<(), Box<dyn std::error::Error>> {
+        world::prepare(root, &Default::default(), WorldKind::Void)?;
+        let regions = root.join("dimensions/minecraft/overworld/region");
+        fs::create_dir_all(&regions)?;
+        let pos = ChunkPos::new(0, 0);
+        let mut file = PumpFile::open(&regions.join(PumpFile::file_name(pos)), pos)?;
+        let payload = chunk.internal_to_pump_bytes()?;
+        file.stage_chunk(0, PumpFile::encode_chunk(payload, &())?);
+        file.flush(true)?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refuse_unlit_snapshot_before_startup() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("published");
+        let chunk = terrain();
+        chunk.light_populated.store(false, Ordering::Relaxed);
+        write_snapshot(&source, &chunk)?;
+        let mut settings = crate::Distro::Lobby.settings();
+        settings.storage.source = Some(source);
+        settings.data_dir = directory.path().join("instance");
+        settings.online_mode = false;
+        settings.port = 0;
+        assert!(matches!(
+            crate::Engine::start(settings).await,
+            Err(EngineError::InvalidConfig(reason)) if reason.contains("baked overworld light")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn check_coverage_of_the_spawn_chunk() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        publish(directory.path())?;
+        assert!(validate_snapshot(directory.path(), [15, 64, 0])?);
+        assert!(!validate_snapshot(directory.path(), [-1, 64, 0])?);
+        Ok(())
+    }
+
+    #[test]
+    fn reject_missing_and_inconsistent_layers() -> Result<(), EngineError> {
+        let mut chunk = terrain();
+        validate_chunk(&chunk)?;
+        chunk.light_populated.store(false, Ordering::Relaxed);
+        assert!(validate_chunk(&chunk).is_err());
+        chunk.light_populated.store(true, Ordering::Relaxed);
+        // Even a well-formed 4-bit array can be wrong for these blocks.
+        chunk
+            .light_engine
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .block_light[9]
+            .set(9, 0, 8, 13);
+        assert!(validate_chunk(&chunk).is_err());
+        let light = chunk
+            .light_engine
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        light.block_light[9].set(9, 0, 8, 14);
+        light.sky_light[8].set(7, 1, 8, 15);
+        assert!(validate_chunk(&chunk).is_err());
+        Ok(())
+    }
+}

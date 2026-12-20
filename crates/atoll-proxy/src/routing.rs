@@ -7,10 +7,14 @@ use std::{
 };
 
 use atoll_routing::{Purpose, Rejection, Replica, RouteRequest};
+use atoll_types::{InstanceId, moderation::Check};
 use atoll_wire::PROTOCOL_VERSION;
 use uuid::Uuid;
 
-use crate::{Backend, Proxy, SwitchError};
+use crate::{
+    Backend, Proxy, ProxyError,
+    sanctions::{Gate, Identity},
+};
 
 fn now() -> u64 {
     SystemTime::now()
@@ -42,6 +46,7 @@ impl LocalPressure {
 
 pub(super) struct Assignment<'a> {
     proxy: &'a Proxy,
+    pub(super) gate: Gate,
     pub(super) backend: Backend,
     request: RouteRequest,
     confirmed: bool,
@@ -87,6 +92,8 @@ impl Assignment<'_> {
                 && b.generation == old.generation
                 && b.endpoint == old.endpoint
                 && b.group == old.group
+                && b.instance == old.instance
+                && b.routing_group == old.routing_group
                 && b.lobby == old.lobby
                 && b.release == old.release
                 && view
@@ -156,25 +163,70 @@ impl Proxy {
         request
     }
 
-    pub(super) fn assign(
+    pub(super) async fn assign(
         &self,
         mut request: RouteRequest,
         source: Option<SocketAddr>,
         failed: &[(String, u64)],
-    ) -> Result<Assignment<'_>, SwitchError> {
+        identity: Option<&Identity>,
+        action: Check,
+    ) -> Result<Assignment<'_>, ProxyError> {
         let view = self.directory.snapshot();
+        // Standalone directories can give a trusted instance a short replica
+        // name. Managed directories already use the canonical instance ID.
+        if let Some(name) = &request.instance
+            && let Ok(id) = name.parse::<InstanceId>()
+            && !view.backends().iter().any(|b| b.replica == *name)
+            && let Some(backend) = view.backends().iter().find(|b| b.instance == Some(id))
+        {
+            request.instance = Some(backend.replica.clone());
+        }
+
+        // Check the actual destination scope before routing. A restriction on
+        // one group must neither spend a retry nor hide another allowed group.
+        // Never hold the local seat lock while consulting the sanction cache.
+        let mut admitted = Vec::with_capacity(view.backends().len());
+        let mut denial = None;
+        for b in view.backends() {
+            if source == Some(b.endpoint)
+                || failed
+                    .iter()
+                    .any(|(name, generation)| *name == b.replica && *generation == b.generation)
+            {
+                request.excluded.push(b.replica.clone());
+            }
+            if identity.is_some() {
+                if request.instance.as_ref().is_some_and(|id| *id != b.replica)
+                    || request
+                        .group
+                        .as_ref()
+                        .is_some_and(|group| *group != b.effective_group())
+                    || (request.purpose == Purpose::Fallback && !b.lobby)
+                    || request.excluded.contains(&b.replica)
+                {
+                    continue;
+                }
+                let gate = Gate::new(identity, Some(b), action.clone());
+                if let Err(error) = gate.verify().await {
+                    denial = Some(error);
+                    continue;
+                }
+            }
+            admitted.push(b);
+        }
+        if admitted.is_empty()
+            && let Some(error) = denial
+        {
+            return Err(error);
+        }
         let mut assigned = self
             .assigned
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let candidates: Vec<_> = view
-            .backends()
+        let candidates: Vec<_> = admitted
             .iter()
             .map(|b| {
                 let key = (b.replica.clone(), b.generation);
-                if source == Some(b.endpoint) || failed.contains(&key) {
-                    request.excluded.push(b.replica.clone());
-                }
                 assigned.get(&key).copied().unwrap_or_default().candidate(b)
             })
             .collect();
@@ -187,15 +239,14 @@ impl Proxy {
                 .iter()
                 .any(|entry| entry.reason == Rejection::Full)
             {
-                return Err(SwitchError::Full);
+                return Err(ProxyError::Full);
             }
-            return Err(SwitchError::Unavailable);
+            return Err(ProxyError::Backend);
         };
-        let backend = view
-            .backends()
-            .iter()
+        let backend = admitted
+            .into_iter()
             .find(|b| b.replica == selected.replica && b.generation == selected.generation)
-            .ok_or(SwitchError::Unavailable)?;
+            .ok_or(ProxyError::Backend)?;
         // Exactly this socket owns one unit of local pressure. Party size is a
         // fit constraint. Only the admission authority can hold party seats.
         assigned
@@ -204,6 +255,7 @@ impl Proxy {
             .pending += 1;
         Ok(Assignment {
             proxy: self,
+            gate: Gate::new(identity, Some(backend), action),
             backend: backend.clone(),
             request,
             confirmed: false,
@@ -231,21 +283,30 @@ mod tests {
             Arc::new(MojangVerifier::new()?),
         )
         .await?;
-        let first = proxy.assign(RouteRequest::default(), None, &[])?;
+        let first = proxy
+            .assign(RouteRequest::default(), None, &[], None, Check::Login)
+            .await?;
         assert!(first.current());
         assert!(matches!(
-            proxy.assign(RouteRequest::default(), None, &[]),
-            Err(SwitchError::Full)
+            proxy
+                .assign(RouteRequest::default(), None, &[], None, Check::Login)
+                .await,
+            Err(ProxyError::Full)
         ));
         drop(first);
-        assert!(proxy.assign(RouteRequest::default(), None, &[]).is_ok());
+        assert!(
+            proxy
+                .assign(RouteRequest::default(), None, &[], None, Check::Login)
+                .await
+                .is_ok()
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn a_drained_group_goes_to_limbo_without_taking_a_seat() -> anyhow::Result<()> {
         let backends = ["lobby-a", "lobby-b"].map(|name| Backend {
-            group: "lobbies".into(),
+            routing_group: "lobbies".into(),
             draining: true,
             ..Backend::ready(name, 1, (Ipv4Addr::LOCALHOST, 25566).into(), 20)
         });
@@ -263,7 +324,7 @@ mod tests {
         let profile = Profile::offline("Waiting");
         let route = proxy.route_request(profile.id, "localhost", Purpose::Join);
         let (target, _) = proxy
-            .initial(&profile, Ipv4Addr::LOCALHOST.into(), route)
+            .initial(&profile, Ipv4Addr::LOCALHOST.into(), None, route)
             .await?;
         assert!(target.server.is_none());
         assert!(

@@ -32,7 +32,8 @@ A server list ping needs no account or internet access.
   Use a separate writable directory outside the checkout for each instance.
 - `world` selects `"void"` or `"flat"` when creating a world. An existing
   world's generator takes precedence. Access lists and the user cache live
-  under `data_dir/data/` even when the map is read-only.
+  under `data_dir/data/`. Lobby only reads existing access lists and skips
+  the user cache.
 - Ctrl-C and, on Unix, SIGTERM close admission immediately. Set
   `drain_grace_seconds` in `[server]` to let connected players leave before
   the server disconnects them (default 0). The server then logs the save or
@@ -120,6 +121,33 @@ in online mode for public use. See [the proxy guide](../atoll-proxy/README.md),
 [the engine adapter](../atoll-pumpkin/src/lib.rs) and
 [Velocity verification](../../vendor/pumpkin/crates/pumpkin-core/src/net/proxy/velocity.rs).
 
+### Sanctions on managed sessions
+
+For network sanctions, require forwarding and admit traffic only from
+[proxies](../atoll-proxy/README.md) using the network's moderation feed.
+Keep the backend listener private. A standalone server accepting direct
+logins has no network policy replica. The runtime can require the
+[`velocity` capability](src/runtime.rs) to reject a template that omits
+forwarding.
+
+The proxy checks player chat and commands before forwarding them, including
+signed commands and the [pinned aliases](../atoll-proxy/src/commands.rs).
+Register custom chat commands and their aliases with the proxy before
+enabling them. The [engine adapter](../atoll-pumpkin/src/config.rs) disables
+plugins. This server starts [the engine](../atoll-pumpkin/src/lib.rs) without
+mutable plugin handlers and has no separate player chat dispatcher.
+[`TickContext::broadcast`](../atoll-pumpkin/src/tick.rs) is a trusted system
+announcement. Never use it to relay player text.
+
+The edge cannot inspect commands generated inside a backend, such as
+datapack functions, or changes made by a future command preprocessor.
+Before enabling extensions that act for players, the adapter needs a final
+policy hook after [chat mutation](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/play/chat_message.rs)
+and [command preprocessing](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/play/chat_command.rs).
+Send programmatic player messages through the same
+[final channel check](../../docs/architecture/chat.md#part-b-integration)
+with the authenticated sender and current session.
+
 ## Build inputs and offline test
 
 The first build needs the Cargo dependencies and the matching vanilla server
@@ -157,7 +185,7 @@ from the instance's writable paths.
 | `mode` | What happens to changes |
 |---|---|
 | `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
-| `"read-only"` | The server reads from `source` and uses temporary storage under `data_dir`. Omit `source` with `missing_chunks = "empty"` for a disposable void. Players can change the live world. Changes are discarded. Omit `directory` and `writer_generation`. |
+| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens no temporary world. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
 To run a match on a published arena, replace the example's storage table.

@@ -575,8 +575,12 @@ impl MobEntity {
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
     #[cfg(feature = "mob-ai")]
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
-        if !self.host_allows_ai() {
-            return;
+        {
+            let world = self.living_entity.entity.world.load();
+            if !world.level.capabilities.mob_ai {
+                return;
+            }
+            world.level.work.mob_ai_steps.fetch_add(1, Relaxed);
         }
         self.living_entity.no_action_time.fetch_add(1, Relaxed);
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);

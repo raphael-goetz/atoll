@@ -30,6 +30,32 @@ pub struct VanillaData {
 }
 
 impl VanillaData {
+    /// Honor pre-provisioned access lists without creating, repairing or
+    /// expiring records on disk. A malformed list fails the launch.
+    pub(crate) fn read_only(directory: &Path) -> std::io::Result<Self> {
+        fn read<T: LoadJSONConfiguration + Default + for<'de> Deserialize<'de>>(
+            directory: &Path,
+        ) -> std::io::Result<RwLock<T>> {
+            let mut list: T = match fs::read(directory.join(T::get_path())) {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|_| std::io::Error::other("invalid server access list"))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => T::default(),
+                Err(error) => return Err(error),
+            };
+            // An explicit empty directory disables automatic saves, including
+            // ban-list expiry. None would fall back to the process directory.
+            list.set_directory(PathBuf::new());
+            Ok(RwLock::new(list))
+        }
+        Ok(Self {
+            banned_ip_list: read(directory)?,
+            banned_player_list: read(directory)?,
+            operator_config: read(directory)?,
+            whitelist_config: read(directory)?,
+            user_cache: RwLock::default(),
+        })
+    }
+
     #[must_use]
     pub fn load() -> Self {
         Self::load_from(Path::new(DATA_FOLDER))
@@ -126,6 +152,9 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
         let data_dir = self.directory();
+        if data_dir.as_os_str().is_empty() {
+            return;
+        }
         if let Err(err) = fs::create_dir_all(data_dir) {
             warn!(%err, "Could not create data directory");
             return;

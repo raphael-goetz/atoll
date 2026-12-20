@@ -33,13 +33,15 @@ use crate::{
     exchange::SERVER_NAME, read_varint,
 };
 
-/// The only two supported entry paths. Transfers require separate admission.
+/// The client's requested entry path. No intent proves identity or admission.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
     /// Status works across versions.
     Status,
     /// The advertised gameplay protocol.
     Login(i32),
+    /// A native transfer must authenticate and pass admission again.
+    Transfer(i32),
 }
 
 /// Check the handshake and discard the untrusted virtual host.
@@ -58,6 +60,7 @@ pub fn handshake_with_host(packet: &[u8]) -> Result<(Intent, String), WireError>
     let intent = match hello.next_state {
         ConnectionState::Status => Intent::Status,
         ConnectionState::Login => Intent::Login(hello.protocol_version.0),
+        ConnectionState::Transfer => Intent::Transfer(hello.protocol_version.0),
         _ => return Err(WireError::Invalid("unsupported handshake intent")),
     };
     Ok((intent, hello.server_address.into_string()))
@@ -333,6 +336,21 @@ mod tests {
 
     use super::*;
     use crate::{serverbound as actions, write_varint};
+
+    #[test]
+    fn transfer_preserves_intent_and_validates_the_routing_host() -> Result<(), WireError> {
+        let host = "play.example.invalid";
+        let packet = actions::transfer_handshake(host, 25565, PROTOCOL_VERSION)?;
+        assert_eq!(handshake(&packet)?, Intent::Transfer(PROTOCOL_VERSION));
+        assert_eq!(
+            handshake_with_host(&packet)?,
+            (Intent::Transfer(PROTOCOL_VERSION), host.to_owned())
+        );
+        let invalid =
+            actions::transfer_handshake("play\n.example.invalid", 25565, PROTOCOL_VERSION)?;
+        assert!(handshake_with_host(&invalid).is_err());
+        Ok(())
+    }
 
     #[test]
     fn rsa_layout_stays_separate_from_pinned_key_exchange() -> Result<(), WireError> {

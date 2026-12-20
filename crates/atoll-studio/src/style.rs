@@ -2,12 +2,11 @@
 
 pub(super) const STUDIO_CSS: &str = r#"
 .studio-entry { min-block-size:100dvh; display:grid; align-content:center; justify-items:center; padding:var(--space-4);
-  background:radial-gradient(ellipse at 50% 0%, var(--selected), transparent 62%), var(--canvas) }
+  background:var(--canvas) }
 .studio-form { inline-size:min(100%, 28rem); padding:var(--space-8); gap:var(--space-6);
-  border:1px solid var(--border); background:var(--surface); border-radius:var(--radius-dialog) }
-.studio-form header { padding-block-end:var(--space-4); border-block-end:1px solid var(--border) }
-.studio-form header strong { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
-.studio-form header button, .studio-freshness > div { margin-inline-start:auto }
+  border:var(--stroke-hairline) solid var(--card-edge); background:var(--card); border-radius:var(--radius-dialog) }
+.studio-form header { padding-block-end:var(--space-4); border-block-end:var(--stroke-hairline) solid var(--border) }
+.studio-freshness > div { margin-inline-start:auto }
 .studio-form form > p:not([role]),.studio-setup p,.studio-waiting { color:var(--muted) }
 .studio-form form h1 { margin-block-end:calc(-1 * var(--space-2)) }
 .studio-form summary, .studio-overview summary, .studio-console summary { padding-block:var(--space-2); color:var(--accent) }
@@ -22,8 +21,7 @@ pub(super) const STUDIO_CSS: &str = r#"
 .studio-metrics > * { grid-column:span 4 }
 .studio-waiting { display:grid; justify-items:center; text-align:center; gap:var(--space-3); padding-block:var(--space-8) }
 .studio-topics { margin:0; padding-inline-start:var(--space-5) }
-.studio-overview .ui-data-scroll th { font-weight:normal }
-.studio-overview .ui-data-scroll tr > :last-child { text-align:end; color:var(--muted) }
+.studio-overview .ui-data-scroll td { color:var(--muted) }
 @media (width < 1200px) {
   .studio-metrics > :last-child { grid-column:1 / -1 }
 }
@@ -37,7 +35,6 @@ pub(super) const STUDIO_CSS: &str = r#"
 .studio-groups-pager { padding-block:var(--space-2) }
 .studio-groups-pager > span { margin-inline-end:auto }
 .studio-groups .ui-data-scroll :is(th,td) { padding-block:var(--space-2) }
-.studio-groups .ui-data-scroll tr > :is(:nth-child(2),:nth-child(3)) { text-align:end }
 .studio-groups th > span { display:block }
 .studio-groups th > details { display:none }
 .studio-groups summary { color:var(--accent); padding-block:var(--space-1h); cursor:pointer }
@@ -53,12 +50,13 @@ pub(super) const STUDIO_CSS: &str = r#"
 .map-library > .ui-row .ui-field { flex:1 1 16rem; max-inline-size:32rem }
 .map-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr)); gap:var(--space-4) }
 .map-card,.map-inspector,.map-scene {
-  border:1px solid var(--border); border-radius:var(--radius-panel); background:var(--surface) }
-.map-card { overflow:hidden }
+  border:var(--stroke-hairline) solid var(--border); border-radius:var(--radius-panel); background:var(--surface) }
+.map-card { overflow:hidden; background:var(--card); border-color:var(--card-edge) }
+.map-card:is(:hover,:focus-within) { border-color:var(--card-edge-hover) }
 .map-card > .ui-stack,.map-scene,.map-inspector { padding:var(--space-4) }
 .map-card > .ui-stack,.map-scene,.map-inspector .ui-stack { gap:var(--space-3) }
 .map-thumb { display:grid; place-items:center; aspect-ratio:16/9; color:var(--muted);
-  border-block-end:1px solid var(--border); background:var(--canvas) }
+  border-block-end:var(--stroke-hairline) solid var(--border); background:var(--canvas) }
 .map-thumb canvas { object-fit:contain; inline-size:100%; block-size:100%; min-block-size:0; image-rendering:pixelated }
 .map-card a,.map-title a,.map-page summary { min-block-size:var(--size-sm); color:var(--accent) }
 .map-title { gap:var(--space-3) }
@@ -70,15 +68,14 @@ pub(super) const STUDIO_CSS: &str = r#"
 .map-stage { position:relative; block-size:clamp(20rem,54dvh,53rem); background:var(--canvas); border-radius:var(--radius-control) }
 .map-stage canvas { display:block; inline-size:100%; block-size:100%; touch-action:none;
   cursor:crosshair; border-radius:inherit }
-.map-stage canvas:focus-visible { outline:3px solid var(--focus); outline-offset:3px }
 .map-overlay { position:absolute; inset:0; inline-size:100%; block-size:100%; pointer-events:none; overflow:hidden }
 .map-reticle { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); pointer-events:none;
   font:var(--type-subhead); color:var(--text); text-shadow:0 0 2px var(--canvas),0 0 4px var(--canvas) }
 .map-coordinates { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--space-2) }
 .map-camera-settings .ui-row { align-items:end }
 .map-camera-settings ul,.map-inspector ul { padding:0; list-style:none; margin:0 }
-.map-inspector li,.map-progress,.map-inspector > section { border-block-start:1px solid var(--border); padding-block-start:var(--space-3) }
-.map-inspector textarea { inline-size:100%; background:var(--canvas); border:1px solid var(--border);
+.map-inspector li,.map-progress,.map-inspector > section { border-block-start:var(--stroke-hairline) solid var(--border); padding-block-start:var(--space-3) }
+.map-inspector textarea { inline-size:100%; background:var(--canvas); border:var(--stroke-hairline) solid var(--edge);
   border-radius:var(--radius-control); padding:var(--space-2); font:var(--type-code) }
 .map-inspector { max-block-size:80dvh; overflow:auto; scrollbar-gutter:stable }
 .map-placeholder { display:grid; place-items:center; min-block-size:20rem; color:var(--muted); text-align:center }
