@@ -63,6 +63,8 @@ pub fn stylesheet() -> String {
         controls::CSS,
         data::CSS,
         panes::CSS,
+        panes::EDITOR_CSS,
+        panes::SPLIT_CSS,
     ]
     .join("\n")
 }
