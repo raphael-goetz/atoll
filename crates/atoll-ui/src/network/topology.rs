@@ -41,6 +41,9 @@ pub struct PlayerFlow {
 /// Selecting a node in either view emits the same stable ID. A narrow
 /// container shows a stacked list of the same routes. Pass a reason to block selection without
 /// blocking inspection. The owner decides when to replace the snapshot.
+/// For an inventory without transfer telemetry, pass `instances_only` with
+/// empty `flows`. This omits destination claims and transfer-specific controls.
+/// Pass `selected_id` to control selection alongside an external inspector.
 #[component]
 pub fn TopologyGraph(
     id: String,
@@ -49,22 +52,29 @@ pub fn TopologyGraph(
     nodes: Vec<TopologyNode>,
     flows: Vec<PlayerFlow>,
     initial_selected: Option<String>,
+    selected_id: Option<String>,
     #[props(default)] on_select: EventHandler<String>,
     #[props(default = true)] show_data: bool,
     disabled_reason: Option<String>,
+    #[props(default)] instances_only: bool,
 ) -> Element {
-    let mut selected = use_signal(|| initial_selected);
+    let instances_only = instances_only && flows.is_empty();
+    let mut local = use_signal(|| initial_selected);
+    let controlled = selected_id.is_some();
+    let selected = selected_id.or_else(|| local.read().clone());
     let disabled = disabled_reason.is_some();
     let choose = use_callback(move |key: String| {
         if !disabled {
-            selected.set(Some(key.clone()));
+            if !controlled {
+                local.set(Some(key.clone()));
+            }
             on_select.call(key);
         }
     });
     if nodes.is_empty() && flows.is_empty() {
         return rsx! {
             EmptyState { title: "No instances", kind: EmptyKind::FirstUse, compact: true,
-                guidance: "Start an instance to see its routes." }
+                guidance: if instances_only { "Start an instance to see it here." } else { "Start an instance to see its routes." } }
         };
     }
     let layout = Layout::build(&nodes, &flows);
@@ -77,11 +87,20 @@ pub fn TopologyGraph(
         routes.entry(&flow.from).or_default().push(flow);
     }
     let expanded = show_data || layout.is_err();
+    let caption = if instances_only {
+        period
+    } else {
+        format!("Player transfers · {period}")
+    };
+    let mut headers = vec!["Instance", "Role", "Health"];
+    if !instances_only {
+        headers.extend(["Destination", "Players"]);
+    }
     let select_node = |node: &TopologyNode| {
         let key = node.id.clone();
         rsx! {
             Button { label: node.label.clone(), size: ControlSize::Small,
-                variant: ButtonVariant::Link, pressed: selected.read().as_ref() == Some(&node.id),
+                variant: ButtonVariant::Link, pressed: selected.as_ref() == Some(&node.id),
                 disabled, described_by: disabled.then(|| format!("{id}-reason")),
                 on_press: move |_| choose.call(key.clone())
             }
@@ -102,7 +121,7 @@ pub fn TopologyGraph(
         section { class: "ui-chart ui-topology", id: "{id}",
             div { class: "ui-chart-head",
                 h3 { class: "ui-data-heading", "{title}" }
-                span { class: "ui-data-caption", "Player transfers · {period}" }
+                span { class: "ui-data-caption", "{caption}" }
             }
             if let Some(reason) = disabled_reason {
                 p { id: "{id}-reason", "{reason}" }
@@ -110,15 +129,15 @@ pub fn TopologyGraph(
             match layout {
                 Ok(layout) => rsx! {
                     Diagram { id: id.clone(), title: title.clone(), layout: Rc::new(layout),
-                        selected: selected(), disabled, choose }
+                        selected: selected.clone(), disabled, choose, instances_only }
                 },
                 Err(problem) => rsx! {
                     Alert { tone: AlertTone::Danger, title: "Cannot draw this network", body: problem.message() }
                 },
             }
             SampleRegion {
-                caption: "{title} · Player transfers · {period}", show_data: expanded,
-                headers: ["Instance", "Role", "Health", "Destination", "Players"].map(String::from).to_vec(),
+                caption: "{title} · {caption}", show_data: expanded,
+                headers: headers.into_iter().map(String::from).collect(),
                 for node in &nodes {
                     for (index, route) in routes.get(&node.id).map_or_else(|| vec![None], |edges| edges.iter().copied().map(Some).collect()).into_iter().enumerate() {
                         tr {
@@ -134,7 +153,7 @@ pub fn TopologyGraph(
                             if let Some(flow) = route {
                                 td { {targets.get(&flow.to).map_or("Unknown instance", |name| name.as_str())} }
                                 td { "data-numeric": "true", {count(flow.players)} }
-                            } else {
+                            } else if !instances_only {
                                 td { "No outgoing route" }
                                 td { "Not applicable" }
                             }
@@ -151,7 +170,7 @@ pub fn TopologyGraph(
                     }
                 }
             }
-            ul { class: "ui-topology-list", role: "list", aria_label: "{title} · Player transfers · {period}",
+            ul { class: "ui-topology-list", role: "list", aria_label: "{title} · {caption}",
                 for node in &nodes {
                     li {
                         {select_node(node)}
@@ -161,7 +180,7 @@ pub fn TopologyGraph(
                         }
                         if let Some(edges) = routes.get(&node.id) {
                             for edge in edges { {route_summary(edge)} }
-                        } else {
+                        } else if !instances_only {
                             span { "No outgoing route" }
                         }
                     }
@@ -279,6 +298,7 @@ fn Diagram(
     selected: Option<String>,
     disabled: bool,
     choose: EventHandler<String>,
+    instances_only: bool,
 ) -> Element {
     let mut focused = use_signal(|| selected.clone());
     let mut camera = use_signal(|| RESET);
@@ -342,19 +362,21 @@ fn Diagram(
             .controls(stage.clone()),
         );
     }
-    commands.push(
-        ToolbarAction::new(
-            if paused() {
-                "Resume motion"
-            } else {
-                "Pause motion"
-            },
-            Primary,
-            move || paused.toggle(),
-        )
-        .id(format!("{id}-motion"))
-        .icon(if paused() { Glyph::Play } else { Glyph::Pause }),
-    );
+    if !instances_only {
+        commands.push(
+            ToolbarAction::new(
+                if paused() {
+                    "Resume motion"
+                } else {
+                    "Pause motion"
+                },
+                Primary,
+                move || paused.toggle(),
+            )
+            .id(format!("{id}-motion"))
+            .icon(if paused() { Glyph::Play } else { Glyph::Pause }),
+        );
+    }
     let finish = move |event: PointerEvent| {
         if drag().is_some_and(|action| action.pointer == event.pointer_id()) {
             drag.set(None);
@@ -445,7 +467,8 @@ fn Diagram(
                 }
             }
             p { id: "{id}-help", class: "ui-topology-help",
-                "Up and Down follow routes. Left and Right visit each instance. Drag to pan or use Alt + wheel to zoom."
+                if !instances_only { "Up and Down follow routes. " }
+                "Left and Right visit each instance. Drag to pan or use Alt + wheel to zoom."
             }
         }
     }
@@ -589,6 +612,29 @@ mod tests {
             from: from.into(),
             to: to.into(),
             players,
+        }
+    }
+
+    #[test]
+    fn inventory_selection_is_shared_without_implying_transfer_data() {
+        let html = render(|| {
+            rsx! {
+                TopologyGraph { id: "inventory", title: "Server topology", period: "By workload",
+                    nodes: nodes(), flows: vec![], instances_only: true, selected_id: "pier" }
+            }
+        });
+        assert!(html.contains("Server topology · By workload"));
+        assert_eq!(html.matches("scope=\"col\"").count(), 3);
+        // The diagram, data table and compact list share the selection.
+        assert_eq!(html.matches("aria-pressed=\"true\"").count(), 3);
+        for cue in [
+            "Player transfers",
+            "No outgoing route",
+            "Destination",
+            "Pause motion",
+            "follow routes",
+        ] {
+            assert!(!html.contains(cue), "unexpected {cue}");
         }
     }
 

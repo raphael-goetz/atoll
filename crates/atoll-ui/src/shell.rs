@@ -64,7 +64,7 @@ pub use pagination::*;
 pub use progress::*;
 pub use switching::*;
 
-fn follow(event: MouseEvent, href: &str, navigate: Option<ShellNavigation>) -> bool {
+pub(crate) fn follow(event: MouseEvent, href: &str, navigate: Option<ShellNavigation>) -> bool {
     if !event.default_action_enabled()
         || !event.modifiers().is_empty()
         || event.trigger_button() != Some(dioxus_elements::input_data::MouseButton::Primary)

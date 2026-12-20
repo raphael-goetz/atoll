@@ -85,6 +85,8 @@ impl ButtonVariant {
 }
 
 /// Native action, disclosure or toggle. Set `href` for a navigation link.
+/// Set `shell_link` for internal routes to use [`crate::ShellNavigation`] when
+/// available. Modified clicks still follow the native link.
 /// Pass a verb such as “Saving” in `pending`, or use `loading` for dots alone.
 /// Both retain focus and block activation. For unavailable actions pass `disabled`
 /// and use `described_by` to point to a visible explanation.
@@ -100,6 +102,7 @@ pub fn Button(
     #[props(default)] loading: bool,
     #[props(default)] full_width: bool,
     href: Option<String>,
+    #[props(default)] shell_link: bool,
     id: Option<String>,
     icon: Option<Glyph>,
     pending: Option<String>,
@@ -174,6 +177,10 @@ pub fn Button(
             tooltip_dismissed.set(true);
         }
     };
+    let navigate = shell_link
+        .then(try_consume_context::<crate::ShellNavigation>)
+        .flatten();
+    let destination = href.clone();
     let activate = move |event: MouseEvent| {
         if blocked {
             event.prevent_default();
@@ -181,6 +188,12 @@ pub fn Button(
         } else {
             if !square && !full {
                 activated_width.set(button_width(&event));
+            }
+            if shell_link
+                && let Some(url) = &destination
+                && !crate::shell::follow(event, url, navigate)
+            {
+                return;
             }
             on_press.call(());
         }

@@ -18,6 +18,88 @@ use tokio::{net::TcpListener, time::timeout};
 
 use super::*;
 
+// Check the shell and page together. Component-level tests cannot catch an
+// inspector and a generated form accidentally claiming the same control ID.
+fn assert_control_references(html: &str) {
+    let tags = html
+        .split('<')
+        .filter_map(|s| s.split_once('>').map(|(tag, _)| tag));
+    let values = |attribute: &str| {
+        let needle = format!(" {attribute}=\"");
+        tags.clone().filter_map(move |tag| {
+            tag.split_once(&needle)?
+                .1
+                .split_once('"')
+                .map(|(value, _)| value)
+        })
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for id in values("id") {
+        assert!(ids.insert(id), "duplicate control ID {id}");
+    }
+    for key in [
+        "for",
+        "aria-labelledby",
+        "aria-describedby",
+        "aria-controls",
+        "aria-activedescendant",
+    ] {
+        for id in values(key).flat_map(str::split_ascii_whitespace) {
+            assert!(ids.contains(id), "missing {key} target {id}");
+        }
+    }
+}
+
+/// Activate a named control from the initial mount without a browser.
+pub(crate) fn click(dom: &mut VirtualDom, mount: &dioxus::dioxus_core::Mutations, name: &str) {
+    use dioxus::dioxus_core::{AttributeValue, Event, Mutation, NoOpMutations};
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    let target = mount
+        .edits
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::SetAttribute {
+                name: "id",
+                value: AttributeValue::Text(value),
+                id,
+                ..
+            } if value == name => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing control {name}"));
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    dom.runtime().handle_event(
+        "click",
+        Event::new(Rc::new(data) as Rc<dyn std::any::Any>, true),
+        target,
+    );
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+#[test]
+fn shared_links_pass_studio_routes_to_the_shell() {
+    use atoll_ui::{Button, DataTable, ReadState, ShellNavigation, TableRow};
+    let mut dom = VirtualDom::new(|| {
+        let mut path = use_signal(String::new);
+        use_context_provider(|| ShellNavigation(EventHandler::new(move |url| path.set(url))));
+        rsx! {
+            Button { id: "overview-link", label: "Overview", href: "/overview", shell_link: true }
+            DataTable { id: "explorer", title: "Content", primary: "Key", columns: vec![], shell_links: true,
+                rows: ReadState::Ready(vec![TableRow { id: "entry".into(), label: "Greeting".into(),
+                    href: "/entry".into(), cells: vec![], actions: vec![], selected: false }]), on_intent: |_| {} }
+            output { "{path}" }
+        }
+    });
+    let mount = dom.rebuild_to_vec();
+    click(&mut dom, &mount, "overview-link");
+    assert!(dioxus::ssr::render(&dom).contains("<output>/overview</output>"));
+    click(&mut dom, &mount, "explorer-link-entry");
+    assert!(dioxus::ssr::render(&dom).contains("<output>/entry</output>"));
+}
+
 pub(crate) async fn open(client: &Client, path: &str, expected: &[&str]) {
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
     let mut dom = VirtualDom::new(App)
@@ -28,6 +110,7 @@ pub(crate) async fn open(client: &Client, path: &str, expected: &[&str]) {
         loop {
             let html = dioxus::ssr::render(&dom);
             if expected.iter().all(|text| html.contains(text)) {
+                assert_control_references(&html);
                 break;
             }
             dom.wait_for_work().await;
@@ -200,7 +283,17 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
             open(
                 &client,
                 &format!("{path}{query}"),
-                &["Network overview", "harbor", "1 Assigned", "lagoon"],
+                &[
+                    "Network overview",
+                    "harbor",
+                    "1 Assigned",
+                    "lagoon",
+                    "aria-label=\"Search commands and groups\"",
+                    "aria-label=\"Switch network, ",
+                    "id=\"studio-notifications-trigger\"",
+                    "id=\"server-topology\"",
+                    "class=\"ui-instance-card\"",
+                ],
             )
             .await;
         }

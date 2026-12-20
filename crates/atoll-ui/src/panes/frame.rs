@@ -66,12 +66,16 @@ fn toggle_full_screen(_scope: ScopeId) -> bool {
 /// Supply a more specific accessible label when several titles are identical.
 /// Use `commands` for responsive actions. The original `actions` slot accepts
 /// custom controls and metadata beside the title.
+///
+/// Full screen is a square button after the heading, named by its tooltip and
+/// accessible label. It fits every pane width, stays in reading order and
+/// never moves into **More**. A pane without commands or search has no toolbar.
 #[component]
 pub fn PaneFrame(
     title: String,
     label: Option<String>,
     actions: Option<Element>,
-    #[props(default)] mut commands: Vec<ToolbarAction>,
+    #[props(default)] commands: Vec<ToolbarAction>,
     search: Option<Element>,
     children: Element,
 ) -> Element {
@@ -82,15 +86,11 @@ pub fn PaneFrame(
     #[cfg(target_arch = "wasm32")]
     use_full_screen(scope, active, failed);
     let standalone = commands.is_empty() && search.is_none();
-    commands.push(ToolbarAction::new(
-        if active() {
-            "Exit full screen"
-        } else {
-            "Full screen"
-        },
-        if standalone { Primary } else { Tertiary },
-        move || failed.set(!toggle_full_screen(scope)),
-    ));
+    let (screen, glyph) = if active() {
+        ("Exit full screen", Glyph::ExitFullScreen)
+    } else {
+        ("Full screen", Glyph::FullScreen)
+    };
     rsx! {
         section {
             class: "ui-pane", aria_label: "{label}", id: dom_id(scope),
@@ -99,7 +99,11 @@ pub fn PaneFrame(
                     h3 { "{title}" }
                     {actions}
                 }
-                Toolbar { label: "{label} actions", actions: commands, {search} }
+                Button { label: screen, icon: glyph, icon_only: true, size: ControlSize::Small,
+                    on_press: move |_| failed.set(!toggle_full_screen(scope)) }
+                if !standalone {
+                    Toolbar { label: "{label} actions", actions: commands, {search} }
+                }
             }
             if failed() {
                 span { class: "ui-pane-foot", role: "status", "Full screen is unavailable in this browser." }

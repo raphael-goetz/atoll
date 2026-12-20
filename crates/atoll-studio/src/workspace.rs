@@ -1,10 +1,13 @@
 //! Shared authenticated shell, scope switcher and route-owned work.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    AppShell, Button, Command, CommandIntent, Destination, Glyph, NavGroup, ReadState, Scope,
-    ShellAction, ShellNavigation, WriteState,
+    AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent, Destination, Glyph,
+    NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction, ShellNavigation,
+    WriteState,
 };
 use dioxus::prelude::*;
 
@@ -92,7 +95,7 @@ fn destinations(
     let mut commands: Vec<_> = links
         .iter()
         .map(|link| Command {
-            id: link.name.clone(),
+            id: format!("page-{}", link.name.to_lowercase().replace(' ', "-")),
             label: link.name.clone(),
             icon: link.icon,
             group: "Network".into(),
@@ -127,6 +130,24 @@ fn destinations(
     )
 }
 
+// Subscriptions carry an ordered commit cursor, not a wall-clock event time.
+// Always derive the bell from the same paused, permission-filtered window as
+// the overview. The owner remembers only acknowledged cursors in this scope.
+fn notifications(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Notification> {
+    snapshot
+        .events
+        .iter()
+        .rev()
+        .map(|(cursor, name)| Notification {
+            id: cursor.to_string(),
+            day: "Committed changes".into(),
+            time: format!("Cursor {cursor}"),
+            summary: name.clone(),
+            unread: !read.contains(cursor),
+        })
+        .collect()
+}
+
 #[component]
 pub(super) fn Workspace(
     client: Signal<Client>,
@@ -140,6 +161,7 @@ pub(super) fn Workspace(
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
     let mut live = use_signal(Live::default);
+    let mut read = use_signal(BTreeSet::new);
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
     let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
@@ -198,6 +220,18 @@ pub(super) fn Workspace(
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let (groups, commands) = destinations(network, &catalog.read());
+    let items = notifications(live.read().visible(), &read.read());
+    let editor = !matches!(route, Route::Overview { .. } | Route::Maps { .. });
+    let ancestors = vec![Destination {
+        name: "Studio".into(),
+        href: Route::overview(network).to_string(),
+        icon: Glyph::Overview,
+        count: None,
+    }];
+    let descriptions = BTreeMap::from([(
+        Route::kraken(network).to_string(),
+        "Schemas, entries and releases".into(),
+    )]);
     let busy = matches!(signing_out(), WriteState::Pending { .. });
     let sign_out = move |_| {
         if matches!(*signing_out.peek(), WriteState::Pending { .. }) {
@@ -233,22 +267,33 @@ pub(super) fn Workspace(
                 on_forbidden: move |_| refresh.restart() }
         }
         AppShell {
-            title, route: current.to_string(), scope, connection, groups, commands,
+            title, route: current.to_string(), scope, connection, groups, commands, ancestors, descriptions, editor,
             on_command: move |intent| {
                 if let CommandIntent::Navigate(path) = intent { navigate.call(path); }
             },
             on_action: move |action| {
                 if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }
             },
+            actions: rsx! { Palette {} },
             tools: rsx! {
-                Palette {}
-                Button { label: "Sign out", on_press: sign_out, pending: busy.then(|| "Signing out".to_string()) }
+                NotificationCenter { id: "studio-notifications", compact: true, items,
+                    empty_guidance: "Changes you follow on the overview will appear here.",
+                    on_mark_all_read: move |_| read.set(live.peek().visible().events.keys().copied().collect())
+                }
+                Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,
+                    pending: busy.then(|| "Signing out".to_string()) }
+                if let WriteState::Failed {message} = signing_out() {
+                    div { class: "studio-sheet-feedback",
+                        Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
+                    }
+                }
             },
             if let WriteState::Failed {message} = signing_out() {
-                p { class: "ui-field-error", role: "alert", "{message}" }
+                Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
             }
             if throttled {
-                p { role: "status", "The API limit was reached. Close unused Studio tabs. Updates will retry automatically." }
+                Banner { tone: AlertTone::Warning, title: "The API limit was reached.",
+                    body: "Close unused Studio tabs. Updates will retry automatically." }
             }
             Outlet::<Route> {}
         }
@@ -277,5 +322,26 @@ pub(super) fn OperationsScreen(selected: String) -> Element {
                 session.reload_networks.restart();
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bell_tracks_the_visible_window_and_does_not_acknowledge_late_events() {
+        let mut frame = live::Snapshot::default();
+        frame.events.insert(8, "group.scale".into());
+        let read = BTreeSet::from([8]);
+        frame.events.insert(6, "role.create".into());
+        let items = notifications(&frame, &read);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].summary, "group.scale");
+        assert!(!items[0].unread);
+        assert_eq!(items[1].time, "Cursor 6");
+        assert!(items[1].unread);
+        frame.events.remove(&8);
+        assert_eq!(notifications(&frame, &read), items[1..]);
     }
 }

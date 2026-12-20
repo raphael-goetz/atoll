@@ -168,7 +168,7 @@ fn Installation() -> Element {
     let Ok(network) = route.network() else {
         // An invalid scope must never quietly become global administration.
         return rsx! {
-            main {
+            main { class: "studio-entry",
                 EmptyState { title: "Unknown network ID", kind: EmptyKind::Unavailable,
                     guidance: "Check the link or open the installation to select a network.",
                     action: rsx! { Button { label: "Open installation", on_press: move |_| {
@@ -187,7 +187,7 @@ fn Installation() -> Element {
 #[component]
 fn Session(network: Option<NetworkId>) -> Element {
     let Some(base) = use_hook(origin_client) else {
-        return rsx! { main {
+        return rsx! { main { class: "studio-entry",
             EmptyState { kind: EmptyKind::Unavailable, title: "Cannot connect to Studio",
                 guidance: "Open Studio on the API’s HTTPS origin or on localhost." }
         } };

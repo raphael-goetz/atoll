@@ -36,6 +36,7 @@ The table assumes an inspector was supplied and the desktop sidebar starts expan
 | `Breadcrumbs` | Ordered ancestors and current name | Parents are links. The current page is text. Give repeated landmarks distinct labels. |
 | `Pagination` | One-based `current`, page count `total` and a pure `href` builder | Keep filters in URLs. Ends and nearby pages stay visible with gaps. Narrow containers show arrows and the current position. Zero pages yields an empty message. |
 | `Accordion` | Unique ID prefix, keyed items and optional `initially_open` keys | Single mode allows zero or one open panel. Multiple mode toggles independently. Closed bodies stay mounted and hidden. |
+| `ui-disclosure` class | A native `details` with a short `summary` | Shows one optional detail inside a card or pane, with the same accent label as **View data**. Use `Accordion` for a stack of panels. |
 | `SegmentedControl` | Named choices, selected key and `on_select` | A controlled radio group selects a local view. Update the selected key on each change. Use tabs for distinct tab panels. |
 | `Stepper` | Ordered names and a zero-based current index | The active step has `aria-current="step"`. An index equal to the step count marks completion. Only completed steps with `on_revisit` can be revisited. |
 | `Timeline` | Named `ReadState<Vec<TimelineEvent>>` in reading order | Cards pair across a center rule at 768 px of available width. Use `stacked` for one column. Include a time zone in timestamps and a safe next action on failure. |

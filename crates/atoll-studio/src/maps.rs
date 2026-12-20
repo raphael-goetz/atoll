@@ -15,7 +15,10 @@ use std::{collections::BTreeMap, rc::Rc};
 use atoll_client::Client;
 use atoll_mapview::stream::Source;
 use atoll_types::{ApiError, ErrorCode, NetworkId};
-use atoll_ui::{Button, EmptyKind, EmptyState, Glyph, Icon, TextField, TextKind};
+use atoll_ui::{
+    Alert, AlertTone, Banner, Button, Card, EmptyKind, EmptyState, Glyph, Icon, Reveal, Spinner,
+    Tag, TagTone, TextField, TextKind, Toggle, format_number,
+};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -128,7 +131,8 @@ pub(super) fn Maps(network: Option<String>) -> Element {
             .map_err(|e| failure(session, e))
     });
     if !allowed(session, "map.list") {
-        return rsx! { p { role:"alert", "Maps are unavailable. This scope requires maps.read." } };
+        return rsx! { Alert { title: "Maps are unavailable.", tone: AlertTone::Danger,
+        body: "This scope requires maps.read." } };
     }
     let query = search().trim().to_lowercase();
     let result = library.read();
@@ -141,7 +145,7 @@ pub(super) fn Maps(network: Option<String>) -> Element {
                 }
             };
         }
-        None => return rsx! { p { role:"status", "Loading maps…" } },
+        None => return rsx! { Spinner { label: "Loading maps…" } },
     };
     let matches: Vec<_> = items
         .iter()
@@ -160,37 +164,46 @@ pub(super) fn Maps(network: Option<String>) -> Element {
                 TextField { id:"map-search", label:"Search maps", placeholder:"Name or category",
                     kind:TextKind::Search, value:search(), clearable:true, icon:Glyph::Search,
                     on_edit:move |q| { search.set(q); limit.set(8); } }
-                Button { label:"Include archived", pressed:archived(), on_press:move |_| archived.toggle() }
+                Toggle { label:"Include archived", pressed:archived(), on_toggle:move |value| archived.set(value) }
                 Button { label:"Refresh maps", icon:Glyph::Retry, on_press:move |_| {
                     // A second render can replace the thumbnail of the same head.
                     refresh += 1;
                     library.restart();
                 } }
             }
-            p { class:"ui-caption", role:"status", "{count} maps" }
+            p { class:"ui-caption", role:"status", "{format_number(count)} maps" }
             if items.is_empty() {
-                h2 { "No maps yet" }
-                p { "Import an Anvil world or create a map to start building." }
-                if allowed(session, "map.import") {
-                    Link { to:Route::operations(session.network, "map.import".into()), "Import map" }
+                EmptyState { kind:EmptyKind::FirstUse, illustration:true, title:"No maps yet",
+                    guidance:"Import an Anvil world or create a map to start building.",
+                    action:rsx! {
+                        if allowed(session, "map.import") {
+                            Button { label:"Import map", variant:atoll_ui::ButtonVariant::Primary, icon:Glyph::Plus,
+                                shell_link:true, href:Route::operations(session.network, "map.import".into()).to_string() }
+                        }
+                    }
                 }
             } else if count == 0 {
-                p { "No maps match your search." }
+                EmptyState { kind:EmptyKind::NoMatches, title:"No maps match your search.",
+                    guidance:"Try a different name or category." }
             }
-            div { class:"map-grid",
+            Reveal { class:"map-grid", stagger_ms:24,
                 for item in matches.into_iter().take(limit()) {
-                    article { class:"map-card", key:"{item.id}",
-                        if let Some(head) = item.branches.get("main") {
+                    Card { key:"{item.id}", title:item.name.clone(),
+                        media:item.branches.get("main").map(|head| rsx! {
                             Thumbnail { key:"{head}/{refresh}", map:item.id.clone(), revision:head.clone() }
-                        }
-                        div { class:"ui-stack",
-                            p { class:"ui-caption", "{item.category.as_deref().unwrap_or(\"Uncategorized\")}"
-                                if item.archived { " · Archived" }
+                        }),
+                        tag:rsx! {
+                            div { class:"ui-row",
+                                Tag { label:item.category.as_deref().unwrap_or("Uncategorized"), tone:TagTone::Blue }
+                                if item.archived { Tag { label:"Archived", tone:TagTone::Amber } }
                             }
-                            h2 { "{item.name}" }
+                        },
+                        div { class:"map-branches",
                             for (branch, revision) in &item.branches {
                                 Link { key:"{branch}", to:Selection { map:item.id.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
-                                    "Open {branch} · {short(revision)}"
+                                    span { "Open {branch} · " code { "{short(revision)}" } }
+                                    span { class:"ui-sr-only", " in {item.name}" }
+                                    Icon { glyph:Glyph::ArrowRight }
                                 }
                             }
                         }
@@ -216,7 +229,7 @@ fn Thumbnail(map: String, revision: String) -> Element {
     let session = use_context::<Session>();
     rsx! {
         div { class:"map-thumb",
-            canvas { width:"256", height:"256", id, aria_hidden:"true", hidden:loaded()!=Some(true),
+            canvas { class:"ui-pixelated", width:"256", height:"256", id, aria_hidden:"true", hidden:loaded()!=Some(true),
                 onmounted:move |_| {
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -227,7 +240,7 @@ fn Thumbnail(map: String, revision: String) -> Element {
                 }
             }
             if loaded() != Some(true) {
-                span { class:"ui-row", Icon { glyph:Glyph::Map, size:24 }
+                span { class:"ui-row ui-caption", Icon { glyph:Glyph::Map, size:24 }
                     if loaded()==Some(false) { "No preview" } else { "Overhead preview" }
                 }
             }
@@ -373,7 +386,8 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     let mut refreshing = use_signal(|| false);
     let mut refresh_error = use_signal(|| None::<String>);
     if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
-        return rsx! { p { role:"alert", "This revision is unavailable. This scope requires maps.read." } };
+        return rsx! { Alert { title:"This revision is unavailable.", tone: AlertTone::Danger,
+        body:"This scope requires maps.read." } };
     }
     let data = page.read();
     let page_data = match data.as_ref() {
@@ -385,7 +399,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                     action:rsx! { Button { label:"Retry", on_press:move |_| page.restart() } } }
             };
         }
-        None => return rsx! { p { role:"status","Opening map revision…" } },
+        None => return rsx! { Spinner { label:"Opening map revision…" } },
     };
     let current = page_data.metadata.is_some();
     let editable = current && !page_data.record.archived;
@@ -413,21 +427,24 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     rsx! {
         section { class:"ui-stack map-page", aria_label:"Map revision",
             div { class:"ui-row map-title",
-                Link { to:Route::maps(session.network), "All maps" }
+                Link { to:Route::maps(session.network), Icon { glyph:Glyph::ArrowLeft } "All maps" }
                 h2 { "{page_data.record.name}" }
-                span { "{selection.branch}" }
-                details {
+                code { "{selection.branch}" }
+                if page_data.record.archived { Tag { label:"Archived", tone:TagTone::Amber } }
+                details { class:"ui-disclosure",
                     summary { "Revision {short(&selection.revision)}" }
                     code { "{selection.revision}" }
                 }
             }
             if !current {
-                p { role:"status", "The branch has moved. This historical preview is read only. Current markers are hidden." }
+                Banner { title:"The branch has moved.", body:"This historical preview is read only. Current markers are hidden." }
             }
             render::Status { selection:selection.clone(), report:page_data.report.clone(),
                 writable:editable && allowed(session,"map.render"), on_refresh:refresh }
-            if refreshing() { p { role:"status", "Refreshing preview…" } }
-            if let Some(message) = refresh_error() { p { role:"alert", "Preview refresh failed. {message}" } }
+            if refreshing() { Spinner { label:"Refreshing preview…" } }
+            if let Some(message) = refresh_error() {
+                Alert { title:"Preview refresh failed.", tone:AlertTone::Danger, body:message }
+            }
             viewport::Viewer { selection, link, page:page_data, writable:editable && allowed(session, markers::OPERATION) }
         }
     }

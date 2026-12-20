@@ -4,8 +4,8 @@
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, EmptyKind, EmptyState, Glyph, ReadState, Skeleton,
-    StudioBrand, TextField, TextKind, WriteState,
+    Alert, AlertTone, Button, ButtonVariant, ControlSize, Divider, EmptyKind, EmptyState, Glyph,
+    ReadState, Reveal, Skeleton, StudioBrand, Tag, TagTone, TextField, TextKind, WriteState,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -119,7 +119,8 @@ pub(super) fn Gate(
     match access() {
         ReadState::Loading => rsx! {
             main { class: "studio-entry", aria_busy: "true",
-                div { class: "studio-form ui-stack",
+                div { class: "studio-form ui-card",
+                    StudioBrand {}
                     if let Some(ErrorCode::RateLimited) = reason() {
                         h1 { "{discovery_failure(ErrorCode::RateLimited).0}" }
                         p { role: "status", "{discovery_failure(ErrorCode::RateLimited).1}" }
@@ -138,8 +139,8 @@ pub(super) fn Gate(
         ReadState::Failed { message } => rsx! {
             main { class: "studio-entry",
                 EmptyState { title: discovery_failure(reason().unwrap_or(ErrorCode::Internal)).0,
-                    guidance: message, kind: EmptyKind::Unavailable,
-                    action: rsx! { Button { label: "Retry", icon: Glyph::Retry, on_press: move |_| {
+                    guidance: message, kind: EmptyKind::Unavailable, illustration: true,
+                    action: rsx! { Button { label: "Retry", variant: ButtonVariant::Primary, icon: Glyph::Retry, on_press: move |_| {
                         reason.set(None);
                         access.set(ReadState::Loading);
                         restore.restart();
@@ -216,37 +217,40 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
     };
     rsx! {
         main { class: "studio-entry",
-            div { class: "studio-form ui-stack",
+            Reveal { class: "studio-form ui-stack",
                 header { class: "ui-row",
                     StudioBrand {} Palette {}
                 }
-                form { class: "ui-stack", method: "post", onsubmit: submit,
-                    h1 { "Sign in" }
+                form { class: "ui-card", method: "post", aria_labelledby: "sign-in", onsubmit: submit,
+                    div { class: "ui-row", Tag { label: "Staff access", tone: TagTone::Blue } }
+                    h1 { id: "sign-in", "Sign in" }
                     if let Some(message) = notice {
                         p { role: "status", "{message}" }
                     } else { p { "Use your local staff account." } }
                     TextField { id: "handle", label: "Staff handle", autocomplete: "username", required: true,
-                        autofocus: true, size: ControlSize::Large, value: handle(), disabled: pending,
+                        icon: Glyph::Players, autofocus: true, size: ControlSize::Large, value: handle(), disabled: pending,
                         on_edit: move |v| handle.set(v) }
                     TextField { id: "password", label: "Password", kind: TextKind::Password, required: true,
-                        size: ControlSize::Large, autocomplete: "current-password", value: password(),
+                        icon: Glyph::Lock, size: ControlSize::Large, autocomplete: "current-password", value: password(),
                         disabled: pending, on_edit: move |v| password.set(v) }
-                    details {
+                    details { class: "ui-disclosure",
                         summary { "Use a second factor" }
                         TextField { id: "factor", label: "Verification code", autocomplete: "one-time-code",
                             kind: TextKind::Password, value: factor(), disabled: pending, on_edit: move |v| factor.set(v) }
                     }
                     if let WriteState::Failed { message } = state() {
-                        p { class: "ui-field-error", role: "alert", "{message}" }
+                        Alert { title: "Sign-in failed", body: message, tone: AlertTone::Danger }
                     }
-                    Button { label: "Sign in", variant: ButtonVariant::Primary, size: ControlSize::Large,
+                    Button { label: "Sign in", icon: Glyph::ArrowRight, variant: ButtonVariant::Primary,
+                        size: ControlSize::Large, full_width: true,
                         submit: true, pending: pending.then(|| "Signing in".to_string()), on_press: |_| {} }
-                }
-                aside { class: "studio-setup",
-                    h2 { class: "ui-data-heading", "First time here?" }
-                    p { "If there’s no owner yet, stop the API and run "
-                        code { "atoll auth bootstrap" }
-                        " on the host. Restart the API, then sign in above." }
+                    Divider { decorative: true }
+                    aside { class: "studio-setup", aria_labelledby: "setup-heading",
+                        h2 { class: "ui-data-heading", id: "setup-heading", "First time here?" }
+                        p { "If there’s no owner yet, stop the API and run "
+                            code { "atoll auth bootstrap" }
+                            " on the host. Restart the API, then sign in above." }
+                    }
                 }
             }
         }
@@ -271,6 +275,16 @@ mod tests {
         assert_eq!(html.matches("class=\"ui-wordmark\"").count(), 1);
         assert_eq!(html.matches(">Atoll Studio</span>").count(), 1);
         assert!(html.contains("atoll auth bootstrap"));
+        assert!(html.contains("class=\"ui-reveal studio-form ui-stack\""));
+        assert!(html.contains("aria-labelledby=\"sign-in\""));
+        assert!(html.contains("data-variant=\"primary\""));
+        assert!(
+            html.contains(
+                "<details class=\"ui-disclosure\"><summary>Use a second factor</summary>"
+            )
+        );
+        assert!(html.contains("autocomplete=\"one-time-code\""));
+        assert!(html.contains("aria-labelledby=\"setup-heading\""));
         assert!(html.contains("autocomplete=\"current-password\""));
         assert!(html.contains("type=\"submit\""));
         assert_eq!(html.matches("<form").count(), 1);

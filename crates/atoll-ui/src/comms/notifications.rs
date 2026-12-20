@@ -61,6 +61,8 @@ fn entry(item: &Notification, on_open: Option<EventHandler<String>>) -> Element 
 /// Pass the complete feed in display order. The owner handles opening records,
 /// persisting read state and returning updated items. Opening the panel alone
 /// does not acknowledge anything. Omit `on_open` for a read-only list.
+/// A `compact` trigger shows the bell and count. Set `empty_guidance` to
+/// describe the relevant event source for the current workspace.
 #[component]
 pub fn NotificationCenter(
     id: String,
@@ -72,6 +74,8 @@ pub fn NotificationCenter(
     #[props(default)] loading: bool,
     #[props(default)] marking_read: bool,
     error: Option<String>,
+    #[props(default)] compact: bool,
+    #[props(default = "Replies and case updates will appear here.".into())] empty_guidance: String,
 ) -> Element {
     let unread = items.iter().filter(|item| item.unread).count();
     let loading = loading && error.is_none();
@@ -89,13 +93,18 @@ pub fn NotificationCenter(
         div { class: "ui-notification-center",
             span { class: "ui-sr-only", role: "status", aria_live: "polite", aria_atomic: "true", "{label}" }
             Popover { id: id.clone(), label, icon: Glyph::Bell, title: "Notifications", initial_open, disabled,
+                compact_label: compact.then(|| match (items.is_empty(), error.is_some(), loading) {
+                    (true, true, _) => "!".into(),
+                    (true, _, true) => "…".into(),
+                    _ => crate::format_number(unread),
+                }),
                 if let Some(error) = error {
                     Alert { tone: AlertTone::Danger, title: "Notifications unavailable", body: error }
                 } else if loading {
                     p { role: "status", "Loading notifications…" }
                 } else if items.is_empty() {
                     EmptyState { kind: EmptyKind::FirstUse, title: "No notifications",
-                        guidance: "Replies and case updates will appear here.", compact: true, illustration: true }
+                        guidance: empty_guidance, compact: true, illustration: true }
                 }
                 if !items.is_empty() {
                     div { class: "ui-row ui-notification-actions",
@@ -178,6 +187,10 @@ pub(super) fn NotificationsGallery() -> Element {
     rsx! {
         h3 { "Notifications" }
         div { class: "ui-row",
+            div { class: "ui-stack",
+                span { class: "ui-caption", "Compact" }
+                NotificationCenter { id: "comms-bell-compact", compact: true, items: items.clone(), on_mark_all_read: |_| {} }
+            }
             for (id, state) in [("default", ""), ("hover", "ui-force-hover"), ("focus", "ui-force-focus"), ("active", "ui-force-active")] {
                 div { key: "{id}", class: "ui-stack {state}",
                     span { class: "ui-caption", "{id}" }
@@ -260,6 +273,22 @@ mod tests {
             3
         );
         assert!(html.find("Reply &#60;c&#62;").unwrap() < html.find("Yesterday").unwrap());
+    }
+
+    #[test]
+    fn compact_bell_keeps_its_accessible_name_and_empty_guidance() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                NotificationCenter { id: "bell", compact: true, initial_open: true, items: vec![],
+                    empty_guidance: "No activity yet.", on_mark_all_read: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("aria-label=\"0 unread notifications\""));
+        assert!(html.contains("aria-controls=\"bell-panel\""));
+        assert!(html.contains("No activity yet."));
+        assert!(!html.contains("Replies and case updates"));
     }
 
     #[test]

@@ -58,7 +58,7 @@ fn direction(event: &KeyboardEvent) -> Option<bool> {
     };
     // Leave arrow keys inside slide content to its own controls.
     #[cfg(target_arch = "wasm32")]
-    {
+    let right = {
         use dioxus::web::WebEventExt;
         use wasm_bindgen::JsCast;
         let target = event
@@ -72,9 +72,8 @@ fn direction(event: &KeyboardEvent) -> Option<bool> {
         {
             return None;
         }
-        return Some(right ^ target.matches(":dir(rtl)").unwrap_or_default());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
+        right ^ target.matches(":dir(rtl)").unwrap_or_default()
+    };
     Some(right)
 }
 

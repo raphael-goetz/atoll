@@ -7,8 +7,8 @@ mod transfer;
 
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Card, Choice, Glyph, Select, Status, StatusPill, TextField,
-    TextKind,
+    Badge, Button, ButtonVariant, Card, Choice, Glyph, Progress, ProgressVariant, Select, Status,
+    StatusPill, Tag, TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -84,7 +84,7 @@ impl Environment {
         };
         rsx! {
             div { class: "ui-stack",
-                div { class: "k-row",
+                div { class: "ui-row",
                     strong { "{self.name}" }
                     Badge { label: "Settings v{self.settings_version}" }
                 }
@@ -112,7 +112,7 @@ pub(super) fn EffectiveSettings(environment: String) -> Element {
             match result.read().as_ref() {
                 Some(Ok(env)) if env.name == environment => env.summary(),
                 Some(Err(error)) => rsx! {
-                    p { role: "alert", class: "k-error", "{error.message}" }
+                    p { role: "alert", class: "ui-field-error", "{error.message}" }
                     Button { label: "Retry settings", on_press: move |_| result.restart() }
                 },
                 _ => rsx! { p { role: "status", "Loading settings…" } },
@@ -230,7 +230,7 @@ pub(super) fn Release(draft: String) -> Element {
     let environment = cms.environment();
     rsx! {
         div { class: "k-stack",
-            div { class: "k-row",
+            div { class: "ui-row k-heading",
                 h2 { "Releases · {environment}" }
                 Button { label: "Refresh releases", icon: Glyph::Retry, on_press: move |_| refresh += 1 }
             }
@@ -265,7 +265,7 @@ fn Workspace(draft: String, on_change: EventHandler<String>) -> Element {
         Some(Ok(board)) => board,
         Some(Err(error)) => {
             return rsx! {
-                p { class: "k-error", role: "alert", "{error.message}" }
+                p { class: "ui-field-error", role: "alert", "{error.message}" }
                 Button { label: "Retry releases", on_press: move |_| result.restart() }
             };
         }
@@ -302,7 +302,7 @@ fn Workspace(draft: String, on_change: EventHandler<String>) -> Element {
                     } else if let Some(release) = &board.published {
                         p { "Published as " code { "{release}" } }
                     } else if draft.is_empty() {
-                        p { class: "k-muted", "Submit a draft for review to prepare the next release." }
+                        p { class: "ui-field-help", "Submit a draft for review to prepare the next release." }
                         Button { label: "Open explorer", on_press: move |_| { cms.go(View::Explorer); } }
                     } else {
                         p { role: "status", "This draft is no longer available for publication in {env.name}." }
@@ -310,6 +310,7 @@ fn Workspace(draft: String, on_change: EventHandler<String>) -> Element {
                 }
             }
             Card { title: "Current release",
+                tag: rsx! { Tag { label: "Generation {env.generation}", tone: if env.active.is_some() { TagTone::Green } else { TagTone::Neutral } } },
                 div { class: "k-stack",
                     {env.summary()}
                     GateDetails { env: env.clone(), gate: board.gate.clone(), on_change }
@@ -317,8 +318,9 @@ fn Workspace(draft: String, on_change: EventHandler<String>) -> Element {
             }
         }
         Card { title: "Promote or restore",
+            tag: rsx! { Tag { label: "Release history", tone: TagTone::Blue } },
             if board.history.is_empty() {
-                p { class: "k-muted", "The first published release will appear here." }
+                p { class: "ui-field-help", "The first published release will appear here." }
             } else {
                 Transfer { env: env.clone(), history: board.history.clone() }
             }
@@ -346,18 +348,18 @@ fn Publish(
         gate: gate.clone(),
     };
     rsx! {
-        div { class: "k-row",
+        div { class: "ui-row",
             StatusPill { status: Status::Healthy, label: "Approved" }
             Button { label: "Inspect changes", on_press: move |_| { cms.go(View::Review { draft: id.clone() }); } }
         }
         p { "Candidate " code { "{item.candidate}" } }
         if reserved {
-            p { class: "k-muted", "Finish the guarded rollout before publishing another candidate." }
+            p { class: "ui-field-help", "Finish the guarded rollout before publishing another candidate." }
         } else {
             if gate.plan.is_none() && env.active.is_some() && cms.can("rollout.schedule") {
                 GuardForm { env: env.clone(), candidate: item.candidate, on_change }
             } else if env.active.is_none() {
-                p { class: "k-muted", "Guarded rollout becomes available after the first publication." }
+                p { class: "ui-field-help", "Guarded rollout becomes available after the first publication." }
             }
             Confirm { action, target: env, primary: true,
                 on_done: move |receipt: Value| {
@@ -395,7 +397,7 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
                 .iter()
                 .any(|g| g.len() > 128 || g.contains(char::is_whitespace)));
     rsx! {
-        details {
+        details { class: "ui-disclosure",
             summary { "Set up guarded rollout" }
             div { class: "k-stack",
                 p { "Schedule before publishing. Kraken will restore the previous release as a new generation if enough distinct consumers reject this candidate." }
@@ -427,7 +429,7 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
 #[component]
 fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) -> Element {
     let Some(plan) = &gate.plan else {
-        return rsx! { p { class: "k-muted", "No rollout guard" } };
+        return rsx! { p { class: "ui-field-help", "No rollout guard" } };
     };
     let pending = plan.generation > env.generation;
     let blocked = gate.halted && env.generation <= plan.generation;

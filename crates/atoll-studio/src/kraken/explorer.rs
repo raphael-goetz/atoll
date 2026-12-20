@@ -6,10 +6,12 @@ use std::{
     rc::Rc,
 };
 
-use atoll_types::{ApiError, ErrorCode};
+use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, Select, Skeleton,
-    TextField, TextKind, Tree, TreeGroup, TreeItem,
+    AlertTone, Banner, Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState,
+    Glyph, ReadState, Select, Skeleton, TableCell, TableColumn, TableIntent, TableRow,
+    TableSelection, Tag, TagTone, TextField, TextKind, Toolbar, ToolbarAction, ToolbarPriority,
+    Tree, TreeGroup, TreeItem, format_number,
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -64,6 +66,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn selection(&self) -> String {
+        format!("{}:{}", self.pin.id, self.draft)
+    }
+
     fn item(&self) -> TreeItem {
         let detail = if self.draft.is_empty() {
             format!("Published · r{}", self.pin.revision)
@@ -73,7 +79,7 @@ impl Entry {
             format!("{} · {}", self.status, self.name)
         };
         TreeItem {
-            id: format!("{}:{}", self.pin.id, self.draft),
+            id: self.selection(),
             label: self.pin.key.clone(),
             detail,
         }
@@ -255,9 +261,54 @@ impl Catalog {
                     item: TreeItem {
                         id: format!("schema:{schema}"),
                         label: schema.clone(),
-                        detail: format!("v{version} · {}", children.len()),
+                        detail: format!("v{version} · {}", format_number(children.len())),
                     },
                     children,
+                })
+            })
+            .collect()
+    }
+
+    // Both views use the exact same search results and authorized destination.
+    // A published pin and a draft can share a key and still open different views.
+    fn table_rows(
+        &self,
+        groups: &[TreeGroup],
+        selected: &str,
+        network: NetworkId,
+        env: &str,
+    ) -> Vec<TableRow> {
+        let visible: BTreeSet<_> = groups
+            .iter()
+            .flat_map(|group| group.children.iter().map(|item| item.id.as_str()))
+            .collect();
+        self.entries
+            .iter()
+            .filter_map(|row| {
+                let id = row.selection();
+                if !visible.contains(id.as_str()) {
+                    return None;
+                }
+                let label = if row.draft.is_empty() {
+                    format!("{} · r{}", row.pin.key, row.pin.revision)
+                } else {
+                    format!("{} · {}", row.pin.key, row.name)
+                };
+                Some(TableRow {
+                    selected: id == selected,
+                    id,
+                    label,
+                    href: row.edit().route(Some(network), env).to_string(),
+                    cells: vec![
+                        TableCell::Text(row.status.into()),
+                        TableCell::Text(format!("{} v{}", row.pin.schema, row.pin.schema_version)),
+                        if row.author.is_empty() {
+                            TableCell::Unavailable
+                        } else {
+                            TableCell::Text(row.author.clone())
+                        },
+                    ],
+                    actions: vec![],
                 })
             })
             .collect()
@@ -281,7 +332,7 @@ pub(super) fn Explorer() -> Element {
             receipt.set(Some(Ok(format!("Registered {schema} · Version {version}"))));
         }
     });
-    let install = move |_| {
+    let install = move || {
         if installing() {
             return;
         }
@@ -298,33 +349,52 @@ pub(super) fn Explorer() -> Element {
             installing.set(false);
         });
     };
+    let mut actions = vec![
+        ToolbarAction::new("New schema", ToolbarPriority::Primary, move || {
+            cms.go(View::Designer {
+                schema: String::new(),
+                version: 0,
+            });
+        })
+        .icon(Glyph::Plus)
+        .variant(ButtonVariant::Primary),
+        ToolbarAction::new("Refresh", ToolbarPriority::Secondary, move || {
+            list.restart()
+        })
+        .icon(Glyph::Retry),
+    ];
+    if cms.can("schema.install_builtins") {
+        actions.push(
+            ToolbarAction::new(
+                "Install presentation schemas",
+                ToolbarPriority::Tertiary,
+                install,
+            )
+            .disabled(!cms.connected())
+            .pending(installing().then(|| "Installing".to_owned())),
+        );
+    }
     let value = list.read();
     rsx! {
         section { class: "k-stack", aria_label: "Content explorer",
-            div { class: "k-row k-heading",
+            div { class: "k-explorer-heading",
                 h2 { "Content explorer" }
-                Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| list.restart() }
-                if cms.can("schema.install_builtins") {
-                    Button { label: "Install presentation schemas", disabled: !cms.connected(),
-                        pending: installing().then(|| "Installing".to_owned()), on_press: install }
-                }
-                Button { label: "New schema", icon: Glyph::Plus, variant: ButtonVariant::Primary,
-                    on_press: move |_| cms.go(View::Designer { schema: String::new(), version: 0 }) }
+                Toolbar { label: "Explorer actions", actions }
             }
             match receipt() {
                 Some(Ok(message)) => rsx! {
-                    div { class: "k-row",
-                        p { role: "status", "{message}" }
-                        Button { label: "Dismiss", variant: ButtonVariant::Quiet, on_press: move |_| receipt.set(None) }
-                    }
+                    Banner { tone: AlertTone::Success, title: "Schema update", body: message,
+                        on_dismiss: move |_| receipt.set(None) }
                 },
-                Some(Err(message)) => rsx! { p { class: "k-error", role: "alert", "{message}" } },
+                Some(Err(message)) => rsx! {
+                    Banner { tone: AlertTone::Danger, title: "Installation failed", body: message }
+                },
                 None => rsx! {},
             }
             match value.as_ref() {
                 None => rsx! {
-                    div { class: "k-panel k-stack", aria_busy: "true",
-                        p { role: "status", "Loading schemas and entries…" }
+                    p { role: "status", "Loading schemas and entries…" }
+                    div { class: "k-stack", aria_busy: "true",
                         for _ in 0..5 { Skeleton {} }
                     }
                 },
@@ -335,10 +405,8 @@ pub(super) fn Explorer() -> Element {
                     }
                 },
                 Some(Ok(data)) if data.versions.is_empty() => rsx! {
-                    div { class: "k-panel",
-                        EmptyState { title: "No schemas yet", kind: EmptyKind::FirstUse,
-                            guidance: "Design a schema or install messages, sidebars, tab lists, MOTDs and server listings for this network." }
-                    }
+                    EmptyState { title: "No schemas yet", kind: EmptyKind::FirstUse, illustration: true,
+                        guidance: "Design a schema or install messages, sidebars, tab lists, MOTDs and server listings for this network." }
                 },
                 Some(Ok(data)) => rsx! { Library { data: data.clone() } },
             }
@@ -352,13 +420,14 @@ fn Library(data: Rc<Catalog>) -> Element {
     let mut filters = use_context::<Signal<Filters>>();
     let f = filters();
     let groups = data.groups(&f);
-    let count = groups.iter().map(|g| g.children.len()).sum::<usize>();
     let current = groups
         .iter()
         .flat_map(|group| std::iter::once(&group.item).chain(&group.children))
         .find(|row| row.id == f.selected)
         .or_else(|| groups.first().map(|g| &g.item));
     let selected = current.map(|row| row.id.clone()).unwrap_or_default();
+    let rows = data.table_rows(&groups, &selected, cms.network, cms.env);
+    let count = format_number(rows.len());
     let authors: BTreeSet<_> = data
         .entries
         .iter()
@@ -382,7 +451,8 @@ fn Library(data: Rc<Catalog>) -> Element {
                         version: *version,
                     });
                 }
-            } else if let Some(entry) = data.entries.iter().find(|row| row.item().id == selection) {
+            } else if let Some(entry) = data.entries.iter().find(|row| row.selection() == selection)
+            {
                 cms.go(entry.edit());
             }
         }
@@ -405,29 +475,46 @@ fn Library(data: Rc<Catalog>) -> Element {
                     .chain(authors.into_iter().map(|s| Choice::new(s,s))).collect(),
                 on_select: move |v| filters.write().author = v }
         }
-        div { class: "k-split",
-            section { class: "k-panel k-stack",
-                div { class: "k-row k-heading",
-                    h3 { "Schemas and entries" }
-                    span { class: "ui-caption", role: "status", "{count} entries · Generation {data.generation}" }
-                }
-                if groups.is_empty() {
-                    EmptyState { kind: EmptyKind::NoMatches, title: "No matching content",
-                        guidance: "Try a different entry key or clear the filters.",
-                        action: rsx! { Button { label: "Clear filters", on_press: move |_| filters.set(Filters::default()) } }
-                    }
-                } else {
-                    Tree { id: "kr-tree", label: "Schemas and entries", groups, selected: selected.clone(),
-                        on_select: move |id| filters.write().selected = id, on_activate: activate }
-                    p { class: "ui-caption", "Use the arrow keys to navigate. Press Enter to open the selection." }
-                }
+        if groups.is_empty() {
+            EmptyState { kind: EmptyKind::NoMatches, title: "No matching content",
+                guidance: "Try a different entry key or clear the filters.",
+                action: rsx! { Button { label: "Clear filters", on_press: move |_| filters.set(Filters::default()) } }
             }
-            if let Some(schema) = selected.strip_prefix("schema:") {
-                if let Some(versions) = data.versions.get(schema) {
-                    Family { key: "{schema}", schema: schema.to_owned(), versions: versions.clone(), drafts: data.drafts.clone() }
+        } else {
+            div { class: "k-library",
+                Card { title: "Schemas and entries",
+                    tag: rsx! { Tag { label: "Generation {data.generation}", tone: TagTone::Pink } },
+                    action: rsx! { span { class: "ui-caption", role: "status", "{count} entries" } },
+                    div { class: "k-tree",
+                        Tree { id: "kr-tree", label: "Schemas and entries", groups, selected: selected.clone(),
+                            on_select: move |id| filters.write().selected = id, on_activate: activate }
+                    }
+                    p { class: "ui-field-help", "Use the arrow keys to navigate. Press Enter to open the selection." }
                 }
-            } else if let Some(row) = data.entries.iter().find(|row| row.item().id == selected) {
-                Details { key: "{selected}", row: row.clone(), drafts: data.drafts.clone() }
+                div { class: "k-stack",
+                    if let Some(schema) = selected.strip_prefix("schema:") {
+                        if let Some(versions) = data.versions.get(schema) {
+                            Family { key: "{schema}", schema: schema.to_owned(), versions: versions.clone(), drafts: data.drafts.clone() }
+                        }
+                    } else if let Some(row) = data.entries.iter().find(|row| row.selection() == selected) {
+                        Details { key: "{selected}", row: row.clone(), drafts: data.drafts.clone() }
+                    }
+                    DataTable {
+                        id: "kr-entries", title: "Entries", primary: "Key", compact: true, shell_links: true,
+                        columns: ["Status", "Type", "Author"].into_iter().map(|label| TableColumn {
+                            label: label.to_owned(), numeric: false, secondary: label != "Status"
+                        }).collect(),
+                        rows: ReadState::Ready(rows), selection: TableSelection::Single,
+                        on_intent: move |intent| {
+                            if let TableIntent::Select { ids, selected: true } = intent
+                                && let Some(id) = ids.into_iter().next()
+                            {
+                                filters.write().selected = id;
+                            }
+                        },
+                        empty: rsx! { p { class: "ui-field-help", "No entries in these schemas." } }
+                    }
+                }
             }
         }
     }
@@ -453,23 +540,25 @@ fn Family(schema: String, versions: BTreeSet<u32>, drafts: Vec<Choice>) -> Eleme
     let family = schema.clone();
     let selected = use_signal(String::new);
     rsx! {
-        aside { class: "k-panel k-stack",
-            span { class: "ui-eyebrow", "Schema" }
-            h3 { "{schema}" }
-            Select { id: "kr-version", label: "Version", value: version().to_string(),
-                options: versions.into_iter().rev().map(|v| Choice::new(v.to_string(), format!("Version {v}"))).collect(),
-                on_select: move |value: String| { if let Ok(v) = value.parse() { version.set(v); } } }
-            if !drafts.is_empty() && cms.can("draft.add") {
-                DraftTarget { drafts, selected }
-            }
-            div { class: "k-row",
+        Card { title: schema.clone(), tag: rsx! { Tag { label: "Schema", tone: TagTone::Blue } },
+            footer: rsx! {
                 if cms.can("draft.add") {
-                    Button { label: "Create entry", icon: Glyph::Plus,
+                    Button { label: "Create entry", icon: Glyph::Plus, variant: ButtonVariant::Game,
                         on_press: move |_| cms.go(View::Entry { schema: family.clone(), version: version(), id: String::new(), draft: selected() }) }
                 }
                 Button { label: "Evolve schema", on_press: move |_| cms.go(View::Designer { schema: schema.clone(), version: version() }) }
+            },
+            div { class: "k-stack",
+                div { class: "k-grid",
+                    Select { id: "kr-version", label: "Version", value: version().to_string(),
+                        options: versions.into_iter().rev().map(|v| Choice::new(v.to_string(), format!("Version {v}"))).collect(),
+                        on_select: move |value: String| { if let Ok(v) = value.parse() { version.set(v); } } }
+                    if !drafts.is_empty() && cms.can("draft.add") {
+                        DraftTarget { drafts, selected }
+                    }
+                }
+                p { class: "ui-field-help", "Schema versions are shared across this network. Drafts apply to the selected environment." }
             }
-            p { class: "ui-caption", "Schema versions are shared across this network. Drafts apply to the selected environment." }
         }
     }
 }
@@ -482,40 +571,43 @@ fn Details(row: Entry, drafts: Vec<Choice>) -> Element {
     let review = matches!(edit, View::Review { .. });
     let selected = use_signal(String::new);
     rsx! {
-        aside { class: "k-panel k-stack",
-            div { class: "k-row",
-                Badge { label: row.status }
-                if row.delegated { Badge { label: "Agent proposal" } }
-            }
-            h3 { "{row.pin.key}" }
-            p { "{row.pin.schema} v{row.pin.schema_version} · Revision {row.pin.revision}" }
-            code { "{row.pin.id}" }
-            if !row.author.is_empty() { p { "Author " code { "{row.author}" } } }
-            if !draft.is_empty() { p { "Draft · {row.name}" } }
-            if !row.pin.dependencies.is_empty() {
-                details {
-                    summary { "References ({row.pin.dependencies.len()})" }
-                    for edge in &row.pin.dependencies { p { code { "{edge.id}" } } }
+        Card { title: row.pin.key.clone(),
+            tag: rsx! {
+                div { class: "ui-row",
+                    {super::draft_tag(row.status)}
+                    if row.delegated { Tag { label: "Agent proposal", tone: TagTone::Pink } }
                 }
-            }
-            if draft.is_empty() {
-                p { class: "ui-caption", "Edits start from the latest network revision. The published pin stays live until release." }
-                if !drafts.is_empty() && cms.can("draft.patch") {
-                    DraftTarget { drafts, selected }
+            },
+            div { class: "kr-stack",
+                p { "{row.pin.schema} v{row.pin.schema_version} · Revision {row.pin.revision}" }
+                code { "{row.pin.id}" }
+                if !row.author.is_empty() { p { "Author " code { "{row.author}" } } }
+                if !draft.is_empty() { p { "Draft · {row.name}" } }
+                if !row.pin.dependencies.is_empty() {
+                    details { class: "ui-disclosure",
+                        summary { "References ({row.pin.dependencies.len()})" }
+                        for edge in &row.pin.dependencies { p { code { "{edge.id}" } } }
+                    }
                 }
-            }
-            div { class: "k-row",
-                if !review {
-                    Button { label: "Open entry", on_press: move |_| {
-                        let mut view = edit.clone();
-                        if let View::Entry { draft, .. } = &mut view && draft.is_empty() {
-                            *draft = selected();
-                        }
-                        cms.go(view);
-                    } }
+                if draft.is_empty() {
+                    p { class: "ui-field-help", "Edits start from the latest network revision. The published pin stays live until release." }
+                    if !drafts.is_empty() && cms.can("draft.patch") {
+                        DraftTarget { drafts, selected }
+                    }
                 }
-                if !draft.is_empty() {
-                    Button { label: "Review draft", on_press: move |_| cms.go(View::Review { draft: draft.clone() }) }
+                div { class: "ui-row",
+                    if !review {
+                        Button { label: "Open entry", variant: ButtonVariant::Primary, on_press: move |_| {
+                            let mut view = edit.clone();
+                            if let View::Entry { draft, .. } = &mut view && draft.is_empty() {
+                                *draft = selected();
+                            }
+                            cms.go(view);
+                        } }
+                    }
+                    if !draft.is_empty() {
+                        Button { label: "Review draft", on_press: move |_| cms.go(View::Review { draft: draft.clone() }) }
+                    }
                 }
             }
         }

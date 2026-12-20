@@ -110,7 +110,7 @@ impl Field {
             Kind::Json if name == "scope" && !required => {
                 "For a limited grant, enter a scope such as {\"namespace\":\"build\"}. A blank scope applies installation-wide."
             }
-            Kind::Json => "Enter JSON matching the input schema below.",
+            Kind::Json => "Open Input schema to check the required JSON.",
             Kind::Text if schema["format"] == "date-time" => {
                 "Use an RFC 3339 date and time with a UTC offset."
             }
