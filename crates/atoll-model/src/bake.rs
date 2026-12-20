@@ -509,7 +509,7 @@ fn split_rescale(rotation: [f64; 3]) -> [f64; 3] {
 // Platform sin_cos implementations can differ by an ulp, which changes the
 // geometry digest. Reduce to [-pi/4, pi/4] and use fixed Taylor terms through
 // degrees 19 and 18. The first omitted term is below 4e-21 on that interval.
-fn sin_cos_degrees(angle: f64) -> (f64, f64) {
+pub(crate) fn sin_cos_degrees(angle: f64) -> (f64, f64) {
     let degrees = angle % 360.;
     let quadrant = (degrees / 90.).round();
     let x = (degrees - quadrant * 90.).to_radians();
