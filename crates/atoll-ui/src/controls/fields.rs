@@ -43,7 +43,8 @@ pub fn focus_first_invalid(form_id: &str) -> Result<(), wasm_bindgen::JsValue> {
     Ok(())
 }
 
-pub(super) fn described_by(id: &str, hint: bool, error: bool, unit: bool) -> Option<String> {
+/// IDs of the visible hint, error and unit for a custom control inside [`Field`].
+pub fn described_by(id: &str, hint: bool, error: bool, unit: bool) -> Option<String> {
     let ids = [(hint, "hint"), (error, "error"), (unit, "unit")]
         .into_iter()
         .filter(|(visible, _)| *visible)
@@ -52,14 +53,49 @@ pub(super) fn described_by(id: &str, hint: bool, error: bool, unit: bool) -> Opt
     (!ids.is_empty()).then(|| ids.join(" "))
 }
 
+/// Shared label, required marker, help and correction. Give the input the same
+/// `id`, apply its native required state and set `aria-describedby` with [`described_by`].
+/// For a group use `aria-labelledby="{id}-label"` on the group instead of a label target.
 #[component]
-pub(super) fn FieldHelp(id: String, hint: Option<String>, error: Option<String>) -> Element {
+pub fn Field(
+    id: String,
+    label: String,
+    children: Element,
+    #[props(default)] size: ControlSize,
+    #[props(default)] required: bool,
+    #[props(default)] read_only: bool,
+    #[props(default)] inline: bool,
+    #[props(default)] group: bool,
+    #[props(default)] label_id: bool,
+    hint: Option<String>,
+    error: Option<String>,
+) -> Element {
+    let caption = rsx! {
+        "{label}"
+        if required { " (required)" }
+        if read_only { " · Read only" }
+    };
     rsx! {
-        if let Some(hint) = hint {
-            span { class: "ui-field-help", id: "{id}-hint", "{hint}" }
-        }
-        if let Some(error) = error {
-            span { class: "ui-field-error", id: "{id}-error", role: "alert", "{error}" }
+        div { class: "ui-field", "data-size": size.token(),
+            if inline {
+                div { class: "ui-field-inline",
+                    {children}
+                    label { r#for: "{id}", {caption} }
+                }
+            } else {
+                if group {
+                    span { class: "ui-field-label", id: "{id}-label", {caption} }
+                } else {
+                    label { r#for: "{id}", id: label_id.then(|| format!("{id}-label")), {caption} }
+                }
+                {children}
+            }
+            if let Some(hint) = hint {
+                span { class: "ui-field-help", id: "{id}-hint", "{hint}" }
+            }
+            if let Some(error) = error {
+                span { class: "ui-field-error", id: "{id}-error", role: "alert", "{error}" }
+            }
         }
     }
 }
@@ -80,7 +116,12 @@ pub fn TextField(
     #[props(default)] read_only: bool,
     #[props(default)] disabled: bool,
     #[props(default)] clearable: bool,
+    #[props(default)] revealable: bool,
     #[props(default)] autofocus: bool,
+    #[props(default)] autosize: bool,
+    #[props(default)] counter: bool,
+    #[props(default = 4)] rows: u16,
+    max_length: Option<usize>,
     hint: Option<String>,
     error: Option<String>,
     placeholder: Option<String>,
@@ -89,7 +130,23 @@ pub fn TextField(
     icon: Option<Glyph>,
 ) -> Element {
     let invalid = error.is_some();
-    let description = described_by(&id, hint.is_some(), invalid, unit.is_some());
+    let mut description = described_by(&id, hint.is_some(), invalid, unit.is_some());
+    let multiline = kind == TextKind::Multiline;
+    if counter && multiline {
+        let count = format!("{id}-count");
+        description =
+            Some(description.map_or_else(|| count.clone(), |ids| format!("{ids} {count}")));
+    }
+    let mut revealed = use_signal(|| false);
+    let password = kind == TextKind::Password;
+    let visible = password && revealable && !disabled && revealed();
+    let input_type = if visible { "text" } else { kind.input_type() };
+    // Never serialize a caller's secret into an HTML document.
+    let displayed = if password && !cfg!(target_arch = "wasm32") {
+        ""
+    } else {
+        &value
+    };
     let leading = if read_only { Some(Glyph::Lock) } else { icon };
     let editable = !disabled && !read_only;
     let mut touched = use_signal(|| false);
@@ -118,32 +175,28 @@ pub fn TextField(
     let mut on_invalid = validate;
     let clear_id = id.clone();
     rsx! {
-        div { class: "ui-field", "data-size": size.token(),
-            label { r#for: "{id}",
-                "{label}"
-                if required { " (required)" }
-                if read_only {
-                    " · Read only"
-                    if kind == TextKind::Multiline { Icon { glyph: Glyph::Lock } }
-                }
-            }
+        Field { id: id.clone(), label: label.clone(), size, required, read_only, hint, error, label_id: password && revealable,
             div { class: "ui-input-row",
-                if kind == TextKind::Multiline {
-                    textarea {
-                        id: "{id}", name: "{id}", rows: "4", value: "{value}",
-                        required, readonly: read_only, disabled, autofocus, placeholder, autocomplete,
-                        aria_invalid: invalid.then_some("true"), aria_describedby: description,
-                        oninput: move |event| edit(event.value()),
-                        onblur: move |_| on_blur(),
-                        oninvalid: move |_| on_invalid(),
-                        // Static HTML reads a textarea's initial value from its contents.
-                        if !cfg!(target_arch = "wasm32") { "{value}" }
+                if multiline {
+                    div { class: "ui-text-area", "data-mirror": autosize.then_some(value.as_str()),
+                        textarea {
+                            id: "{id}", name: "{id}", rows: "{rows.max(1)}", value: "{value}",
+                            maxlength: max_length.map(|limit| limit.to_string()),
+                            required, readonly: read_only, disabled, autofocus, placeholder, autocomplete,
+                            aria_invalid: invalid.then_some("true"), aria_describedby: description,
+                            oninput: move |event| edit(event.value()),
+                            onblur: move |_| on_blur(),
+                            oninvalid: move |_| on_invalid(),
+                            // Static HTML reads a textarea's initial value from its contents.
+                            if !cfg!(target_arch = "wasm32") { "{value}" }
+                        }
                     }
                 } else {
                     div { class: "ui-field-box", "data-leading": leading.is_some().then_some("true"),
                         if let Some(glyph) = leading { Icon { glyph } }
                         input {
-                            id: "{id}", name: "{id}", r#type: kind.input_type(), value: "{value}",
+                            id: "{id}", name: "{id}", r#type: input_type, value: "{displayed}",
+                            maxlength: max_length.map(|limit| limit.to_string()),
                             required, readonly: read_only, disabled, autofocus, placeholder, autocomplete,
                             aria_invalid: invalid.then_some("true"), aria_describedby: description,
                             oninput: move |event| edit(event.value()),
@@ -154,6 +207,13 @@ pub fn TextField(
                 }
                 if let Some(unit) = unit {
                     span { class: "ui-field-unit", id: "{id}-unit", "{unit}" }
+                }
+                if password && revealable {
+                    Button {
+                        label: if visible { "Hide" } else { "Show" },
+                        size, disabled, controls: id.clone(), described_by: "{id}-label", variant: ButtonVariant::Secondary,
+                        on_press: move |_| revealed.toggle(),
+                    }
                 }
                 if clearable && editable && !value.is_empty() {
                     Button {
@@ -166,7 +226,13 @@ pub fn TextField(
                     }
                 }
             }
-            FieldHelp { id: id.clone(), hint, error: error.clone() }
+            if multiline && counter {
+                span { class: "ui-field-count", id: "{id}-count",
+                    "{value.encode_utf16().count()}"
+                    if let Some(limit) = max_length { " / {limit}" }
+                    " characters"
+                }
+            }
         }
     }
 }
@@ -185,14 +251,14 @@ pub fn Select(
     hint: Option<String>,
     error: Option<String>,
 ) -> Element {
-    let description = described_by(&id, hint.is_some(), error.is_some(), false);
+    let invalid = error.is_some();
+    let description = described_by(&id, hint.is_some(), invalid, false);
     rsx! {
-        div { class: "ui-field", "data-size": size.token(),
-            label { r#for: "{id}", "{label}" if required { " (required)" } }
+        Field { id: id.clone(), label, size, required, hint, error,
             div { class: "ui-field-box", "data-trailing": "true",
                 select {
                     id: "{id}", name: "{id}", value: "{value}", required, disabled,
-                    aria_invalid: error.is_some().then_some("true"), aria_describedby: description,
+                    aria_invalid: invalid.then_some("true"), aria_describedby: description,
                     onchange: move |event| {
                         if !disabled { on_select.call(event.value()); }
                     },
@@ -205,7 +271,82 @@ pub fn Select(
                 }
                 Icon { glyph: Glyph::ChevronDown }
             }
-            FieldHelp { id: id.clone(), hint, error: error.clone() }
         }
+    }
+}
+
+/// Search input with a named clear action. Clearing restores focus to the query.
+#[component]
+pub fn SearchField(
+    id: String,
+    label: String,
+    value: String,
+    on_edit: EventHandler<String>,
+    on_validate: Option<EventHandler<String>>,
+    #[props(default)] size: ControlSize,
+    #[props(default)] disabled: bool,
+    #[props(default)] read_only: bool,
+    #[props(default)] required: bool,
+    #[props(default)] autofocus: bool,
+    hint: Option<String>,
+    error: Option<String>,
+    placeholder: Option<String>,
+) -> Element {
+    rsx! {
+        TextField { id, label, value, on_edit, on_validate, size, disabled, read_only, required,
+            autofocus, hint, error, placeholder, kind: TextKind::Search, icon: Glyph::Search, clearable: true }
+    }
+}
+
+/// Masked input with an explicit reveal action. Set the autocomplete purpose
+/// for the form, for example `current-password` or `new-password`.
+#[component]
+pub fn PasswordField(
+    id: String,
+    label: String,
+    value: String,
+    on_edit: EventHandler<String>,
+    on_validate: Option<EventHandler<String>>,
+    #[props(default)] size: ControlSize,
+    #[props(default)] disabled: bool,
+    #[props(default)] read_only: bool,
+    #[props(default)] required: bool,
+    #[props(default)] autofocus: bool,
+    hint: Option<String>,
+    error: Option<String>,
+    placeholder: Option<String>,
+    autocomplete: Option<String>,
+) -> Element {
+    rsx! {
+        TextField { id, label, value, on_edit, on_validate, size, disabled, read_only, required,
+            autofocus, hint, error, placeholder, autocomplete, kind: TextKind::Password, revealable: true }
+    }
+}
+
+/// Multiline draft. The counter follows the native maxlength unit (UTF-16).
+/// The field grows with wrapped lines by default. Turn off autosizing to resize manually.
+#[component]
+pub fn TextArea(
+    id: String,
+    label: String,
+    value: String,
+    on_edit: EventHandler<String>,
+    on_validate: Option<EventHandler<String>>,
+    #[props(default)] size: ControlSize,
+    #[props(default)] disabled: bool,
+    #[props(default)] read_only: bool,
+    #[props(default)] required: bool,
+    #[props(default)] autofocus: bool,
+    #[props(default = true)] autosize: bool,
+    #[props(default = true)] counter: bool,
+    #[props(default = 4)] rows: u16,
+    max_length: Option<usize>,
+    hint: Option<String>,
+    error: Option<String>,
+    placeholder: Option<String>,
+) -> Element {
+    rsx! {
+        TextField { id, label, value, on_edit, on_validate, size, disabled, read_only, required,
+            autofocus, hint, error, placeholder, autosize, counter, rows, max_length, kind: TextKind::Multiline }
     }
 }
