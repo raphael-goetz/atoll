@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+mod support;
+
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -175,6 +177,19 @@ impl Drop for Server {
 }
 
 fn start_server(data: &std::path::Path, tls: bool) -> (Server, String) {
+    start_host(data, tls, false)
+}
+
+fn start_host(data: &std::path::Path, tls: bool, mcp: bool) -> (Server, String) {
+    start_host_with_studio(data, tls, mcp, None)
+}
+
+fn start_host_with_studio(
+    data: &std::path::Path,
+    tls: bool,
+    mcp: bool,
+    studio: Option<&std::path::Path>,
+) -> (Server, String) {
     use std::{
         io::{BufRead, BufReader},
         net::Ipv4Addr,
@@ -191,6 +206,12 @@ fn start_server(data: &std::path::Path, tls: bool) -> (Server, String) {
             "--data-dir",
         ])
         .arg(data);
+    if mcp {
+        serve.arg("--mcp");
+    }
+    if let Some(dir) = studio {
+        serve.arg("--studio-dir").arg(dir);
+    }
     if tls {
         serve
             .arg("--tls-cert")
@@ -242,6 +263,10 @@ async fn tls_serve_authenticates_the_listener_and_rejects_plaintext() {
 }
 
 async fn credentials(data: &std::path::Path) -> (AccountId, String, String) {
+    issue(data, "api", Value::Null).await
+}
+
+async fn issue(data: &std::path::Path, kind: &str, scope: Value) -> (AccountId, String, String) {
     use atoll_ops::{Call, Mode, Plan, PrincipalKind};
     use atoll_types::Timestamp;
     use serde_json::json;
@@ -257,7 +282,7 @@ async fn credentials(data: &std::path::Path) -> (AccountId, String, String) {
     );
     let registry = atoll_auth::registry().unwrap();
     let input = json!({
-        "kind":"api", "label":"test", "capabilities":["system.read"],
+        "kind":kind, "scope":scope, "label":"test", "capabilities":["system.read"],
         "expires_at":Timestamp::now().checked_add(Duration::from_secs(300)).unwrap()
     });
     let plan = registry
@@ -287,6 +312,59 @@ async fn credentials(data: &std::path::Path) -> (AccountId, String, String) {
         .await
         .unwrap();
     (owner, session, issued["token"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy() {
+    use serde_json::json;
+
+    let data = tempfile::tempdir().unwrap();
+    let studio = tempfile::tempdir().unwrap();
+    let (dir, marker) = if cfg!(feature = "embed-studio") {
+        (None, "Atoll Studio".to_owned())
+    } else {
+        (Some(studio.path()), support::studio_fixture(studio.path()))
+    };
+    let scope = json!({"namespace":"build"});
+    let (_, _, agent) = issue(data.path(), "agent", scope.clone()).await;
+    let (_server, base) = start_host_with_studio(data.path(), false, true, dir);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let page = http.get(&base).send().await.unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(page.headers()["cache-control"], "no-cache");
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("'wasm-unsafe-eval'")
+    );
+    assert!(page.text().await.unwrap().contains(&marker));
+
+    let response = http
+        .post(format!("{base}/v1/mcp"))
+        .header("origin", &base)
+        .header("accept", "application/json, text/event-stream")
+        .header("x-atoll-scope", scope.to_string())
+        .bearer_auth(agent)
+        .json(&json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+                "protocolVersion":"2025-11-25", "capabilities":{},
+                "clientInfo":{"name":"fixture","version":"1"}
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(!response.headers().contains_key("content-security-policy"));
+    let rpc = response.json::<Value>().await.unwrap();
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "atoll");
 }
 
 #[tokio::test]
@@ -411,3 +489,145 @@ async fn serve_and_remote_ops_share_the_authenticated_catalog() {
     let error: ApiError = serde_json::from_slice(&unavailable.stderr).unwrap();
     assert!(error.retryable);
 }
+
+fn stdio_session(path: &std::path::Path, token: &str) {
+    use serde_json::json;
+    use std::{
+        io::{BufRead, BufReader},
+        sync::mpsc,
+        time::Duration,
+    };
+
+    let mut child = Server(
+        command()
+            .args(["mcp", "--stdio", "--profile"])
+            .arg(path)
+            .env("ATOLL_FIXTURE_TOKEN", token)
+            .env("RUST_LOG", "debug")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
+    let (writer, reader) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if writer.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let response = |id| {
+        let line = reader.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!line.contains(token));
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["jsonrpc"], "2.0");
+        assert_eq!(frame["id"], id);
+        assert!(frame.get("error").is_none());
+        frame["result"].clone()
+    };
+    let init = json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+            "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}
+        }
+    });
+    writeln!(input, "{init}").unwrap();
+    assert!(response(1)["capabilities"]["prompts"].is_object());
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})
+    )
+    .unwrap();
+    let list = response(2);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(list["tools"][0]["name"], "system_info");
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"system_info","arguments":{}}})
+    )
+    .unwrap();
+    assert_eq!(response(3)["structuredContent"]["operation_count"], 1);
+    drop(input);
+    assert!(child.0.wait().unwrap().success());
+    assert!(
+        reader
+            .try_iter()
+            .all(|line| serde_json::from_str::<Value>(&line).is_ok())
+    );
+    let mut diagnostics = String::new();
+    std::io::Read::read_to_string(&mut child.0.stderr.take().unwrap(), &mut diagnostics).unwrap();
+    assert!(!diagnostics.contains(token));
+}
+
+#[tokio::test]
+async fn authenticated_stdio_and_hosted_profiles_keep_stdout_protocol_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let (_, session, token) = issue(data, "agent", serde_json::json!({"namespace":"build"})).await;
+    let profile = data.join("client.toml");
+    let settings = r#"
+        audience = "agent"
+        token_env = "ATOLL_FIXTURE_TOKEN"
+        scope = { namespace = "build" }
+    "#;
+    std::fs::write(&profile, format!("{settings}\ndata_dir = {data:?}")).unwrap();
+    let run = |secret: &str| {
+        command()
+            .args(["mcp", "--profile"])
+            .arg(&profile)
+            .env("ATOLL_FIXTURE_TOKEN", secret)
+            .output()
+            .unwrap()
+    };
+    let bad = run(&session);
+    assert_eq!(bad.status.code(), Some(3));
+    assert!(bad.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&bad.stderr).contains(&session));
+    stdio_session(&profile, &token);
+
+    let (_server, base) = start_host(data, false, true);
+    std::fs::write(&profile, format!("{settings}\nserver = {base:?}")).unwrap();
+    stdio_session(&profile, &token);
+    let expired = atoll_types::Timestamp::now();
+    let noninteractive = command()
+        .env("ATOLL_SESSION", &session)
+        .args([
+            "agent",
+            "token",
+            "create",
+            "--server",
+            &base,
+            "--scope",
+            r#"{"namespace":"build"}"#,
+            "--label",
+            "fixture",
+            "--expires-at",
+            &expired.to_string(),
+            "--capability",
+            "system.read",
+            "--capability",
+            "jobs.read",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(noninteractive.status.code(), Some(3));
+    assert!(noninteractive.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&noninteractive.stderr).contains(&session));
+}
+
+#[cfg(unix)]
+#[path = "cli/clients.rs"]
+mod clients;

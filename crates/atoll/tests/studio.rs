@@ -4,6 +4,7 @@
 
 #[path = "../src/studio.rs"]
 mod studio;
+mod support;
 
 use std::{
     fs,
@@ -31,18 +32,7 @@ async fn packaged_studio_and_api_share_a_listener() {
 async fn development_directory_and_api_share_a_listener() {
     // Keep the default native test gate independent of the WASM toolchain.
     let dir = tempfile::tempdir().unwrap();
-    let write = |ext: &str, data: &[u8]| {
-        let name = format!("studio-{}.{ext}", blake3::hash(data));
-        fs::write(dir.path().join(&name), data).unwrap();
-        name
-    };
-    let css = write("css", b"/* fixture */");
-    let js = write("js", b"");
-    let wasm = write("wasm", b"\0asm\x01\0\0\0");
-    let index = format!(
-        r#"<link rel="stylesheet" href="/{css}"><link rel="preload" href="/{wasm}"><script type="module" src="/{js}"></script>"#
-    );
-    fs::write(dir.path().join("index.html"), index).unwrap();
+    let js = support::studio_fixture(dir.path());
     fs::write(dir.path().join("other.js"), []).unwrap();
     check_host(Some(dir.path())).await;
 
@@ -53,7 +43,14 @@ async fn development_directory_and_api_share_a_listener() {
         atoll_auth::registry().unwrap(),
         Store::open(data.path()).unwrap(),
     );
-    assert!(studio::router(api, "https://example.test".into(), Some(dir.path())).is_err());
+    assert!(
+        studio::router(
+            api.router(),
+            "https://example.test".into(),
+            Some(dir.path())
+        )
+        .is_err()
+    );
 }
 
 async fn check_host(dir: Option<&Path>) {
@@ -65,8 +62,8 @@ async fn check_host(dir: Option<&Path>) {
         .unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let api = Api::new(atoll_auth::registry().unwrap(), store);
-    let router = studio::router(api, base.clone(), dir).unwrap();
+    let api = Api::new(atoll_auth::registry().unwrap(), store).with_origin(base.clone());
+    let router = studio::router(api.router(), base.clone(), dir).unwrap();
     let server = tokio::spawn(async move {
         axum::serve(
             listener,

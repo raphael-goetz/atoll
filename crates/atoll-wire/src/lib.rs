@@ -11,16 +11,21 @@ use std::{fmt::Display, io};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 
+pub mod edge;
+pub mod exchange;
 mod frame;
 mod join;
 mod play;
 pub mod serverbound;
 mod status;
 
-pub use frame::{read_frame, write_frame};
+pub use frame::{FrameReader, FrameWriter, read_frame, write_frame};
 pub use join::{ConfigPacket, LoginPacket, decode_config, decode_login};
 pub use play::{PlayPacket, PositionSync, decode_play};
-pub use status::{Status, decode_status_response, ping, status_handshake, status_request};
+pub use status::{
+    Status, decode_status_response, ping, status_handshake, status_handshake_with_protocol,
+    status_request,
+};
 
 /// Protocol advertised by the pinned Pumpkin release.
 pub const PROTOCOL_VERSION: i32 = pumpkin_data::game_version::PROTOCOL_VERSION;

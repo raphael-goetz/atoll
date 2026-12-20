@@ -25,6 +25,8 @@ axum-server = { workspace = true, features = ["tls-rustls-no-provider"] }
 blake3.workspace = true
 clap = { workspace = true, features = ["string"] }
 console.workspace = true
+serde.workspace = true
+toml.workspace = true
 rustls = { workspace = true, features = ["std", "aws_lc_rs"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "net"] }

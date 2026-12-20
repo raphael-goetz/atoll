@@ -38,6 +38,33 @@ A server list ping needs no account or internet access.
 See [crates/atoll-server/src/main.rs](src/main.rs) and
 [crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
+## Behind the proxy
+
+Start from the [combined example](../atoll-proxy/atoll.example.toml) or
+enable the entire `[server.forwarding]` table in the [server example](atoll.example.toml).
+Give the backend a separate port and keep the listener on loopback or a
+private network. The setting `trusted_proxies = ["localhost"]`
+allows IPv4 loopback without a DNS lookup. For remote proxies, supply a
+nonempty array of their exact numeric source addresses. The listener drops all
+other TCP peers before reading a handshake, including status requests.
+Every login still requires a signed Velocity modern response to the
+backend's outstanding query.
+
+Point `secret_file` at the same private file as the proxy, relative to the
+launching directory or by absolute path. Create it with the proxy's
+`--generate-secret` option or use one UTF-8 line of 32 to 4096
+bytes generated from strong randomness and restrict read access to the
+two services. A trailing line ending is ignored. Restart both services to
+rotate the key. A missing file, invalid key or empty peer list prevents startup.
+The backend link carries unencrypted traffic. Keep it isolated even when
+forwarding is enabled.
+
+With forwarding configured, the proxy owns account verification and client
+encryption regardless of the server's `online_mode` setting. Keep the proxy
+in online mode for public use. See [the proxy guide](../atoll-proxy/README.md),
+[the engine adapter](../atoll-pumpkin/src/lib.rs) and
+[Velocity verification](../../vendor/pumpkin/crates/pumpkin-core/src/net/proxy/velocity.rs).
+
 ## Build inputs and offline test
 
 The first build needs the Cargo dependencies and the matching vanilla server

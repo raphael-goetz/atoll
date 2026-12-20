@@ -1,0 +1,29 @@
+# One file for both binaries. Paths resolve from the launching directory.
+[proxy]
+listen = "localhost:25565"
+motd = "Atoll | Lobby"
+max_players = 20
+online_mode = true
+compression_threshold = 256
+login_timeout_ms = 10000
+max_connections = 512
+secret_file = "data/forwarding.secret"
+
+# Order matters. Mark ready only after the backend is up and reachable.
+[[backends]]
+replica = "lobby"
+generation = 1
+endpoint = "localhost:25566"
+ready = true
+capacity = 20
+connections = 0
+
+[server]
+data_dir = "data/lobby"
+port = 25566
+max_players = 20
+world = "void"
+
+[server.forwarding]
+secret_file = "data/forwarding.secret"
+trusted_proxies = ["localhost"]

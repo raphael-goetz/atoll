@@ -35,6 +35,8 @@ atoll-observe = { path = "crates/atoll-observe" }
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-ops = { path = "crates/atoll-ops" }
+atoll-control = { path = "crates/atoll-control" }
+atoll-kraken = { path = "crates/atoll-kraken" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }
@@ -98,6 +100,18 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate-flate
 # Runtime and protocol adapters.
 atoll-pumpkin = { path = "crates/atoll-pumpkin" }
 atoll-wire = { path = "crates/atoll-wire" }
+atoll-proxy = { path = "crates/atoll-proxy" }
+aes = { version = "0.9.4", default-features = false }
+cfb8 = { version = "0.9.1", default-features = false }
+data-encoding = { version = "2.11.1", default-features = false, features = ["alloc"] }
+hkdf = { version = "0.13.0", default-features = false }
+hmac = { version = "0.13.0", default-features = false }
+md5 = { version = "0.8.1", default-features = false }
+num-bigint = "0.4.8"
+rand = { version = "0.10.5", default-features = false, features = ["thread_rng"] }
+rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+sha2 = { version = "0.11.3", default-features = false }
+x25519-dalek = { version = "3.0.0", default-features = false }
 
 # Only atoll-wire and atoll-pumpkin may import Pumpkin directly.
 pumpkin = { path = "vendor/pumpkin/crates/pumpkin" }

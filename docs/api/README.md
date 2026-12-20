@@ -113,6 +113,13 @@ credentials have different audiences. A staff session travels in the
 `{"namespace":"build"}`. Omit it for global administration. An unrecognized
 or out-of-scope credential never falls back to local access.
 
+The two node operations, `node.assignments` and `node.report`, require a
+dedicated node bearer and the exact network in `X-Atoll-Scope`. Issue a
+network-scoped `node` credential through `token.create` with these two
+capabilities. Bind its non-secret ID to the host with `node.register`.
+The agent can then poll assignments and plan and apply observations.
+The host rejects this bearer on all other HTTP routes, including discovery.
+
 Only `POST /v1/operations/auth.login` accepts an anonymous invocation.
 Plan with the handle, password and optional second factor in `input`, then
 apply with the identical input and the returned plan ID. For native callers
@@ -156,7 +163,9 @@ returns the same receipt. Changed input conflicts. Credentials are issued
 once and cannot be recovered by retry. For protected changes, show the
 entire plan to a staff reviewer before sending its exact digest in
 `X-Atoll-Confirm-Plan`. The authenticated staff session supplies the
-reviewer's identity. An API credential cannot approve a plan.
+reviewer's identity. API and agent credentials cannot approve a plan.
+For delegated proposals, use a separate staff session to review and confirm
+the original digest. See [MCP profiles and plan review](../architecture/ai.md).
 
 Request the next discovery page with `?cursor=` and the URL-encoded handle.
 For a read, send the handle as the outer `cursor` and keep `input` unchanged.
@@ -171,6 +180,32 @@ The default request budget is 256 KiB of JSON, 240 requests per minute
 with continuous refill and 16 concurrent requests or streams per subject.
 Discovery and top-level lists default to 100 items per page. Hosts can
 override these defaults with `Api::with_limits`.
+
+## Follow a job
+
+Applying a [long-running operation](../../crates/atoll-ops/src/jobs/worker.rs)
+immediately returns an `output` object containing `job_id`. Reuse the same apply
+key if this response is lost. The receipt confirms admission to the queue.
+Wait for `state` to reach `committed` before relying on a published effect.
+
+| POST path | Request and result |
+| --- | --- |
+| `/v1/operations/job.get` | Pass the receipt as `input` for current state, percentage progress, an optional result reference and terminal diagnostics. |
+| `/v1/operations/job.list` | Pass an empty object as `input` for active jobs and recent terminal results, newest first. Follow the outer cursor. |
+| `/v1/operations/job.cancel` | Plan and apply with the receipt as `input`. Cancellation before commit discards staging. After commit the job keeps its result and records `cancellation_after_commit`. Undo requires a separate reviewed change. |
+
+[Job access](../../crates/atoll-ops/src/jobs/mod.rs) requires `jobs.read`, the
+originating grant, the same subject and the exact scope. A delegated credential
+can inspect only its own jobs. A staff session can inspect jobs delegated by
+that account. Cancellation also requires `jobs.cancel`. An inaccessible job
+returns the same response as a missing one.
+
+Each subject may have four jobs in flight across all scopes and credentials.
+The host admits up to 256 active jobs. Each job has 64 KiB of private staging
+for up to one hour. The worker reclaims a lost lease after 30 seconds and
+discards staging on expiry or terminal state. The history retains the most
+recent 128 terminal jobs per subject. A failed job carries a redacted error and
+the original trace ID.
 
 ## Failures and retries
 
@@ -192,7 +227,8 @@ Preserve the apply key when retrying an uncertain commit.
 ## Follow committed events
 
 1. POST `{"operation":"role.assign","after":0}` to `/v1/events/ticket`
-   with normal request authentication. Choose a mutation you may invoke.
+   with normal request authentication. Choose a mutation you may invoke,
+   or subscribe to `job.get` for job changes including cancellation.
    The cursor is exclusive. Zero requests the entire eligible history.
 2. Within 15 seconds, offer the protocols `atoll.v1` and `ticket.<ticket>`
    in that order on `/v1/events`. The server selects only `atoll.v1`.
@@ -209,10 +245,14 @@ Preserve the apply key when retrying an uncertain commit.
 
 The [stream](../../crates/atoll-api/src/events.rs) reads the committed
 outbox independently per socket. It checks the grant on upgrade, during
-replay, before every delivery and while idle. Only scoped `operation.applied`
-records for that operation qualify. Credential changes can be restricted
-to their actor. Legacy records without scope and unrelated topics are
-excluded. The [client](../../crates/atoll-client/src/events.rs) acknowledges
+replay, before every delivery and while idle. Mutation subscriptions deliver
+scoped `operation.applied` notifications. Credential changes can be restricted
+to their actor. Legacy records without scope and unrelated topics are excluded.
+Use `{"operation":"job.get","after":0}` for `job.changed` notifications.
+Each delivery checks current access to the underlying job. Refresh `job.list`
+or a known `job.get` reference to read the current state. Direct subscriptions
+to `job.cancel` are disabled so cancellation uses the same visibility checks.
+The [client](../../crates/atoll-client/src/events.rs) acknowledges
 delivery, reconnects with bounded exponential backoff and resumes from the
 last cursor returned by `recv`. Consumers own durable progress across restarts.
 

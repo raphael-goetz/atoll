@@ -10,6 +10,7 @@ use std::{
 use atoll_ops::{
     Context, PrincipalKind,
     auth::{Contract, Login},
+    control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope};
 use axum::{
@@ -126,14 +127,22 @@ pub(super) fn origin(api: &Api, headers: &HeaderMap, required: bool) -> Result<(
     }
 }
 
+pub(super) fn node_operation(name: &str) -> bool {
+    matches!(name, NODE_ASSIGNMENTS | NODE_REPORT)
+}
+
 async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiError> {
     let headers = request.headers();
     let post = request.method() == Method::POST;
-    let login = post && request.uri().path().strip_prefix("/v1/operations/") == Some(Login::NAME);
+    let operation = request
+        .uri()
+        .path()
+        .strip_prefix("/v1/operations/")
+        .filter(|_| post);
     let bearer = header(headers, AUTHORIZATION.as_str())?;
     // A login can replace an expired cookie. Only this operation receives an
     // anonymous context. Authenticator also limits previews and login attempts.
-    if login && bearer.is_none() {
+    if operation == Some(Login::NAME) && bearer.is_none() {
         origin(api, headers, false)?;
         let peer = request
             .extensions()
@@ -147,7 +156,13 @@ async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiEr
                 .split_once(' ')
                 .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
                 .ok_or_else(unauthorized)?;
-            (token, PrincipalKind::Api)
+            // Select the audience from the endpoint, never a bearer prefix.
+            let audience = if operation.is_some_and(node_operation) {
+                PrincipalKind::Node
+            } else {
+                PrincipalKind::Api
+            };
+            (token, audience)
         }
         (None, Some(value)) => {
             origin(api, headers, post)?;

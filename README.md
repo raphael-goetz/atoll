@@ -10,6 +10,11 @@ Try `cargo run -p atoll -- system info` to call the first [registered operation]
 Use `atoll ops list` to inspect its schemas or `atoll mcp` to serve tools over stdio.
 Running a network with `atoll up` is the milestone for [step 20](docs/ROADMAP.md).
 
+To run a Java lobby now, follow the [proxy and server quickstart](crates/atoll-proxy/README.md).
+The [shared TOML example](crates/atoll-proxy/atoll.example.toml) keeps both
+listeners on loopback and requires signed Velocity forwarding. Online logins
+contact Mojang's session service over HTTPS. Offline mode is for local tests.
+
 ## Start here
 
 - [Roadmap](docs/ROADMAP.md) lists the steps, dependencies and acceptance checks.

@@ -3,7 +3,6 @@
 
 use std::{fs, path::Path};
 
-use atoll_api::Api;
 use atoll_types::{ApiError, ErrorCode};
 use axum::{
     Router,
@@ -50,8 +49,11 @@ fn bundle(dir: Option<&Path>) -> Result<Vec<(String, Bytes)>, ApiError> {
         .collect()
 }
 
-pub(super) fn router(api: Api, origin: String, dir: Option<&Path>) -> Result<Router, ApiError> {
-    let mut router = api.with_origin(origin.clone()).router();
+pub(super) fn router(
+    mut router: Router,
+    origin: String,
+    dir: Option<&Path>,
+) -> Result<Router, ApiError> {
     // Some browsers require an explicit WebSocket origin in addition to 'self'.
     let websocket = origin.replacen("http", "ws", 1);
     let policy = HeaderValue::from_str(&format!(

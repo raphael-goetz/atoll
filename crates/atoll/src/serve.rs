@@ -4,9 +4,11 @@ use std::{
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
+    sync::Arc,
 };
 
 use atoll_api::Api;
+use atoll_auth::Authenticator;
 use atoll_ops::Registry;
 use atoll_types::{ApiError, ErrorCode};
 use axum_server::tls_rustls::RustlsConfig;
@@ -29,6 +31,7 @@ pub(super) fn command() -> Command {
             Command::new("serve")
                 .about("Serve the operation registry. Remote listeners require TLS")
                 .arg(bootstrap::data_dir())
+                .arg(arg!(--mcp "Enable scoped Streamable HTTP MCP at /v1/mcp"))
                 .arg(
                     arg!(--listen <ADDRESS> "Listen on a socket address (default loopback port 8080)")
                         .value_parser(value_parser!(SocketAddr)),
@@ -113,8 +116,17 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
             .map_or(&format!("{scheme}://{address}"), String::as_str),
         tls.is_some(),
     )?;
+    let store = bootstrap::open_store(args)?;
+    let auth = Authenticator::new(store.clone());
+    let registry = Arc::new(registry);
+    let mut api = Api::new(registry.clone(), store.clone())
+        .with_authenticator(auth.clone())
+        .with_origin(browser_origin.clone());
+    if args.get_flag("mcp") {
+        api = api.with_mcp(address, tls.is_some())?;
+    }
     let service = studio::router(
-        Api::new(registry, bootstrap::open_store(args)?),
+        api.router(),
         browser_origin,
         args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path),
     )?
@@ -130,15 +142,19 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
         }
         out.flush().map_err(failed)?;
     }
-    if let Some(config) = tls {
-        axum_server::from_tcp_rustls(listener.into_std().map_err(failed)?, config)
-            .map_err(failed)?
-            .serve(service)
-            .await
-    } else {
-        axum::serve(listener, service).await
+    let serve = async move {
+        if let Some(config) = tls {
+            axum_server::from_tcp_rustls(listener.into_std()?, config)?
+                .serve(service)
+                .await
+        } else {
+            axum::serve(listener, service).await
+        }
+    };
+    tokio::select! {
+        result = serve => result.map_err(failed)?,
+        result = registry.run_jobs(store, move |owner| auth.job_context(owner)) => result?,
     }
-    .map_err(failed)?;
     Ok(Value::Null)
 }
 

@@ -11,11 +11,13 @@ use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_ops::{
     Context, Mutation, Operation, Preview, PrincipalKind, Registry, Risk, SystemInfoOutput,
+    control::{NODE_ASSIGNMENTS, NODE_REPORT},
+    jobs::{Job, JobOperation, JobRef, State, Step},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, CallRequest, CsrfToken, ErrorCode, EventFrame, EventTicket, Impact, OperationId,
-    Scope, Timestamp,
+    ApiError, CallRequest, CsrfToken, ErrorCode, EventFrame, EventTicket, Impact, NetworkId,
+    OperationId, Scope, Timestamp,
 };
 use futures_util::StreamExt;
 use reqwest::{Client as Http, StatusCode};
@@ -34,7 +36,7 @@ use tokio_tungstenite::{
 const COUNT: Table<str, u32> = Table::new("test.count", 1);
 const WAIT: Duration = Duration::from_secs(5);
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, serde::Serialize, JsonSchema)]
 struct Input {
     amount: u32,
 }
@@ -77,9 +79,64 @@ impl Mutation for Increment {
     }
 }
 
+struct DeferredIncrement<const PRODUCTION: bool>;
+
+impl<const PRODUCTION: bool> Operation for DeferredIncrement<PRODUCTION> {
+    type Input = Input;
+    type Output = JobRef;
+    const NAME: &'static str = if PRODUCTION {
+        "test.production"
+    } else {
+        "test.deferred"
+    };
+    const SUMMARY: &'static str = "Queue a counter change";
+    const DESCRIPTION: &'static str = "Exercise the authenticated job worker.";
+    const RISK: Risk = if PRODUCTION {
+        Risk::Production
+    } else {
+        Risk::Write
+    };
+    const CAPABILITY: &'static str = Increment::CAPABILITY;
+    const IDEMPOTENT: bool = false;
+}
+
+impl<const PRODUCTION: bool> JobOperation for DeferredIncrement<PRODUCTION> {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &Input,
+        db: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        Increment.preview(ctx, input, db)
+    }
+
+    fn step(&self, _: &Context, _: &Input, _: Value) -> Result<Step, ApiError> {
+        Ok(Step::Ready(Value::Null))
+    }
+
+    fn publish(
+        &self,
+        ctx: &Context,
+        input: &Input,
+        _: Value,
+        tx: &mut WriteTx,
+    ) -> Result<Option<atoll_store::BlobId>, ApiError> {
+        Increment.apply(
+            ctx,
+            Input {
+                amount: input.amount,
+            },
+            tx,
+        )?;
+        Ok(None)
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = atoll_auth::registry().unwrap();
     registry.register_mutation(Increment).unwrap();
+    registry.register_job(DeferredIncrement::<false>).unwrap();
+    registry.register_job(DeferredIncrement::<true>).unwrap();
     registry
 }
 
@@ -292,6 +349,95 @@ async fn bearer_discovery_openapi_and_direct_denial_use_the_same_live_grants() {
 }
 
 #[tokio::test]
+async fn node_bearers_are_bound_to_the_registered_node_and_the_two_agent_operations() {
+    let host = Host::new(Limits::default()).await;
+    let network = host
+        .approved(
+            "network.create",
+            json!({"name":"test","budget":{"cpu_millis":8000,"memory_mib":8192}}),
+        )
+        .await;
+    let id: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scope = Scope::Network(id);
+    let owner = host.owner.clone().with_scope(scope.clone());
+    let delegation = json!({
+        "kind":"node", "scope":scope, "label":"test node",
+        "capabilities":[NODE_ASSIGNMENTS,NODE_REPORT],
+        "expires_at": Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()
+    });
+    for (field, invalid) in [
+        ("kind", json!("api")),
+        ("kind", json!("agent")),
+        ("kind", json!("server")),
+        ("scope", Value::Null),
+    ] {
+        let mut input = delegation.clone();
+        input[field] = invalid;
+        assert_eq!(
+            host.owner
+                .plan("token.create", &input)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+    let issued = host.approved("token.create", delegation.clone()).await;
+    let registration = json!({
+        "network_id":id, "name":"node", "credential_id":issued["id"],
+        "capacity":{"cpu_millis":1000,"memory_mib":1024},
+        "ports":[{"first":27000,"last":27009}]
+    });
+    let plan = owner.plan("node.register", &registration).await.unwrap();
+    let node = owner
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("node.register", &registration, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    let poll = json!({"network_id":id, "node_id":node["id"], "after":0});
+    let client = |token: &Value| {
+        Client::new(&host.url)
+            .unwrap()
+            .bearer(token["token"].as_str().unwrap())
+            .with_scope(scope.clone())
+    };
+    let agent = client(&issued);
+    let snapshot = agent
+        .read::<Value>(NODE_ASSIGNMENTS, &poll)
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(snapshot["assignments"], json!([]));
+    assert!(snapshot["generation"].is_u64());
+    // The report endpoint accepts this audience and reaches input validation.
+    assert_eq!(
+        agent.plan(NODE_REPORT, &json!({})).await.unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    assert!(
+        matches!(agent.read::<Value>("system.info", &json!({})).await,
+        Err(e) if e.code == ErrorCode::Unauthorized)
+    );
+
+    let other = host.approved("token.create", delegation).await;
+    let wrong_scope = agent
+        .clone()
+        .with_scope(Scope::Network(NetworkId::generate()));
+    for unauthorized in [client(&other), wrong_scope, owner] {
+        assert!(
+            matches!(unauthorized.read::<Value>(NODE_ASSIGNMENTS, &poll).await,
+            Err(e) if e.code == ErrorCode::Forbidden)
+        );
+    }
+    host.approved("token.revoke", json!({"token_id":issued["id"]}))
+        .await;
+    assert!(matches!(agent.read::<Value>(NODE_ASSIGNMENTS, &poll).await,
+        Err(e) if e.code == ErrorCode::Unauthorized));
+}
+
+#[tokio::test]
 async fn all_modes_validate_and_retry_one_receipt() {
     let host = Host::new(Limits::default()).await;
     let token = host.delegate(&[Increment::CAPABILITY]).await;
@@ -380,6 +526,122 @@ async fn browser_proofs_and_limits_fail_closed() {
         matches!(host.socket(&ticket,&host.url).await,Err(WsError::Http(r)) if r.status()==StatusCode::UNAUTHORIZED)
     );
     assert_eq!(host.count(), 0);
+}
+
+#[tokio::test]
+async fn job_notifications_filter_replay_and_stop_on_revocation() {
+    let host = Host::new(Limits::default()).await;
+    let token = host
+        .delegate(&["network.write", "jobs.read", "jobs.cancel"])
+        .await;
+    let id = host
+        .auth
+        .authenticate(&token, PrincipalKind::Api, None)
+        .unwrap()
+        .credential()
+        .unwrap();
+    let client = Client::new(&host.url).unwrap().bearer(token);
+    let input = json!({"amount":3});
+    let name = DeferredIncrement::<false>::NAME;
+    let foreign = host.approved(name, input.clone()).await;
+    let denied = client.read::<Job>("job.get", &foreign).await;
+    assert!(matches!(denied, Err(e) if e.code == ErrorCode::NotFound));
+    let mut staff = host.owner.events("job.get", 0).await.unwrap();
+    let first = timeout(WAIT, staff.recv()).await.unwrap().unwrap();
+    assert_eq!(first.topic, "job.changed");
+    let plan = client.plan(name, &input).await.unwrap();
+    let job = client
+        .apply::<JobRef>(name, &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    let second = timeout(WAIT, staff.recv()).await.unwrap().unwrap();
+    let mut replay = client.events("job.get", 0).await.unwrap();
+    assert_eq!(timeout(WAIT, replay.recv()).await.unwrap().unwrap(), second);
+    assert_ne!(first.id, second.id);
+    assert_eq!(
+        client
+            .read::<Vec<Job>>("job.list", &json!({}))
+            .await
+            .unwrap()
+            .output
+            .len(),
+        1
+    );
+    host.approved("job.cancel", foreign).await;
+    let registry = registry();
+    assert!(
+        registry
+            .run_job_step(&host.store, |owner| host.auth.job_context(owner))
+            .unwrap()
+    );
+    assert_eq!(host.count(), 3);
+    let state = client.read::<Job>("job.get", &job).await.unwrap().output;
+    assert_eq!(state.state, State::Committed);
+    // Both the claim and publication are delivered, never the foreign cancellation.
+    for _ in 0..2 {
+        assert_eq!(
+            timeout(WAIT, replay.recv()).await.unwrap().unwrap().topic,
+            "job.changed"
+        );
+    }
+    host.approved("token.revoke", json!({"token_id":id})).await;
+    assert_eq!(
+        timeout(WAIT, replay.recv())
+            .await
+            .unwrap()
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    assert!(client.events("job.get", first.cursor).await.is_err());
+    assert!(client.read::<Job>("job.get", &job).await.is_err());
+}
+
+#[tokio::test]
+async fn production_job_rechecks_the_reviewers_session_before_publication() {
+    let host = Host::new(Limits::default()).await;
+    let client = Client::new(&host.url)
+        .unwrap()
+        .bearer(host.delegate(&["network.write", "jobs.read"]).await);
+    let name = DeferredIncrement::<true>::NAME;
+    let registry = registry();
+    for rotate in [false, true] {
+        let input = json!({"amount":3});
+        let plan = client.plan(name, &input).await.unwrap();
+        let denied = client
+            .apply::<JobRef>(name, &input, plan.plan_id, None)
+            .await;
+        assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
+        host.approved(
+            "plan.approve",
+            json!({"plan_id": plan.plan_id, "digest":plan.digest}),
+        )
+        .await;
+        let job = client
+            .apply::<JobRef>(name, &input, plan.plan_id, None)
+            .await
+            .unwrap()
+            .output;
+        if rotate {
+            host.auth.rotate_session(&host.session).unwrap();
+        }
+        assert!(
+            registry
+                .run_job_step(&host.store, |owner| host.auth.job_context(owner))
+                .unwrap()
+        );
+        let status = client.read::<Job>("job.get", &job).await.unwrap().output;
+        assert_eq!(
+            status.state,
+            if rotate {
+                State::Failed
+            } else {
+                State::Committed
+            }
+        );
+        assert_eq!(host.count(), 3);
+    }
 }
 
 #[tokio::test]

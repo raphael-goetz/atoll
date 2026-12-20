@@ -32,8 +32,12 @@ impl Args {
     fn settings(self) -> Result<EngineConfig> {
         let text =
             fs::read_to_string(&self.config).context("could not read server configuration")?;
+        // A TOML diagnostic can echo an invalid address or a misplaced credential.
         let Config { mut server } = toml::from_str(&text).map_err(|error| {
-            anyhow::anyhow!("invalid server configuration: {}", error.message())
+            anyhow::anyhow!(
+                "invalid server configuration at byte range {:?}",
+                error.span()
+            )
         })?;
         if let Some(path) = self.data_dir {
             server.data_dir = path;
@@ -60,6 +64,16 @@ async fn main() -> Result<()> {
     init_tracing()?;
     let config = args.settings()?;
     let grace = Duration::from_secs(u64::from(config.drain_grace_seconds));
+    if let Some(forwarding) = &config.forwarding {
+        info!(
+            trusted_peer_count = forwarding.trusted_proxies.len(),
+            "Requiring Velocity modern forwarding for all logins"
+        );
+    } else if !config.online_mode {
+        tracing::warn!(
+            "OFFLINE MODE accepts unauthenticated direct logins. Use only in isolated tests"
+        );
+    }
 
     #[cfg(unix)]
     let signal = {
@@ -169,6 +183,17 @@ mod tests {
     }
 
     #[test]
+    fn shared_proxy_example_uses_fixed_loopback_without_dns() -> Result<()> {
+        let config: Config = toml::from_str(include_str!("../../atoll-proxy/atoll.example.toml"))?;
+        let forwarding = config.server.forwarding.context("missing forwarding")?;
+        assert_eq!(
+            forwarding.trusted_proxies,
+            [std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn requires_a_server_table_and_rejects_misspelled_settings() {
         for text in [
             "[other]",
@@ -178,6 +203,9 @@ mod tests {
             "[server.storage]\nmode = 'copy'",
             "[server.storage]\nmissing_chunks = 'ignore'",
             "[server.storage]\nwriter_generaton = 2",
+            "[server.forwarding]\nsecret_file = 'forwarding.secret'",
+            "[server.forwarding]\ntrusted_proxies = []",
+            "[server.forwarding]\nsecret_file = 'forwarding.secret'\ntrusted_proxies = ['*']",
         ] {
             assert!(toml::from_str::<Config>(text).is_err());
         }

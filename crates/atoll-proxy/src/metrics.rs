@@ -1,0 +1,78 @@
+use std::{sync::Arc, time::Duration};
+
+use atoll_observe::{Counter, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
+
+use crate::ProxyError;
+
+pub(crate) struct Traffic {
+    pub(crate) inbound: Counter,
+    pub(crate) outbound: Counter,
+}
+
+pub(crate) struct Metrics {
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) client: Traffic,
+    pub(crate) backend: Traffic,
+    pub(crate) connections: Counter,
+    pub(crate) logins: Counter,
+    latency: Histogram,
+    version: Counter,
+    auth: Counter,
+    unavailable: Counter,
+    protocol: Counter,
+    timeout: Counter,
+    overload: Counter,
+    denied: Counter,
+    io: Counter,
+}
+
+impl Metrics {
+    pub(crate) fn new() -> Result<Self, MetricError> {
+        let mut registry = Registry::default();
+        Ok(Self {
+            client: Traffic {
+                inbound: registry.counter("atoll_proxy_client_bytes_in_total")?,
+                outbound: registry.counter("atoll_proxy_client_bytes_out_total")?,
+            },
+            backend: Traffic {
+                inbound: registry.counter("atoll_proxy_backend_bytes_in_total")?,
+                outbound: registry.counter("atoll_proxy_backend_bytes_out_total")?,
+            },
+            connections: registry.counter("atoll_proxy_connections_total")?,
+            logins: registry.counter("atoll_proxy_logins_total")?,
+            latency: registry.histogram("atoll_proxy_login_seconds", LATENCY_BUCKETS_SECONDS)?,
+            version: registry.counter("atoll_proxy_failures_version_total")?,
+            auth: registry.counter("atoll_proxy_failures_auth_total")?,
+            unavailable: registry.counter("atoll_proxy_failures_backend_total")?,
+            protocol: registry.counter("atoll_proxy_failures_protocol_total")?,
+            timeout: registry.counter("atoll_proxy_failures_timeout_total")?,
+            overload: registry.counter("atoll_proxy_failures_limit_total")?,
+            denied: registry.counter("atoll_proxy_failures_denied_total")?,
+            io: registry.counter("atoll_proxy_failures_io_total")?,
+            registry: Arc::new(registry),
+        })
+    }
+
+    pub(crate) fn joined(&self, elapsed: Duration) {
+        self.logins.increment(1);
+        if self.latency.observe(elapsed.as_secs_f64()).is_err() {
+            tracing::warn!("Login latency observation rejected");
+        }
+        tracing::debug!(elapsed_ms = elapsed.as_millis(), "Entered play");
+    }
+
+    pub(crate) fn failure(&self, error: &ProxyError) {
+        let (counter, reason) = match error {
+            ProxyError::Version => (&self.version, "version"),
+            ProxyError::Auth(_) => (&self.auth, "auth"),
+            ProxyError::Backend => (&self.unavailable, "backend"),
+            ProxyError::Timeout => (&self.timeout, "timeout"),
+            ProxyError::Limit => (&self.overload, "limit"),
+            ProxyError::Denied => (&self.denied, "denied"),
+            ProxyError::Io(_) | ProxyError::Wire(atoll_wire::WireError::Io(_)) => (&self.io, "io"),
+            _ => (&self.protocol, "protocol"),
+        };
+        counter.increment(1);
+        tracing::debug!(reason, "Proxy connection refused or closed");
+    }
+}
