@@ -369,10 +369,11 @@ impl MobEntity {
 
     #[must_use]
     pub fn new(entity: Entity) -> Self {
+        let ai_enabled = cfg!(feature = "mob-ai") && entity.world.load().level.capabilities.mob_ai;
         Self {
             living_entity: LivingEntity::new(entity),
-            goals_selector: GoalSelector::default(),
-            target_selector: GoalSelector::default(),
+            goals_selector: GoalSelector::for_host(ai_enabled),
+            target_selector: GoalSelector::for_host(ai_enabled),
             navigator: std::sync::Mutex::new(Navigator::default()),
             pending_navigation_updates: crossbeam::queue::SegQueue::new(),
             target: std::sync::Mutex::new(None),
@@ -512,7 +513,19 @@ impl MobEntity {
     }
 
     pub fn is_no_ai(&self) -> bool {
-        (self.mob_flags.load(Relaxed) & Self::AI_DISABLED_FLAG) != 0
+        !self.host_allows_ai() || (self.mob_flags.load(Relaxed) & Self::AI_DISABLED_FLAG) != 0
+    }
+
+    pub(crate) fn host_allows_ai(&self) -> bool {
+        cfg!(feature = "mob-ai")
+            && self
+                .living_entity
+                .entity
+                .world
+                .load()
+                .level
+                .capabilities
+                .mob_ai
     }
 
     pub(crate) fn on_navigation_block_changed(
@@ -521,6 +534,9 @@ impl MobEntity {
         world: Uuid,
         sequence: u64,
     ) {
+        if !self.host_allows_ai() {
+            return;
+        }
         self.pending_navigation_updates
             .push((position, world, sequence));
         self.process_navigation_updates();
@@ -557,7 +573,11 @@ impl MobEntity {
     }
 
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
+    #[cfg(feature = "mob-ai")]
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
+        if !self.host_allows_ai() {
+            return;
+        }
         self.living_entity.no_action_time.fetch_add(1, Relaxed);
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
@@ -631,6 +651,10 @@ impl MobEntity {
             mob.tick_jump_control(false);
         }
     }
+
+    // Keep scripted GameTests callable without linking the AI driver.
+    #[cfg(not(feature = "mob-ai"))]
+    pub fn server_ai_step(&self, _mob: &dyn Mob, _caller: &dyn EntityBase) {}
 
     pub fn clear_ai_goals(&self, mob: &dyn Mob) {
         self.goals_selector.clear(mob);
@@ -890,6 +914,9 @@ impl MobEntity {
     }
 
     pub fn tick_brain(&self, mob: &dyn Mob) {
+        if !self.host_allows_ai() {
+            return;
+        }
         let world = self.living_entity.entity.world.load_full();
         if self.run_brain_callbacks(mob, &world, Brain::begin_tick) == BrainCallbackResult::Complete
             && self.brain_refresh_requested.swap(false, Ordering::AcqRel)
@@ -971,7 +998,8 @@ impl MobEntity {
         if death_loot_table_seed != 0 {
             nbt.put_long("DeathLootTableSeed", death_loot_table_seed);
         }
-        if self.is_no_ai() {
+        // The host ceiling must never overwrite a saved mob's own NoAI flag.
+        if (self.mob_flags.load(Relaxed) & Self::AI_DISABLED_FLAG) != 0 {
             nbt.put_bool("NoAI", true);
         }
     }
@@ -3856,6 +3884,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     #[allow(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let mob_entity = self.get_mob_entity();
+        if !mob_entity.host_allows_ai() {
+            mob_entity.living_entity.tick(caller, server);
+            return;
+        }
         mob_entity.process_navigation_updates();
         mob_entity.tick_leash(self);
         sun_burn::tick(self);

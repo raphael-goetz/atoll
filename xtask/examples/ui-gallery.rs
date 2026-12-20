@@ -11,8 +11,25 @@ fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("missing workspace root")?;
-    let dir = &root.join("target/ui-gallery");
+    let dir = root.join("target/ui-gallery");
+    write_gallery(root, &dir)?;
+    println!("{}", dir.join("index.html").display());
+    Ok(())
+}
+
+fn write_gallery(root: &Path, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).context("creating target/ui-gallery")?;
+    for family in fs::read_dir(root.join("design/fonts"))? {
+        let family = family?;
+        if family.file_type()?.is_dir() {
+            let target = dir.join("fonts").join(family.file_name());
+            fs::create_dir_all(&target)?;
+            for entry in fs::read_dir(family.path())? {
+                let entry = entry?;
+                fs::copy(entry.path(), target.join(entry.file_name()))?;
+            }
+        }
+    }
     fs::write(
         dir.join("studio.css"),
         format!("{}\n{GALLERY_CSS}", stylesheet()),
@@ -26,7 +43,6 @@ fn main() -> Result<()> {
         dir.join("index.html"),
         document(Theme::Dark, &render(Preview)),
     )?;
-    println!("{}", dir.join("index.html").display());
     Ok(())
 }
 
@@ -54,14 +70,16 @@ fn Preview() -> Element {
     rsx! {
         div { class: "gallery-preview",
             header {
-                strong { class: "ui-row", IslandMark { size: 24 } "Atoll Studio" }
+                StudioBrand {}
                 nav { aria_label: "Preview size and theme",
-                    a { href: "#desktop-dark", "Desktop · Dark" }
-                    a { href: "#desktop-light", "Desktop · Light" }
-                    a { href: "#mobile-dark", "320 px · Dark" }
-                    a { href: "#mobile-light", "320 px · Light" }
-                    a { href: "#phone-dark", "390 px · Dark" }
-                    a { href: "#phone-light", "390 px · Light" }
+                    for (mode, icon) in [("dark", Glyph::Moon), ("light", Glyph::Sun)] {
+                        div { class: "gallery-modes",
+                            span { class:"ui-caption ui-row", Icon { glyph:icon } "{mode}" }
+                            for (device, label) in [("desktop", "Desktop"), ("phone", "390 px"), ("mobile", "320 px")] {
+                                a { href: "#{device}-{mode}", aria_label: "{label}, {mode}", "{label}" }
+                            }
+                        }
+                    }
                 }
             }
             for (id, name, source, width) in [
@@ -73,7 +91,7 @@ fn Preview() -> Element {
                 ("phone-light","390 pixels, light","light.html",390),
             ] {
                 section { key: "{id}", id, aria_label: name,
-                    iframe { title: "Component gallery · {name}", src: source, width: "{width}" }
+                    iframe { title: "Component gallery · {name}", src: source, width: "{width}", "loading":"lazy" }
                 }
             }
         }
@@ -144,31 +162,52 @@ fn link(name: &str, href: &str, icon: Glyph) -> Destination {
     }
 }
 
+// One entry per family builds both the section index and the corresponding
+// SSR example. Keep the anchors stable so review links survive new additions.
+struct Family(&'static str, &'static str, Glyph, fn() -> Element);
+
+const FAMILIES: &[Family] = &[
+    Family("foundation", "Foundations", Glyph::Sun, FoundationGallery),
+    Family("controls", "Controls", Glyph::Settings, ControlsGallery),
+    Family("forms", "Advanced forms", Glyph::Files, FormsGallery),
+    Family(
+        "display",
+        "Display and feedback",
+        Glyph::Activity,
+        DisplayGallery,
+    ),
+    Family("data", "Tables and charts", Glyph::Overview, DataGallery),
+    Family("network", "Network views", Glyph::Servers, NetworkGallery),
+    Family("navigation", "Navigation", Glyph::Menu, NavigationExamples),
+    Family(
+        "overlays",
+        "Overlays and toasts",
+        Glyph::Chat,
+        OverlayExamples,
+    ),
+    Family(
+        "operations",
+        "Code, console and live logs",
+        Glyph::Terminal,
+        PanesGallery,
+    ),
+    Family("editor", "Content editors", Glyph::Files, EditorGallery),
+    Family("game", "Game maker", Glyph::Shield, GameGallery),
+    Family("comms", "Support & moderation", Glyph::Shield, CommsGallery),
+    Family("sections", "Page sections", Glyph::Map, SectionsGallery),
+    Family("motion", "Motion and media", Glyph::Play, MotionGallery),
+    Family("icons", "Icon set", Glyph::Box, IconGallery),
+];
+
 fn groups() -> Vec<NavGroup> {
-    vec![
-        NavGroup {
-            id: "library".into(),
-            name: "Library".into(),
-            links: vec![
-                link("Data & status", "#data", Glyph::Overview),
-                link("Controls", "#controls", Glyph::Settings),
-                link("Navigation", "#navigation", Glyph::Menu),
-                link("Dialogs", "#dialogs", Glyph::Chat),
-                link("Feedback", "#feedback", Glyph::Activity),
-            ],
-        },
-        NavGroup {
-            id: "tools".into(),
-            name: "Tools".into(),
-            links: vec![
-                link("Code & logs", "#operations", Glyph::Terminal),
-                Destination {
-                    count: Some(Glyph::ALL.len().to_string()),
-                    ..link("Icons", "#icons", Glyph::Box)
-                },
-            ],
-        },
-    ]
+    vec![NavGroup {
+        id: "library".into(),
+        name: "Library".into(),
+        links: FAMILIES
+            .iter()
+            .map(|Family(id, title, icon, _)| link(title, &format!("#{id}"), *icon))
+            .collect(),
+    }]
 }
 
 #[component]
@@ -176,54 +215,127 @@ fn Catalog() -> Element {
     rsx! {
         div { class: "gallery",
             output { id: "viewport", class: "ui-caption", "CSS viewport " }
-            AppShell { title: "Component gallery", scope: scope(), route: "#data", groups: groups(),
+            AppShell { title: "Component gallery", scope: scope(), route: "gallery", groups: groups(),
                 settings: link("Back to top", "#ui-page-title", Glyph::ArrowUp),
                 commands: commands(), on_command: |_| {}, connection: Connection::Connected, on_action: |_| {},
                 ancestors: vec![link("Studio", "#ui-page-title", Glyph::Overview)],
-                actions: rsx! { div { class:"ui-row",
+                actions: rsx! { nav { class:"gallery-switch", aria_label:"Gallery theme",
                     a { href:"dark.html", Icon { glyph:Glyph::Moon } "Dark" }
                     a { href:"light.html", Icon { glyph:Glyph::Sun } "Light" }
                 } },
-                section { class:"ui-stack", id:"data",
-                    h2 { "Data and status" }
-                    DataGallery {}
-                }
-                section { class:"ui-stack", id:"controls", h2 { "Controls" } ControlsGallery {} }
-                section { class:"ui-stack", id:"navigation",
-                    h2 { "Navigation" }
-                    div { class:"ui-row",
-                        ThemeToggle {theme:Theme::Dark, on_change: |_| {}}
-                        ThemeToggle {theme:Theme::Light, on_change: |_| {}}
-                    }
-                    for connection in [Connection::Reconnecting {last_updated:"08:41 UTC".into()}, Connection::Offline {last_updated:"08:41 UTC".into()}] {
-                        TopBar { scope: scope(), connection, current: "Lobby", ancestors: vec![link("Servers","#groups-title",Glyph::Servers)],
-                            collapsed:true, on_collapse: |_| {}, on_menu: |_| {}, on_search: |_| {}, on_action: |_| {} }
-                    }
-                    div { class: "ui-row gallery-rail",
-                        div { class: "ui-permanent",
-                            Sidebar { id: "rail", groups: groups(), current: "#navigation", on_follow: |_| {} }
-                        }
-                        p { class: "ui-caption", "Collapsed navigation · 64 px" }
-                    }
-                    div { class: "gallery-pair",
-                        CommandPalette { id:"palette", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
-                        CommandPalette { id:"empty-palette", initial_query:"Cove", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
-                    }
-                }
-                section { class:"ui-stack", id:"dialogs", h2 { "Dialogs and drawers" } Dialogs {} }
-                section { class:"ui-stack", id:"feedback", h2 { "Feedback" } Feedback {} }
-                section { class:"ui-stack", id:"operations", h2 { "Code, console and live logs" } PanesGallery {} }
-                section { class:"ui-stack", id:"icons", h2 { "Icon set" }
-                    div { class:"ui-row", IslandMark {size:16} IslandMark {size:24} IslandMark {} }
-                    div { class:"gallery-icons",
-                        for glyph in Glyph::ALL {
-                            div { class:"ui-caption", Icon { glyph:*glyph, size:24 } "{glyph:?}" }
+                details { class:"gallery-index",
+                    summary { "Section index" }
+                    nav { aria_label:"Gallery sections",
+                        for Family(id, title, _, _) in FAMILIES {
+                            a { href:"#{id}", "{title}" }
                         }
                     }
                 }
+                for Family(id, title, _, example) in FAMILIES {
+                    section { class:"ui-stack", id:*id, aria_labelledby:"gallery-{id}",
+                        h2 { id:"gallery-{id}", "{title}" }
+                        {example()}
+                    }
+                }
+                a { href:"#ui-page-title", class:"ui-row", Icon { glyph:Glyph::ArrowUp } "Back to top" }
                 p { class:"ui-caption", "Static examples with fictional data. Application actions are inactive." }
             }
         }
+    }
+}
+
+#[component]
+fn FoundationGallery() -> Element {
+    rsx! {
+        div { class:"gallery-foundation",
+            div { class:"ui-stack",
+                p { class:"ui-caption", "Display · Jersey 10" }
+                p { class:"ui-display", "Driftwood Island" }
+                p { "Explore a network of islands, from the first lobby to a live game." }
+                code { "lobby-04 / 20.0 TPS" }
+                div { class:"ui-row",
+                    for tone in [TagTone::Neutral, TagTone::Red, TagTone::Blue, TagTone::Yellow, TagTone::Green, TagTone::Pink, TagTone::Amber] {
+                        Tag { tone, label: "{tone:?}" }
+                    }
+                }
+            }
+            div { class:"ui-stack",
+                p { class:"ui-caption", "Island mark and wordmark" }
+                for size in [16_u16, 24, 32, 48] {
+                    div { class:"ui-row",
+                        IslandMark { size }
+                        AtollWordmark { size }
+                        code { "{size} px" }
+                    }
+                }
+            }
+        }
+        h3 { "Theme controls" }
+        p { "Use the theme links above to switch palettes. The controls below are static examples." }
+        div { class:"gallery-themes",
+            for (label, class, preference) in [
+                ("Default", "", ThemePreference::Dark),
+                ("Hover", "ui-preview-hover", ThemePreference::Light),
+                ("Focus", "ui-preview-focus", ThemePreference::System),
+                ("Active", "ui-preview-press", ThemePreference::Dark),
+            ] {
+                div { class:"ui-stack {class}",
+                    span { class:"ui-caption", "{label}" }
+                    ThemePicker { preference, on_change: |_| {} }
+                    ThemeToggle { theme: if preference == ThemePreference::Light { Theme::Light } else { Theme::Dark }, on_change: |_| {} }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn IconGallery() -> Element {
+    rsx! {
+        div { class:"gallery-icons",
+            for glyph in Glyph::ALL {
+                div { class:"ui-caption",
+                    div { class:"ui-row",
+                        for size in [16_u16, 20, 24] { Icon { glyph:*glyph, size } }
+                    }
+                    "{glyph:?}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn NavigationExamples() -> Element {
+    rsx! {
+        NavigationGallery {}
+        h3 { "Connection states" }
+        for connection in [Connection::Reconnecting {last_updated:"08:41 UTC".into()}, Connection::Offline {last_updated:"08:41 UTC".into()}] {
+            TopBar { scope: scope(), connection, current: "Lobby", ancestors: vec![link("Servers","#groups-title",Glyph::Servers)],
+                collapsed:true, on_collapse: |_| {}, on_menu: |_| {}, on_search: |_| {}, on_action: |_| {} }
+        }
+        div { class: "ui-row gallery-rail",
+            div { class: "ui-permanent",
+                Sidebar { id: "rail", groups: groups(), current: "#navigation", on_follow: |_| {} }
+            }
+            p { class: "ui-caption", "Collapsed navigation · 64 px" }
+        }
+    }
+}
+
+#[component]
+fn OverlayExamples() -> Element {
+    rsx! {
+        OverlaysGallery {}
+        h3 { "Search results and empty search" }
+        div { class: "gallery-pair",
+            CommandPalette { id:"palette", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
+            CommandPalette { id:"empty-palette", initial_query:"Cove", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
+        }
+        h3 { id: "dialogs", "Review states and drawers" }
+        Dialogs {}
+        h3 { id: "feedback", "Notification queues" }
+        Feedback {}
     }
 }
 
@@ -346,7 +458,7 @@ const GALLERY_CSS: &str = r##"
    the shell so measuring the viewport cannot influence its layout. */
 #viewport { display:none }
 #viewport:target { display:block; position:fixed; inset:auto auto var(--space-2) var(--space-2);
-  z-index:var(--layer-toast); padding:var(--space-2); border:1px solid var(--edge);
+  z-index:var(--layer-toast); padding:var(--space-2); border:var(--stroke-hairline) solid var(--edge);
   border-radius:var(--radius-control); color:var(--text); background:var(--surface); pointer-events:none }
 #viewport::after { content:"outside the 320px and 390px checks" }
 @media (width:320px) { #viewport::after { content:"320px" } }
@@ -355,36 +467,59 @@ const GALLERY_CSS: &str = r##"
   #viewport::after { counter-reset: viewport calc(100vw / 1px); content:counter(viewport) "px" }
 }
 .gallery-preview { height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr) }
-.gallery-preview > header,.gallery-preview nav { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-3) }
-.gallery-preview > header { padding: var(--space-2) var(--space-4); justify-content:space-between; border-bottom:1px solid var(--border) }
-.gallery-preview nav a { text-decoration:none; padding-inline:var(--space-2); color:var(--muted); border-radius:var(--radius-control) }
-.gallery-preview nav a:hover { background:var(--raised) }
+.gallery-preview > header,.gallery-preview nav,.gallery-modes,.gallery-switch { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) }
+.gallery-preview > header { padding:var(--space-3) var(--space-6); justify-content:space-between; border-bottom:var(--stroke-hairline) solid var(--border) }
+.gallery-preview nav { gap:var(--space-6) }
+.gallery-modes > span { margin-inline-end:var(--space-1) }
+.gallery-preview nav a,.gallery-switch a { text-decoration:none; font:var(--type-label); letter-spacing:var(--tracking-label);
+  text-transform:uppercase; white-space:nowrap; justify-content:center; padding-inline:var(--space-3);
+  color:var(--text); border:var(--stroke-hairline) solid var(--border); background:var(--raised) }
+.gallery-preview nav a:hover,.gallery-switch a:hover { border-color:var(--edge-strong) }
+.gallery-preview .ui-mark { color:var(--tag-yellow) }
+.gallery-preview [id^=desktop] iframe { min-width:100% }
+html[data-theme=dark] .gallery-switch a[href="dark.html"],
+html[data-theme=light] .gallery-switch a[href="light.html"],
 .gallery-preview:not(:has(:target)) a[href="#desktop-dark"],
 .gallery-preview:has(#desktop-dark:target) a[href="#desktop-dark"],
 .gallery-preview:has(#desktop-light:target) a[href="#desktop-light"],
 .gallery-preview:has(#phone-dark:target) a[href="#phone-dark"],
 .gallery-preview:has(#phone-light:target) a[href="#phone-light"],
 .gallery-preview:has(#mobile-dark:target) a[href="#mobile-dark"],
-.gallery-preview:has(#mobile-light:target) a[href="#mobile-light"] { background:var(--selected); color:var(--accent); text-decoration:underline }
-.gallery-preview > section { min-inline-size:0; overflow:auto; display:none; background:var(--raised) }
+.gallery-preview:has(#mobile-light:target) a[href="#mobile-light"] { background:var(--action); color:var(--on-action); border-color:var(--action-edge); text-decoration:underline }
+.gallery-preview > section { min-inline-size:0; overflow:auto; display:none; background:var(--canvas-band) }
 .gallery-preview > section:target,.gallery-preview:not(:has(:target)) > #desktop-dark { display:block }
 .gallery-preview iframe { display:block; margin-inline:auto; height:100%; border:0 }
-.gallery-preview [id^=desktop] iframe { min-width:100% }
 .gallery .ui-page-heading a { gap:var(--space-1); padding-inline:var(--space-2) }
+.gallery-index { display:none }
+.gallery-index nav { display:grid; gap:var(--space-1) }
+.gallery-foundation,.gallery-themes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:var(--space-4) }
+.gallery-foundation > div,.gallery-themes > div { background:var(--card); padding:var(--space-6); border:var(--stroke-hairline) solid var(--card-edge); align-items:start }
+.gallery-foundation code { color:var(--muted) }
+.gallery-themes { grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr)) }
+.gallery-themes .ui-theme-picker { margin:0 }
+.gallery-themes > div { background:var(--canvas-band) }
 .gallery .ui-main > section { min-inline-size:0; scroll-margin-block-start:calc(var(--layout-bar) + var(--space-4)) }
-.gallery .ui-main > section + section { margin-block-start:var(--space-8); border-block-start:1px solid var(--border); padding-block-start:var(--space-6) }
+.gallery .ui-main > section + section { margin-block-start:var(--space-8); border-block-start:var(--stroke-hairline) solid var(--border); padding-block-start:var(--space-8) }
+.gallery .ui-main > section:target > h2 { text-decoration:underline var(--accent) var(--stroke-strong); text-underline-offset:var(--space-1) }
 .gallery .ui-main .ui-bar { position:static }
 .gallery .gallery-rail .ui-permanent { display:block; position:static; inline-size:var(--layout-rail); block-size:auto }
 .gallery-pair,.gallery-drawers,.gallery-icons { display:grid; inline-size:100%; gap:var(--space-4); grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr)); align-items:start }
 .gallery-drawers { grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--layout-copilot)),1fr)) }
 @media (width < 768px) {
   .gallery-pair,.gallery-drawers { grid-template-columns:minmax(0,1fr) }
+  .gallery-index { display:block }
+  .gallery-preview > header { padding:var(--space-2); justify-content:center }
+  .gallery-preview nav { justify-content:center; gap:var(--space-2) }
+  .gallery-preview nav a { padding-inline:var(--space-1) }
+  .gallery-modes { gap:var(--space-1) }
+  .gallery-foundation > div { padding:var(--space-3) }
+  .gallery .ui-main > section { scroll-margin-block-start:calc(45dvh + var(--space-1)) }
 }
 .gallery .ui-main dialog,.gallery .ui-toasts { position:static; margin:0; max-width:100%; animation:none; max-block-size:none; overflow:visible; z-index:auto }
 .gallery .ui-main dialog.ui-drawer { block-size:auto; min-block-size:320px }
 .gallery .ui-main dialog:not(.ui-drawer) { inline-size:100% }
 .gallery .ui-toasts { align-content:start }
-.gallery-icons { grid-template-columns:repeat(auto-fill,minmax(min(100%,120px),1fr)) }
+.gallery-icons { grid-template-columns:repeat(auto-fill,minmax(min(100%,144px),1fr)) }
 .gallery-icons > div { display:grid; grid-template-columns:minmax(0,1fr); justify-items:center; gap:var(--space-2); background:var(--surface); padding:var(--space-4); border-radius:var(--radius-control) }
 .gallery-icons svg { color:var(--text) }
 "##;
@@ -393,6 +528,42 @@ const GALLERY_CSS: &str = r##"
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn gallery_writes_every_local_face_license_and_index_target() -> Result<()> {
+        let output = tempfile::tempdir()?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .context("workspace root")?;
+        write_gallery(root, output.path())?;
+        let css = fs::read_to_string(output.path().join("studio.css"))?;
+        let mut count = 0;
+        for rule in css.split("@font-face {").skip(1) {
+            let source = rule
+                .split_once("url(\"")
+                .context("font URL")?
+                .1
+                .split_once('"')
+                .context("font path")?
+                .0;
+            let font = output.path().join(source);
+            assert!(fs::read(&font)?.starts_with(b"wOF2"));
+            assert!(
+                fs::read_to_string(font.with_file_name("OFL.txt"))?
+                    .contains("SIL OPEN FONT LICENSE")
+            );
+            count += 1;
+        }
+        assert_eq!(count, 4);
+        for mode in ["dark", "light"] {
+            let html = fs::read_to_string(output.path().join(format!("{mode}.html")))?;
+            for Family(id, _, _, _) in FAMILIES {
+                assert!(html.contains(&format!("href=\"#{id}\"")));
+                assert!(html.contains(&format!("id=\"{id}\"")));
+            }
+        }
+        Ok(())
+    }
 
     // Dioxus SSR emits double-quoted string attributes. Check all fixtures
     // together as accidental ID collisions can cross component boundaries.
@@ -409,6 +580,11 @@ mod tests {
         let mut ids = BTreeSet::new();
         for id in attributes(&html, "id") {
             assert!(ids.insert(id), "duplicate ID {id}");
+        }
+        for href in attributes(&html, "href") {
+            if let Some(id) = href.strip_prefix('#') {
+                assert!(ids.contains(id), "missing gallery destination {href}");
+            }
         }
         for key in [
             "for",

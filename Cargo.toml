@@ -88,12 +88,14 @@ tonic = { version = "0.14.11", default-features = false, features = ["channel", 
 tonic-prost = "0.14.11"
 js-sys = "0.3.107"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+ring = "0.17.14"
 rcgen = { version = "0.14.12", default-features = false }
 rmcp = { version = "3.16.0", default-features = false, features = ["server", "transport-io"] }
 rustls = { version = "0.23.49", default-features = false }
 rustls-platform-verifier = "0.7.1"
 tower = "0.5.3"
 url = "2.5.9"
+zeroize = "1.9.2"
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = "0.3.107"
@@ -117,7 +119,9 @@ dioxus = { version = "0.7.10", default-features = false, features = ["minimal", 
 dioxus-history = "0.7.10"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 png = "0.18.1"
+pulldown-cmark = { version = "0.13", default-features = false }
 sha1 = { version = "0.11.0", default-features = false }
+similar = { version = "2.7", default-features = false, features = ["text"] }
 wasmtime = { version = "51.0.2", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgl", "webgpu", "wgsl"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

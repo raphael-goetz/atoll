@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
@@ -15,6 +15,7 @@ use crate::{
 /// One allowed class of definitions. A missing namespace permits all namespaces.
 /// An empty field set permits the whole payload. Otherwise only the named JSON
 /// Pointer subtrees of objects are included. Arrays are indivisible.
+/// Gameplay definitions require the complete payload of every dependency.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct EntryRule {
     /// Exact schema family.
@@ -182,10 +183,14 @@ impl Grant {
         if !self.allocation {
             snapshot.compatibility.allocation = None;
         }
+        let mut partial = Vec::new();
         for row in manifest.content.values() {
             if let Some(old) = previous.and_then(|s| s.entries.get(&row.id))
                 && old.revision == row.revision
             {
+                if old.digest != row.digest {
+                    partial.push(row.id);
+                }
                 snapshot.entries.insert(row.id, old.clone());
                 continue;
             }
@@ -208,11 +213,14 @@ impl Grant {
                     .retain(|d| filtered.pointer(&d.path).is_some());
                 projected.digest =
                     BlobId::digest(&canonical_json(&filtered).map_err(atoll_store::Error::from)?);
+                if projected.digest != row.digest {
+                    partial.push(row.id);
+                }
                 projected.payload = filtered;
             }
             snapshot.entries.insert(row.id, projected);
         }
-        prune_dangling(&mut snapshot.entries);
+        prune_dangling(&mut snapshot.entries, partial);
         Ok(())
     }
 }
@@ -246,7 +254,7 @@ fn copy_path(source: &Value, target: &mut Value, path: &str) {
 
 // A visible reference to an inaccessible definition would leak its identity
 // and produce an unusable release. Remove the entire reverse dependency closure.
-fn prune_dangling(entries: &mut BTreeMap<ContentId, ContentRevision>) {
+fn prune_dangling(entries: &mut BTreeMap<ContentId, ContentRevision>, mut partial: Vec<ContentId>) {
     let mut parents: HashMap<_, Vec<_>> = HashMap::new();
     let mut remove = Vec::new();
     for row in entries.values() {
@@ -258,11 +266,143 @@ fn prune_dangling(entries: &mut BTreeMap<ContentId, ContentRevision>) {
             }
         }
     }
+    // Dropping even an optional field can change a game rule or a grant
+    // without changing its revision. Keep authorized partial presentations
+    // visible on their own, but withhold gameplay that would consume them.
+    let mut seen = HashSet::new();
+    while let Some(id) = partial.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if crate::builtin::validation::supported(&entries[&id].schema) {
+            remove.push(id);
+        } else if let Some(more) = parents.get(&id) {
+            partial.extend(more);
+        }
+    }
     while let Some(id) = remove.pop() {
         if entries.remove(&id).is_some()
             && let Some(more) = parents.remove(&id)
         {
             remove.extend(more);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Compatibility,
+        builtin::{GAME, Game, MAP},
+        distribution::Cursor,
+    };
+    use atoll_store::Store;
+    use atoll_types::{ReleaseId, Timestamp};
+
+    #[test]
+    fn omit_incomplete_gameplay_even_when_the_defaults_would_validate()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let doc = include_str!("../../../../docs/development/kraken-games.md");
+        let example = |n| {
+            serde_json::from_str::<Value>(
+                doc.split("```json\n")
+                    .nth(n)
+                    .unwrap()
+                    .split("```")
+                    .next()
+                    .unwrap(),
+            )
+        };
+        let game = example(1)?;
+        let map = example(3)?;
+        let definition: Game = serde_json::from_value(game.clone())?;
+        let game_id = ContentId::generate();
+        let map_id = definition.map.id;
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        let mut content = BTreeMap::new();
+        for (id, schema, payload, dependencies) in [
+            (game_id, GAME, &game, definition.validate()?),
+            (map_id, MAP, &map, vec![]),
+        ] {
+            content.insert(
+                id,
+                RevisionMetadata {
+                    id,
+                    schema: schema.into(),
+                    schema_version: 1,
+                    revision: 1,
+                    parent: None,
+                    key: format!("arena:{schema}").parse()?,
+                    payload: (),
+                    dependencies,
+                    tombstone: false,
+                    digest: store.blobs().put(&canonical_json(payload)?)?,
+                },
+            );
+        }
+        let manifest = ReleaseManifest {
+            release: ReleaseId::generate(),
+            environment: "dev".into(),
+            generation: 1,
+            parent: None,
+            content,
+            artifacts: BTreeMap::new(),
+            compatibility: Compatibility::default(),
+            digest: BlobId::digest(&[]),
+        };
+        let project = |game_fields: BTreeSet<String>, map_fields: BTreeSet<String>| -> Result<_> {
+            let grant = Grant::new("arena", ConsumerKind::Server, "dev")
+                .allow(EntryRule {
+                    schema: GAME.into(),
+                    fields: game_fields,
+                    ..EntryRule::default()
+                })
+                .allow(EntryRule {
+                    schema: MAP.into(),
+                    fields: map_fields,
+                    ..EntryRule::default()
+                });
+            let hello = grant.hello();
+            let mut snapshot = Snapshot {
+                cursor: Cursor {
+                    generation: 1,
+                    projection: grant.projection(network, &hello)?,
+                    digest: BlobId::digest(&[]),
+                },
+                release: Some(manifest.release),
+                published_at: Timestamp::now(),
+                entries: BTreeMap::new(),
+                artifacts: BTreeMap::new(),
+                compatibility: Compatibility::default(),
+            };
+            grant.project(&cms, &hello, &manifest, None, &mut snapshot)?;
+            Ok(snapshot.entries)
+        };
+        let fields = |payload: &Value| {
+            payload
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|k| format!("/{k}"))
+                .collect::<BTreeSet<_>>()
+        };
+        let mut permitted = fields(&game);
+        assert_eq!(project(permitted.clone(), fields(&map))?.len(), 2);
+        // Hiding only the timer override would silently replace 90 with 120.
+        assert!(permitted.remove("/settings"));
+        let mut fallback = definition.clone();
+        fallback.settings.clear();
+        assert_ne!(definition.typed_settings()?, fallback.typed_settings()?);
+        let visible = project(permitted, fields(&map))?;
+        assert!(!visible.contains_key(&game_id));
+        assert!(visible.contains_key(&map_id));
+        let mut permitted = fields(&map);
+        assert!(permitted.remove("/regions"));
+        assert!(project(fields(&game), permitted)?.is_empty());
+        Ok(())
     }
 }

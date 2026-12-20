@@ -178,6 +178,11 @@ fn surviving_sibling<'a>(
 /// A sortable, paged table. Keep newly arriving records outside `rows` until
 /// `ShowNewRows` is requested. Arrow keys, Home and End move among row links.
 /// Selection, filters and capabilities belong to the owning view.
+///
+/// Pass the full result set. The default page holds 25 rows. `page_size` is
+/// clamped to at least one. Supply a zero-based `page` to control navigation
+/// or omit it for local state. `on_page_change` receives requested page indices,
+/// including a return to the first page when the user changes the sort.
 #[component]
 pub fn DataTable(
     id: String,
@@ -193,9 +198,12 @@ pub fn DataTable(
     filters: Option<Element>,
     initial_sort: Option<TableSort>,
     empty: Option<Element>,
+    #[props(default = PAGE_SIZE)] page_size: usize,
+    page: Option<usize>,
+    on_page_change: Option<EventHandler<usize>>,
 ) -> Element {
     let mut sort = use_signal(|| initial_sort);
-    let mut page = use_signal(|| 0usize);
+    let mut local_page = use_signal(|| 0usize);
     let mut focused_row = use_signal(|| None::<String>);
     let mut previous = use_signal(Vec::<String>::new);
     let loading = matches!(rows, ReadState::Loading);
@@ -215,10 +223,26 @@ pub fn DataTable(
     }
     let count = records.len();
     let has_actions = records.iter().any(|row| !row.actions.is_empty());
-    let last = count.saturating_sub(1) / PAGE_SIZE;
-    let current = page().min(last);
-    let start = current * PAGE_SIZE;
-    let end = (start + PAGE_SIZE).min(count);
+    let page_size = page_size.max(1);
+    let last = count.saturating_sub(1) / page_size;
+    let requested = page.unwrap_or(local_page());
+    let current = requested.min(last);
+    let start = current * page_size;
+    let end = start.saturating_add(page_size).min(count);
+    let mut change_page = move |next: usize| {
+        if next != requested {
+            if page.is_none() {
+                local_page.set(next);
+            }
+            if let Some(handler) = on_page_change {
+                handler.call(next);
+            }
+        }
+    };
+    let mut sort_by = move |column| {
+        sort.set(Some(TableSort::toggle(sorting, column)));
+        change_page(0);
+    };
     let visible = &records[start..end];
     let ids = visible.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
     let table_id = id.clone();
@@ -273,7 +297,9 @@ pub fn DataTable(
         section { class: "ui-data-table", "data-compact": "{compact}",
             div { class: "ui-data-toolbar",
                 h3 { id: "{id}-title", class: "ui-data-heading", tabindex: "-1", "{title}" }
-                if has_response {
+                if loading {
+                    span { class: "ui-data-caption", role: "status", "Loading rows…" }
+                } else if has_response {
                     span { class: "ui-data-caption", "{count} results" }
                 }
                 if let ReadState::Stale { last_updated, .. } = &rows {
@@ -297,10 +323,7 @@ pub fn DataTable(
                                 Button {
                                     key: "{i}", size: ControlSize::Small,
                                     label: format!("{label} · {}", TableSort::toggle(sorting, i).direction()),
-                                    on_press: move |_| {
-                                        sort.set(Some(TableSort::toggle(sorting, i)));
-                                        page.set(0);
-                                    },
+                                    on_press: move |_| sort_by(i),
                                 }
                             }
                         }
@@ -320,8 +343,9 @@ pub fn DataTable(
                             if selectable {
                                 th { scope: "col", class: "ui-row-selector",
                                     if selection == TableSelection::Multiple {
-                                        input { id: "{id}-select-page", r#type: "checkbox", checked: all_selected, disabled: visible.is_empty(),
+                                        input { id: "{id}-select-page", class: "ui-check", r#type: "checkbox", checked: all_selected, disabled: visible.is_empty(),
                                             "data-mixed": "{mixed}",
+                                            aria_checked: mixed.then_some("mixed"),
                                             aria_label: "Select all {title} on this page",
                                             onchange: move |event| on_intent.call(TableIntent::Select { ids:page_ids.clone(), selected:event.checked() })
                                         }
@@ -336,11 +360,8 @@ pub fn DataTable(
                                     "data-secondary": "{i > 0 && columns[i - 1].secondary}",
                                     "data-numeric": "{i > 0 && columns[i - 1].numeric}",
                                     aria_sort: sorting.filter(|s| s.column == i).map(TableSort::direction),
-                                    button { r#type: "button", class: "ui-sort",
-                                        onclick: move |_| {
-                                            sort.set(Some(TableSort::toggle(sorting, i)));
-                                            page.set(0);
-                                        },
+                                    button { r#type: "button", class: "ui-sort", disabled: loading,
+                                        onclick: move |_| sort_by(i),
                                         "{label}"
                                         if let Some(order) = sorting.filter(|s| s.column == i) {
                                             Icon { glyph: if order.descending { Glyph::ArrowDown } else { Glyph::ArrowUp } }
@@ -388,6 +409,7 @@ pub fn DataTable(
                                     if selectable {
                                         td { class: "ui-row-selector",
                                             input {
+                                                class: "ui-check",
                                                 r#type: if selection == TableSelection::Single { "radio" } else { "checkbox" },
                                                 name: "{id}-selection", value: "{row.id}", aria_label: "Select {row.label}",
                                                 checked: row.selected,
@@ -435,7 +457,8 @@ pub fn DataTable(
                                         }
                                     }
                                     for (i, column) in columns.iter().enumerate() {
-                                        td { key: "{i}", "data-secondary": "{column.secondary}", "data-numeric": "{column.numeric}",
+                                        td { key: "{i}", "data-secondary": "{column.secondary}",
+                                            "data-numeric": "{column.numeric || matches!(row.cell(i), TableCell::Number(..))}",
                                             {row.cell(i).render()}
                                         }
                                     }
@@ -459,9 +482,9 @@ pub fn DataTable(
                 div { class: "ui-data-paging",
                     span { role: "status", "{start + 1}–{end} of {count}" }
                     button { r#type: "button", aria_disabled: "{current == 0}",
-                        onclick: move |_| if current > 0 { page.set(current - 1); }, "Previous" }
+                        onclick: move |_| if current > 0 { change_page(current - 1); }, "Previous" }
                     button { r#type: "button", aria_disabled: "{current == last}",
-                        onclick: move |_| if current < last { page.set(current + 1); }, "Next" }
+                        onclick: move |_| if current < last { change_page(current + 1); }, "Next" }
                 }
             }
         }
@@ -515,6 +538,98 @@ pub(super) fn RowMenu(
     }
 }
 
+pub(crate) use CSS as TABLE_CSS;
+pub(crate) const CSS: &str = r#"
+/* Keep the table's intrinsic width inside the keyboard-scrollable region,
+   even when this region is nested in an open details element. */
+.ui-data-scroll {
+    min-inline-size:0; inline-size:100%; max-inline-size:100%; contain:inline-size;
+    max-block-size:54dvh; overflow:auto; overscroll-behavior-inline:contain;
+    padding:var(--space-1); scroll-padding-block-start:calc(var(--space-12) + 1em)
+}
+.ui-data-scroll table {inline-size:100%; min-inline-size:min-content; text-align:start; border-spacing:0; font-variant-numeric:tabular-nums}
+.ui-data-scroll th,.ui-data-scroll td {text-align:start; padding-inline:var(--space-4); block-size:var(--size-lg); border-block-end:var(--stroke-hairline) solid var(--border)}
+.ui-data-scroll thead th {
+    position:sticky; inset-block-start:0; block-size:40px; z-index:var(--layer-sticky);
+    background:var(--raised); color:var(--text); white-space:nowrap;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase
+}
+.ui-data-scroll tbody tr {background:var(--canvas)}
+.ui-data-scroll tbody tr:nth-child(even) {background:var(--canvas-band,var(--surface))}
+.ui-data-scroll [data-numeric=true] {text-align:end}
+.ui-data-scroll tbody [data-numeric=true],.ui-data-scroll tbody th > a,.ui-row-details dd,.ui-data-paging span {
+    font-family:var(--font-mono,ui-monospace); font-variant-numeric:tabular-nums; letter-spacing:var(--tracking-code)
+}
+.ui-data-scroll tbody [data-numeric=true] {white-space:nowrap}
+.ui-data-table {
+    display:grid; grid-template-columns:minmax(0,1fr); min-inline-size:0; max-inline-size:100%;
+    container:ui-records / inline-size; gap:var(--space-2); padding:var(--space-4);
+    background:var(--surface); color:var(--text); border:var(--stroke-hairline) solid var(--card-edge,var(--border));
+    border-radius:var(--radius-panel); align-content:start; overflow-wrap:anywhere
+}
+.ui-data-toolbar,.ui-data-paging {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)}
+:where(.ui-data-toolbar,.ui-data-paging) > * {max-inline-size:100%}
+.ui-data-toolbar {min-block-size:var(--layout-toolbar)}
+.ui-data-toolbar .ui-data-caption {margin-inline-end:auto}
+.ui-data-table .ui-data-scroll :is(td,th) {padding-block:0; overflow-wrap:normal}
+.ui-data-table tbody th > a {max-inline-size:100%}
+.ui-data-table[data-compact=true] tbody :is(td,th) {block-size:var(--size-md)}
+.ui-data-table tbody th {font:var(--type-body); letter-spacing:var(--tracking-body)}
+.ui-data-table tbody tr:has(a):not([data-selected=true]):is(:hover,:focus-within),
+.ui-data-hover .ui-data-table tbody tr:first-child {background:var(--raised)}
+.ui-data-table tbody tr[data-selected=true] {background:var(--selected)}
+.ui-data-table tbody tr {transition:background-color var(--motion-fast) var(--ease-exit)}
+.ui-data-table tbody tr:hover {transition-timing-function:var(--ease-standard)}
+.ui-data-table .ui-sort {
+    display:inline-flex; align-items:center; gap:var(--space-1); font:inherit; letter-spacing:inherit; text-transform:inherit;
+    color:inherit; white-space:nowrap;
+    text-align:inherit; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px
+}
+.ui-data-table [aria-sort] .ui-sort {text-decoration-style:solid}
+.ui-data-table .ui-sort:hover:enabled,.ui-data-hover [aria-sort] .ui-sort {color:var(--accent); background:var(--canvas)}
+.ui-data-table .ui-sort:active:enabled,.ui-data-active [aria-sort] .ui-sort {background:var(--selected)}
+.ui-data-table .ui-sort:disabled {color:var(--muted); text-decoration:none}
+.ui-data-focus [aria-sort] .ui-sort {outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)}
+.ui-data-table :is(.ui-row-selector,.ui-row-action) {inline-size:1%; text-align:center}
+/* Share field controls' checked, mixed, disabled and keyboard states.
+   The table owns the hit target on compact rows and coarse pointers. */
+.ui-row-selector .ui-check {--control-height:var(--ui-target); vertical-align:middle}
+@supports not ((position-area:bottom) and (anchor-scope:--ui-tip)) {
+    .ui-row-action .ui-btn[data-square]::after {inset-inline-end:0}
+}
+.ui-row-menu:not([hidden]) {display:grid; min-inline-size:min(10rem,52cqi); gap:var(--space-2); padding:var(--space-2); background:var(--surface); border:var(--stroke-hairline) solid var(--border)}
+.ui-data-paging {justify-content:flex-end; padding:var(--space-1); color:var(--muted); font:var(--type-code); letter-spacing:var(--tracking-code)}
+.ui-data-paging span {margin-inline-end:auto}
+.ui-data-paging button,.ui-row-details summary {
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase
+}
+.ui-data-paging button {padding-inline:var(--space-3); background:var(--raised); color:var(--text); border:var(--stroke-hairline) solid var(--border)}
+.ui-data-paging button:hover:not([aria-disabled=true]) {border-color:var(--card-edge-hover,var(--text))}
+.ui-data-paging button:active:not([aria-disabled=true]) {background:var(--selected)}
+.ui-data-paging button[aria-disabled=true] {cursor:default; color:var(--muted); background:var(--canvas); border-color:var(--border)}
+.ui-row-details {display:none}
+.ui-row-details summary {cursor:pointer; color:var(--accent); inline-size:fit-content; max-inline-size:100%; padding-block:var(--space-1h)}
+.ui-row-details dl {display:grid; gap:var(--space-1); padding-block-end:var(--space-2)}
+.ui-row-details dt {color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase}
+@container ui-records (width < 768px) {
+    .ui-data-table [data-secondary=true] {display:none}
+    .ui-row-details {display:block; margin-block:var(--space-1)}
+    .ui-data-table .ui-data-scroll :is(td,th) {padding-inline:var(--space-2)}
+}
+@container ui-records (width < 400px) {
+    .ui-data-table .ui-data-scroll :is(td,th) {padding-inline:var(--space-1)}
+    .ui-data-table .ui-status-pill {gap:var(--space-1)}
+}
+@media (pointer:coarse) {
+    .ui-data-table .ui-data-scroll :is(td,th) {block-size:calc(var(--size-lg) + var(--space-2))}
+}
+@media (forced-colors:active) {
+    .ui-skeleton {border:var(--stroke-hairline) solid GrayText}
+    .ui-data-table [data-selected=true] {outline:var(--stroke-hairline) solid Highlight; outline-offset:calc(-1 * var(--stroke-hairline))}
+    .ui-data-paging button[aria-disabled=true] {color:GrayText}
+}
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,12 +659,97 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
+        assert_eq!(html.matches("class=\"ui-check\"").count(), 5);
         assert_eq!(html.matches("type=\"checkbox\"").count(), 3);
         assert_eq!(html.matches("type=\"radio\"").count(), 2);
         assert_eq!(html.matches("data-mixed=\"true\"").count(), 1);
+        assert_eq!(html.matches("aria-checked=\"mixed\"").count(), 1);
+        assert_eq!(html.matches("checked=true").count(), 2);
         assert_eq!(html.matches("aria-label=\"Select Survival\"").count(), 2);
         assert_eq!(html.matches("name=\"capacity-selection\"").count(), 2);
         assert_eq!(html.matches("data-selected=\"true\"").count(), 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn controlled_page_applies_sort_before_slicing_and_names_the_visible_selection() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                DataTable {
+                    id: "shards", title: "Active shards", primary: "Shard ID",
+                    columns: vec![TableColumn { label: "Players".into(), numeric: true, secondary: false }],
+                    rows: ReadState::Ready([9, 1040, 12].map(|n| TableRow {
+                        id: n.to_string(), label: format!("shard-{n}"), href: format!("#shard-{n}"),
+                        cells: vec![TableCell::Number(n.into(), n.to_string())], selected: n == 9,
+                        actions: vec![RowAction { id: "view".into(), label: "Inspect".into() }],
+                    }).into()),
+                    compact: true, selection: TableSelection::Multiple,
+                    page: 10, page_size: 2, on_page_change: |_| {}, on_intent: |_| {},
+                    initial_sort: TableSort { column: 1, descending: true },
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("<caption class=\"ui-sr-only\">Active shards</caption>"));
+        assert!(html.contains("role=\"region\" aria-label=\"Active shards rows\" tabindex=\"0\""));
+        assert!(html.contains("data-compact=\"true\""));
+        assert_eq!(html.matches("aria-sort=").count(), 1);
+        assert!(html.contains("aria-sort=\"descending\""));
+        assert!(html.contains("3–3 of 3"));
+        assert_eq!(html.matches("scope=\"row\"").count(), 1);
+        assert!(html.contains("aria-label=\"Actions for shard-9\""));
+        assert!(html.contains("aria-label=\"Select all Active shards on this page\""));
+        assert_eq!(html.matches("checked=true").count(), 2);
+        assert!(html.contains("aria-disabled=\"false\">Previous"));
+        assert!(html.contains("aria-disabled=\"true\">Next"));
+    }
+
+    #[test]
+    fn stylesheet_includes_the_table_rules_once_and_keeps_interaction_states() {
+        assert_eq!(crate::stylesheet().matches(CSS).count(), 1);
+        for rule in [
+            ".ui-data-scroll table",
+            ".ui-data-scroll th",
+            ".ui-data-scroll td",
+            ".ui-data-scroll thead th",
+            "position:sticky",
+            "contain:inline-size",
+            "overflow:auto",
+            ".ui-data-scroll [data-numeric=true]",
+            "font-variant-numeric:tabular-nums",
+            ".ui-data-table {",
+            ".ui-data-toolbar .ui-data-caption",
+            ".ui-data-table tbody th > a",
+            ".ui-data-table[data-compact=true]",
+            "tbody tr:nth-child(even)",
+            "tr:has(a)",
+            "tbody tr[data-selected=true]",
+            "tbody tr:hover",
+            ".ui-sort:hover",
+            ".ui-sort:active",
+            ".ui-row-selector,.ui-row-action",
+            ".ui-row-selector .ui-check {--control-height:var(--ui-target)",
+            ".ui-row-action .ui-btn[data-square]::after",
+            ".ui-row-menu:not([hidden])",
+            ".ui-data-paging span",
+            ".ui-data-paging button:hover",
+            ".ui-data-paging button:active",
+            ".ui-data-paging button[aria-disabled=true]",
+            ".ui-row-details summary",
+            ".ui-row-details dl",
+            ".ui-row-details dt",
+            ".ui-row-details dd",
+            "@container ui-records (width < 768px)",
+            "@container ui-records (width < 400px)",
+            "[data-secondary=true]",
+            ".ui-data-table .ui-status-pill",
+            "@media (pointer:coarse)",
+            "@media (forced-colors:active)",
+            ".ui-skeleton {border:var(--stroke-hairline) solid GrayText}",
+        ] {
+            assert!(CSS.contains(rule), "missing table rule {rule}");
+        }
     }
 
     #[test]

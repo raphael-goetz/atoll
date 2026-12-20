@@ -160,11 +160,11 @@ fn OverviewPanel(
                             div { class: "ui-data-scroll", role: "region", aria_label: "Recent events", tabindex: "0",
                                 table {
                                     caption { class: "ui-sr-only", "Last 50 authorized events, newest first" }
-                                    thead { tr { th { scope: "col", "Operation" } th { scope: "col", "Cursor" } } }
+                                    thead { tr { th { scope: "col", "Operation" } th { scope: "col", "data-numeric": "true", "Cursor" } } }
                                     tbody {
                                         for (cursor, name) in data.events.iter().rev() {
                                             tr { key: "{cursor}", th { scope: "row", code { "{name}" } }
-                                                td { "{cursor}" } }
+                                                td { "data-numeric": "true", "{cursor}" } }
                                         }
                                     }
                                 }

@@ -2363,7 +2363,9 @@ impl LivingEntity {
     }
 
     fn tick_movement(&self, caller: &dyn EntityBase) {
-        if let Some(mob) = caller.get_mob() {
+        if let Some(mob) = caller.get_mob()
+            && mob.get_mob_entity().host_allows_ai()
+        {
             mob.before_mob_ai_step();
             if self.entity.is_removed() {
                 return;
@@ -2403,6 +2405,7 @@ impl LivingEntity {
             && !client_controlled
         {
             // Prepare old motion before controllers produce this tick's inputs.
+            #[cfg(feature = "mob-ai")]
             mob.get_mob_entity().server_ai_step(mob, caller);
         }
 
@@ -2469,7 +2472,9 @@ impl LivingEntity {
             ageable.ageable_ai_step();
         }
 
-        if let Some(mob) = caller.get_mob() {
+        if let Some(mob) = caller.get_mob()
+            && mob.get_mob_entity().host_allows_ai()
+        {
             mob.mob_ai_step();
             crate::entity::mob::pick_up_nearby_items(mob);
             if mob.ticks_body_rotation() {

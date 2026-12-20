@@ -60,9 +60,8 @@ fn project(root: &Value) -> Result<String> {
                 "theme key mismatch: {:?}",
                 keys.symmetric_difference(&current)
             );
-            // The browser evaluates this before Studio loads and whenever
-            // the OS palette changes. Explicit roots and previews stay fixed.
-            css.push_str("\n@media (prefers-color-scheme: light) {\n  :root:not([data-theme]) {\n");
+            // Only an explicit System preference should follow the OS.
+            css.push_str("\n@media (prefers-color-scheme: light) {\n  [data-theme=\"system\"] {\n");
             for property in properties.lines() {
                 writeln!(css, "  {property}")?;
             }
@@ -76,6 +75,22 @@ fn project(root: &Value) -> Result<String> {
         }
     }
     css.push_str("  }\n}\n");
+    // The standalone specimen and the inline Dioxus sheet share these URLs.
+    // The Studio packager replaces them with immutable, same-origin names.
+    for (role, directory, weight) in [
+        ("display", "jersey10", "400"),
+        ("pixel", "tiny5", "400"),
+        ("body", "notosans", "100 900"),
+        ("mono", "notosansmono", "100 900"),
+    ] {
+        let family = root["font"][role]["$value"][0]
+            .as_str()
+            .context("missing web font family")?;
+        writeln!(
+            css,
+            "\n@font-face {{\n  font-family: \"{family}\";\n  src: url(\"fonts/{directory}/{directory}.woff2\") format(\"woff2\");\n  font-weight: {weight};\n  font-style: normal;\n  font-display: swap;\n}}"
+        )?;
+    }
     Ok(css)
 }
 
@@ -128,11 +143,46 @@ fn emit(
     } else {
         let rendered = match alias(root, value, mode)? {
             Some(variable) => variable,
+            None if kind == "gradient" => gradient(path, value)?,
+            None if path == "shadow-pixel-text" => {
+                ensure!(value["spread"]["value"] == 0, "text shadow cannot spread");
+                format!(
+                    "{} {} {} {}",
+                    dimension(&value["offsetX"])?,
+                    dimension(&value["offsetY"])?,
+                    dimension(&value["blur"])?,
+                    color(&value["color"])?
+                )
+            }
             None => literal(kind, value)?,
         };
         writeln!(css, "  --{path}: {rendered};")?;
     }
     Ok(())
+}
+
+// DTCG stores the stops. The surface determines their direction and shape.
+fn gradient(path: &str, value: &Value) -> Result<String> {
+    let shape = match path {
+        "overlay-hero" => "linear-gradient(to bottom",
+        "glow-footer" => "radial-gradient(ellipse at bottom",
+        _ => bail!("unknown gradient geometry for {path}"),
+    };
+    let stops = value.as_array().context("missing gradient stops")?;
+    ensure!(stops.len() >= 2, "expected at least two gradient stops");
+    let mut css = shape.to_owned();
+    let mut previous = 0.0;
+    for stop in stops {
+        let position = stop["position"].as_f64().context("missing position")?;
+        ensure!(
+            (previous..=1.0).contains(&position),
+            "invalid gradient stop"
+        );
+        write!(css, ", {} {}%", color(&stop["color"])?, position * 100.0)?;
+        previous = position;
+    }
+    css.push(')');
+    Ok(css)
 }
 
 fn reference(v: &Value) -> Option<&str> {
@@ -177,6 +227,9 @@ fn number(value: &Value) -> Result<String> {
 }
 
 fn dimension(v: &Value) -> Result<String> {
+    if v["value"] == 0 && v["unit"] == "px" {
+        return Ok("0".to_owned());
+    }
     Ok(format!(
         "{}{}",
         number(&v["value"])?,
@@ -222,6 +275,7 @@ fn literal(kind: &str, v: &Value) -> Result<String> {
         "dimension" | "duration" => dimension(v),
         "number" => number(v),
         "color" => color(v),
+        "shadow" if v["color"]["alpha"] == 0 => Ok("none".to_owned()),
         "shadow" => Ok(format!(
             "{} {} {} {} {}",
             dimension(&v["offsetX"])?,
@@ -276,6 +330,9 @@ mod tests {
         let design = Path::new(env!("CARGO_MANIFEST_DIR")).join("../design");
         run(&design, true)?;
         let css = fs::read_to_string(design.join("tokens.css"))?;
+        assert_eq!(project(&source()?)?, css);
+        assert!(css.contains(":root, [data-theme=\"dark\"] {\n  color-scheme: dark;"));
+        assert!(!css.contains(":root:not([data-theme]) {"));
         let sheet = atoll_ui::stylesheet();
         assert!(sheet.starts_with(&css));
         assert_eq!(sheet.matches(&css).count(), 1);
@@ -285,7 +342,7 @@ mod tests {
             .1;
         let (properties, rest) = light.split_once("}\n").context("end of light palette")?;
         let media = rest
-            .split_once("@media (prefers-color-scheme: light) {\n  :root:not([data-theme]) {\n")
+            .split_once("@media (prefers-color-scheme: light) {\n  [data-theme=\"system\"] {\n")
             .context("automatic light palette")?
             .1;
         assert!(
@@ -328,6 +385,29 @@ mod tests {
         let mut tokens = source()?;
         tokens["theme"]["light"]["extra"] = tokens["theme"]["light"]["text"].clone();
         assert!(project(&tokens).is_err());
+        let mut tokens = source()?;
+        tokens["overlay-hero"]["$value"][0]["position"] = 1.5.into();
+        assert!(project(&tokens).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn square_geometry_and_text_shadow_survive_generation() -> Result<()> {
+        let css = project(&source()?)?;
+        for rule in [
+            "--radius-sm: 0;",
+            "--radius-control: 0;",
+            "--radius-panel: 0;",
+            "--radius-dialog: 0;",
+            "--radius-pill: 999px;",
+            "--stroke-strong: 2px;",
+            "--shadow-pixel-text: 2px 2px 0 rgb(0 0 0 / 0.5);",
+            "--overlay-hero: linear-gradient(",
+            "--glow-footer: radial-gradient(",
+            "--font-ui: var(--font-body);",
+        ] {
+            assert!(css.contains(rule), "missing {rule}");
+        }
         Ok(())
     }
 
@@ -336,12 +416,17 @@ mod tests {
         let tokens = source()?;
         for mode in ["dark", "light"] {
             let luminance = |key: &str| -> Result<f64> {
-                let v = &tokens["theme"][mode][key]["$value"];
-                let source = if let Some(path) = reference(v) {
-                    &tokens["theme"]["dark"][path.rsplit('.').next().context("alias")?]["$value"]
+                let mut source = if let Some(tier) = key.strip_prefix("rarity-") {
+                    &tokens["theme"][mode]["rarity"][tier]["$value"]
                 } else {
-                    v
+                    &tokens["theme"][mode][key]["$value"]
                 };
+                let mut seen = BTreeSet::new();
+                while let Some(path) = reference(source) {
+                    ensure!(seen.insert(path), "cyclic contrast alias {path}");
+                    source = &path.split('.').fold(&tokens, |node, k| &node[k])["$value"];
+                }
+                ensure!(source.get("alpha").is_none(), "{key} must be opaque");
                 let [r, g, b] = channels(source)?.map(|byte| {
                     let c = byte as f64 / 255.0;
                     if c <= 0.04045 {
@@ -358,14 +443,42 @@ mod tests {
                 ensure!(ratio >= minimum, "{mode} {ink} on {fill} = {ratio}");
                 Ok(())
             };
-            for fill in ["canvas", "surface", "raised", "selected"] {
+            for fill in [
+                "canvas",
+                "canvas-band",
+                "surface",
+                "card",
+                "raised",
+                "selected",
+            ] {
                 for ink in [
-                    "text", "muted", "accent", "success", "warning", "danger", "info",
+                    "text",
+                    "muted",
+                    "accent",
+                    "success",
+                    "warning",
+                    "danger",
+                    "info",
+                    "rarity-common",
+                    "rarity-uncommon",
+                    "rarity-rare",
+                    "rarity-epic",
+                    "rarity-legendary",
+                    "rarity-mythic",
                 ] {
                     check(ink, fill, 4.5)?;
                 }
-                check("edge", fill, 3.0)?;
+                for ink in ["edge", "edge-strong", "focus"] {
+                    check(ink, fill, 3.0)?;
+                }
             }
+            for tone in ["neutral", "red", "blue", "yellow", "green", "pink", "amber"] {
+                check(&format!("on-tag-{tone}"), &format!("tag-{tone}"), 4.5)?;
+            }
+            // The game face always carries light lettering, including in light mode.
+            let game = luminance("game-accent")?;
+            let near_white = ((250.0_f64 / 255.0 + 0.055) / 1.055).powf(2.4);
+            assert!((near_white + 0.05) / (game + 0.05) >= 4.5);
             for ink in ["success", "warning", "danger", "info"] {
                 check(ink, &format!("{ink}-soft"), 4.5)?;
             }

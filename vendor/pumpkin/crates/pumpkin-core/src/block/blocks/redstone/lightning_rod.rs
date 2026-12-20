@@ -48,6 +48,9 @@ impl WeatheringCopper for LightningRodBlock {}
 
 impl LightningRodBlock {
     pub fn trigger(world: &Arc<World>, pos: &BlockPos) {
+        if !world.level.capabilities.redstone {
+            return;
+        }
         let (block, state_id) = world.get_block_and_state_id(pos);
         let mut props = LightningRodLikeProperties::from_state_id(state_id);
         if !props.powered {

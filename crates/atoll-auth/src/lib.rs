@@ -52,6 +52,7 @@ pub fn register_with_privacy(
     sources: privacy::Registry,
 ) -> Result<(), RegistrationError> {
     sources.install(registry)?;
+    registry.enable_webhook_worker(AuditLog);
     auth::register::<Service>(registry)?;
     auth::register_agent_policy::<Service>(registry)?;
     auth::register_audit_export::<Service>(registry)?;

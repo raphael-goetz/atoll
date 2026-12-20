@@ -1,49 +1,68 @@
-//! Versioned presentation, item, block, font and HUD schemas for Kraken.
+//! Versioned schemas for presentations, content, network policy and gameplay.
 //!
-//! Install [Kraken::register_builtins] once per network. The schema describes
+//! Call [Kraken::register_builtins] once per network. The schema describes
 //! the JSON shape and pins the allowed bindings. Saves, [preview] and the
 //! consumer compiler all run the same semantic checks. The `client` feature
 //! adds matching registration on the consumer's compiler and reads on its view.
-//! See `docs/development/kraken-presentations.md` for the authoring contract.
-//! Install [Kraken::register_items] for custom items and use [Kraken::item_content]
-//! to build from the exact revisions frozen for review.
-//! With [Kraken::register_blocks], use [Kraken::block_content] to build both
-//! item and block registries from the same release graph.
-//! [Kraken::register_huds] installs font and HUD schemas. [Kraken::hud_content]
-//! includes these visual definitions in the same frozen pack input.
+//! See `docs/development/kraken-gameplay.md` for registration and examples.
+//! Use [Kraken::item_content], [Kraken::block_content] or [Kraken::hud_content]
+//! to build pack inputs from the exact revisions frozen for review.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod block;
-#[cfg(feature = "client")]
+#[cfg(all(feature = "client", not(target_arch = "wasm32")))]
 mod client;
+#[cfg(not(target_arch = "wasm32"))]
 mod content;
+mod equipment;
+mod game;
+#[cfg(not(target_arch = "wasm32"))]
 mod hud;
+mod interactions;
+#[cfg(not(target_arch = "wasm32"))]
 mod item;
 mod locale;
+mod network;
 mod player;
 mod status;
+pub mod validation;
 
 use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Diagnostic, valid_placeholder};
+#[cfg(not(target_arch = "wasm32"))]
 use atoll_store::Storage;
+#[cfg(not(target_arch = "wasm32"))]
 use atoll_types::{ApiError, ContentId, ErrorCode};
 use schemars::schema_for;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value as Json, json};
 
-use crate::{Kraken, Schema, canonical_json};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Kraken;
+use crate::{Schema, canonical_json};
 
 pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
-pub use block::BLOCK;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use content::check_key;
-pub use hud::{FONT, HUD};
-pub use item::ITEM;
+pub use equipment::*;
+pub use game::*;
+pub use interactions::*;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
+pub use network::*;
 pub use player::*;
 pub use status::*;
 
-/// Version shared by the first five built-in presentation schemas.
+/// First version of the built-in schemas.
 pub const VERSION: u32 = 1;
+/// Permanent custom item identity.
+pub const ITEM: &str = "atoll.item";
+/// Custom block definition.
+pub const BLOCK: &str = "atoll.block";
+/// Bitmap font with named glyphs.
+pub const FONT: &str = "atoll.font";
+/// HUD referencing fonts by permanent ID and glyphs by name.
+pub const HUD: &str = "atoll.hud";
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -56,6 +75,8 @@ pub const MOTD: &str = "atoll.motd";
 pub const SERVER_LIST: &str = "atoll.server_list";
 
 const BINDINGS: &str = "x-atoll-bindings";
+const ACTIONS: &str = "x-atoll-actions";
+const GROUPS: &str = "x-atoll-groups";
 type Types = BTreeMap<String, Kind>;
 
 /// A diagnostic relative to the authored payload, without substituted values.
@@ -71,7 +92,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             path: path.into(),
             message: message.into(),
@@ -87,12 +108,14 @@ impl Problem {
         }
     }
 
-    fn error(self) -> ApiError {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn error(self) -> ApiError {
         let mut error = ApiError::new(ErrorCode::InvalidInput, self.message);
         error.details = json!({"path": self.path, "offset": self.offset});
         error
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn api(self, id: ContentId) -> ApiError {
         let mut error = self.error();
         error.details["id"] = json!(id);
@@ -109,11 +132,14 @@ pub enum Scope {
     Public,
 }
 
-/// Type signatures only. Values always come from the caller at render time.
+/// Trusted signatures, route groups and action policies. Values and effective
+/// actor permissions come from the caller and never enter the schema.
 #[derive(Clone, Debug)]
 pub struct BindingCatalog {
     viewer: Types,
     public: Types,
+    groups: std::collections::BTreeSet<atoll_types::GroupId>,
+    actions: ActionCatalog,
 }
 
 impl Default for BindingCatalog {
@@ -135,7 +161,12 @@ impl Default for BindingCatalog {
             ("queue_position".into(), Int),
             ("spectator".into(), Bool),
         ]);
-        Self { viewer, public }
+        Self {
+            viewer,
+            public,
+            groups: Default::default(),
+            actions: ActionCatalog::default(),
+        }
     }
 }
 
@@ -163,9 +194,47 @@ impl BindingCatalog {
         }
     }
 
-    /// Self-contained editor schemas, including the binding signatures for
-    /// each surface. A message declares its own signature in its payload.
-    pub fn schemas(&self) -> [Schema; 5] {
+    /// Configure the closed vocabulary before installing schemas.
+    pub fn actions_mut(&mut self) -> &mut ActionCatalog {
+        &mut self.actions
+    }
+
+    /// Inspect the installed action signatures.
+    pub fn actions(&self) -> &ActionCatalog {
+        &self.actions
+    }
+
+    /// All editor schemas in the atomic network installation. The existing
+    /// presentations and pack schemas retain their exact definitions.
+    pub fn schemas(&self) -> Vec<Schema> {
+        let mut schemas = Vec::from(self.presentation_schemas());
+        schemas.extend([
+            item_schema(),
+            block_schema(),
+            font_schema(),
+            hud_schema(),
+            definition::<Game>(GAME, "Game"),
+            definition::<Map>(MAP, "Released map"),
+            definition::<Kit>(KIT, "Kit"),
+            definition::<Reward>(REWARD, "Reward"),
+        ]);
+        let mut network = definition::<NetworkSettings>(NETWORK_SETTINGS, "Network settings");
+        network.json_schema[GROUPS] = json!(self.groups);
+        schemas.push(network);
+        for mut schema in [
+            definition::<Menu>(MENU, "Menu"),
+            definition::<Npc>(NPC, "NPC"),
+        ] {
+            schema.json_schema[BINDINGS] = json!(self.viewer);
+            schema.json_schema[ACTIONS] = json!(self.actions);
+            schemas.push(schema);
+        }
+        schemas
+    }
+
+    /// The original presentation-only installation has no network-specific
+    /// group or interaction policy to provision.
+    pub fn presentation_schemas(&self) -> [Schema; 5] {
         let schema = |id, label: &str, body: schemars::Schema, types: &Types| {
             let mut def = Schema::new(id, VERSION, body.into());
             def.editor.label = label.into();
@@ -187,8 +256,31 @@ impl BindingCatalog {
     }
 }
 
+fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
+    let mut schema = Schema::new(id, VERSION, schema_for!(T).into());
+    schema.editor.label = label.into();
+    schema
+}
+
+fn item_schema() -> Schema {
+    definition::<atoll_content::Item>(ITEM, "Custom item")
+}
+
+fn block_schema() -> Schema {
+    definition::<atoll_content::Block>(BLOCK, "Custom block")
+}
+
+fn font_schema() -> Schema {
+    definition::<atoll_content::Font>(FONT, "Bitmap font")
+}
+
+fn hud_schema() -> Schema {
+    definition::<atoll_content::Hud>(HUD, "HUD")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
-    /// Install all five built-ins atomically. Safe to repeat on startup with
+    /// Install the complete set atomically. Safe to repeat on startup with
     /// identical schemas. A conflicting schema or binding catalog is an error.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
@@ -271,7 +363,7 @@ impl BindingCatalog {
     /// semantic checks as a save, without touching the authoring store.
     pub fn compile(&self, schema: &str, payload: &Json) -> Result<Presentation, Problem> {
         let def = self
-            .schemas()
+            .presentation_schemas()
             .into_iter()
             .find(|def| def.id == schema)
             .ok_or_else(|| Problem::new("/schema", "select a built-in presentation schema"))?;
@@ -297,11 +389,16 @@ pub fn preview(
     catalog.compile(schema, payload)?.render(locale, values)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn validate(
     schema: &Schema,
     id: ContentId,
     payload: &Json,
+    allows: &dyn Fn(&str) -> bool,
 ) -> crate::Result<Vec<crate::Dependency>> {
+    if validation::supported(&schema.id) {
+        return validation::local(schema, payload, allows).map_err(|e| e.api(id));
+    }
     if schema.version == atoll_content::SCHEMA_VERSION {
         match schema.id.as_str() {
             ITEM => return item::dependencies(id, payload),

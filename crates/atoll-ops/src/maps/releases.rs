@@ -125,6 +125,9 @@ trait Command {
     fn channel(_: &Self::Input) -> Option<&ChannelChange> {
         None
     }
+    fn publication(_: &Self::Output) -> Option<&MapRelease> {
+        None
+    }
 }
 
 struct Staged<T>(Result<ReleasePlan<T>, ApiError>);
@@ -194,7 +197,16 @@ where
             .0
             .as_ref()
             .map_err(ApiError::clone)?;
-        staged.commit(tx).map_err(diagnostic)
+        let output = staged.commit(tx).map_err(diagnostic)?;
+        if let Some(release) = I::publication(&output) {
+            crate::hooks::events::map_published(
+                tx,
+                &ctx.principal.scope,
+                release.candidate.map,
+                release.id,
+            )?;
+        }
+        Ok(output)
     }
 }
 
@@ -278,6 +290,9 @@ impl Command for Review {
 impl Command for Publish {
     type Input = Self;
     type Output = MapRelease;
+    fn publication(output: &MapRelease) -> Option<&MapRelease> {
+        Some(output)
+    }
     fn stage(
         ctx: &Context,
         input: &Self,

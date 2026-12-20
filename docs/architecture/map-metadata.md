@@ -10,6 +10,10 @@ The wire contract lives in [OpenAPI](../api/openapi.json) under `map.metadata`, 
 4. Save with `map.metadata.update` using [plan and apply](operations.md). Its dry run checks document structure, references, bounds and access. Builders can save incomplete work before every start position or required chunk exists. After apply, use the receipt's `revision` as the base for the next edit.
 5. On `conflict`, fetch the head and compare the original, local and current documents by stable ID. Keep independent changes and ask the editor to resolve overlapping changes. Plan again against the refreshed revision. On `invalid_input`, use `details.path` to highlight the field or coordinate. Document pointers such as `/markers/flag/position/xyz` start at the metadata root. JSON Pointer escapes `~` as `~0` and `/` as `~1`.
 
+In Studio, open the branch in **Maps**, stage changes in **Markers, spawns and regions**, then choose **Review changes** and **Save revision**. The editor sends the complete document and opens the saved revision at the same camera position. **Export JSON** copies the operation input into a read-only text box, including the original revision.
+
+For a moved branch, the error includes `details.expected_revision` and `details.current_revision` when the caller can read the new head. Other conflicts, such as a changed access policy or an expired plan, can lack these fields. **Keep draft** leaves the edits on this page, including across preview refreshes. Export a copy before navigating away. **Discard draft and reload latest** fetches the branch again before opening it. Studio never silently applies the draft to a different revision.
+
 ## Version 1 coordinates and references
 
 - Each dimension key is a Java resource location. Keep the world's dimension keys intact. Optional bounds use inclusive integer `min` and `max` triples in X, Y, Z order. Fractional positions belong to the block at the floor of each coordinate, including negative values.

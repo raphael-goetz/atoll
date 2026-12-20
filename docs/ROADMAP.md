@@ -42,7 +42,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ✅ |
 | 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ✅ |
-| 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ⬜ |
+| 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ✅ |
 | 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ⬜ |
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ⬜ |
 | 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ⬜ |
@@ -105,8 +105,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ✅ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ✅ |
 | 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ✅ |
-| 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ⬜ |
-| 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ⬜ |
+| 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ✅ |
+| 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ✅ |
 | 68 | Octopus importer | Read-only migration from Octopus with a reconciliation report | 62 | ✅ |
 | 69 | Kraken in Studio | Schema designer, entry editor, review with diffs, release and promote screens | 19, 64 | ⬜ |
 | 70 | Kraken over MCP | Typed tools; AI edits land as drafts behind review gates | 62 | ✅ |
@@ -123,7 +123,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ✅ |
-| 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | 🔄 |
+| 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | ✅ |
 | 80 | Map diffs | Revision comparison overlays, thumbnails, share links | 79 | ⬜ |
 
 ## Phase 9: Moderation, support, community (M9 "safe and supported")

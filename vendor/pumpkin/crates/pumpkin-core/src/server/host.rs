@@ -1,9 +1,6 @@
 //! Host-owned paths and construction before any dimension is opened.
 
-use super::{
-    Server,
-    executors::{self, ExecutorBudget},
-};
+use super::{Server, executors::ExecutorBudget};
 use crate::{data::VanillaData, logging::GzipRollingLogger, plugin::loader::PluginLoader};
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_world::{
@@ -16,6 +13,59 @@ use std::{
     sync::Arc,
 };
 use tracing_subscriber::filter::LevelFilter;
+
+impl Server {
+    /// Radius used for simulation, chunk tickets and Java login.
+    #[must_use]
+    pub fn simulation_distance(&self) -> u8 {
+        self.management_hub
+            .settings
+            .simulation_distance
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .clamp(1, u32::from(pumpkin_config::MAX_VIEW_DISTANCE)) as u8
+    }
+
+    /// Apply on the simulation thread before the next tick. Stationary players
+    /// already hold tickets, so moving them cannot be required for a change.
+    pub fn set_simulation_distance(&self, distance: u8) {
+        use pumpkin_protocol::java::client::play::CSetSimulationDistance;
+        use pumpkin_world::chunk_system::ChunkLoading;
+
+        let distance = distance.clamp(1, pumpkin_config::MAX_VIEW_DISTANCE);
+        let previous = self
+            .management_hub
+            .settings
+            .simulation_distance
+            .swap(u32::from(distance), std::sync::atomic::Ordering::Relaxed);
+        if previous == u32::from(distance) {
+            return;
+        }
+        let packet = CSetSimulationDistance::new(i32::from(distance).into());
+        let ticket = ChunkLoading::get_level_from_simulation_distance(distance);
+        for world in self.worlds.load().iter() {
+            for player in world.players.load().iter() {
+                if let Some(client) = player.client.java() {
+                    client.try_send_packet(&packet);
+                }
+                let mut held = player
+                    .held_chunk_tickets
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((pos, _, Some(old))) = held.as_mut() {
+                    let mut loading = world
+                        .level
+                        .chunk_loading
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    loading.add_ticket(*pos, ticket);
+                    loading.remove_ticket(*pos, *old);
+                    *old = ticket;
+                    loading.send_change();
+                }
+            }
+        }
+    }
+}
 
 /// Paths are independent so the host can mount each directory separately.
 #[derive(Clone, Debug)]
@@ -53,14 +103,13 @@ impl ServerPaths {
     }
 }
 
-/// A server with private executors and access lists, before world I/O or ticking.
+/// A server with a worker budget and access lists, before world I/O or ticking.
 pub struct PreparedServer {
     pub(super) config: PumpkinConfig,
     pub(super) paths: ServerPaths,
     pub(super) data: VanillaData,
     pub(super) plugin_loaders: Vec<Arc<dyn PluginLoader>>,
-    pub(super) simulation_pool: Arc<rayon::ThreadPool>,
-    pub(super) compute_pool: Arc<rayon::ThreadPool>,
+    pub(super) budget: Option<ExecutorBudget>,
     pub(super) level_options: LevelOptions,
 }
 
@@ -74,7 +123,14 @@ impl PreparedServer {
     ) -> io::Result<Self> {
         std::fs::create_dir_all(&paths.data)?;
         let data = VanillaData::load_from(&paths.data);
-        Self::with_data(config, paths, data, budget, capabilities, plugin_loaders)
+        Ok(Self::with_data(
+            config,
+            paths,
+            data,
+            budget,
+            capabilities,
+            plugin_loaders,
+        ))
     }
 
     pub(super) fn with_data(
@@ -82,23 +138,27 @@ impl PreparedServer {
         paths: ServerPaths,
         data: VanillaData,
         budget: Option<ExecutorBudget>,
-        capabilities: SubsystemCapabilities,
+        mut capabilities: SubsystemCapabilities,
         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
-    ) -> io::Result<Self> {
-        let (simulation_pool, compute_pool, executors) = executors::build(budget)?;
-        Ok(Self {
+    ) -> Self {
+        capabilities.mob_ai &= cfg!(feature = "mob-ai");
+        capabilities.natural_spawning &= cfg!(feature = "natural-spawning");
+        capabilities.redstone &= cfg!(feature = "redstone");
+        capabilities.block_ticks &= cfg!(feature = "block-ticks");
+        capabilities.fluids &= cfg!(feature = "fluids");
+        capabilities.chunk_saving &= cfg!(feature = "world-write");
+        capabilities.dynamic_light &= cfg!(feature = "dynamic-light");
+        Self {
             config,
             paths,
             data,
             plugin_loaders,
-            simulation_pool,
-            compute_pool,
+            budget,
             level_options: LevelOptions {
                 capabilities,
-                executors,
                 ..LevelOptions::default()
             },
-        })
+        }
     }
 
     /// Select storage before opening metadata, player data or regions.

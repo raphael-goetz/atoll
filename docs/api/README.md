@@ -70,8 +70,8 @@ The host sends a revalidating index, immutable hashed assets and a policy
 allowing same-origin scripts and WebAssembly compilation without inline
 scripts or JavaScript string evaluation.
 
-The default **System** theme follows the device, including changes while
-Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
+Studio starts in **Dark**. Choose **System** to follow the device, including
+changes while Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
 first-party preference cookie. The host varies the index by cookie so the
 stylesheet can apply the chosen palette before the app loads. A blocked
 preference cookie leaves the choice active for the current page.
@@ -383,6 +383,13 @@ to `job.cancel` are disabled so cancellation uses the same visibility checks.
 The [client](../../crates/atoll-client/src/events.rs) acknowledges
 delivery, reconnects with bounded exponential backoff and resumes from the
 last cursor returned by `recv`. Consumers own durable progress across restarts.
+
+## Receive signed webhooks
+
+Plan and apply `webhook.create` in the source scope, save the one-time signing
+secret and use `webhook.test` to check the receiver. Inspect attempts with
+`webhook.history`. See [webhook delivery](../architecture/webhooks.md) for
+the Rust verification example, key rotation, retry limits and audited replay.
 
 ## Use the CLI or Rust client
 

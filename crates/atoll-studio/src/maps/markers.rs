@@ -6,18 +6,20 @@ mod overlay;
 
 use std::rc::Rc;
 
+use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{Button, ButtonVariant, ControlSize, Modal, ModalKind, TextField, TextKind};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::Selection;
 use crate::workspace::Session;
 use editor::Editor;
 use model::{Draft, Kind, Layers, Metadata, Position, Shape};
 pub(super) use overlay::Overlay;
 
-const OPERATION: &str = "map.markers";
+pub(super) const OPERATION: &str = "map.metadata.update";
 const KINDS: [Kind; 3] = [Kind::Marker, Kind::Spawn, Kind::Region];
 
 fn coordinate(p: &Position) -> String {
@@ -132,23 +134,51 @@ struct Saved {
     revision: String,
 }
 
-#[derive(Clone)]
 struct Review {
     plan: Plan,
     input: Value,
 }
 
-fn input(layers: &Layers, map: &str, branch: &str, revision: &str) -> Value {
-    let mut value = json!(layers);
-    value["map"] = json!(map);
-    value["branch"] = json!(branch);
-    value["revision"] = json!(revision);
-    value
+impl Review {
+    async fn plan(client: &Client, input: Value) -> Result<Self, ApiError> {
+        let plan = client.plan(OPERATION, &input).await?;
+        Ok(Self { plan, input })
+    }
+
+    // Keep the exact reviewed input and plan ID across uncertain retries.
+    async fn save(&self, client: Client) -> Result<String, ApiError> {
+        let receipt = client
+            .confirm(&self.plan.digest)
+            .apply::<Saved>(OPERATION, &self.input, self.plan.plan_id, None)
+            .await?;
+        Ok(receipt.output.revision)
+    }
+}
+
+// The operation replaces a whole document. Preserve even the fields outside
+// the editor's typed projection, including teams, paths and model placements.
+fn input(selection: &Selection, original: &Value, layers: &Layers) -> Value {
+    let mut input = selection.input();
+    let mut metadata = original.clone();
+    metadata["markers"] = json!(layers.markers);
+    metadata["spawns"] = json!(layers.spawns);
+    metadata["regions"] = json!(layers.regions);
+    input["metadata"] = metadata;
+    input
+}
+
+fn newer_revision<'a>(error: &'a ApiError, base: &str) -> Option<&'a str> {
+    let current = error.details["current_revision"].as_str()?;
+    (error.code == ErrorCode::Conflict && super::digest(current) && current != base)
+        .then_some(current)
 }
 
 fn diagnostic(error: &ApiError) -> String {
     if error.code == ErrorCode::Conflict {
-        return "The branch or plan changed. Your edits are still staged. Reopen the current revision before merging changes.".into();
+        return format!(
+            "{} Your draft is still staged. Review it again before saving.",
+            error.message
+        );
     }
     let paths = error.field_paths();
     if paths.is_empty() {
@@ -161,7 +191,10 @@ fn diagnostic(error: &ApiError) -> String {
 // Validation uses JSON Pointer. Stable IDs can themselves contain "/" or "~".
 fn problem_entry(error: &ApiError, layers: &Layers) -> Option<Draft> {
     error.field_paths().into_iter().find_map(|path| {
-        let mut parts = path.strip_prefix('/')?.split('/');
+        let path = path
+            .strip_prefix("/metadata/")
+            .or_else(|| path.strip_prefix('/'))?;
+        let mut parts = path.split('/');
         let collection = parts.next()?;
         let kind = KINDS.into_iter().find(|k| k.collection() == collection)?;
         let id = parts.next()?.replace("~1", "/").replace("~0", "~");
@@ -223,16 +256,65 @@ fn changes(original: &Layers, staged: &Layers) -> Vec<String> {
 }
 
 #[component]
+fn DraftExport(selection: Selection, metadata: Rc<Value>, layers: Signal<Layers>) -> Element {
+    let document = serde_json::to_string_pretty(&input(&selection, &metadata, &layers.read()));
+    rsx! {
+        details {
+            summary { "Export JSON" }
+            if let Ok(value) = document {
+                TextField {
+                    id: "map-draft-export", label: "Staged map.metadata.update input (JSON)",
+                    value, kind: TextKind::Multiline, read_only: true, on_edit: |_| {},
+                    hint: "Select all and copy the full draft, including the revision you started from.",
+                }
+            } else {
+                p { role: "alert", "Could not encode this draft." }
+            }
+        }
+    }
+}
+
+#[component]
+fn RevisionConflict(
+    selection: Selection,
+    current: String,
+    connected: bool,
+    pending: bool,
+    on_reload: EventHandler<()>,
+) -> Element {
+    let mut kept = use_signal(|| false);
+    rsx! {
+        div { class: "ui-stack", id: "map-conflict",
+            div { role: if kept() { "status" } else { "alert" },
+                strong { "Branch {selection.branch} changed" }
+                p { "Your draft started at " code { "{selection.revision}" } "." }
+                p { "Newer revision " code { {current} } "." }
+                if kept() {
+                    p { "Draft kept on this page. Export it before leaving." }
+                } else {
+                    p { "Your edits are still staged. Export the JSON to keep a copy. Reloading discards this draft." }
+                }
+            }
+            div { class: "ui-row",
+                if !kept() {
+                    Button { label: "Keep draft", variant: ButtonVariant::Primary, disabled: pending,
+                        on_press: move |_| kept.set(true) }
+                }
+                Button { label: "Discard draft and reload latest", disabled: !connected,
+                    pending: pending.then(|| "Reloading".to_owned()), on_press: on_reload }
+            }
+        }
+    }
+}
+
+#[component]
 pub(super) fn Inspector(
     metadata: Rc<Value>,
     dimension: String,
     picked: Option<[i32; 3]>,
     writable: bool,
-    can_save: bool,
-    map: String,
-    branch: String,
-    revision: String,
-    on_saved: EventHandler<String>,
+    selection: Selection,
+    on_open_revision: EventHandler<String>,
     on_preview: Option<EventHandler<Value>>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
 ) -> Element {
@@ -250,7 +332,8 @@ pub(super) fn Inspector(
     let mut layers = use_signal(|| source.layers.clone());
     let mut editing = use_signal(|| None::<Draft>);
     let mut pending = use_signal(|| false);
-    let mut review = use_signal(|| None::<Review>);
+    let mut review = use_signal(|| None::<Rc<Review>>);
+    let mut newer = use_signal(|| None::<String>);
     let mut failure = use_signal(|| None::<ApiError>);
     let mut announcement = use_signal(String::new);
     let dirty = *layers.read() != source.layers;
@@ -264,60 +347,89 @@ pub(super) fn Inspector(
             send.call(json!(&*layers.read()));
         }
     });
+    let report = use_callback({
+        let revision = selection.revision.clone();
+        move |err: ApiError| {
+            if err.code == ErrorCode::Unauthorized {
+                session.expired.call(());
+            } else if let Some(head) = newer_revision(&err, &revision) {
+                review.set(None);
+                announcement.set(String::new());
+                newer.set(Some(head.to_owned()));
+            } else {
+                if !err.retryable {
+                    review.set(None);
+                }
+                failure.set(Some(err));
+            }
+        }
+    });
+    let reload = {
+        let selection = selection.clone();
+        move |_| {
+            if *pending.peek() || !session.connected() {
+                return;
+            }
+            pending.set(true);
+            failure.set(None);
+            let selection = selection.clone();
+            let client = (session.client)();
+            // The head may have moved again since the rejected plan or apply.
+            spawn(async move {
+                let result = selection.head(&client).await;
+                pending.set(false);
+                match result {
+                    Ok(head) => on_open_revision.call(head.revision),
+                    Err(err) => report.call(err),
+                }
+            });
+        }
+    };
     let plan = {
-        let (map, branch, revision) = (map.clone(), branch.clone(), revision.clone());
+        let selection = selection.clone();
+        let metadata = metadata.clone();
         move |_| {
             if !writable
-                || !can_save
+                || newer.peek().is_some()
                 || !session.connected()
                 || *pending.peek()
                 || review.peek().is_some()
             {
                 return;
             }
-            let input = input(&layers.peek(), &map, &branch, &revision);
+            let input = input(&selection, &metadata, &layers.peek());
             pending.set(true);
             failure.set(None);
             let client = (session.client)();
             spawn(async move {
-                match client.plan(OPERATION, &input).await {
-                    Ok(plan) => review.set(Some(Review { plan, input })),
-                    Err(err) if err.code == ErrorCode::Unauthorized => session.expired.call(()),
-                    Err(err) => failure.set(Some(err)),
+                match Review::plan(&client, input).await {
+                    Ok(item) => review.set(Some(Rc::new(item))),
+                    Err(err) => report.call(err),
                 }
                 pending.set(false);
             });
         }
     };
     let apply = move |_| {
-        if !writable || !can_save || !session.connected() || *pending.peek() {
+        if !writable || newer.peek().is_some() || !session.connected() || *pending.peek() {
             return;
         }
-        let Some(Review { plan, input }) = review() else {
+        let Some(item) = review() else {
             return;
         };
         pending.set(true);
         failure.set(None);
-        let client = (session.client)().confirm(&plan.digest);
+        let client = (session.client)();
         spawn(async move {
-            let result = client
-                .apply::<Saved>(OPERATION, &input, plan.plan_id, None)
-                .await;
+            let result = item.save(client).await;
             pending.set(false);
             match result {
-                Ok(response) => {
+                Ok(revision) => {
                     review.set(None);
                     announcement.set("Map metadata saved.".into());
-                    on_saved.call(response.output.revision);
+                    on_open_revision.call(revision);
                 }
-                Err(err) if err.code == ErrorCode::Unauthorized => session.expired.call(()),
-                Err(err) => {
-                    // Reuse the exact plan and idempotency key on uncertain outcomes.
-                    if !err.retryable {
-                        review.set(None);
-                    }
-                    failure.set(Some(err));
-                }
+                Err(err) => report.call(err),
             }
         });
     };
@@ -327,15 +439,14 @@ pub(super) fn Inspector(
             p { role: "status", "{announcement}" }
             if !writable {
                 p { class: "ui-caption", "Read only. Editing requires write access to the current branch revision." }
-            } else if !can_save {
-                p { class: "ui-caption", id: "map-draft-only",
-                    "Draft only. The map.markers operation is unavailable in this scope. Copy staged edits before leaving this page."
-                }
+            }
+            if let Some(current) = newer() {
+                RevisionConflict { selection: selection.clone(), current, connected, pending: pending(), on_reload: reload }
             }
             if let Some(initial) = editing().filter(|_| writable) {
                 Editor {
                     initial, source: source.clone(), dimension, picked, layers,
-                    on_stage: move |_| preview.call(if can_save { "Edit staged. Review and save to create a revision." } else { "Edit staged. Copy the updated draft before leaving." }),
+                    on_stage: move |_| preview.call("Edit staged."),
                     on_cancel: move |_| editing.set(None),
                 }
             } else if writable {
@@ -349,19 +460,13 @@ pub(super) fn Inspector(
                         }
                     }
                 }
-                if dirty {
-                    if !can_save {
-                        if let Ok(document) = serde_json::to_string_pretty(&input(&layers.read(), &map, &branch, &revision)) {
-                            TextField {
-                                id: "map-draft-export", label: "Staged map.markers input (JSON)",
-                                value: document, kind: TextKind::Multiline, read_only: true, on_edit: |_| {},
-                                hint: "Select all and copy this draft for an operator. It has not been saved or validated by the server.",
-                            }
-                        }
-                    } else if !connected { p { role: "status", "Reconnect to review and save these edits." } }
+            }
+            if dirty {
+                DraftExport { selection: selection.clone(), metadata: metadata.clone(), layers }
+                if !connected { p { role: "status", "Reconnect to review or reload this draft." } }
+                if writable && editing.read().is_none() && newer.read().is_none() {
                     div { class: "ui-row",
-                        Button { label: "Review changes", variant: ButtonVariant::Primary, disabled: !connected || !can_save,
-                            described_by: (!can_save).then(|| "map-draft-only".to_owned()),
+                        Button { label: "Review changes", variant: ButtonVariant::Primary, disabled: !connected,
                             pending: pending().then(|| "Checking changes".to_owned()), on_press: plan }
                         Button { label: "Discard changes", disabled: locked,
                             on_press: {
@@ -395,10 +500,10 @@ pub(super) fn Inspector(
                         return;
                     }
                     layers.write().remove(kind, &id);
-                    preview.call(if can_save { "Deletion staged. Review and save or discard changes." } else { "Deletion staged. Copy the updated draft before leaving." });
+                    preview.call("Deletion staged.");
                 },
             }
-            if let Some(item) = review().filter(|_| writable && can_save) {
+            if let Some(item) = review().filter(|_| writable) {
                 Modal { id: "map-marker-review", title: "Review map changes", kind: ModalKind::Confirmation,
                     pending: pending(), on_dismiss: move |_| review.set(None),
                     actions: rsx! {
@@ -406,12 +511,12 @@ pub(super) fn Inspector(
                             pending: pending().then(|| "Saving revision".to_owned()), on_press: apply }
                     },
                     div { class: "ui-stack",
-                        p { "Map {map} · Branch {branch}" }
-                        p { "Create a new revision from " code { {revision} } ". The previous revision stays intact." }
+                        p { "Map {selection.map} · Branch {selection.branch}" }
+                        p { "Create a new revision from " code { "{selection.revision}" } ". The previous revision stays intact." }
                         ul {
                             for change in changes(&source.layers, &layers.read()) { li { {change} } }
                         }
-                        for warning in item.plan.impact.warnings { p { {warning} } }
+                        for warning in &item.plan.impact.warnings { p { {warning.clone()} } }
                         if let Some(err) = failure() {
                             p { role: "alert", "{diagnostic(&err)} Retry this save to recover the receipt." }
                         }
