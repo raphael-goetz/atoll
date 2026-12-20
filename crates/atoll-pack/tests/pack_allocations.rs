@@ -440,3 +440,250 @@ fn each_allocated_carrier_resolves_to_a_model_in_both_archives() {
         }
     }
 }
+
+#[test]
+fn world_pools_retain_history_and_reject_cross_world_or_reserved_slots() {
+    let a = "demo:harbor".parse().unwrap();
+    let b = "demo:quarry".parse().unwrap();
+    let blocks = set(json!([block(2, Slab), block(1, Slab)]));
+    let restricted = |slots| CarrierPools {
+        slots: [(Slab, slots)].into(),
+    };
+    let pools = restricted([1, 3].into());
+    let first = compile(
+        &blocks,
+        &blobs(),
+        CompileOptions {
+            world: Some(&a),
+            pools: Some(&pools),
+            ..options(None)
+        },
+    )
+    .unwrap();
+    let prior = &first.manifest.allocations;
+    assert_eq!(prior.world, a);
+    assert_eq!(prior.pools.as_ref(), Some(&pools));
+    assert_eq!(prior.blocks.assignments[0].id, id(1));
+    assert_eq!(prior.blocks.assignments[0].slot, 1);
+    let next = |world| CompileOptions {
+        world: Some(world),
+        ..options(Some(prior))
+    };
+    rejected(
+        &blocks,
+        next(&b),
+        DiagnosticCode::AllocationConflict,
+        "/previous/world",
+    );
+    let other = compile(
+        &blocks,
+        &blobs(),
+        CompileOptions {
+            world: Some(&b),
+            pools: Some(&restricted([0, 4].into())),
+            ..options(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(other.manifest.allocations.blocks.assignments[0].slot, 0);
+    assert_ne!(
+        other.manifest.allocation_revision,
+        first.manifest.allocation_revision
+    );
+
+    let one = set(json!([block(2, Slab)]));
+    let removed = compile(&one, &blobs(), next(&a)).unwrap();
+    let registry = removed.manifest.block_registry(&removed.registry).unwrap();
+    assert_eq!(registry.world(), &a);
+    assert!(registry.get(id(1)).is_none());
+    let status = &registry.pool_status()[0];
+    assert_eq!((status.active, status.retired, status.free), (1, 1, 0));
+    let restore = || CompileOptions {
+        world: Some(&a),
+        ..options(Some(&removed.manifest.allocations))
+    };
+    assert_eq!(compile(&blocks, &blobs(), restore()).unwrap(), first);
+    rejected(
+        &set(json!([block(3, Slab)])),
+        restore(),
+        DiagnosticCode::Content(ContentCode::CarrierExhausted),
+        "/entries/0/definition/data/carrier",
+    );
+    for (family, slot) in [
+        (NoteBlock, 0),
+        (NoteBlock, 951),
+        (Mushroom, 64),
+        (Tripwire, 63),
+        (Slab, 5),
+    ] {
+        let invalid = CarrierPools {
+            slots: [(family, [slot].into())].into(),
+        };
+        rejected(
+            &blocks,
+            CompileOptions {
+                pools: Some(&invalid),
+                ..options(None)
+            },
+            DiagnosticCode::AllocationConflict,
+            "/pools",
+        );
+    }
+    let mut bad = first.manifest.clone();
+    bad.allocations.world = b;
+    assert_eq!(
+        bad.block_registry(&first.registry).unwrap_err().code,
+        DiagnosticCode::Integrity
+    );
+}
+
+#[test]
+fn rotated_appearances_and_displaced_vanilla_states_match_both_packs() {
+    let mut lamp = block(1, NoteBlock);
+    let data = &mut lamp["definition"]["data"];
+    data["rotation"] = json!({"x":90});
+    data["orientation"] = json!("axis");
+    data["properties"] = json!({"axis":["y","x","z"]});
+    data["variants"] = json!([
+        {"when":{"axis":"y"}},
+        {"when":{"axis":"z"},"rotation":{"y":180}},
+        {"when":{"axis":"x"},"model":model()}
+    ]);
+    let mut content = set(json!([
+        lamp,
+        block(2, Mushroom),
+        block(3, Tripwire),
+        block(4, Slab)
+    ]));
+    for target in [TARGET, Target::Java1_21_4] {
+        let pack = compile(&content, &blobs(), CompileOptions::new(target)).unwrap();
+        pack.verify().unwrap();
+        for entry in &mut content.entries {
+            if let Definition::Block(block) = &mut entry.definition {
+                block.variants.reverse();
+            }
+        }
+        content.entries.reverse();
+        assert_eq!(
+            compile(&content, &blobs(), CompileOptions::new(target)).unwrap(),
+            pack
+        );
+        let registry = pack.manifest.block_registry(&pack.registry).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(&pack.zip)).unwrap();
+        let mut read = |name: &str| {
+            serde_json::from_reader::<_, Value>(archive.by_name(name).unwrap()).unwrap()
+        };
+        let notes = read("assets/minecraft/blockstates/note_block.json");
+        for (axis, x, y) in [("x", 90, 0), ("y", 90, 0), ("z", 0, 180)] {
+            let properties = [("axis".into(), axis.into())].into();
+            let preview = registry.preview(id(1), &properties).unwrap();
+            let slot = preview.carrier.slot;
+            assert_eq!((preview.rotation.x, preview.rotation.y), (x, y));
+            let (_, selector) = carrier_state(NoteBlock, slot).unwrap();
+            let node = &notes["variants"][selector];
+            assert_eq!(node["x"].as_u64().unwrap_or_default(), u64::from(x));
+            assert_eq!(node["y"].as_u64().unwrap_or_default(), u64::from(y));
+            let path = if axis == "x" {
+                format!("demo:block/block_1/variant_{slot}")
+            } else {
+                "demo:block/block_1".into()
+            };
+            assert_eq!(node["model"], path);
+            assert_eq!(registry.vanilla(preview.carrier).slot, 0);
+        }
+        let cap = registry.get(id(2)).unwrap().assignments[0].state();
+        let alias = registry.vanilla(cap);
+        let (_, selector) = carrier_state(alias.family, alias.slot).unwrap();
+        assert_eq!(
+            notes["variants"][selector]["model"],
+            "atoll:block/carrier/brown_mushroom_block/1"
+        );
+        let original = read("assets/atoll/models/block/carrier/brown_mushroom_block/1.json");
+        assert_eq!(
+            original["textures"]["down"],
+            "minecraft:block/mushroom_block_inside"
+        );
+        assert_eq!(
+            original["textures"]["up"],
+            "minecraft:block/brown_mushroom_block"
+        );
+        assert_eq!(registry.vanilla(alias).slot, 0);
+        let wire = registry.get(id(3)).unwrap().assignments[0].state();
+        let wires = read("assets/minecraft/blockstates/tripwire.json");
+        let genuine = carrier_state(Tripwire, registry.vanilla(wire).slot)
+            .unwrap()
+            .1;
+        assert_eq!(
+            wires["variants"][genuine]["model"],
+            "minecraft:block/tripwire_ns"
+        );
+        let slab = registry.get(id(4)).unwrap().assignments[0].state();
+        let slabs = read("assets/minecraft/blockstates/petrified_oak_slab.json");
+        let variants = &slabs["variants"];
+        assert_eq!(
+            variants["type=bottom,waterlogged=false"]["model"],
+            "demo:block/block_4"
+        );
+        assert_eq!(
+            variants["type=bottom,waterlogged=true"]["model"],
+            "minecraft:block/oak_slab"
+        );
+        assert_eq!(
+            variants["type=top"]["model"],
+            "minecraft:block/oak_slab_top"
+        );
+        assert_eq!(
+            variants["type=double"]["model"],
+            "minecraft:block/oak_planks"
+        );
+        assert_eq!(
+            carrier_state(Slab, registry.vanilla(slab).slot).unwrap().0,
+            "minecraft:oak_slab"
+        );
+    }
+}
+
+#[test]
+fn overlays_and_plain_material_fallbacks_cannot_replace_block_mappings() {
+    use atoll_pack::compiler::{ConflictPolicy, Overlay};
+    let blocks = set(json!([block(1, Mushroom)]));
+    for (name, value) in [
+        (
+            "assets/minecraft/blockstates/note_block.json",
+            json!({"variants":{"":{"model":"minecraft:block/stone"}}}),
+        ),
+        (
+            "assets/atoll/models/block/carrier/brown_mushroom_block/1.json",
+            json!({"parent":"minecraft:block/stone"}),
+        ),
+    ] {
+        let overlay = Overlay {
+            conflict: ConflictPolicy::PreferOverlay,
+            files: [(name.into(), serde_json::to_vec(&value).unwrap())].into(),
+        };
+        rejected(
+            &blocks,
+            CompileOptions {
+                overlays: &[overlay],
+                ..options(None)
+            },
+            DiagnosticCode::OverlayConflict,
+            "/overlays",
+        );
+    }
+    rejected(
+        &blocks,
+        CompileOptions {
+            required: false,
+            fallbacks: &[VanillaFallback {
+                id: id(1),
+                layer: "base".into(),
+                material: "minecraft:paper".parse().unwrap(),
+                label: "Not a full cube".into(),
+            }],
+            ..options(None)
+        },
+        DiagnosticCode::InvalidLayer,
+        "/fallbacks/0",
+    );
+}

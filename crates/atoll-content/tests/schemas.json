@@ -42,7 +42,7 @@
             "minimum": 0
           },
           "when": {
-            "description": "Empty for the block's default appearance, otherwise the complete\nproperty selector of an explicit model override.",
+            "description": "Empty for the block's default appearance, otherwise the complete\nproperty selector of an explicit model or rotation override.",
             "type": "object",
             "additionalProperties": {
               "type": "string"
@@ -75,6 +75,11 @@
             "description": "Thin, non-solid decorations.",
             "type": "string",
             "const": "tripwire"
+          },
+          {
+            "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+            "type": "string",
+            "const": "slab"
           },
           {
             "description": "A separately rendered display with a profile-defined backing.",
@@ -245,8 +250,12 @@
         "type": "object",
         "properties": {
           "carrier": {
-            "description": "Preferred family for an initial allocation.",
+            "description": "Required carrier family, retained across releases.",
             "$ref": "#/$defs/CarrierFamily"
+          },
+          "collision": {
+            "description": "Physical collision required of every appearance and fallback.",
+            "$ref": "#/$defs/CollisionClass"
           },
           "drops": {
             "description": "Independent rolls on breaking the block.",
@@ -255,6 +264,17 @@
             "items": {
               "$ref": "#/$defs/DropEntry"
             }
+          },
+          "fallback": {
+            "description": "Collision-compatible presentation when the pack is unavailable.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BlockFallback"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "hardness": {
             "description": "Resistance to mining. Zero means instant breaking.",
@@ -274,6 +294,11 @@
             "description": "Default block model.",
             "$ref": "#/$defs/AssetRef"
           },
+          "orientation": {
+            "description": "Select a property from the placement context.",
+            "$ref": "#/$defs/BlockOrientation",
+            "default": "none"
+          },
           "properties": {
             "description": "Named properties and their finite sets of possible values.",
             "type": "object",
@@ -285,6 +310,14 @@
             },
             "default": {}
           },
+          "rotation": {
+            "description": "Java blockstate rotations, inherited by variants unless overridden.",
+            "$ref": "#/$defs/BlockRotation",
+            "default": {
+              "x": 0,
+              "y": 0
+            }
+          },
           "sounds": {
             "description": "Sound event overrides.",
             "$ref": "#/$defs/BlockSounds",
@@ -292,6 +325,7 @@
               "break_sound": null,
               "fall": null,
               "hit": null,
+              "interact": null,
               "place": null,
               "step": null
             }
@@ -303,6 +337,17 @@
               "$ref": "#/$defs/AssetRef"
             },
             "default": {}
+          },
+          "tool": {
+            "description": "Preferred tool tag and the condition for rolling loot.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolRequirement"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "variants": {
             "description": "Exactly one entry per property combination, empty for stateless blocks.",
@@ -317,8 +362,89 @@
         "required": [
           "model",
           "carrier",
+          "collision",
           "hardness"
         ]
+      },
+      "BlockFallback": {
+        "description": "Ordinary Java states with no custom model dependency.",
+        "oneOf": [
+          {
+            "description": "Opaque full cube.",
+            "type": "string",
+            "const": "minecraft:stone"
+          },
+          {
+            "description": "Transparent full cube.",
+            "type": "string",
+            "const": "minecraft:glass"
+          },
+          {
+            "description": "Invisible and passable.",
+            "type": "string",
+            "const": "minecraft:air"
+          },
+          {
+            "description": "Dry bottom stone slab.",
+            "type": "string",
+            "const": "minecraft:stone_slab"
+          }
+        ]
+      },
+      "BlockOrientation": {
+        "description": "Rule for choosing the initial logical state. Model rotations remain explicit.",
+        "oneOf": [
+          {
+            "description": "Use the first value of every property.",
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "description": "Write the block's outward horizontal direction to `facing`.",
+            "type": "string",
+            "const": "facing"
+          },
+          {
+            "description": "Write the clicked face's axis to `axis`.",
+            "type": "string",
+            "const": "axis"
+          }
+        ]
+      },
+      "BlockRotation": {
+        "description": "Java model rotations about the block center, in degrees.",
+        "type": "object",
+        "properties": {
+          "x": {
+            "description": "Rotation around the X axis.",
+            "type": "integer",
+            "format": "uint16",
+            "default": 0,
+            "enum": [
+              0,
+              90,
+              180,
+              270
+            ],
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "y": {
+            "description": "Rotation around the Y axis.",
+            "type": "integer",
+            "format": "uint16",
+            "default": 0,
+            "enum": [
+              0,
+              90,
+              180,
+              270
+            ],
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "BlockSounds": {
         "description": "Custom sound events for interactions with a block.",
@@ -350,6 +476,18 @@
           },
           "hit": {
             "description": "Mining hits.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "interact": {
+            "description": "Successful custom interaction.",
             "anyOf": [
               {
                 "$ref": "#/$defs/ContentId"
@@ -396,6 +534,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/AssetRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rotation": {
+            "description": "Replace the default rotation, independently of the model.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BlockRotation"
               },
               {
                 "type": "null"
@@ -514,9 +663,78 @@
             "const": "tripwire"
           },
           {
+            "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+            "type": "string",
+            "const": "slab"
+          },
+          {
             "description": "A separately rendered display with a profile-defined backing.",
             "type": "string",
             "const": "display_entity"
+          }
+        ]
+      },
+      "CollisionClass": {
+        "description": "Required physical shape in local block coordinates, independent of geometry.",
+        "oneOf": [
+          {
+            "description": "One solid cube.",
+            "type": "string",
+            "const": "full"
+          },
+          {
+            "description": "No solid collision.",
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "description": "A solid bottom half.",
+            "type": "string",
+            "const": "slab"
+          },
+          {
+            "description": "Axis-aligned bounds measured in sixteenths of a block, in XYZ order.\nOnly exact matches for supported carrier shapes are accepted.",
+            "type": "object",
+            "properties": {
+              "custom": {
+                "type": "object",
+                "properties": {
+                  "max": {
+                    "description": "Upper corner.",
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0
+                    },
+                    "maxItems": 3,
+                    "minItems": 3
+                  },
+                  "min": {
+                    "description": "Lower corner.",
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0
+                    },
+                    "maxItems": 3,
+                    "minItems": 3
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "min",
+                  "max"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "custom"
+            ]
           }
         ]
       },
@@ -2363,6 +2581,25 @@
         "required": [
           "default_mining_speed",
           "damage_per_block"
+        ]
+      },
+      "ToolRequirement": {
+        "description": "Select tools by a trusted item tag on the server.",
+        "type": "object",
+        "properties": {
+          "required_for_drops": {
+            "description": "Suppress loot rolls when the held item lacks the tag.",
+            "type": "boolean"
+          },
+          "tag": {
+            "description": "Vanilla or authored tool tag, without a leading hash.",
+            "$ref": "#/$defs/Key"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tag",
+          "required_for_drops"
         ]
       },
       "ToolRule": {

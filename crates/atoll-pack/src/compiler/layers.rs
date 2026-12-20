@@ -136,7 +136,14 @@ pub(super) fn validate<'a>(
     if required {
         names.remove("base");
     }
-    let mut active: BTreeSet<_> = content.entries.iter().map(|entry| entry.id).collect();
+    // Blocks have typed, collision-checked fallback states. A plain material
+    // and label cannot specify their shape or waterlogging.
+    let mut active: BTreeSet<_> = content
+        .entries
+        .iter()
+        .filter(|entry| !matches!(entry.definition, Definition::Block(_)))
+        .map(|entry| entry.id)
+        .collect();
     for (i, fallback) in fallbacks.iter().enumerate() {
         if !active.remove(&fallback.id)
             || !names.contains(fallback.layer.as_str())
@@ -150,7 +157,7 @@ pub(super) fn validate<'a>(
         {
             return Err(invalid(
                 format!("/fallbacks/{i}"),
-                "Expected one vanilla material and plain label per active ID in an optional layer",
+                "Expected one vanilla material and plain label per active non-block ID in an optional layer",
             ));
         }
     }

@@ -1,4 +1,4 @@
-//! Versioned presentation and item schemas for Kraken.
+//! Versioned presentation, item and block schemas for Kraken.
 //!
 //! Install [Kraken::register_builtins] once per network. The schema describes
 //! the JSON shape and pins the allowed bindings. Saves, [preview] and the
@@ -7,9 +7,13 @@
 //! See `docs/development/kraken-presentations.md` for the authoring contract.
 //! Install [Kraken::register_items] for custom items and use [Kraken::item_content]
 //! to build from the exact revisions frozen for review.
+//! With [Kraken::register_blocks], use [Kraken::block_content] to build both
+//! item and block registries from the same release graph.
 
+mod block;
 #[cfg(feature = "client")]
 mod client;
+mod content;
 mod item;
 mod locale;
 mod player;
@@ -27,8 +31,9 @@ use serde_json::{Value as Json, json};
 use crate::{Kraken, Schema, canonical_json};
 
 pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
+pub use block::BLOCK;
+pub(crate) use content::check_key;
 pub use item::ITEM;
-pub(crate) use item::check_key;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
 pub use player::*;
 pub use status::*;
@@ -293,8 +298,12 @@ pub(crate) fn validate(
     id: ContentId,
     payload: &Json,
 ) -> crate::Result<Vec<crate::Dependency>> {
-    if schema.id == ITEM && schema.version == atoll_content::SCHEMA_VERSION {
-        return item::dependencies(id, payload);
+    if schema.version == atoll_content::SCHEMA_VERSION {
+        match schema.id.as_str() {
+            ITEM => return item::dependencies(id, payload),
+            BLOCK => return block::dependencies(id, payload),
+            _ => {}
+        }
     }
     if schema.version == VERSION
         && matches!(

@@ -6,6 +6,7 @@ use atoll_content::{Definition, SCHEMA_VERSION};
 use atoll_kraken::{
     BuildOutput, DraftEdit, Kraken, Schema,
     builtin::ITEM,
+    history::Attribution,
     operations::{Actor, AddEntry, Change},
 };
 use atoll_store::{Storage, Store};
@@ -92,7 +93,14 @@ fn draft_add_freezes_the_proposal_and_its_remainder_through_rollback() -> TestRe
         agent: None,
         staff: true,
     };
-    let receipt = store.write(|tx| Ok(add.preview(tx, &cms, actor)?.commit(tx)?))?;
+    let receipt = store.write(|tx| {
+        Ok(add.preview(tx, &cms, actor)?.commit_audited(
+            tx,
+            &cms,
+            "kraken.draft.add",
+            Attribution::account(author),
+        )?)
+    })?;
     let receipt = serde_json::to_value(receipt)?;
     let id: ContentId = serde_json::from_value(receipt["entry_id"].clone())?;
     assert!(cms.get(id, None)?.is_none());
@@ -100,6 +108,9 @@ fn draft_add_freezes_the_proposal_and_its_remainder_through_rollback() -> TestRe
     let expected = cms.draft(draft.id)?.edit_version;
     let candidate = cms.submit_with(draft.id, expected, |graph| {
         let content = cms.item_content(graph, assets.clone())?;
+        // A combined block build must see the same proposed loot items even
+        // before any of their authoring heads have been materialized.
+        assert_eq!(cms.block_content(graph, assets.clone())?, content);
         assert_eq!(content.entries.len(), 2);
         assert_eq!(content.entry(id).unwrap().key.as_str(), "port:pouch");
         assert_eq!(graph[&leaf.id].reference(), leaf.reference());

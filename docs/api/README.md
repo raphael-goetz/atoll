@@ -259,6 +259,24 @@ unchanged and issues no execution credential. The engine must authorize
 delivery separately and verify the active release, recipient and inventory.
 See the [item definition and pre-write contract](../development/custom-items.md).
 
+## Inspect custom blocks
+
+The [block operations](../../crates/atoll-ops/src/blocks.rs) require
+`content.read` and a published `release` in the authorized scope. They read
+the pinned Java build outside the simulation thread. A restricted Kraken
+projection cannot access the full private registry.
+
+| Operation | Additional input and result |
+| --- | --- |
+| `block.list` | List active IDs, editable keys, carrier families and collision classes in ID order. |
+| `block.get` | Pass the permanent `id` for the definition, schema version and live appearance reservations. |
+| `block.preview` | Pass `id` and a complete `properties` object for the resolved model, textures, rotation and carrier. Omit properties for a stateless block. |
+| `block.pool_status` | Pass the namespaced `world` for capacity, active, retired and free slot counts by family. |
+
+An unpublished release, unknown ID or mismatched world returns `NotFound`.
+Invalid or incomplete selectors return `InvalidInput`. See the
+[block definition and write contract](../development/custom-blocks.md).
+
 ## Follow a job
 
 Applying a [long-running operation](../../crates/atoll-ops/src/jobs/worker.rs)

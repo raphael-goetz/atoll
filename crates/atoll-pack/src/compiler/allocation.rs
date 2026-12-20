@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{
-    AllocationManifest, ContentId, ContentSet, Definition, EquipmentSlot, Key, Severity,
+    AllocationManifest, BlockRegistry, CarrierPools, ContentId, ContentSet, Definition,
+    EquipmentSlot, Key, Severity,
 };
 use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,12 @@ use super::{
 pub struct Allocations {
     /// Never reuse allocations from another profile.
     pub target: Target,
+    /// World that owns these reservations. Legacy builds default to the overworld.
+    #[serde(default = "Key::overworld")]
+    pub world: Key,
+    /// Exact world-specific restriction. Omission selects the pinned target pools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pools: Option<CarrierPools>,
     /// Active and retired block appearances.
     pub blocks: AllocationManifest,
     /// Direct item_model selectors, including pre-baked Java models.
@@ -25,6 +32,43 @@ pub struct Allocations {
     pub part_models: BTreeMap<ContentId, BTreeMap<String, Key>>,
     /// Private-use characters by font ID and local glyph name.
     pub glyphs: BTreeMap<ContentId, BTreeMap<String, char>>,
+}
+
+impl Allocations {
+    fn checked_pools(&self) -> Result<CarrierPools, Diagnostic> {
+        let allowed = self.target.carrier_pools();
+        let Some(pools) = &self.pools else {
+            return Ok(allowed);
+        };
+        for (family, slots) in &pools.slots {
+            if !allowed
+                .slots
+                .get(family)
+                .is_some_and(|safe| slots.is_subset(safe))
+            {
+                return Err(conflict(
+                    "/pools",
+                    &format!("{family:?} pool includes an unavailable or reserved state"),
+                ));
+            }
+        }
+        Ok(pools.clone())
+    }
+
+    pub(super) fn block_registry(&self, content: &ContentSet) -> Result<BlockRegistry, Diagnostic> {
+        BlockRegistry::compile_for_world(
+            self.world.clone(),
+            content,
+            &self.checked_pools()?,
+            &self.blocks,
+        )
+        .map_err(|error| Diagnostic {
+            severity: error.severity,
+            code: DiagnosticCode::Content(error.code),
+            path: error.path,
+            message: error.message,
+        })
+    }
 }
 
 /// One namespace for retained reservations, ordinary items and baked parts.
@@ -90,8 +134,11 @@ pub(super) fn plan(
     options: &CompileOptions<'_>,
     profile: &TargetProfile,
 ) -> Result<Plan, CompileError> {
+    let world = options.world.cloned().unwrap_or_else(Key::overworld);
     let mut result = options.previous.cloned().unwrap_or_else(|| Allocations {
         target: options.target,
+        world: world.clone(),
+        pools: None,
         blocks: AllocationManifest::default(),
         item_models: BTreeMap::new(),
         part_models: BTreeMap::new(),
@@ -104,23 +151,19 @@ pub(super) fn plan(
         )
         .into());
     }
-    let allowed = options.target.carrier_pools();
-    let pools = options.pools.unwrap_or(&allowed);
-    for (family, slots) in &pools.slots {
-        if !allowed
-            .slots
-            .get(family)
-            .is_some_and(|safe| slots.is_subset(safe))
-        {
-            return Err(conflict(
-                "/pools",
-                "Carrier pool includes an unavailable or reserved state",
-            )
-            .into());
-        }
+    if result.world != world {
+        return Err(conflict(
+            "/previous/world",
+            "Previous allocations belong to another world",
+        )
+        .into());
     }
+    if let Some(pools) = options.pools {
+        result.pools = Some(pools.clone());
+    }
+    let pools = result.checked_pools()?;
     result.blocks = content
-        .plan_carriers(pools, &result.blocks)
+        .plan_carriers(&pools, &result.blocks)
         .map_err(|errors| CompileError {
             diagnostics: errors
                 .into_iter()

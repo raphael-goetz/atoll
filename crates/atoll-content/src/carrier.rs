@@ -17,8 +17,61 @@ pub enum CarrierFamily {
     Mushroom,
     /// Thin, non-solid decorations.
     Tripwire,
+    /// Dry bottom slabs with a visually identical vanilla counterpart.
+    Slab,
     /// A separately rendered display with a profile-defined backing.
     DisplayEntity,
+}
+
+/// Family-local state in the Java carrier catalog. Never a protocol state ID.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CarrierState {
+    /// Determines collision and how to interpret the slot.
+    pub family: CarrierFamily,
+    /// Stable index, including genuine vanilla states outside the custom pool.
+    pub slot: u32,
+}
+
+// Each mushroom face combination needs a distinct full cube. Both Java targets
+// have these spare, visually identical note variants. Keep the range fixed so
+// the same genuine state never moves when another block is retired.
+const MUSHROOM_BASE: u32 = 950;
+const MUSHROOM_END: u32 = MUSHROOM_BASE + 192;
+
+impl CarrierState {
+    /// Check the pinned Java domain before narrower world and target limits.
+    /// Displays have no Java block state.
+    pub fn is_custom_slot(self) -> bool {
+        match self.family {
+            CarrierFamily::NoteBlock => {
+                (1..1350).contains(&self.slot)
+                    && !(MUSHROOM_BASE..MUSHROOM_END).contains(&self.slot)
+            }
+            CarrierFamily::Mushroom => self.slot < 192 && !self.slot.is_multiple_of(64),
+            CarrierFamily::Tripwire => (64..128).contains(&self.slot),
+            CarrierFamily::Slab => self.slot < 5,
+            CarrierFamily::DisplayEntity => false,
+        }
+    }
+
+    /// The reserved visual for a genuine vanilla state displaced by this
+    /// custom appearance. The server retains the original vanilla simulation.
+    pub fn vanilla_replacement(self) -> Option<Self> {
+        if !self.is_custom_slot() {
+            return None;
+        }
+        let (family, slot) = match self.family {
+            CarrierFamily::NoteBlock => (self.family, 0),
+            CarrierFamily::Mushroom => (CarrierFamily::NoteBlock, MUSHROOM_BASE + self.slot),
+            CarrierFamily::Tripwire => (self.family, self.slot - 64),
+            CarrierFamily::Slab => (self.family, self.slot + 5),
+            CarrierFamily::DisplayEntity => return None,
+        };
+        Some(Self { family, slot })
+    }
 }
 
 /// Safe candidates for one target and world profile, including occupied slots.
@@ -40,7 +93,7 @@ pub struct CarrierAssignment {
     /// Permanent identity, independent of the block's editable key.
     pub id: ContentId,
     /// Empty for the block's default appearance, otherwise the complete
-    /// property selector of an explicit model override.
+    /// property selector of an explicit model or rotation override.
     #[serde(default)]
     pub when: BTreeMap<String, String>,
     /// Family in which the slot is reserved.
@@ -59,13 +112,48 @@ pub struct AllocationManifest {
     pub assignments: Vec<CarrierAssignment>,
 }
 
+impl CarrierAssignment {
+    /// The assigned appearance, independent of the block's name and properties.
+    pub fn state(&self) -> CarrierState {
+        CarrierState {
+            family: self.family,
+            slot: self.slot,
+        }
+    }
+}
+
+impl AllocationManifest {
+    /// One-hop encoding table for genuine vanilla states. Never feed an
+    /// encoded result back through the table. In particular a mushroom face
+    /// uses a note variant whose *own* vanilla model is the ordinary note cube.
+    pub fn vanilla_mappings(&self) -> BTreeMap<CarrierState, CarrierState> {
+        let mut table = BTreeMap::new();
+        for entry in self.assignments.iter().filter(|a| !a.retired) {
+            let state = entry.state();
+            if let Some(replacement) = state.vanilla_replacement() {
+                table.insert(state, replacement);
+                if state.family == CarrierFamily::Mushroom {
+                    table.insert(
+                        replacement,
+                        CarrierState {
+                            family: CarrierFamily::NoteBlock,
+                            slot: 0,
+                        },
+                    );
+                }
+            }
+        }
+        table
+    }
+}
+
 type Selector = BTreeMap<String, String>;
 type Requests<'a> = BTreeMap<(ContentId, &'a Selector), (CarrierFamily, String)>;
 
 impl ContentSet {
     /// Validate the complete snapshot and plan all block appearances.
     ///
-    /// Each block gets a default slot. Each variant with an explicit model
+    /// Each block gets a default slot. Each variant with a model or rotation
     /// gets its own slot keyed by the complete property selector, even if its
     /// current model matches another appearance. Variants that inherit the
     /// default share its slot. Editing a model or reordering variants leaves
@@ -95,10 +183,15 @@ impl ContentSet {
                 (block.carrier, format!("{path}/carrier")),
             );
             for (i, variant) in block.variants.iter().enumerate() {
-                if variant.model.is_some() {
+                if variant.has_override() {
+                    let field = if variant.model.is_some() {
+                        "model"
+                    } else {
+                        "rotation"
+                    };
                     requests.insert(
                         (entry.id, &variant.when),
-                        (block.carrier, format!("{path}/variants/{i}/model")),
+                        (block.carrier, format!("{path}/variants/{i}/{field}")),
                     );
                 }
             }
@@ -150,6 +243,23 @@ fn allocate<'a>(
 ) -> Result<AllocationManifest, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut free = pools.slots.clone();
+    for (&family, slots) in &free {
+        if let Some(slot) = slots.iter().copied().find(|&slot| {
+            if family == CarrierFamily::DisplayEntity {
+                slot >= 4096
+            } else {
+                !CarrierState { family, slot }.is_custom_slot()
+            }
+        }) {
+            errors.push(Diagnostic::error(
+                DiagnosticCode::CarrierConflict,
+                "/pools",
+                format!(
+                    "{family:?} slot {slot} is reserved for vanilla or outside the Java profile"
+                ),
+            ));
+        }
+    }
     let mut assignments = BTreeMap::new();
     for (index, prior) in previous.assignments.iter().enumerate() {
         let CarrierAssignment {
@@ -266,7 +376,7 @@ fn allocate<'a>(
             errors.push(Diagnostic::error(
                 DiagnosticCode::CarrierExhausted,
                 path,
-                format!("No free {family:?} slots for {id}"),
+                format!("No free {family:?} slots for {id} ({} eligible, including retained reservations)", pools.slots.get(&family).map_or(0, BTreeSet::len)),
             ));
         }
     }
@@ -296,7 +406,7 @@ mod tests {
             slots: BTreeMap::from([
                 (NoteBlock, BTreeSet::from([5, 9, 17])),
                 (Mushroom, BTreeSet::from([5])),
-                (Tripwire, BTreeSet::from([1])),
+                (Tripwire, BTreeSet::from([64])),
                 (DisplayEntity, BTreeSet::from([0])),
             ]),
         }

@@ -7,6 +7,7 @@
 
 pub mod audit;
 pub mod auth;
+mod blocks;
 mod context;
 pub mod control;
 mod items;
@@ -16,8 +17,8 @@ mod maps;
 mod mutation;
 mod packs;
 pub(crate) mod plans;
-mod sanctions;
 mod previews;
+mod sanctions;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
@@ -162,6 +163,7 @@ impl Registry {
     }
 
     /// Build the shared catalog used by the local installation.
+    /// Item and block reads use the published pack in the caller's scope.
     pub fn standard() -> Result<Self, RegistrationError> {
         let mut registry = Self::new();
         registry.register_read(system::SystemInfo {
@@ -171,6 +173,7 @@ impl Registry {
         maps::register(&mut registry)?;
         packs::register(&mut registry)?;
         items::register(&mut registry)?;
+        blocks::register(&mut registry)?;
         previews::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;

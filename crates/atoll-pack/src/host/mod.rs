@@ -9,7 +9,7 @@ mod delivery;
 
 use std::collections::{BTreeSet, HashSet};
 
-use atoll_content::ItemRegistry;
+use atoll_content::{BlockRegistry, ItemRegistry};
 use atoll_store::{
     BlobError, BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
 };
@@ -271,6 +271,27 @@ impl PackHost {
         release: ReleaseId,
         target: Target,
     ) -> Result<ItemRegistry, HostError> {
+        let (manifest, registry) = self.registry(scope, release, target)?;
+        Ok(manifest.item_registry(&registry)?)
+    }
+
+    /// Load world-scoped block assignments only from a published, verified build.
+    pub fn block_registry(
+        &self,
+        scope: &str,
+        release: ReleaseId,
+        target: Target,
+    ) -> Result<BlockRegistry, HostError> {
+        let (manifest, registry) = self.registry(scope, release, target)?;
+        Ok(manifest.block_registry(&registry)?)
+    }
+
+    fn registry(
+        &self,
+        scope: &str,
+        release: ReleaseId,
+        target: Target,
+    ) -> Result<(PackManifest, Vec<u8>), HostError> {
         let info = self.get(scope, release, target)?;
         let blobs = self.store.blobs().clone().with_verify_on_read(true);
         let manifest: PackManifest = serde_json::from_slice(&blobs.get(info.manifest)?)?;
@@ -280,7 +301,7 @@ impl PackHost {
         {
             return Err(BlobError::Corrupt.into());
         }
-        Ok(manifest.item_registry(&blobs.get(info.registry)?)?)
+        Ok((manifest, blobs.get(info.registry)?))
     }
 
     /// List hosted stacks in stable staging order within the authenticated scope.

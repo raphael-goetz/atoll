@@ -1,9 +1,10 @@
 //! Release-scoped pack publication, discovery and delivery. The build service
 //! supplies immutable candidates. No caller-supplied blob ID can become public.
 
+use atoll_kraken::distribution::Grant;
 use atoll_pack::{
     compiler::Target,
-    host::{Delivery, HostedRelease, PackHost, PublicBaseUrl, Publication},
+    host::{Delivery, HostError, HostedRelease, PackHost, PublicBaseUrl, Publication},
 };
 use atoll_store::{ReadTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, ReleaseId};
@@ -24,6 +25,28 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 
 fn host(ctx: &Context) -> Result<PackHost, ApiError> {
     Ok(PackHost::new(ctx.service::<WriteServices>()?.store.clone()))
+}
+
+/// Load and query one private registry from a published, scoped Java pack.
+pub(super) async fn query_registry<R: 'static, T: Send + 'static>(
+    ctx: &Context,
+    release: ReleaseId,
+    load: fn(&PackHost, &str, ReleaseId, Target) -> Result<R, HostError>,
+    read: impl FnOnce(&R) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    // A projected Kraken consumer may only see selected fields. The compiled
+    // registry contains complete definitions and cannot honor that projection.
+    if ctx.service::<Grant>().is_ok() {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Restricted content view",
+        ));
+    }
+    let host = host(ctx)?;
+    let scope = ctx.principal.scope.clone();
+    tokio::task::spawn_blocking(move || read(&load(&host, &scope, release, pinned())?))
+        .await
+        .map_err(worker_error)?
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
