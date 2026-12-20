@@ -7,6 +7,7 @@ mod mcp;
 mod openapi;
 pub mod packs;
 mod pages;
+mod tiles;
 
 pub use atoll_pack::host::PublicBaseUrl;
 pub use openapi::document;
@@ -147,6 +148,8 @@ impl Api {
         let routes = Router::new()
             .route("/v1/operations", get(list))
             .route("/v1/operations/{name}", post(call))
+            .route(tiles::TILE, get(tiles::get))
+            .route(tiles::THUMBNAIL, get(tiles::thumbnail))
             .route("/v1/session/csrf", get(csrf_token))
             .route("/v1/events/ticket", post(events::ticket))
             .route("/v1/events", get(events::upgrade))

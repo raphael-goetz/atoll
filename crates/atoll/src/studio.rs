@@ -152,7 +152,14 @@ pub(super) fn router(
         // Register only known Studio routes. The API keeps its protected
         // fallback, including errors under /v1 and its no-store policy.
         if name == "index.html" {
-            for path in ["/", "/overview", "/operations", "/operations/{name}"] {
+            for path in [
+                "/",
+                "/overview",
+                "/operations",
+                "/operations/{name}",
+                "/maps",
+                "/maps/{map}/{branch}/{revision}",
+            ] {
                 router = router.route(path, asset.clone());
             }
         }

@@ -1,0 +1,391 @@
+//! Scope-bound library and immutable revision pages. Camera links only identify
+//! a view. Every read and mutation still goes through the authorized session.
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
+mod camera;
+mod markers;
+mod render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+mod viewport;
+
+use std::{collections::BTreeMap, rc::Rc};
+
+use atoll_mapview::stream::Source;
+use atoll_types::{ApiError, ErrorCode, NetworkId};
+use atoll_ui::{Button, EmptyKind, EmptyState, Glyph, Icon, TextField, TextKind};
+use dioxus::prelude::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{Route, control, workspace::Session};
+
+// Map IDs, branch names and revision hashes all use this safe URL alphabet.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Segment(String);
+
+impl std::str::FromStr for Segment {
+    type Err = &'static str;
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        if (1..=64).contains(&raw.len())
+            && raw
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            Ok(Self(raw.into()))
+        } else {
+            Err("Invalid map location")
+        }
+    }
+}
+
+impl std::fmt::Display for Segment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Route {
+    pub(super) fn maps(id: Option<NetworkId>) -> Self {
+        Self::Maps {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Record {
+    id: String,
+    name: String,
+    category: Option<String>,
+    archived: bool,
+    branches: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Selection {
+    map: String,
+    branch: String,
+    revision: String,
+}
+
+impl Selection {
+    fn route(&self, network: Option<NetworkId>, camera: Option<String>) -> Route {
+        Route::MapViewer {
+            map: Segment(self.map.clone()),
+            branch: Segment(self.branch.clone()),
+            revision: Segment(self.revision.clone()),
+            camera,
+            network: network.map(|id| id.to_string()),
+        }
+    }
+
+    fn input(&self) -> Value {
+        json!({"map":self.map, "branch":self.branch, "revision":self.revision})
+    }
+}
+
+fn allowed(session: Session, operation: &str) -> bool {
+    session.catalog.read().iter().any(|op| op.name == operation)
+}
+
+async fn records(session: Session, archived: bool) -> Result<Vec<Record>, ApiError> {
+    let mut records: Vec<Record> = control::list(
+        &(session.client)(),
+        "map.list",
+        json!({"include_archived":archived}),
+    )
+    .await?;
+    records.sort_by(|a, b| (&a.category, &a.name, &a.id).cmp(&(&b.category, &b.name, &b.id)));
+    Ok(records)
+}
+
+fn failure(session: Session, error: ApiError) -> String {
+    if error.code == ErrorCode::Unauthorized {
+        session.expired.call(());
+    }
+    error.message
+}
+
+#[component]
+pub(super) fn Maps(network: Option<String>) -> Element {
+    let session = use_context::<Session>();
+    let mut search = use_signal(String::new);
+    let mut archived = use_signal(|| false);
+    let mut limit = use_signal(|| 8usize);
+    let mut refresh = use_signal(|| 0u64);
+    let mut library = use_resource(move || async move {
+        records(session, archived())
+            .await
+            .map_err(|e| failure(session, e))
+    });
+    if !allowed(session, "map.list") {
+        return rsx! { p { role:"alert", "Maps are unavailable. This scope requires maps.read." } };
+    }
+    let query = search().trim().to_lowercase();
+    let result = library.read();
+    let items = match result.as_ref() {
+        Some(Ok(items)) => items,
+        Some(Err(message)) => {
+            return rsx! {
+                EmptyState { title:"Cannot open maps", guidance:message.clone(), kind:EmptyKind::Unavailable,
+                    action:rsx! { Button { label:"Retry", on_press:move |_| library.restart() } }
+                }
+            };
+        }
+        None => return rsx! { p { role:"status", "Loading maps…" } },
+    };
+    let matches: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            item.name.to_lowercase().contains(&query)
+                || item
+                    .category
+                    .as_deref()
+                    .is_some_and(|group| group.to_lowercase().contains(&query))
+        })
+        .collect();
+    let count = matches.len();
+    rsx! {
+        section { class:"ui-stack map-library", aria_label:"Map library",
+            div { class:"ui-row",
+                TextField { id:"map-search", label:"Search maps", placeholder:"Name or category",
+                    kind:TextKind::Search, value:search(), clearable:true, icon:Glyph::Search,
+                    on_edit:move |q| { search.set(q); limit.set(8); } }
+                Button { label:"Include archived", pressed:archived(), on_press:move |_| archived.toggle() }
+                Button { label:"Refresh maps", icon:Glyph::Retry, on_press:move |_| {
+                    // A second render can replace the thumbnail of the same head.
+                    refresh += 1;
+                    library.restart();
+                } }
+            }
+            p { class:"ui-caption", role:"status", "{count} maps" }
+            if items.is_empty() {
+                h2 { "No maps yet" }
+                p { "Import an Anvil world or create a map to start building." }
+                if allowed(session, "map.import") {
+                    Link { to:Route::operations(session.network, "map.import".into()), "Import map" }
+                }
+            } else if count == 0 {
+                p { "No maps match your search." }
+            }
+            div { class:"map-grid",
+                for item in matches.into_iter().take(limit()) {
+                    article { class:"map-card", key:"{item.id}",
+                        if let Some(head) = item.branches.get("main") {
+                            Thumbnail { key:"{head}/{refresh}", map:item.id.clone(), revision:head.clone() }
+                        }
+                        div { class:"ui-stack",
+                            p { class:"ui-caption", "{item.category.as_deref().unwrap_or(\"Uncategorized\")}"
+                                if item.archived { " · Archived" }
+                            }
+                            h2 { "{item.name}" }
+                            for (branch, revision) in &item.branches {
+                                Link { key:"{branch}", to:Selection { map:item.id.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
+                                    "Open {branch} · {short(revision)}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if count > limit() {
+                Button { label:"Show more maps", on_press:move |_| limit += 8 }
+            }
+        }
+    }
+}
+
+fn short(id: &str) -> String {
+    id.chars().take(10).collect()
+}
+
+#[component]
+fn Thumbnail(map: String, revision: String) -> Element {
+    let id = format!("map-thumb-{map}");
+    let loaded = use_signal(|| None::<bool>);
+    #[cfg(target_arch = "wasm32")]
+    let session = use_context::<Session>();
+    rsx! {
+        div { class:"map-thumb",
+            canvas { width:"256", height:"256", id, aria_hidden:"true", hidden:loaded()!=Some(true),
+                onmounted:move |_| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let mut loaded = loaded;
+                        let (map, revision) = (map.clone(), revision.clone());
+                        spawn(async move { loaded.set(Some(browser::thumbnail(&map, &revision, session).await.is_ok())); });
+                    }
+                }
+            }
+            if loaded() != Some(true) {
+                span { class:"ui-row", Icon { glyph:Glyph::Map, size:24 }
+                    if loaded()==Some(false) { "No preview" } else { "Overhead preview" }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    revision: String,
+    metadata: Value,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct Diagnostic {
+    message: String,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct Report {
+    revision: String,
+    report: String,
+    renderer: u32,
+    tiles: Vec<Source>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(PartialEq)]
+struct Page {
+    record: Record,
+    metadata: Option<Rc<Value>>,
+    report: Option<Rc<Report>>,
+}
+
+async fn read_page(session: Session, selection: Selection) -> Result<Rc<Page>, ApiError> {
+    let client = (session.client)();
+    let record = records(session, true)
+        .await?
+        .into_iter()
+        .find(|r| r.id == selection.map)
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::NotFound,
+                "This map is unavailable in the selected network.",
+            )
+        })?;
+    let head: Metadata = client
+        .read(
+            "map.metadata",
+            &json!({"map":selection.map, "branch":selection.branch}),
+        )
+        .await?
+        .output;
+    // A branch may move while a reviewer has a camera link. Never overlay
+    // today's spawns on a historical mesh or allow a stale write.
+    let metadata = (head.revision == selection.revision).then(|| Rc::new(head.metadata));
+    let status = client
+        .read::<Report>(
+            "tiles.status",
+            &json!({"map":selection.map, "revision":selection.revision}),
+        )
+        .await;
+    let report = match status {
+        Ok(result) => {
+            let data = result.output;
+            if data.renderer != 1
+                || data.revision != selection.revision
+                || !digest(&data.report)
+                || data.tiles.iter().any(|tile| !tile.valid())
+            {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidInput,
+                    "Unsupported or mismatched map preview.",
+                ));
+            }
+            Some(Rc::new(data))
+        }
+        Err(e) if e.code == ErrorCode::NotFound && metadata.is_some() => None,
+        Err(e) => return Err(e),
+    };
+    Ok(Rc::new(Page {
+        record,
+        metadata,
+        report,
+    }))
+}
+
+fn digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[component]
+pub(super) fn MapViewer(
+    map: Segment,
+    branch: Segment,
+    revision: Segment,
+    network: Option<String>,
+    camera: Option<String>,
+) -> Element {
+    let selection = Selection {
+        map: map.0,
+        branch: branch.0,
+        revision: revision.0,
+    };
+    let key = format!(
+        "{}/{}/{}/{}",
+        selection.map,
+        selection.branch,
+        selection.revision,
+        camera.as_deref().unwrap_or_default()
+    );
+    rsx! { for selection in [selection] {
+        Revision { key:"{key}", selection, link:camera.clone() }
+    } }
+}
+
+#[component]
+fn Revision(selection: Selection, link: Option<String>) -> Element {
+    let session = use_context::<Session>();
+    let target = selection.clone();
+    let mut page = use_resource(move || {
+        let target = target.clone();
+        async move {
+            read_page(session, target)
+                .await
+                .map_err(|e| failure(session, e))
+        }
+    });
+    if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
+        return rsx! { p { role:"alert", "This revision is unavailable. This scope requires maps.read." } };
+    }
+    let data = page.read();
+    let page_data = match data.as_ref() {
+        Some(Ok(page)) => page.clone(),
+        Some(Err(message)) => {
+            return rsx! {
+                Link { to: Route::maps(session.network), "All maps" }
+                EmptyState { kind:EmptyKind::Unavailable, title:"Cannot open this revision", guidance:message.clone(),
+                    action:rsx! { Button { label:"Retry", on_press:move |_| page.restart() } } }
+            };
+        }
+        None => return rsx! { p { role:"status","Opening map revision…" } },
+    };
+    let current = page_data.metadata.is_some();
+    let editable = current && !page_data.record.archived;
+    rsx! {
+        section { class:"ui-stack map-page", aria_label:"Map revision",
+            div { class:"ui-row map-title",
+                Link { to:Route::maps(session.network), "All maps" }
+                h2 { "{page_data.record.name}" }
+                span { "{selection.branch}" }
+                details {
+                    summary { "Revision {short(&selection.revision)}" }
+                    code { "{selection.revision}" }
+                }
+            }
+            if !current {
+                p { role:"status", "The branch has moved. This historical preview is read only. Current markers are hidden." }
+            }
+            render::Status { selection:selection.clone(), report:page_data.report.clone(),
+                writable:editable && allowed(session,"map.render"), on_refresh:move |_| page.restart() }
+            viewport::Viewer { selection, link, page:page_data, writable:editable && (allowed(session,"map.markers") || allowed(session,"map.render")) }
+        }
+    }
+}

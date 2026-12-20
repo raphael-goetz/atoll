@@ -23,6 +23,11 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
     let mut paths = paths();
     for op in descriptors {
         let path = format!("/v1/operations/{}", op.name);
+        match op.name {
+            "tiles.get" => paths[crate::tiles::TILE] = map_artifact(true),
+            "tiles.thumbnail" => paths[crate::tiles::THUMBNAIL] = map_artifact(false),
+            _ => {}
+        }
         if crate::access::node_operation(op.name) {
             components["securitySchemes"]["node"] = json!({
                 "type": "http", "scheme": "bearer",
@@ -39,6 +44,39 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
         "paths": paths,
         "components": components,
     })
+}
+
+// Binary representations have exactly the visibility of their registry reads.
+fn map_artifact(tile: bool) -> Value {
+    let mut params = vec![json!({"$ref":"#/components/parameters/Scope"})];
+    let mut path = vec!["map", "revision"];
+    if tile {
+        path.extend(["report", "key"]);
+        params.push(json!({"name":"If-None-Match","in":"header","schema":{"type":"string"}}));
+    }
+    for name in path {
+        params.push(json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}));
+    }
+    let mime = if tile {
+        "application/octet-stream"
+    } else {
+        "image/png"
+    };
+    let mut headers = trace_header();
+    headers["ETag"] = json!({"schema":{"type":"string"},"description":"Quoted BLAKE3 digest"});
+    headers["Cache-Control"] = json!({"schema":{"type":"string"}});
+    let mut responses = json!({
+        "200":{"description":"Authorized map artifact", "headers":headers, "content":{(mime):{}}},
+        "default":{"$ref":"#/components/responses/Failure"}
+    });
+    if tile {
+        responses["304"] = json!({"description":"Cached tile is current", "headers":headers});
+    }
+    json!({"get":{
+        "operationId":if tile { "downloadMapTile" } else { "downloadMapThumbnail" },
+        "summary":if tile { "Read an immutable tile from a pinned report" } else { "Read the latest revision thumbnail" },
+        "x-capability":"maps.read", "parameters":params, "responses":responses
+    }})
 }
 
 fn output<T: JsonSchema>() -> Value {

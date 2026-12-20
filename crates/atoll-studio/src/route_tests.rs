@@ -18,7 +18,7 @@ use tokio::{net::TcpListener, time::timeout};
 
 use super::*;
 
-async fn open(client: &Client, path: &str, expected: &[&str]) {
+pub(crate) async fn open(client: &Client, path: &str, expected: &[&str]) {
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
     let mut dom = VirtualDom::new(App)
         .with_root_context(history)
@@ -45,7 +45,7 @@ async fn open(client: &Client, path: &str, expected: &[&str]) {
     }
 }
 
-async fn change(client: &Client, name: &str, input: Value) -> Value {
+pub(crate) async fn change(client: &Client, name: &str, input: Value) -> Value {
     let plan = client.plan(name, &input).await.unwrap();
     client
         .clone()
@@ -113,6 +113,14 @@ async fn sample_network(client: &Client, store: &Store) -> NetworkId {
 }
 
 async fn serve(store: &Store, limits: Limits) -> (Client, tokio::task::JoinHandle<()>) {
+    let (client, server, _, _) = serve_raw(store, limits).await;
+    (client, server)
+}
+
+pub(crate) async fn serve_raw(
+    store: &Store,
+    limits: Limits,
+) -> (Client, tokio::task::JoinHandle<()>, String, String) {
     let auth = Authenticator::new(store.clone());
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();
@@ -134,7 +142,7 @@ async fn serve(store: &Store, limits: Limits) -> (Client, tokio::task::JoinHandl
         &["Sign in", "auth bootstrap"],
     )
     .await;
-    (client.cookie(token), server)
+    (client.cookie(token.clone()), server, base, token)
 }
 
 #[tokio::test]
