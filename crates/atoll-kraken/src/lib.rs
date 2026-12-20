@@ -1,15 +1,16 @@
-//! Network-scoped storage for authored Kraken schemas and revisions (step 61).
+//! Network-scoped authoring, review and immutable release storage for Kraken.
 //!
 //! A [Kraken] handle operates on one network in the control process. Give it
 //! an already-open store. Calls are synchronous and belong on a blocking worker
 //! in async services. The caller must authorize the operation and its scope.
-//! These are authoring heads. A draft or release can pin a [RevisionRef]
-//! independently of the current head.
+//! Supply authenticated account IDs, restrict draft edits to their author,
+//! and authorize access to all three payloads before exposing edit conflicts.
+//! Authoring heads are independent of every published environment.
 //!
 //! ```
-//! use atoll_kraken::{Kraken, Schema};
+//! use atoll_kraken::{DraftEdit, Kraken, ReviewDecision, Schema};
 //! use atoll_store::Store;
-//! use atoll_types::NetworkId;
+//! use atoll_types::{AccountId, NetworkId};
 //! use serde_json::json;
 //!
 //! # let dir = tempfile::tempdir()?;
@@ -20,8 +21,41 @@
 //! let pin = greeting.reference();
 //! cms.update(pin.id, pin.revision, 1, json!("Welcome"))?;
 //! assert_eq!(cms.get(pin.id, Some(pin.revision))?, Some(greeting));
+//!
+//! let author = AccountId::generate();
+//! let draft = cms.create_draft("dev", "First greeting", author)?;
+//! let draft = cms.save_draft(draft.id, draft.edit_version, &[DraftEdit::Pin(pin)])?;
+//! let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+//! let dev = cms.publish(draft.id, candidate.digest, author)?;
+//! assert_eq!(dev.content[&pin.id].reference(), pin);
+//!
+//! let transfer = cms.promote(dev.release, "production", author)?;
+//! let candidate = cms.submit_draft(transfer.id, transfer.edit_version)?;
+//! cms.review(transfer.id, candidate.digest, AccountId::generate(), ReviewDecision::Approve)?;
+//! let live = cms.publish(transfer.id, candidate.digest, author)?;
+//! assert_eq!(live.digest, dev.digest);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! ## Publication
+//!
+//! Each network starts with empty `dev`, `staging` and `production` heads. The
+//! first two allow solo publication. Production requires one independent vote.
+//! Use [Kraken::configure_environment] to change these defaults.
+//!
+//! Stage exact saves, including renames and retirements, with [DraftEdit::Pin].
+//! Submission automatically rebases disjoint edits onto the destination head.
+//! Resolve overlapping changes with [Kraken::rebase_draft]. References first
+//! use draft pins, then inherited pins, then live authoring revisions in one
+//! snapshot. The resulting graph stays frozen through review. [Kraken::submit_with]
+//! runs a caller-supplied compiler on that graph outside the writer. Reviewers
+//! see the verified outputs and the exact proposed destination generation.
+//!
+//! [Kraken::publish] verifies the blobs again and commits only that candidate.
+//! If the head or settings changed after submission, submit again for a new
+//! review. Retry a successful publication with the same draft, candidate digest
+//! and publisher to receive the original release. [Kraken::promote] and
+//! [Kraken::rollback] open reviewable drafts with locked source snapshots.
 //!
 //! ## Storage layout
 //!
@@ -35,7 +69,13 @@
 //! | `kraken.heads` | content ID | latest per-item revision number |
 //! | `kraken.revisions` | content ID, revision | append-only [RevisionMetadata] |
 //! | `kraken.members` | [ListFilter], optional content ID | previous/next live IDs, with a null ID for the list header |
-//! | `kraken.blobs` | optional payload digest | next retained digest, with a null key component for the first digest |
+//! | `kraken.blobs` | optional blob digest | next retained digest, with a null key component for the first digest |
+//! | `kraken.environments` | none | named heads and settings |
+//! | `kraken.drafts` | draft ID | [Draft], review history and publication receipt |
+//! | `kraken.draft_edits` | draft ID, edit version | previous base and changes for conflict diagnostics |
+//! | `kraken.candidates` | submission digest | immutable [Candidate] |
+//! | `kraken.releases` | release ID | immutable [ReleaseManifest] |
+//! | `kraken.release_audit` | release ID | immutable [ReleaseAudit] |
 //!
 //! Each payload is a blob at the BLAKE3 digest of its [canonical_json] bytes.
 //! This sorts object keys recursively, preserves arrays and strings, removes
@@ -45,14 +85,21 @@
 //! [Kraken::retained_blobs] from every network and all in-flight writes in
 //! the roots for any blob collection, with a grace period covering commit.
 //!
-//! Each registration or save commits with one durable outbox event. Topics
+//! Each schema registration or authored save commits with one durable outbox event. Topics
 //! are `kraken.schema.registered` and `kraken.content.{created,updated,renamed,deleted}`.
 //! Events identify the network, schema and schema version. Content events
 //! also carry the ID, revision and digest, without payload bytes.
+//! Each publication commits one `kraken.release.published` event carrying
+//! network, environment, release, generation and manifest digest.
 
 mod canonical;
+mod conflicts;
+mod draft;
+mod graph;
 mod index;
 mod model;
+mod publish;
+mod release;
 mod schema;
 mod storage;
 
@@ -63,9 +110,15 @@ use atoll_types::{ApiError, ContentId, Cursor, ErrorCode, NetworkId, Page};
 use serde_json::{Value, json};
 
 pub use canonical::canonical_json;
+pub use draft::{Draft, DraftEdit, DraftId, DraftStatus, Review, ReviewDecision};
 pub use index::ListFilter;
 pub use model::{
     ContentKey, ContentRevision, Dependency, InvalidKey, RevisionMetadata, RevisionRef,
+};
+pub use publish::Candidate;
+pub use release::{
+    BuildOutput, Compatibility, Environment, EnvironmentSettings, ReleaseAudit, ReleaseDiff,
+    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange,
 };
 pub use schema::{EditorMetadata, FieldHint, Schema};
 
@@ -235,8 +288,8 @@ impl<S: Storage> Kraken<S> {
             .read(|tx| storage::history(tx, self.network, id, limit, cursor))?)
     }
 
-    /// Gather this network's payload digests for maintenance, including all
-    /// historical and retired content. Run off the request path. Union these
+    /// Gather this network's payload, artifact and allocation digests, including
+    /// all retained submissions and releases. Run off the request path. Union these
     /// roots with the other networks, domains and in-flight publications
     /// before running [atoll_store::BlobStore::gc] on a shared store.
     pub fn retained_blobs(&self) -> Result<HashSet<BlobId>> {
