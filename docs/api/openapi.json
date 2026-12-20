@@ -5778,6 +5778,28 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "runtime": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/RuntimeReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Latest live server-link observation for this generation, including full servers."
+              },
+              "runtime_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Controller acceptance time of the runtime sample. Absent for stale observations."
+              },
               "template_id": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/TemplateId",
                 "description": "Template chosen at assignment time."
@@ -5888,6 +5910,148 @@
               }
             ]
           },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RuntimeMetrics": {
+            "additionalProperties": false,
+            "description": "Fixed-size observation of one game instance, suitable for bounded node history.\n\nTick measurements describe the last completed tick. Counters start from zero\nwith each process generation. Process measurements are shared by all engines\nwhen several engines are embedded in one process.",
+            "properties": {
+              "command_ns": {
+                "description": "Pre-tick command work in nanoseconds, including content work.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "command_queue_depth": {
+                "description": "Commands waiting for the next tick.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "content_ns": {
+                "description": "Content callbacks within the command batch, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cpu_time_ms": {
+                "description": "Accumulated process CPU time across threads in milliseconds. Zero if unavailable.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_event_ns": {
+                "description": "Tick-end callbacks in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "entities": {
+                "description": "Loaded non-player entities across dimensions.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "loaded_chunks": {
+                "description": "Loaded terrain chunks across dimensions.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed_deadlines": {
+                "description": "Cumulative number of ticks that missed their deadline.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outbound_queue_bytes": {
+                "description": "Queued Java payload bytes, including packets waiting on slow writers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Non-spectating players from the same observation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pending_chunks": {
+                "description": "Chunk deliveries waiting across players. Absent if a sender was busy.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "players": {
+                "description": "Network players, excluding simulated players.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rss_bytes": {
+                "description": "Process resident memory in bytes. Zero if unavailable.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scheduling_delay_ns": {
+                "description": "Delay from the scheduled tick start in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "simulation_ns": {
+                "description": "Simulation work in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_count": {
+                "description": "Completed simulation ticks.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_ns": {
+                "description": "Whole tick through the final callbacks, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tps_milli": {
+                "description": "Thousandths of a tick per second over the last 20 completion intervals.\nZero until two ticks have completed or when the ticker has stalled.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tick_count",
+              "tps_milli",
+              "tick_ns",
+              "command_ns",
+              "content_ns",
+              "simulation_ns",
+              "end_event_ns",
+              "scheduling_delay_ns",
+              "missed_deadlines",
+              "command_queue_depth",
+              "players",
+              "participants",
+              "entities",
+              "loaded_chunks",
+              "pending_chunks",
+              "outbound_queue_bytes",
+              "rss_bytes",
+              "cpu_time_ms"
+            ],
+            "type": "object"
+          },
           "RuntimeOutcome": {
             "description": "Final engine acknowledgement, retained with its process generation.",
             "oneOf": [
@@ -5942,6 +6106,132 @@
                 "type": "string"
               }
             ]
+          },
+          "RuntimePhase": {
+            "description": "Phase observed inside the child, distinct from the node's process state.",
+            "oneOf": [
+              {
+                "const": "preparing",
+                "description": "Registered and still starting.",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "description": "Initial ticks completed and accepting new work.",
+                "type": "string"
+              },
+              {
+                "const": "serving",
+                "description": "Currently serving players.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "New admissions have been closed.",
+                "type": "string"
+              },
+              {
+                "const": "saving",
+                "description": "Finishing world and player writes or discarding ephemeral changes.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Engine teardown complete. The monitor confirms process exit separately.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Startup, execution or shutdown failed.",
+                "type": "string"
+              }
+            ]
+          },
+          "RuntimeReport": {
+            "additionalProperties": false,
+            "description": "One observation on an authenticated, generation-specific runtime link.",
+            "properties": {
+              "capabilities": {
+                "description": "Subsystems available in the running engine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "connection_limit": {
+                "description": "Maximum simultaneous connections advertised to routing.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "connections": {
+                "description": "Connected players including spectators. Missing means unknown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "metrics": {
+                "$ref": "#/components/schemas/instance.list.Output/$defs/RuntimeMetrics",
+                "description": "Fixed-size sample for this instance."
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/RuntimeOutcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Present exactly in the stopped and failed phases."
+              },
+              "participant_limit": {
+                "description": "Maximum simultaneous participants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Confirmed participants. Zero is distinct from unknown occupancy.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "phase": {
+                "$ref": "#/components/schemas/instance.list.Output/$defs/RuntimePhase",
+                "description": "Latest engine acknowledgement."
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Effective content publication, if one is active."
+              }
+            },
+            "required": [
+              "phase",
+              "metrics",
+              "capabilities",
+              "release",
+              "connection_limit",
+              "participant_limit",
+              "connections",
+              "participants",
+              "outcome"
+            ],
+            "type": "object"
           },
           "TemplateId": {
             "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -34015,6 +34305,158 @@
         "summary": "Authorize one WebSocket subscription"
       }
     },
+    "/v1/maps/{map}/{revision}/thumbnail": {
+      "get": {
+        "operationId": "downloadMapThumbnail",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "path",
+            "name": "map",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {}
+            },
+            "description": "Authorized map artifact",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted BLAKE3 digest",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "Read the latest revision thumbnail",
+        "x-capability": "maps.read"
+      }
+    },
+    "/v1/maps/{map}/{revision}/tiles/{report}/{key}": {
+      "get": {
+        "operationId": "downloadMapTile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "map",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "report",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Authorized map artifact",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted BLAKE3 digest",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "304": {
+            "description": "Cached tile is current",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted BLAKE3 digest",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "Read an immutable tile from a pinned report",
+        "x-capability": "maps.read"
+      }
+    },
     "/v1/openapi.json": {
       "get": {
         "operationId": "openapi",
@@ -36407,7 +36849,7 @@
     },
     "/v1/operations/instance.list": {
       "post": {
-        "description": "Inspect placements and observed lifecycle history",
+        "description": "Inspect placements, lifecycle history and live server reports including player counts",
         "operationId": "instance.list",
         "parameters": [
           {
@@ -36483,7 +36925,7 @@
             "session": []
           }
         ],
-        "summary": "Inspect placements and observed lifecycle history",
+        "summary": "Inspect placements, lifecycle history and live server reports including player counts",
         "x-capability": "network.read",
         "x-idempotent": true,
         "x-risk": "read",
