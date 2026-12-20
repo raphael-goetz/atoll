@@ -8,6 +8,7 @@
 pub mod audit;
 pub mod auth;
 mod context;
+pub mod control;
 mod mutation;
 mod system;
 

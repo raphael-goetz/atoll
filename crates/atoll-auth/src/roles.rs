@@ -6,7 +6,10 @@ use std::{
     sync::LazyLock,
 };
 
-use atoll_ops::auth::{Assignment, Role, Scope};
+use atoll_ops::{
+    auth::{Assignment, Role, Scope},
+    control::{NODE_ASSIGNMENTS, NODE_REPORT},
+};
 use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 
@@ -75,6 +78,8 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "audit.read",
             "network.write",
             "network.scale",
+            NODE_ASSIGNMENTS,
+            NODE_REPORT,
             "content.read",
             "content.write",
             "content.publish",

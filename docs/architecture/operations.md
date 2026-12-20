@@ -48,7 +48,9 @@ fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
 
 Call `register(&mut registry)?` in `Registry::standard` alongside `system.info`.
 The control host uses `atoll_auth::registry()` to add the identity contracts
-and their domain handlers. See
+and [control-plane operations](../../crates/atoll-control/README.md).
+The control handlers in `atoll-ops` translate the principal's exact scope and
+delegate scheduling and lifecycle decisions to `atoll-control`. See
 [crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
 for bootstrap, credential exchange and scoped request construction.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The

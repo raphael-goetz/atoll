@@ -23,6 +23,12 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
     let mut paths = paths();
     for op in descriptors {
         let path = format!("/v1/operations/{}", op.name);
+        if crate::access::node_operation(op.name) {
+            components["securitySchemes"]["node"] = json!({
+                "type": "http", "scheme": "bearer",
+                "description": "Network-scoped node credential bound to the registered node."
+            });
+        }
         paths[path] = json!({"post": operation(&mut components["schemas"], op)});
     }
     json!({
@@ -178,8 +184,32 @@ fn paths() -> Value {
     })
 }
 
+fn operation_access(op: &Descriptor) -> (Value, Vec<Value>) {
+    if crate::access::node_operation(op.name) {
+        let scope = json!({
+            "in": "header", "name": "x-atoll-scope", "required": true,
+            "description": "The network scope of the registered node.",
+            "content": {"application/json": {"schema": {
+                "$ref": "#/components/schemas/Scope", "required": ["network"]
+            }}}
+        });
+        return (json!([{"node": []}]), vec![scope]);
+    }
+
+    let mut parameters = vec![json!({"$ref": "#/components/parameters/Origin"})];
+    if op.name == Login::NAME {
+        return (json!([]), parameters);
+    }
+    parameters.push(json!({"$ref": "#/components/parameters/Scope"}));
+    if op.supports_plan {
+        parameters.push(json!({"$ref": "#/components/parameters/Confirmation"}));
+    }
+    (post_security(), parameters)
+}
+
 fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
     let login = op.name == Login::NAME;
+    let (security, parameters) = operation_access(op);
     let mut input = op.input_schema.clone();
     if crate::pages::domain_page(op) {
         input["properties"]["cursor"] = json!({
@@ -205,14 +235,7 @@ fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
     {
         request["required"] = json!(["input"]);
     }
-    let mut parameters = vec![json!({"$ref": "#/components/parameters/Origin"})];
-    if !login {
-        parameters.push(json!({"$ref": "#/components/parameters/Scope"}));
-    }
     let output = if op.supports_plan {
-        if !login {
-            parameters.push(json!({"$ref": "#/components/parameters/Confirmation"}));
-        }
         request["if"] = json!({"required": ["mode"], "properties": {"mode": {"const": "apply"}}});
         request["then"] =
             json!({"required": ["plan_id"], "properties": {"plan_id": {"type": "string"}}});
@@ -239,7 +262,7 @@ fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
         "operationId": op.name, "summary": op.summary, "description": op.description,
         "x-version": op.version, "x-capability": op.capability, "x-risk": op.risk,
         "x-idempotent": op.idempotent, "x-supports-plan": op.supports_plan,
-        "security": if login { json!([]) } else { post_security() },
+        "security": security,
         "parameters": parameters,
         "requestBody": {"required": true, "content": {"application/json": {
             "schema": {"allOf": [{"$ref": "#/components/schemas/CallRequest"}, request]}

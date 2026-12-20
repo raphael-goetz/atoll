@@ -30,9 +30,10 @@ pub use atoll_ops::auth::{
     Account, AccountState, Assignment, Issued, Role, Scope, TokenInfo, TokenKind,
 };
 
-/// The standard operation catalog plus all identity operations.
+/// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
     let mut registry = Registry::standard()?;
+    atoll_ops::control::register(&mut registry)?;
     register(&mut registry)?;
     Ok(registry)
 }

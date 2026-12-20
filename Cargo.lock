@@ -376,6 +376,17 @@ dependencies = [
 [[package]]
 name = "atoll-control"
 version = "0.0.0"
+dependencies = [
+ "atoll-kraken",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "atoll-game-host"
@@ -460,6 +471,8 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-control",
+ "atoll-kraken",
  "atoll-store",
  "atoll-types",
  "blake3",

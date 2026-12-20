@@ -11,11 +11,12 @@ use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_ops::{
     Context, Mutation, Operation, Preview, PrincipalKind, Registry, Risk, SystemInfoOutput,
+    control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, CallRequest, CsrfToken, ErrorCode, EventFrame, EventTicket, Impact, OperationId,
-    Scope, Timestamp,
+    ApiError, CallRequest, CsrfToken, ErrorCode, EventFrame, EventTicket, Impact, NetworkId,
+    OperationId, Scope, Timestamp,
 };
 use futures_util::StreamExt;
 use reqwest::{Client as Http, StatusCode};
@@ -289,6 +290,90 @@ async fn bearer_discovery_openapi_and_direct_denial_use_the_same_live_grants() {
         wrong.discover().await.unwrap_err().code,
         ErrorCode::Unauthorized
     );
+}
+
+#[tokio::test]
+async fn node_bearers_are_bound_to_the_registered_node_and_the_two_agent_operations() {
+    let host = Host::new(Limits::default()).await;
+    let network = host
+        .approved(
+            "network.create",
+            json!({"name":"test","budget":{"cpu_millis":8000,"memory_mib":8192}}),
+        )
+        .await;
+    let id: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scope = Scope::Network(id);
+    let owner = host.owner.clone().with_scope(scope.clone());
+    let delegation = json!({
+        "kind":"node", "scope":scope, "label":"test node",
+        "capabilities":[NODE_ASSIGNMENTS,NODE_REPORT],
+        "expires_at": Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()
+    });
+    for (field, invalid) in [("kind", json!("api")), ("scope", Value::Null)] {
+        let mut input = delegation.clone();
+        input[field] = invalid;
+        assert_eq!(
+            host.owner
+                .plan("token.create", &input)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+    let issued = host.approved("token.create", delegation.clone()).await;
+    let registration = json!({
+        "network_id":id, "name":"node", "credential_id":issued["id"],
+        "capacity":{"cpu_millis":1000,"memory_mib":1024},
+        "ports":[{"first":27000,"last":27009}]
+    });
+    let plan = owner.plan("node.register", &registration).await.unwrap();
+    let node = owner
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("node.register", &registration, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    let poll = json!({"network_id":id, "node_id":node["id"], "after":0});
+    let client = |token: &Value| {
+        Client::new(&host.url)
+            .unwrap()
+            .bearer(token["token"].as_str().unwrap())
+            .with_scope(scope.clone())
+    };
+    let agent = client(&issued);
+    let snapshot = agent
+        .read::<Value>(NODE_ASSIGNMENTS, &poll)
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(snapshot["assignments"], json!([]));
+    assert!(snapshot["generation"].is_u64());
+    // The report endpoint accepts this audience and reaches input validation.
+    assert_eq!(
+        agent.plan(NODE_REPORT, &json!({})).await.unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    assert!(
+        matches!(agent.read::<Value>("system.info", &json!({})).await,
+        Err(e) if e.code == ErrorCode::Unauthorized)
+    );
+
+    let other = host.approved("token.create", delegation).await;
+    let wrong_scope = agent
+        .clone()
+        .with_scope(Scope::Network(NetworkId::generate()));
+    for unauthorized in [client(&other), wrong_scope, owner] {
+        assert!(
+            matches!(unauthorized.read::<Value>(NODE_ASSIGNMENTS, &poll).await,
+            Err(e) if e.code == ErrorCode::Forbidden)
+        );
+    }
+    host.approved("token.revoke", json!({"token_id":issued["id"]}))
+        .await;
+    assert!(matches!(agent.read::<Value>(NODE_ASSIGNMENTS, &poll).await,
+        Err(e) if e.code == ErrorCode::Unauthorized));
 }
 
 #[tokio::test]

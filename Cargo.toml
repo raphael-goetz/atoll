@@ -35,6 +35,8 @@ atoll-observe = { path = "crates/atoll-observe" }
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-ops = { path = "crates/atoll-ops" }
+atoll-control = { path = "crates/atoll-control" }
+atoll-kraken = { path = "crates/atoll-kraken" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }
