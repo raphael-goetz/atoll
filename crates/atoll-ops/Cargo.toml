@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-pack.workspace = true
 atoll-kraken.workspace = true
@@ -26,7 +27,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
-atoll-content.workspace = true
 atoll-kraken.workspace = true
 atoll-auth.workspace = true
 tempfile.workspace = true

@@ -9,6 +9,7 @@ mod delivery;
 
 use std::collections::{BTreeSet, HashSet};
 
+use atoll_content::ItemRegistry;
 use atoll_store::{
     BlobError, BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
 };
@@ -16,7 +17,7 @@ use atoll_types::{ApiError, ErrorCode, ReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::compiler::{CompiledPack, Diagnostic, PackLayer, Target};
+use crate::compiler::{CompiledPack, Diagnostic, PackLayer, PackManifest, Target};
 
 pub use delivery::{Delivery, DeliveryPack, PublicBaseUrl};
 
@@ -260,6 +261,26 @@ impl PackHost {
             .store
             .read(|tx| Ok(Self::inspect(tx, scope, release, target)))??;
         published.then_some(info).ok_or(HostError::NotFound)
+    }
+
+    /// Resolve only a published release in the authorized scope. The build
+    /// record supplies both private blob addresses. Neither comes from a client.
+    pub fn item_registry(
+        &self,
+        scope: &str,
+        release: ReleaseId,
+        target: Target,
+    ) -> Result<ItemRegistry, HostError> {
+        let info = self.get(scope, release, target)?;
+        let blobs = self.store.blobs().clone().with_verify_on_read(true);
+        let manifest: PackManifest = serde_json::from_slice(&blobs.get(info.manifest)?)?;
+        if manifest.target.target != target
+            || manifest.registry.blake3 != info.registry
+            || manifest.packs().ne(info.packs)
+        {
+            return Err(BlobError::Corrupt.into());
+        }
+        Ok(manifest.item_registry(&blobs.get(info.registry)?)?)
     }
 
     /// List hosted stacks in stable staging order within the authenticated scope.

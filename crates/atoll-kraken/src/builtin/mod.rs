@@ -1,13 +1,16 @@
-//! Versioned presentation schemas for Kraken.
+//! Versioned presentation and item schemas for Kraken.
 //!
 //! Install [Kraken::register_builtins] once per network. The schema describes
 //! the JSON shape and pins the allowed bindings. Saves, [preview] and the
 //! consumer compiler all run the same semantic checks. The `client` feature
 //! adds matching registration on the consumer's compiler and reads on its view.
 //! See `docs/development/kraken-presentations.md` for the authoring contract.
+//! Install [Kraken::register_items] for custom items and use [Kraken::item_content]
+//! to build from the exact revisions frozen for review.
 
 #[cfg(feature = "client")]
 mod client;
+mod item;
 mod locale;
 mod player;
 mod status;
@@ -24,6 +27,8 @@ use serde_json::{Value as Json, json};
 use crate::{Kraken, Schema, canonical_json};
 
 pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
+pub use item::ITEM;
+pub(crate) use item::check_key;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
 pub use player::*;
 pub use status::*;
@@ -283,7 +288,14 @@ pub fn preview(
     catalog.compile(schema, payload)?.render(locale, values)
 }
 
-pub(crate) fn validate(schema: &Schema, id: ContentId, payload: &Json) -> crate::Result<()> {
+pub(crate) fn validate(
+    schema: &Schema,
+    id: ContentId,
+    payload: &Json,
+) -> crate::Result<Vec<crate::Dependency>> {
+    if schema.id == ITEM && schema.version == atoll_content::SCHEMA_VERSION {
+        return item::dependencies(id, payload);
+    }
     if schema.version == VERSION
         && matches!(
             schema.id.as_str(),
@@ -292,7 +304,7 @@ pub(crate) fn validate(schema: &Schema, id: ContentId, payload: &Json) -> crate:
     {
         Presentation::compile(schema, payload).map_err(|e| e.api(id))?;
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 #[derive(Clone, Copy, Debug)]

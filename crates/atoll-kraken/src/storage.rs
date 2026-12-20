@@ -214,6 +214,7 @@ pub(crate) fn append_proposed(
     change: Change,
     proposed: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<()> {
+    crate::builtin::check_key(entry)?;
     let id = entry.id;
     let head = tx.get(HEADS, &(network, id))?;
     check_expected(

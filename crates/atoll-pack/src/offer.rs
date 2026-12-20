@@ -188,6 +188,13 @@ impl PackSession {
             .map(|offer| offer.release)
     }
 
+    /// All custom item models live in the base layer. An optional base can
+    /// still be pending or declined after the release itself becomes active.
+    /// Only present items after [Self::active] selects their registry.
+    pub fn item_models_usable(&self, release: ReleaseId) -> bool {
+        self.active() == Some(release) && self.packs.first().is_some_and(|base| base.usable)
+    }
+
     /// Complete offer in stacking order, including failed and cancelled layers.
     pub fn packs(&self) -> &[PackState] {
         &self.packs

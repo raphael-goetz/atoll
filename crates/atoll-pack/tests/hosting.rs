@@ -43,6 +43,10 @@ fn pins_are_immutable_per_scope_and_target_and_survive_restart() {
     ));
     host.stage("other", release, &alternative).unwrap();
     host.stage("local", release, &fixture).unwrap();
+    assert!(matches!(
+        host.item_registry("local", release, CURRENT),
+        Err(HostError::NotFound)
+    ));
     let published = host.publish("local", release, CURRENT).unwrap();
     assert_eq!(published, host.publish("local", release, CURRENT).unwrap());
     assert_eq!(published.manifest, manifest);
@@ -64,6 +68,16 @@ fn pins_are_immutable_per_scope_and_target_and_survive_restart() {
 
     let reopened = PackHost::new(Store::open(dir.path()).unwrap());
     assert_eq!(reopened.list("local").unwrap(), [published]);
+    assert_eq!(
+        reopened.item_registry("local", release, CURRENT).unwrap(),
+        first.manifest.item_registry(&first.registry).unwrap()
+    );
+    for (scope, target) in [("other", CURRENT), ("local", FIXTURE)] {
+        assert!(matches!(
+            reopened.item_registry(scope, release, target),
+            Err(HostError::NotFound)
+        ));
+    }
     let reader = reopened.open(first.manifest.pack.blake3).unwrap().unwrap();
     assert_eq!(reader.read_chunk(0, usize::MAX).unwrap(), first.zip);
     assert!(reader.read_chunk(u64::MAX, 1).unwrap().is_empty());

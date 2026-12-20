@@ -146,6 +146,26 @@ peer throttling returns 429. Supply socket connect info on the listener.
 Clients behind the same reverse proxy share its budget. Listeners without
 connect info share one budget across all peers.
 
+## Inspect custom items and plan a give
+
+These [item operations](../../crates/atoll-ops/src/items.rs) take a published
+`release` in the same scope as the pack. They use the pinned Java target.
+Staged builds, unpublished drafts and restricted Kraken projections cannot
+supply item definitions. Use permanent content IDs for `id`.
+
+| Operation | Grant | Additional input and result |
+| --- | --- | --- |
+| `item.list` | `content.read` | List active IDs, keys, materials and model selectors in ID order. |
+| `item.get` | `content.read` | Pass `id` for the definition, model selector and compiled patch. |
+| `item.preview` | `content.read` | Pass `id` and `locale` for Java name and lore components and the model reference. |
+| `item.give` | `content.write` | Pass `player` (non-nil UUID), `id`, `count` and `locale` for a proposed canonical stack and recipient. |
+| `item.lookup` | `content.read` | Pass a complete `stack` and its `locale` to validate it and retrieve its definition. |
+
+`item.give` is a read-only planning call in every mode. It leaves inventory
+unchanged and issues no execution credential. The engine must authorize
+delivery separately and verify the active release, recipient and inventory.
+See the [item definition and pre-write contract](../development/custom-items.md).
+
 ## Follow a job
 
 Applying a [long-running operation](../../crates/atoll-ops/src/jobs/worker.rs)

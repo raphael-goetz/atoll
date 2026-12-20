@@ -42,6 +42,49 @@ fn pack(n: u8, order: u32, required: bool) -> DeliveryPack {
 }
 
 #[test]
+fn item_models_require_the_applied_base_of_the_active_release() {
+    for required in [true, false] {
+        let target = release(1);
+        let mut session = PackSession::new(SESSION);
+        let stack = [pack(1, 0, required), pack(2, 1, false)];
+        session
+            .register(target, &stack, Phase::Play, NOW, END)
+            .unwrap();
+        assert_eq!(session.active().is_some(), !required);
+        for response in [Accepted, Downloaded] {
+            assert!(
+                session
+                    .respond(SESSION, target, id(1), response, NOW)
+                    .is_empty()
+            );
+            assert!(!session.item_models_usable(target));
+        }
+        assert_eq!(
+            session.respond(SESSION, target, id(1), Loaded, NOW),
+            [if required {
+                Activate(target)
+            } else {
+                Refresh(id(1))
+            }]
+        );
+        assert!(session.item_models_usable(target));
+        assert!(!session.item_models_usable(release(2)));
+        let replacement = [pack(3, 0, required)];
+        session
+            .register(release(2), &replacement, Phase::Play, NOW, END)
+            .unwrap();
+        assert!(
+            !session
+                .respond(SESSION, release(2), id(3), Declined, NOW)
+                .is_empty()
+        );
+        assert!(!session.item_models_usable(target));
+        assert!(!session.item_models_usable(release(2)));
+        assert_eq!(session.active().is_some(), !required);
+    }
+}
+
+#[test]
 fn both_phases_register_before_push_and_ignore_stale_or_reordered_progress() {
     let target = release(1);
     for phase in PHASES {

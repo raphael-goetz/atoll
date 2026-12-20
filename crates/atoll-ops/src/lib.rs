@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auth;
 mod context;
 pub mod control;
+mod items;
 pub mod jobs;
 mod kraken;
 mod maps;
@@ -167,6 +168,7 @@ impl Registry {
         jobs::register(&mut registry)?;
         maps::register(&mut registry)?;
         packs::register(&mut registry)?;
+        items::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;
         sanctions::register(&mut registry)?;

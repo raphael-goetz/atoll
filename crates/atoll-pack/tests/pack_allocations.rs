@@ -7,9 +7,11 @@ use std::{collections::HashMap, io::Cursor};
 use atoll_content::{
     CarrierFamily::{self, *},
     CarrierPools, ContentId, ContentSet, Definition, DiagnosticCode as ContentCode, Glyph,
+    ItemView, RestoredItem,
 };
 use atoll_pack::compiler::{
-    Allocations, CompileOptions, CompiledPack, DiagnosticCode, Target, carrier_state, compile,
+    Allocations, CompileOptions, CompiledPack, DiagnosticCode, Target, VanillaFallback,
+    carrier_state, compile,
 };
 use atoll_store::BlobId;
 use serde_json::{Value, json};
@@ -201,6 +203,135 @@ fn vanilla_named_items_receive_a_safe_private_selector() {
             .manifest
             .files
             .contains_key("assets/minecraft/items/paper.json")
+    );
+}
+
+#[test]
+fn compiled_patches_carriers_and_selectors_follow_ids_across_releases() {
+    let mut set = item_and_font();
+    let mut other = set.entries[0].clone();
+    other.id = id(2);
+    other.key = "demo:medal".parse().unwrap();
+    let Definition::Item(item) = &mut other.definition else {
+        panic!()
+    };
+    item.components.durability = Some(42);
+    set.entries.push(other);
+    let first = build(&set, None);
+    set.entries.reverse();
+    assert_eq!(build(&set, None), first);
+    let manifest = &first.manifest;
+    let items = manifest.item_registry(&first.registry).unwrap();
+    assert_eq!(
+        items.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [id(2), id(4)]
+    );
+    for entry in items.iter() {
+        assert_eq!(
+            manifest.item_carriers[&entry.id].as_str(),
+            "minecraft:paper"
+        );
+        assert_eq!(
+            manifest.allocations.item_models[&entry.id],
+            entry.item_model
+        );
+    }
+    let mut zip = ZipArchive::new(Cursor::new(&first.zip)).unwrap();
+    for key in ["token", "medal"] {
+        let file = zip
+            .by_name(&format!("assets/demo/items/{key}.json"))
+            .unwrap();
+        let definition: Value = serde_json::from_reader(file).unwrap();
+        assert_eq!(definition["model"]["model"], format!("demo:item/{key}"));
+        assert!(
+            manifest
+                .files
+                .contains_key(&format!("assets/demo/models/item/{key}.json"))
+        );
+    }
+    set.entries[0].key = "demo:renamed".parse().unwrap();
+    let Definition::Item(item) = &mut set.entries[0].definition else {
+        panic!()
+    };
+    item.material = "minecraft:book".parse().unwrap();
+    item.display_name[0].text = Some("Renamed medal".into());
+    let renamed = build(&set, Some(&manifest.allocations));
+    renamed.verify().unwrap();
+    assert_eq!(renamed.zip, first.zip);
+    assert_ne!(renamed.registry, first.registry);
+    assert_eq!(
+        renamed.manifest.item_carriers[&id(2)].as_str(),
+        "minecraft:book"
+    );
+    assert_eq!(renamed.manifest.allocations, manifest.allocations);
+    let updated = renamed.manifest.item_registry(&renamed.registry).unwrap();
+    let saved = items.stack(id(2), 1, "en").unwrap();
+    assert_eq!(
+        updated.restore(&saved, &items, "en", "en").unwrap(),
+        RestoredItem::Active(updated.stack(id(2), 1, "en").unwrap())
+    );
+
+    let mut tampered = manifest.clone();
+    tampered.item_carriers.remove(&id(2));
+    assert!(tampered.item_registry(&first.registry).is_err());
+    let mut registry: Value = serde_json::from_slice(&first.registry).unwrap();
+    let patch = &mut registry["item_patches"][id(2).to_string()];
+    assert_eq!(patch["durability"], 42);
+    assert_eq!(patch["max_stack_size"], 1);
+    patch["durability"] = json!(999);
+    let bytes = serde_json::to_vec(&registry).unwrap();
+    let mut tampered = manifest.clone();
+    tampered.registry.blake3 = BlobId::digest(&bytes);
+    tampered.registry.size = bytes.len() as u64;
+    assert_eq!(
+        tampered.item_registry(&bytes).unwrap_err().code,
+        DiagnosticCode::Integrity
+    );
+}
+
+#[test]
+fn optional_base_inherits_authored_vanilla_items_and_rejects_conflicts() {
+    let mut set = item_and_font();
+    let Definition::Item(item) = &mut set.entries[0].definition else {
+        panic!()
+    };
+    item.fallback = Some(atoll_content::ItemFallback {
+        material: "minecraft:gold_nugget".parse().unwrap(),
+        label: "Gold token".into(),
+    });
+    let required = build(&set, None);
+    assert!(required.manifest.fallbacks.is_empty());
+    let optional = |fallbacks: &[VanillaFallback]| {
+        compile(
+            &set,
+            &blobs(),
+            CompileOptions {
+                required: false,
+                fallbacks,
+                ..options(None)
+            },
+        )
+    };
+    let pack = optional(&[]).unwrap();
+    pack.verify().unwrap();
+    assert_eq!(required.zip, pack.zip);
+    let mut fallback = pack.manifest.fallbacks[0].clone();
+    assert_eq!(fallback.id, id(4));
+    assert_eq!(fallback.layer, "base");
+    assert_eq!(fallback.label, "Gold token");
+    assert_eq!(fallback.material.as_str(), "minecraft:gold_nugget");
+    let registry = pack.manifest.item_registry(&pack.registry).unwrap();
+    let stack = registry.stack(id(4), 2, "en").unwrap();
+    assert!(
+        matches!(registry.view(&stack, false), ItemView::Vanilla(view, 2)
+        if view.material == fallback.material && view.label == fallback.label)
+    );
+    assert_eq!(registry.view(&stack, true), ItemView::Packed(&stack));
+    assert_eq!(optional(std::slice::from_ref(&fallback)).unwrap(), pack);
+    fallback.label = "Conflict".into();
+    assert_eq!(
+        optional(&[fallback]).unwrap_err().diagnostics[0].code,
+        DiagnosticCode::InvalidLayer
     );
 }
 

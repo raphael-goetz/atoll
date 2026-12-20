@@ -61,6 +61,32 @@ ordered stack, dependencies, SHA-1 delivery hashes and fallback configuration.
 Older single-ZIP manifests can seed allocations. Rebuild them to create a
 registry that binds every download before hosting.
 
+## Custom items
+
+Use the previous manifest's `allocations` for the same target. The compiler
+keeps selectors reserved across renames and deletions. The manifest's
+`item_carriers` maps active item IDs to vanilla materials. The private
+registry stores the compiled `item_patches` alongside the source and retained
+selectors. Compiler revision 3 verifies these bindings on load. Rebuild older
+releases with their retained allocations before using the item registry.
+
+An item can reference a Java model or a Blockbench project. The compiler
+flattens visible, unrotated groups into one static model at rest. It preserves
+individual cube rotations supported by the target. Projects requiring group
+rotations, separate displays or scale compensation report a build error.
+Java block projects use `[8, 8, 8]` as the center. Other projects use the
+model origin. Textures come from embedded PNGs or frozen resource bindings.
+
+On a worker, use `PackHost::item_registry(scope, release, target)` for a
+published build or `PackManifest::item_registry` with the verified private
+registry bytes when staging. Retain the result for that release. After
+activation, use `PackSession::item_models_usable(release)` to select the
+presentation for each viewer. An optional base inherits item fallbacks from
+the definitions. `CompileOptions::fallbacks` can supply missing base fallbacks
+in the runtime registry without changing the frozen source. Both paths use
+the same material and label validation. Conflicting settings fail compilation.
+Settings for other layers remain in the manifest for the layer's renderer.
+
 ## Publish and fetch
 
 Use the [management operations](../../docs/api/README.md#publish-and-download-packs)
