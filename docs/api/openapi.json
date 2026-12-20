@@ -15800,6 +15800,54 @@
         "title": "MapRecord",
         "type": "object"
       },
+      "map.render.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.render.Input/$defs/MapId"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "branch",
+          "revision"
+        ],
+        "title": "RenderInput",
+        "type": "object"
+      },
+      "map.render.Output": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/map.render.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -23857,6 +23905,362 @@
           "manifest"
         ],
         "title": "Revision",
+        "type": "object"
+      },
+      "tiles.get.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/tiles.get.Input/$defs/MapId"
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "revision",
+          "key"
+        ],
+        "title": "TileInput",
+        "type": "object"
+      },
+      "tiles.get.Output": {
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "digest",
+          "media_type",
+          "data_base64"
+        ],
+        "title": "Artifact",
+        "type": "object"
+      },
+      "tiles.status.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "$ref": "#/components/schemas/tiles.status.Input/$defs/MapId"
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "revision"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "tiles.status.Output": {
+        "$defs": {
+          "ChangedChunk": {
+            "description": "Terrain changed since the first parent, including removals and stored air.",
+            "properties": {
+              "dimension": {
+                "description": "Namespaced dimension.",
+                "type": "string"
+              },
+              "x": {
+                "description": "Absolute chunk X.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "z": {
+                "description": "Absolute chunk Z.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dimension",
+              "x",
+              "z"
+            ],
+            "type": "object"
+          },
+          "Coverage": {
+            "description": "Non-exclusive counts of core columns touching each kind of coverage.\nMixed coarse columns contribute to more than one count.",
+            "properties": {
+              "absent": {
+                "description": "Unwritten or ungenerated space.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "corrupt": {
+                "description": "Damaged chunk data.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "empty": {
+                "description": "Saved but empty space.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "occupied": {
+                "description": "Some visible terrain or display.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unsupported": {
+                "description": "No available decoder.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "occupied",
+              "empty",
+              "absent",
+              "corrupt",
+              "unsupported"
+            ],
+            "type": "object"
+          },
+          "Diagnostic": {
+            "description": "A recoverable, bounded preview finding.",
+            "properties": {
+              "message": {
+                "description": "Reason and affected asset or chunk, where applicable.",
+                "type": "string"
+              },
+              "tile": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/tiles.status.Output/$defs/TileId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "None for revision-wide findings."
+              }
+            },
+            "required": [
+              "tile",
+              "message"
+            ],
+            "type": "object"
+          },
+          "TileId": {
+            "description": "Tile coordinates are signed grid indices, never block positions.",
+            "properties": {
+              "dimension": {
+                "description": "Namespaced dimension of the source.",
+                "type": "string"
+              },
+              "level": {
+                "description": "Zero for detail, one for one sample per block, then twice the span.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "description": "East-positive grid coordinate.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "z": {
+                "description": "South-positive grid coordinate.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "level",
+              "dimension",
+              "x",
+              "z"
+            ],
+            "type": "object"
+          },
+          "TileRef": {
+            "description": "One immutable lookup. The key addresses inputs, the blob verifies the bytes.",
+            "properties": {
+              "blob": {
+                "description": "Exact byte digest.",
+                "type": "string"
+              },
+              "bytes": {
+                "description": "Encoded transfer size.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "coverage": {
+                "$ref": "#/components/schemas/tiles.status.Output/$defs/Coverage",
+                "description": "Core coverage without the shared border."
+              },
+              "key": {
+                "description": "Renderer, settings and effective dependencies.",
+                "type": "string"
+              },
+              "tile": {
+                "$ref": "#/components/schemas/tiles.status.Output/$defs/TileId",
+                "description": "Spatial lookup."
+              }
+            },
+            "required": [
+              "tile",
+              "key",
+              "blob",
+              "coverage",
+              "bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Immutable preview manifest published after all work is complete.",
+        "properties": {
+          "changed_chunks": {
+            "description": "Changes compared with the first parent, or all saved chunks on import.",
+            "items": {
+              "$ref": "#/components/schemas/tiles.status.Output/$defs/ChangedChunk"
+            },
+            "type": "array"
+          },
+          "diagnostics": {
+            "description": "Bounded findings for this preview.",
+            "items": {
+              "$ref": "#/components/schemas/tiles.status.Output/$defs/Diagnostic"
+            },
+            "type": "array"
+          },
+          "renderer": {
+            "description": "Version used in dependency keys.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "report": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "Source manifest.",
+            "type": "string"
+          },
+          "thumbnail": {
+            "description": "Content address of the overhead PNG.",
+            "type": "string"
+          },
+          "tiles": {
+            "description": "Sorted by level, dimension and grid coordinates. Omitted areas are absent.",
+            "items": {
+              "$ref": "#/components/schemas/tiles.status.Output/$defs/TileRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "report",
+          "revision",
+          "renderer",
+          "tiles",
+          "diagnostics",
+          "thumbnail",
+          "changed_chunks"
+        ],
+        "title": "Status",
+        "type": "object"
+      },
+      "tiles.thumbnail.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "$ref": "#/components/schemas/tiles.thumbnail.Input/$defs/MapId"
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "revision"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "tiles.thumbnail.Output": {
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "digest",
+          "media_type",
+          "data_base64"
+        ],
+        "title": "Artifact",
         "type": "object"
       },
       "token.create.Input": {
@@ -32324,6 +32728,136 @@
         "x-version": 1
       }
     },
+    "/v1/operations/map.render": {
+      "post": {
+        "description": "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.",
+        "operationId": "map.render",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.render.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.render.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Render an immutable map revision in the background",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/network.create": {
       "post": {
         "description": "Create a network and set its process budget",
@@ -36428,6 +36962,264 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/tiles.get": {
+      "post": {
+        "description": "Select a published map revision. Omit report for its latest build, or pin an exact report digest.",
+        "operationId": "tiles.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/tiles.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/tiles.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read immutable tile bytes by dependency key as base64",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/tiles.status": {
+      "post": {
+        "description": "Select a published map revision. Omit report for its latest build, or pin an exact report digest.",
+        "operationId": "tiles.status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/tiles.status.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/tiles.status.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read tile keys, coverage and render diagnostics",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/tiles.thumbnail": {
+      "post": {
+        "description": "Select a published map revision. Omit report for its latest build, or pin an exact report digest.",
+        "operationId": "tiles.thumbnail",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/tiles.thumbnail.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/tiles.thumbnail.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the overhead PNG as base64",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
