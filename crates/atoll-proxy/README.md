@@ -1,7 +1,8 @@
 # Atoll proxy
 
 The proxy answers Java status on its own and connects each authenticated
-player to the first ready backend in configuration order. The pinned release
+player to the first eligible backend in configuration order. With no available
+backend it can hold the player in a built-in spectator world. The pinned release
 is Java **26.4.1**, protocol **779**. Other versions can ping and receive a
 client-localized version message at login. See [the wire adapter](../atoll-wire/src/edge.rs)
 and [the generated pin](../../vendor/pumpkin/crates/pumpkin-data/src/generated/game_version.rs).
@@ -43,6 +44,7 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.compression_threshold` | Byte threshold on the client link. The default is 256. Zero compresses every packet. Use -1 to disable. |
 | `proxy.login_timeout_ms` | A single deadline covering handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. |
 | `proxy.max_connections` | Hard concurrent socket session limit including incomplete logins and status. Default 512, range 1–65536. |
+| `proxy.switch_staff` | List of UUID strings authorized for `/server` and `/send`. Empty by default. Offline loopback identities are unverified and suitable only for tests. |
 | `proxy.secret_file`, `server.forwarding.secret_file` | Same single-line UTF-8 key, 32–4096 bytes excluding a final line ending. |
 | `server.forwarding.trusted_proxies` | Nonempty list of trusted TCP source addresses or the fixed IPv4 loopback alias `localhost`. All other peers are dropped before handshake. |
 
@@ -55,7 +57,11 @@ so set `connections = 0` for an empty backend. Optional fields are
 `participant_limit` and `participants`. An active participant limit requires
 a known participant count. Report counts excluding this proxy's sessions,
 which it tracks locally from assignment through disconnect. Set
-`ready = false` when draining.
+`draining = true` to refuse new connections while allowing current players
+to finish. The proxy also excludes the phase `draining`, unready or expired
+replicas, unknown or exhausted capacity and a mismatched `protocol` (defaults
+to 779). Set `lobby = false` on game servers to exclude them from automatic
+fallback and placement from limbo. Static entries default to lobby eligibility.
 
 [BackendDirectory](src/directory.rs) exposes immutable snapshots. A control
 plane can publish full, revision-ordered replacements through
@@ -63,8 +69,78 @@ plane can publish full, revision-ordered replacements through
 removal. The proxy rejects stale generations, rechecks the selected generation
 before forwarding and suspends new assignments if the publisher disappears.
 The standalone process loads a static list at startup. Local
-connection limits are per proxy. Shared reservations, failover and switching
-are later [roadmap steps](../../docs/ROADMAP.md).
+connection limits are per proxy. Shared reservations and cross-proxy ownership
+belong to later [roadmap steps](../../docs/ROADMAP.md).
+
+## Switching and recovery
+
+Authorized staff can use `/server <replica>` for themselves or
+`/send <player> <replica>` for another connected player. These are unsigned
+Java commands. Only configured UUIDs can move players. An embedding runtime
+can retain `let switches = proxy.switches();` before calling `serve`, then
+await `switches.switch(player_uuid, "lobby")`. This is a trusted Rust handle.
+The caller authorizes the requester. Requests address the current connection
+and have one queue slot per player. Completion means the proxy delivered
+the destination's play login. Every destination gets a fresh policy check.
+
+The [session owner](src/session.rs) keeps the original connection playing
+through forwarding and the first valid configuration frame. A refusal or
+timeout here leaves the current world intact. The proxy sends Start
+Configuration and waits for the client's play acknowledgement before switching
+packet tables. No later packets from the previous backend reach the client.
+
+The [configuration exchange](src/configuration.rs) consumes the saved opener
+once (at most 1 MiB) and permits one KnownPacks exchange. One early reply
+of up to 64 KiB can wait for its matching request. Pumpkin emits
+registries and tags together. The proxy stages that tail until Finish, up
+to 256 packets and 4 MiB, so incomplete registry sets can be discarded.
+A configuration ping and matching pong drain stale replies on recovery.
+Pumpkin can broadcast to a player between [admission and world spawn](../../vendor/pumpkin/crates/pumpkin-core/src/lib.rs).
+The proxy holds up to 32 such play packets (1 MiB total) and delivers
+them in order immediately after Join Game.
+A failure after the client's Finish acknowledgement gets an interim play
+join before another Start Configuration. A client that fails to acknowledge
+a requested transition is disconnected because its protocol state is unknown.
+
+The [wire adapter](../atoll-wire/src/switch.rs) retains the latest client
+settings, brand, up to 128 plugin channels and an unexpired chat-session
+announcement. The proxy restores settings and brand in configuration, then
+registers the active channels in play, where [Pumpkin installs them](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/mod.rs).
+Play messages, signed commands and acknowledgements stay in
+order on the original connection through the client's final play ACK.
+Each new backend has a fresh [last-seen validator](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/play/chat_ack.rs).
+The proxy sends Reset Chat in configuration and restores the session key
+announcement before the next play exchange. Protocol 779 has no way to import
+another backend's validator or acknowledge messages on a crashed connection.
+The proxy never re-signs messages or replays old messages or receipt offsets
+into the new validator. Signed commands pass through to the backend.
+
+Transport loss, interrupted configuration, the vanilla shutdown, full or
+timeout translations and Pumpkin's exact shutdown text `Server stopped`
+trigger fallback. A staff kick with that exact text is indistinguishable
+from [engine shutdown](../../vendor/pumpkin/crates/pumpkin-core/src/lib.rs).
+Other kicks in an attached session reach the client verbatim. Fallback tries
+at most three eligible lobbies in directory order, skipping failed generations.
+Each preparation gets at most three seconds or one quarter of the login
+deadline, whichever is shorter.
+
+## Built-in limbo
+
+An empty backend list is valid. [Limbo](src/waiting.rs) shares one vanilla
+registry snapshot across connections. It sends one empty spectator chunk,
+starts no simulation and does not forward chat. Players receive their local
+waiting position in English or German and can leave with `/cancel`. The proxy
+sends an immediate keepalive, checks its reply every ten seconds and updates
+the displayed position when it changes. Placement retries after one second,
+then after two, four and at most eight seconds. Network-wide priority, tickets
+and admission order belong to step 53. If a host installs an admission policy
+it must also implement `subscribe_limbo` to allow waiting without a backend.
+
+The [idle regression test](../atoll-testkit/tests/limbo.rs) limits resident
+memory growth to 200 MiB with 200 idle bots and the proxy in the same process,
+compression enabled and eight concurrent joins. It counts the client event
+buffers, allocator and shared registries. It excludes kernel buffers and does
+not measure peak memory during a login burst.
 
 ## Authentication and network access
 
@@ -97,7 +173,7 @@ a protected private transport. Never expose the backend publicly.
 
 [Frame readers](../atoll-wire/src/frame.rs) cap the wire body below 2 MiB
 and decoded data at 8 MiB. Before configuration, the client cap is 4 KiB
-and the backend cap is 128 KiB. Each direction has one in-flight frame and
+and the backend cap is 128 KiB. Each post-login socket has a one-frame reader queue and
 a 15-second write deadline. Slow writers apply TCP backpressure. Zlib and
 large cipher jobs share four blocking-worker permits. In a one-second window,
 a client can send up to 2048 packets and 8 MiB decoded, and a backend up to
@@ -107,9 +183,15 @@ Embedding hosts can install an asynchronous `AdmissionPolicy` for each login
 and reconnect. A deny decision or loss of the subscribed policy closes the
 session. The standalone command has no sanctions service. Metrics are local
 to [the listener](src/metrics.rs). Use `Proxy::metrics().render_prometheus()`
-for counts, bytes, failure categories and login latency. The binary uses
+for counts, bytes, failure categories and login latency. It also exposes
+`atoll_proxy_switches_total`, `atoll_proxy_switch_failures_total`,
+`atoll_proxy_fallbacks_total`, `atoll_proxy_limbo_players` and
+`atoll_proxy_limbo_retries_total`. The binary uses
 `atoll-observe` tracing and opens no metrics port.
 
 Run the [loopback scenarios](../atoll-testkit/tests/proxy.rs) with
 `cargo test -p atoll-testkit --test proxy`. They use a test session verifier
-and require no account or external login service.
+and require no account or external login service. Run the
+[controlled packet exchanges](tests/handoff.rs) with
+`cargo test -p atoll-proxy --test handoff` and report idle memory with
+`cargo test -p atoll-testkit --test limbo -- --nocapture`.

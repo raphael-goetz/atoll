@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use atoll_store::{BlobId, ReadTransaction, Result, Table, WriteTransaction};
 use atoll_types::{ApiError, ContentId, Cursor, ErrorCode, NetworkId, Page};
@@ -110,10 +110,11 @@ pub(crate) fn check_expected(expected: u64, actual: u64) -> crate::Result<()> {
 
 // The existing graph is acyclic. Only an edge back to the proposed identity
 // can create a cycle. Inspect each reachable subgraph once, without recursion.
-fn check_dependencies(
+pub(crate) fn check_dependencies(
     tx: &impl ReadTransaction,
     network: NetworkId,
     entry: &RevisionMetadata,
+    proposed: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<()> {
     let mut visited = HashMap::new();
     for edge in &entry.dependencies {
@@ -126,10 +127,13 @@ fn check_dependencies(
             let live_schema = match visited.entry(id) {
                 Entry::Occupied(slot) => slot.into_mut(),
                 Entry::Vacant(slot) => {
-                    let target = lookup(tx, network, id, None)?
-                        .ok_or_else(|| error("reference an existing entry in this network"))?;
+                    let target = match proposed.get(&id) {
+                        Some(row) => Some(row.clone()),
+                        None => lookup(tx, network, id, None)?,
+                    }
+                    .ok_or_else(|| error("reference an existing entry in this network"))?;
                     // A newly minted ID cannot already have incoming edges.
-                    if entry.parent.is_some() && !target.tombstone {
+                    if (entry.parent.is_some() || !proposed.is_empty()) && !target.tombstone {
                         pending.extend(target.dependencies.into_iter().map(|d| d.id));
                     }
                     slot.insert((!target.tombstone).then_some(target.schema))
@@ -188,14 +192,28 @@ pub(crate) fn append(
     entry: &RevisionMetadata,
     change: Change,
 ) -> Result<()> {
+    append_proposed(tx, network, entry, change, &BTreeMap::new())
+}
+
+/// Check a group of new revisions against its final graph independent of
+/// insertion order, including references between newly proposed entries.
+pub(crate) fn append_proposed(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    entry: &RevisionMetadata,
+    change: Change,
+    proposed: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<()> {
     let id = entry.id;
     let head = tx.get(HEADS, &(network, id))?;
     check_expected(
         entry.parent.unwrap_or(0),
         head.as_ref().map_or(0, |row| row.value),
     )?;
-    if matches!(change, Change::Created | Change::Updated) {
-        check_dependencies(tx, network, entry)?;
+    if matches!(change, Change::Created | Change::Updated)
+        || (!entry.tombstone && !proposed.is_empty())
+    {
+        check_dependencies(tx, network, entry, proposed)?;
         retain(tx, network, entry.digest)?;
     }
 
@@ -226,6 +244,7 @@ pub(crate) fn append(
         }
     };
     tx.put(REVISIONS, &(network, id, entry.revision), entry, Some(0))?;
+    tx.put(crate::operations::SEARCH_VERSION, &network, &(), None)?;
     tx.put(
         HEADS,
         &(network, id),

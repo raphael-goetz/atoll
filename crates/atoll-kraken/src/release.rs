@@ -82,7 +82,7 @@ impl Environment {
 }
 
 /// Build inputs and runtime constraints carried unchanged between environments.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Compatibility {
     /// Exact compiler identity, including its version.
     pub compiler: String,
@@ -91,6 +91,7 @@ pub struct Compatibility {
     /// Every required capability must be present in the destination.
     pub required_capabilities: BTreeSet<String>,
     /// Pinned carrier allocation manifest, if the build uses carriers.
+    #[schemars(with = "Option<String>")]
     pub allocation: Option<BlobId>,
 }
 
@@ -116,7 +117,7 @@ pub struct BuildOutput {
 
 /// A complete immutable snapshot plus its deployment identity. Dependency IDs
 /// resolve exclusively within `content`, including for historical releases.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ReleaseManifest {
     /// Identity of this deployment.
     pub release: ReleaseId,
@@ -129,10 +130,12 @@ pub struct ReleaseManifest {
     /// Exact revisions, schema versions, keys, payload digests and typed edges.
     pub content: BTreeMap<ContentId, RevisionMetadata>,
     /// Complete immutable build outputs by logical name.
+    #[schemars(with = "BTreeMap<String, String>")]
     pub artifacts: BTreeMap<String, BlobId>,
     /// Required runtime and pinned build inputs.
     pub compatibility: Compatibility,
     /// Canonical digest of content, artifacts and compatibility only.
+    #[schemars(with = "String")]
     pub digest: BlobId,
 }
 

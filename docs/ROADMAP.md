@@ -29,10 +29,10 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 12 | Auth and RBAC | Staff accounts, capabilities, scoped tokens and the audit log; every operation checks permissions | 10 | ✅ |
 | 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ✅ |
 | 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ✅ |
-| 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ⬜ |
+| 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ✅ |
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
 | 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ✅ |
-| 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ⬜ |
+| 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ✅ |
 | 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | 🔄 |
 | 20 | M2 demo | `atoll up` starts control, node, proxy, a lobby, Studio and MCP; an end-to-end test sees a bot join through the proxy and appear in Studio and over MCP | 11–19 | ⬜ |
 
@@ -109,7 +109,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ⬜ |
 | 68 | Octopus importer | Read-only migration from Octopus with a reconciliation report | 62 | ⬜ |
 | 69 | Kraken in Studio | Schema designer, entry editor, review with diffs, release and promote screens | 19, 64 | ⬜ |
-| 70 | Kraken over MCP | Typed tools; AI edits land as drafts behind review gates | 62 | ⬜ |
+| 70 | Kraken over MCP | Typed tools; AI edits land as drafts behind review gates | 62 | ✅ |
 
 ## Phase 8: Studio II, building and maps (M8 "build and explore in the browser")
 

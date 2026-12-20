@@ -3,6 +3,7 @@
 mod bootstrap;
 mod friendly;
 mod mcp;
+mod node;
 mod remote;
 mod serve;
 
@@ -36,6 +37,11 @@ async fn main() -> anyhow::Result<ExitCode> {
             .any(|s| matches.contains_id(s))
     {
         Err(invalid("Remote options require an ops or agent command"))
+    } else if let Some(args) = matches
+        .subcommand_matches("node")
+        .filter(|args| node::handles(args))
+    {
+        node::run(args).await
     } else if let Some(args) = matches.subcommand_matches("mcp") {
         match mcp::run(registry, args).await {
             Ok(()) => return Ok(ExitCode::SUCCESS),
@@ -169,6 +175,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .arg(arg!(--token <TOKEN> "API token for ops (prefer ATOLL_TOKEN)").global(true))
         .arg(arg!(--scope <JSON> "Exact scope for remote ops").global(true))
         .subcommand(serve::command())
+        .subcommand(node::command())
         .subcommand(
             Command::new("auth")
                 .about("Manage authentication")

@@ -134,7 +134,13 @@ fn agent_contract_requires_the_node_audience_and_network_header() {
         doc["components"]["securitySchemes"]["node"]["scheme"],
         "bearer"
     );
-    for name in ["node.assignments", "node.report"] {
+    for name in [
+        "node.assignments",
+        "node.report",
+        "node.enroll",
+        "node.heartbeat",
+        "node.artifact",
+    ] {
         let post = &doc["paths"][format!("/v1/operations/{name}")]["post"];
         assert_eq!(post["security"], json!([{"node":[]}]));
         let header = &post["parameters"][0];

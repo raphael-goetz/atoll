@@ -564,3 +564,28 @@ async fn authenticated_stdio_and_hosted_profiles_keep_stdout_protocol_only() {
 #[cfg(unix)]
 #[path = "cli/clients.rs"]
 mod clients;
+
+#[test]
+fn node_run_requires_a_private_identity_without_accepting_tokens_in_argv() {
+    let output = command()
+        .env_remove("ATOLL_NODE_TOKEN")
+        .env_remove("ATOLL_ENROLLMENT_TOKEN")
+        .args([
+            "--json",
+            "node",
+            "run",
+            "--control",
+            "https://control.invalid",
+            "--data-dir",
+            ".",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let failure: ApiError = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure.code, ErrorCode::Unauthorized);
+    let help = command().args(["node", "run", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let usage = String::from_utf8(help.stdout).unwrap();
+    assert!(usage.contains("--control") && usage.contains("--data-dir"));
+}

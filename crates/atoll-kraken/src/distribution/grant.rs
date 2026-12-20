@@ -108,7 +108,7 @@ impl Grant {
         self.revoked.send_replace(true);
     }
 
-    pub(super) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if *self.revoked.borrow() {
             Err(denied())
         } else {
@@ -164,7 +164,7 @@ impl Grant {
         })
     }
 
-    pub(super) fn project<S: Storage>(
+    pub(crate) fn project<S: Storage>(
         &self,
         cms: &Kraken<S>,
         hello: &Hello,

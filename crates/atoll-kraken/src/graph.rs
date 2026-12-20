@@ -12,6 +12,7 @@ pub(crate) fn resolve(
     network: NetworkId,
     pins: BTreeMap<ContentId, RevisionRef>,
     removed: &BTreeSet<ContentId>,
+    overlay: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<BTreeMap<ContentId, RevisionMetadata>> {
     let mut pending = Vec::with_capacity(pins.len());
     let mut known = HashSet::with_capacity(pins.len());
@@ -20,9 +21,14 @@ pub(crate) fn resolve(
         if id != pin.id || removed.contains(&id) {
             return Err(invalid().into());
         }
-        let row = storage::lookup(tx, network, id, Some(pin.revision))?
-            .filter(|row| !row.tombstone)
-            .ok_or_else(invalid)?;
+        // A provisional revision number is local to one draft. Never read a
+        // different draft's payload or substitute an already committed save.
+        let row = match overlay.get(&id) {
+            Some(row) => (row.reference() == pin).then(|| row.clone()),
+            None => storage::lookup(tx, network, id, Some(pin.revision))?,
+        }
+        .filter(|row| !row.tombstone)
+        .ok_or_else(invalid)?;
         known.insert(id);
         pending.push(row);
     }
@@ -116,7 +122,7 @@ mod tests {
         let removed = removed.iter().copied().collect();
         Ok(cms
             .store
-            .read(|tx| resolve(tx, cms.network, pins, &removed))?)
+            .read(|tx| resolve(tx, cms.network, pins, &removed, &BTreeMap::new()))?)
     }
 
     #[test]

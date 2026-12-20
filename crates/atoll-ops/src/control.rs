@@ -1,4 +1,4 @@
-//! Management operations and the two scoped node contracts. Hosts install
+//! Management operations and scoped node contracts. Hosts install
 //! these alongside the identity catalog, using the existing [WriteServices].
 
 use std::{marker::PhantomData, sync::OnceLock};
@@ -6,6 +6,7 @@ use std::{marker::PhantomData, sync::OnceLock};
 use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
 use crate::{
@@ -17,6 +18,35 @@ use crate::{
 pub const NODE_ASSIGNMENTS: &str = "node.assignments";
 /// Node reporting operation and grant.
 pub const NODE_REPORT: &str = "node.report";
+/// Node telemetry operation, protected by the reporting grant.
+pub const NODE_HEARTBEAT: &str = "node.heartbeat";
+/// One-time activation using the pre-authorized bootstrap credential.
+pub const NODE_ENROLL: &str = "node.enroll";
+/// Fetch an assignment's verified direct artifact pin.
+pub const NODE_ARTIFACT: &str = "node.artifact";
+
+struct Artifact;
+
+impl Operation for Artifact {
+    type Input = domain::FetchArtifact;
+    type Output = String;
+    const NAME: &'static str = NODE_ARTIFACT;
+    const CAPABILITY: &'static str = NODE_ASSIGNMENTS;
+    const SUMMARY: &'static str = "Fetch a verified assignment artifact as base64";
+    const DESCRIPTION: &'static str = Self::SUMMARY;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Artifact {
+    async fn execute(&self, ctx: &Context, input: Self::Input) -> Result<String, ApiError> {
+        let scope = boundary(ctx)?;
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        tokio::task::spawn_blocking(move || Ok(STANDARD.encode(input.fetch(&store, scope)?)))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Artifact worker stopped"))?
+    }
+}
 
 fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     let principal = &ctx.principal;
@@ -138,6 +168,7 @@ macro_rules! contracts {
 
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+            registry.register_read(Artifact)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
             Ok(())
         }
@@ -149,6 +180,7 @@ contracts! {
         domain::ListNetworks => "network.list", "network.read", Read, "List visible network budgets";
         domain::ListEnvironments => "environment.list", "network.read", Read, "List deployment environments";
         domain::ListNodes => "node.list", "network.read", Read, "List hosts, capacity and placement eligibility";
+        domain::NodeHealth => "node.health", "network.read", Read, "Inspect recent host and process health samples";
         domain::ListTemplates => "template.list", "network.read", Read, "List retained template revisions and their pins";
         domain::ListGroups => "group.list", "network.read", Read, "List groups and scaling policies in a network";
         domain::GroupRef => "group.get", "network.read", Read, "Inspect a group and its scaling policy";
@@ -159,6 +191,7 @@ contracts! {
         domain::CreateNetwork => "network.create", "network.write", Write, "Create a network and set its process budget";
         domain::CreateEnvironment => "environment.create", "network.write", Write, "Add a deployment environment";
         domain::RegisterNode => "node.register", "network.write", Write, "Bind a node credential to a host and reserve headroom";
+        domain::Enroll => NODE_ENROLL, NODE_REPORT, Write, "Activate a pre-authorized node identity once";
         domain::CordonNode => "node.cordon", "network.write", Write, "Disable or restore new placements on a node";
         domain::CreateTemplate => "template.create", "network.write", Write, "Create an empty process template";
         domain::PublishTemplate => "template.publish", "network.write", Write, "Verify dependencies and publish an immutable revision";
@@ -168,5 +201,6 @@ contracts! {
         domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
         domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
+        domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
     }
 }

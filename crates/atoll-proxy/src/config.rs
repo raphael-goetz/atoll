@@ -30,6 +30,8 @@ pub struct ProxyConfig {
     /// Use legacy RSA key packets on a private loopback compatibility listener.
     /// Stock clients on the pinned version require the default X25519 exchange.
     pub rsa_compatibility: bool,
+    /// Authenticated accounts allowed to use the proxy's /server and /send commands.
+    pub switch_staff: Vec<uuid::Uuid>,
 }
 
 impl Default for ProxyConfig {
@@ -44,6 +46,7 @@ impl Default for ProxyConfig {
             max_connections: 512,
             secret_file: "data/forwarding.secret".into(),
             rsa_compatibility: false,
+            switch_staff: Vec::new(),
         }
     }
 }

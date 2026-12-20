@@ -152,13 +152,26 @@ impl Used {
 
 struct Host<'a> {
     node: &'a Node,
+    ambiguous_environment: bool,
     used: Used,
     ports: BTreeSet<u16>,
     last: u16,
 }
 
 impl Host<'_> {
-    fn reserve(&mut self, peak: Resources) -> Result<u16, &'static str> {
+    fn reserve(&mut self, peak: Resources, environment: &str) -> Result<u16, &'static str> {
+        if self.node.enrollment_id.is_some() {
+            return Err("pending enrollment");
+        }
+        if self.ambiguous_environment
+            || self
+                .node
+                .environment
+                .as_deref()
+                .is_some_and(|e| e != environment)
+        {
+            return Err("environment");
+        }
         if self.node.cordoned {
             return Err("cordoned");
         }
@@ -198,6 +211,8 @@ impl<'a> Reservations<'a> {
                     id,
                     Host {
                         node,
+                        ambiguous_environment: node.environment.is_none()
+                            && desired.environments.len() > 1,
                         used,
                         ports: BTreeSet::new(),
                         last: 0,
@@ -228,7 +243,12 @@ impl<'a> Reservations<'a> {
         Ok(Self { network, nodes })
     }
 
-    fn place(&mut self, ceiling: Resources, peak: Resources) -> Result<(NodeId, u16), Vec<String>> {
+    fn place(
+        &mut self,
+        ceiling: Resources,
+        peak: Resources,
+        environment: &str,
+    ) -> Result<(NodeId, u16), Vec<String>> {
         if let Some(limit) = self.network.limit(ceiling, peak) {
             return Err(vec![format!(
                 "Network {limit} budget exceeded during startup"
@@ -239,7 +259,7 @@ impl<'a> Reservations<'a> {
         }
         let mut reasons = Vec::new();
         for (&id, node) in &mut self.nodes {
-            match node.reserve(peak) {
+            match node.reserve(peak, environment) {
                 Ok(port) => {
                     self.network.reserve(peak);
                     return Ok((id, port));
@@ -249,6 +269,35 @@ impl<'a> Reservations<'a> {
         }
         Err(reasons)
     }
+}
+
+/// A retry keeps its existing port but must reacquire the startup peak, even
+/// when other groups have used the capacity freed at the last ready report.
+pub(crate) fn can_restart(
+    desired: &Desired,
+    observed: &Observed,
+    a: &Assignment,
+) -> Result<bool, ApiError> {
+    let reservations = Reservations::load(desired, observed)?;
+    let host = reservations
+        .nodes
+        .get(&a.node_id)
+        .ok_or_else(|| missing("Unknown node"))?;
+    let profile = desired.manifest(a.template_id, a.revision)?.resources;
+    let extra = if matches!(a.phase(observed), Phase::Ready | Phase::Allocated) {
+        Resources {
+            cpu_millis: profile.startup.cpu_millis - profile.steady.cpu_millis,
+            memory_mib: profile.startup.memory_mib - profile.steady.memory_mib,
+        }
+    } else {
+        Resources::default()
+    };
+    Ok(!host.node.cordoned
+        && host.used.limit(host.node.capacity, extra).is_none()
+        && reservations
+            .network
+            .limit(desired.network.budget, extra)
+            .is_none())
 }
 
 /// Compare one group with a snapshot of the entire network. Stale generations
@@ -355,14 +404,17 @@ pub(crate) fn simulate(
         exited.sort_by_key(|a| observed.get(&a.id).map(|status| status.at));
         let mut ordinal = count + exiting + exited.len() as u32;
         for _ in count + exiting..target {
-            let (node_id, port) =
-                match reservations.place(desired.network.budget, manifest.resources.startup) {
-                    Ok(placement) => placement,
-                    Err(reasons) => {
-                        blocked = reasons;
-                        break;
-                    }
-                };
+            let (node_id, port) = match reservations.place(
+                desired.network.budget,
+                manifest.resources.startup,
+                &group.environment,
+            ) {
+                Ok(placement) => placement,
+                Err(reasons) => {
+                    blocked = reasons;
+                    break;
+                }
+            };
             let (id, generation) = if let Some(previous) = exited.pop() {
                 (
                     previous.id,
@@ -381,6 +433,7 @@ pub(crate) fn simulate(
                 group_id,
                 node_id,
                 generation,
+                restarts: 0,
                 port,
                 intent: Intent::Run,
                 template_id: group.template_id,

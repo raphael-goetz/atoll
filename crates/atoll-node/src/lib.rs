@@ -1,4 +1,534 @@
-//! Node agent for supervising server processes, allocating ports, enforcing resource budgets,
-//! collecting logs, monitoring health and draining instances.
+//! Reconcile an enrolled host's assignments against durable process monitors.
 //!
-//! Roadmap steps 15, 16, 59 and 60.
+//! The agent polls the authenticated registry. Each detached monitor keeps its
+//! child handle and pipes until exit, including while the agent is offline.
+//! See the [operator guide](../README.md) for provisioning and host limits.
+
+mod artifacts;
+mod inventory;
+mod local;
+mod monitor;
+
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use atoll_client::Client;
+use atoll_control::{
+    Assignments, Enroll, FetchArtifact, Intent, MAX_RESTARTS, Node, Phase, Poll, Report,
+    Transition, Work,
+};
+use atoll_ops::control::{
+    NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT,
+};
+use atoll_store::{BlobError, BlobId, BlobStore};
+use atoll_types::{ApiError, ErrorCode, NetworkId, NodeId, Scope, Timestamp};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tracing::{info, warn};
+
+use local::Processes;
+#[doc(hidden)]
+pub use monitor::{exec_server, supervise};
+
+/// Non-secret installation settings from `node.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Network authorized by the operator.
+    pub network_id: NetworkId,
+    /// Host returned by node.register.
+    pub node_id: NodeId,
+    /// One deployment boundary per data root and OS account.
+    pub environment: String,
+    /// Placement labels without hostnames or other private information.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// Operator-declared link capacity, if known.
+    pub network_mbps: Option<u64>,
+    /// Absolute, writable delegated Linux cgroup v2 subtree, if available.
+    pub cgroup_root: Option<PathBuf>,
+    /// Local safety limits and retry policy.
+    #[serde(default)]
+    pub supervision: Policy,
+}
+
+/// Local policy cannot raise the control plane's reservations or retry ceiling.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    /// Maximum wait for readiness.
+    pub startup_ms: u64,
+    /// Time from a drain signal to forced termination.
+    pub grace_ms: u64,
+    /// Initial delay before a replacement. Doubles up to one minute.
+    pub backoff_ms: u64,
+    /// Automatic retries per operator assignment.
+    pub restart_limit: u32,
+    /// Maximum size of each current or previous log file, per stream.
+    pub log_bytes: u64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            startup_ms: 60_000,
+            grace_ms: 15_000,
+            backoff_ms: 1_000,
+            restart_limit: 3,
+            log_bytes: 1024 * 1024,
+        }
+    }
+}
+
+impl Policy {
+    fn delay(&self, retries: u32) -> Duration {
+        if retries == 0 {
+            return Duration::ZERO;
+        }
+        let factor = 1 << (retries.min(MAX_RESTARTS) - 1);
+        Duration::from_millis(self.backoff_ms.saturating_mul(factor).min(60_000))
+    }
+}
+
+/// Failures omit credentials, host paths and child output.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Invalid or conflicting local settings.
+    #[error("check node.toml, data directory ownership and the registered identity")]
+    Config,
+    /// Only one agent may own the local process inventory.
+    #[error("this node directory already has an agent")]
+    Busy,
+    /// An authenticated request failed.
+    #[error("node control request failed ({})", .0.code)]
+    Control(#[from] ApiError),
+    /// Reject mismatched or invalid snapshots before taking any action.
+    #[error("inconsistent assignment, identity or resource reservation")]
+    Assignment,
+    /// The local ownership record or process state could not be verified.
+    #[error("cannot verify or update local process state")]
+    Local(#[from] io::Error),
+    /// Unable to read a complete system sample.
+    #[error("host inventory unavailable")]
+    Inventory,
+}
+
+impl Error {
+    /// Stable error category for the CLI without forwarding private diagnostics.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::Config => ErrorCode::InvalidInput,
+            Self::Busy | Self::Assignment => ErrorCode::Conflict,
+            Self::Control(e) => e.code,
+            Self::Local(_) | Self::Inventory => ErrorCode::Unavailable,
+        }
+    }
+}
+
+/// One instance of the reconciliation loop. Dropping it leaves children running.
+pub struct Agent {
+    config: Config,
+    client: Client,
+    enrollment: Option<Client>,
+    processes: Processes,
+    inventory: inventory::Inventory,
+    snapshot: Option<Assignments>,
+    last_sample: Option<Instant>,
+    _lease: File,
+}
+
+impl Agent {
+    /// Open a private data root. No process action is permitted before a
+    /// successful authenticated snapshot. Credentials are only held in memory.
+    pub fn open(
+        control: &str,
+        data_dir: &Path,
+        identity: String,
+        enrollment: Option<String>,
+    ) -> Result<Self, Error> {
+        let config: Config = toml::from_str(&fs::read_to_string(data_dir.join("node.toml"))?)
+            .map_err(|_| Error::Config)?;
+        let policy = &config.supervision;
+        if identity.is_empty()
+            || policy.restart_limit > MAX_RESTARTS
+            || policy.startup_ms == 0
+            || policy.backoff_ms == 0
+            || policy.log_bytes == 0
+            || config.environment.is_empty()
+            || config.environment.len() > 64
+            || !config
+                .environment
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+            || config
+                .cgroup_root
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
+        {
+            return Err(Error::Config);
+        }
+        let base = Client::new(control)?.with_scope(Scope::Network(config.network_id));
+        let (processes, lease) = Processes::open(data_dir, control, &config)?;
+        if config.cgroup_root.is_none() {
+            warn!("no delegated cgroup, CPU, memory and process budgets lack hard kernel limits");
+        }
+        Ok(Self {
+            inventory: inventory::Inventory::new()?,
+            processes,
+            snapshot: None,
+            last_sample: None,
+            client: base.clone().bearer(identity),
+            enrollment: enrollment.map(|token| base.bearer(token)),
+            config,
+            _lease: lease,
+        })
+    }
+
+    /// Keep polling. During an outage existing monitors keep their children
+    /// alive. Only an authenticated refresh can initiate new work.
+    pub async fn run(&mut self) -> Result<(), Error> {
+        let mut delay = 1;
+        loop {
+            match self.tick().await {
+                Ok(()) => delay = 1,
+                Err(Error::Control(e))
+                    if e.retryable
+                        || matches!(
+                            e.code,
+                            ErrorCode::Conflict | ErrorCode::RateLimited | ErrorCode::Unavailable
+                        ) =>
+                {
+                    warn!(code = %e.code, "refreshing node assignments after a control failure");
+                    self.snapshot = None;
+                    delay = (delay * 2).min(15);
+                }
+                Err(error) => return Err(error),
+            }
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+    }
+
+    /// Apply one authenticated snapshot and advance each assignment by at most
+    /// one transition. A lost apply response is reconciled from the next poll.
+    pub async fn tick(&mut self) -> Result<(), Error> {
+        let after = self.snapshot.as_ref().map_or(0, |s| s.generation);
+        let poll = Poll {
+            network_id: self.config.network_id,
+            node_id: self.config.node_id,
+            after,
+        };
+        let response = self
+            .client
+            .read::<Assignments>(NODE_ASSIGNMENTS, &poll)
+            .await;
+        let latest = match response {
+            Err(e) if e.code == ErrorCode::Forbidden && self.enrollment.is_some() => {
+                let bootstrap = self.enrollment.as_ref().ok_or(Error::Config)?;
+                let input = Enroll {
+                    network_id: poll.network_id,
+                    node_id: poll.node_id,
+                };
+                let _: Node = commit(bootstrap, NODE_ENROLL, &input).await?;
+                self.client
+                    .read::<Assignments>(NODE_ASSIGNMENTS, &poll)
+                    .await?
+                    .output
+            }
+            other => other?.output,
+        };
+        self.enrollment = None;
+        let snapshot = if latest.unchanged {
+            if latest.generation != after || !latest.assignments.is_empty() {
+                return Err(Error::Assignment);
+            }
+            self.snapshot.take().ok_or(Error::Assignment)?
+        } else {
+            if latest.generation < self.processes.last_cursor() {
+                return Err(Error::Assignment);
+            }
+            self.validate(&latest)?;
+            latest
+        };
+        self.processes.reap()?;
+        let mut changed = self.processes.retire_absent(&snapshot.assignments)?;
+        // Release confirmed exits before admitting any new starts.
+        for work in snapshot
+            .assignments
+            .iter()
+            .filter(|w| w.assignment.intent != Intent::Run)
+        {
+            changed |= self.stop(work).await?;
+        }
+        for work in snapshot
+            .assignments
+            .iter()
+            .filter(|w| w.assignment.intent == Intent::Run)
+        {
+            changed |= self.run_instance(work).await?;
+        }
+        self.processes.checkpoint(snapshot.generation)?;
+        self.snapshot = Some(snapshot);
+        if changed
+            || self
+                .last_sample
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.heartbeat().await?;
+        }
+        Ok(())
+    }
+
+    /// Publish current host pressure and generation-specific process samples.
+    pub async fn heartbeat(&mut self) -> Result<(), Error> {
+        let snapshot = self.snapshot.as_ref().ok_or(Error::Assignment)?;
+        let sample = self
+            .inventory
+            .collect(&self.config, &self.processes, snapshot)?;
+        let _: Timestamp = commit(&self.client, NODE_HEARTBEAT, &sample).await?;
+        self.last_sample = Some(Instant::now());
+        Ok(())
+    }
+
+    fn validate(&self, snapshot: &Assignments) -> Result<(), Error> {
+        let node = &snapshot.node;
+        if snapshot.generation == 0
+            || node.id != self.config.node_id
+            || node.enrollment_id.is_some()
+            || node
+                .environment
+                .as_ref()
+                .is_some_and(|env| env != &self.config.environment)
+        {
+            return Err(Error::Assignment);
+        }
+        let mut ports = HashSet::new();
+        let mut replicas = HashSet::new();
+        let mut cpu = u64::from(node.headroom.cpu_millis);
+        let mut memory = u64::from(node.headroom.memory_mib);
+        for w in &snapshot.assignments {
+            let a = &w.assignment;
+            if a.node_id != node.id
+                || a.generation == 0
+                || a.port == 0
+                || w.environment != self.config.environment
+                || !ports.insert(a.port)
+                || !replicas.insert(a.id)
+                || !node
+                    .ports
+                    .iter()
+                    .any(|r| (r.first..=r.last).contains(&a.port))
+            {
+                return Err(Error::Assignment);
+            }
+            let profile = w.manifest.resources;
+            let reserved = match w.phase {
+                Phase::Assigned | Phase::Preparing | Phase::Starting => profile.startup,
+                Phase::Ready | Phase::Allocated | Phase::Draining | Phase::Saving => profile.steady,
+                _ => return Err(Error::Assignment),
+            };
+            cpu += u64::from(reserved.cpu_millis);
+            memory += u64::from(reserved.memory_mib);
+        }
+        if cpu > u64::from(node.capacity.cpu_millis) || memory > u64::from(node.capacity.memory_mib)
+        {
+            return Err(Error::Assignment);
+        }
+        Ok(())
+    }
+
+    async fn stop(&mut self, work: &Work) -> Result<bool, Error> {
+        let status = self.processes.stop(work)?;
+        if matches!(work.phase, Phase::Ready | Phase::Allocated) {
+            return self
+                .report(work, Phase::Draining, "drain_requested", false)
+                .await;
+        }
+        match status {
+            local::Stopping::Pending => Ok(false),
+            local::Stopping::Exited(reason) => {
+                let phase = match reason.as_str() {
+                    "graceful_stop" | "cancelled" | "forced_stop" => Phase::Stopped,
+                    _ => Phase::Failed,
+                };
+                self.report(work, phase, &reason, false).await
+            }
+        }
+    }
+
+    async fn run_instance(&mut self, work: &Work) -> Result<bool, Error> {
+        let a = &work.assignment;
+        if work.phase == Phase::Assigned {
+            let elapsed = Timestamp::now()
+                .duration_since(work.observed_at)
+                .unwrap_or_default();
+            if elapsed < self.config.supervision.delay(a.restarts) {
+                return Ok(false);
+            }
+            return self
+                .report(work, Phase::Preparing, "verifying_artifacts", false)
+                .await;
+        }
+        if let Some(status) = self.processes.status(work)? {
+            if let Some(reason) = status.exit {
+                let retry = a.restarts < self.config.supervision.restart_limit
+                    && matches!(
+                        reason.as_str(),
+                        "process_exit"
+                            | "startup_timeout"
+                            | "health_timeout"
+                            | "spawn_failed"
+                            | "port_busy"
+                    );
+                return self.report(work, Phase::Failed, &reason, retry).await;
+            }
+            return match work.phase {
+                Phase::Preparing if status.pid.is_some() => {
+                    self.report(work, Phase::Starting, "process_started", false)
+                        .await
+                }
+                Phase::Starting if status.ready => {
+                    self.report(work, Phase::Ready, "listener_ready", false)
+                        .await
+                }
+                _ => Ok(false),
+            };
+        }
+        if work.phase != Phase::Preparing {
+            // A missing record for an acknowledged process is ambiguous. Do
+            // not create a replacement based on an unverified PID or timeout.
+            return Err(Error::Assignment);
+        }
+        if self.processes.retiring() {
+            return Ok(false);
+        }
+        let cache = self.processes.cache();
+        if let Err(error) = self.fetch(work, &cache).await {
+            return match error {
+                Error::Control(e) if e.code == ErrorCode::NotFound => {
+                    self.report(work, Phase::Failed, "artifact_unavailable", false)
+                        .await
+                }
+                Error::Control(_) => Err(error),
+                _ => {
+                    self.report(work, Phase::Failed, "artifact_corrupt", false)
+                        .await
+                }
+            };
+        }
+        let directory = self.processes.directory(work);
+        fs::create_dir_all(&directory)?;
+        let policy = &self.config.supervision;
+        let executable = match artifacts::prepare(&cache, &directory, work, policy.grace_ms) {
+            Ok(path) => path,
+            Err(error) => {
+                return self
+                    .report(work, Phase::Failed, error.reason(), false)
+                    .await;
+            }
+        };
+        // A transfer can outlast the original instruction. Recheck the
+        // generation, intent and pins before handing off to the monitor.
+        let poll = Poll {
+            network_id: self.config.network_id,
+            node_id: a.node_id,
+            after: 0,
+        };
+        let current = self
+            .client
+            .read::<Assignments>(NODE_ASSIGNMENTS, &poll)
+            .await?
+            .output;
+        self.validate(&current)?;
+        if current.generation >= self.processes.last_cursor() && current.assignments.contains(work)
+        {
+            self.processes.start(work, executable, &self.config)?;
+        }
+        Ok(false)
+    }
+
+    async fn fetch(&self, work: &Work, cache: &Path) -> Result<(), Error> {
+        let objects = BlobStore::open(cache).map_err(|_| Error::Inventory)?;
+        for digest in work.manifest.retained_blobs() {
+            match objects.verify(digest) {
+                Ok(()) => continue,
+                Err(BlobError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(Error::Assignment),
+            }
+            let request = FetchArtifact {
+                network_id: self.config.network_id,
+                node_id: self.config.node_id,
+                instance_id: work.assignment.id,
+                generation: work.assignment.generation,
+                digest,
+            };
+            let encoded = self
+                .client
+                .read::<String>(NODE_ARTIFACT, &request)
+                .await?
+                .output;
+            let bytes = STANDARD.decode(encoded).map_err(|_| Error::Assignment)?;
+            if BlobId::digest(&bytes) != digest
+                || objects.put(&bytes).map_err(|_| Error::Inventory)? != digest
+            {
+                return Err(Error::Assignment);
+            }
+        }
+        Ok(())
+    }
+
+    async fn report(
+        &self,
+        work: &Work,
+        phase: Phase,
+        reason: &str,
+        restart: bool,
+    ) -> Result<bool, Error> {
+        let a = &work.assignment;
+        let request = Report {
+            network_id: self.config.network_id,
+            node_id: a.node_id,
+            instance_id: a.id,
+            generation: a.generation,
+            phase,
+            reason: reason.into(),
+            capacity: None,
+            restart,
+        };
+        let plan = self.client.plan(NODE_REPORT, &request).await?;
+        let receipt = self
+            .client
+            .apply::<Transition>(NODE_REPORT, &request, plan.plan_id, None)
+            .await?;
+        info!(operation = %receipt.trace_id, instance = %a.id, generation = receipt.output.generation,
+            template = %a.template_id, revision = a.revision,
+            ?phase, reason, restart, "node transition");
+        Ok(true)
+    }
+}
+
+async fn commit<T: DeserializeOwned>(
+    client: &Client,
+    name: &str,
+    input: &impl Serialize,
+) -> Result<T, Error> {
+    let plan = client.plan(name, input).await?;
+    Ok(client.apply(name, input, plan.plan_id, None).await?.output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_double_and_saturate() {
+        let policy = Policy::default();
+        for (retry, seconds) in [(0, 0), (1, 1), (2, 2), (3, 4), (7, 60), (8, 60)] {
+            assert_eq!(policy.delay(retry), Duration::from_secs(seconds));
+        }
+    }
+}
