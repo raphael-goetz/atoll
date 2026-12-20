@@ -67,17 +67,26 @@ and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 **Use a writable copy of any existing map.** Pumpkin can convert region and
 entity files on open, remove the original files after conversion and rewrite
 level metadata on save. Some save errors only reach the log. Read-only and
-copy-on-write storage and save results belong to step 22. See
+copy-on-write storage and full checkpoint reporting belong to step 22. See
 [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/crates/pumpkin-world/src/level.rs),
 [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/chunk/io/converter.rs](../../vendor/pumpkin/crates/pumpkin-world/src/chunk/io/converter.rs)
 and [Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/server/mod.rs](../../vendor/pumpkin/crates/pumpkin-core/src/server/mod.rs).
 
-Until step 21 provides per-instance paths, the adapter temporarily changes
-the process working directory and rejects a second active engine. Other tasks
-in that process should use absolute paths. The original directory is restored
-after shutdown. See
-[Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/data/usercache.rs](../../vendor/pumpkin/crates/pumpkin-core/src/data/usercache.rs)
-and [crates/atoll-pumpkin/src/instance.rs](../atoll-pumpkin/src/instance.rs).
+Each embedded engine owns its listeners, access lists, player cache, worker
+pools and tick queue. Engines can run concurrently in one process with distinct
+writable directories. A file lock prevents a second writer in the same directory.
+Startup waits for the first complete tick. Shutdown reports ticker failures
+and errors returned by player, map, dimension and level saves.
+
+Use `[server.workers]` to set positive thread counts for `simulation`, `compute`,
+`generation` and `chunk_io`. Each defaults to one. The dedicated ticker, chunk
+scheduler and host Tokio runtime are separate. Set `command_capacity` in
+`[server]` to bound the pre-tick queue (default 256). In `[server.capabilities]`,
+`chunk_saving`, `daylight_cycle` and `weather_cycle` all default to true.
+Disabling chunk saving still permits world metadata and player saves.
+
+See [crates/atoll-pumpkin/src/lib.rs](../atoll-pumpkin/src/lib.rs)
+and [crates/atoll-pumpkin/src/tick.rs](../atoll-pumpkin/src/tick.rs).
 
 ## Debug baseline
 

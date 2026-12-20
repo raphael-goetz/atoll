@@ -5087,10 +5087,7 @@ impl Player {
 
     /// Sends the world time to only this player.
     pub fn send_time(&self, world: &World) {
-        let advance_time = {
-            let lock = world.level_info.load();
-            lock.game_rules.advance_time
-        };
+        let advance_time = world.advances_daylight();
 
         let (clock_packet, time_packet) = {
             let l_world = world

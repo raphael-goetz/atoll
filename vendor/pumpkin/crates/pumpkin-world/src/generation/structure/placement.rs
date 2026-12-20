@@ -173,6 +173,25 @@ impl GlobalStructureCache {
         }
     }
 
+    /// Finish on the host's generation pool before its workers can start waiting
+    /// on the result. A separate background pool would exceed the host budget.
+    pub(crate) fn prepare_strongholds_on(&self, pool: &rayon::ThreadPool) {
+        let Some(job) = &self.stronghold_job else {
+            return;
+        };
+        self.stronghold_job_started.call_once(|| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pool.install(|| {
+                    Self::calculate_strongholds(job.seed, job.placement, &job.multi_noise)
+                })
+            }));
+            if result.is_err() {
+                tracing::error!("Stronghold ring calculation panicked");
+            }
+            let _ = self.stronghold_chunks.set(result.ok());
+        });
+    }
+
     /// Starts the stronghold ring search if it has not started yet
     pub fn ensure_strongholds_generated(&self) {
         let Some(job) = &self.stronghold_job else {

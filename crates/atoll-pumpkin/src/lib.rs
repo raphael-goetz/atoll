@@ -1,27 +1,33 @@
-//! Embedded Pumpkin lifecycle for a dedicated Atoll server process.
-//!
-//! Until Pumpkin supports per-instance player data paths, the engine owns the
-//! process working directory. Use absolute paths in other tasks while it runs.
+//! Independently hosted Pumpkin instances with tick-boundary commands and telemetry.
 
+mod capabilities;
 mod config;
 mod instance;
+mod tick;
 mod world;
 
-use std::{io, net::SocketAddr, sync::Arc};
+use std::{io, net::SocketAddr, path, sync::Arc};
 
-use pumpkin_config::TelemetryConfig;
-use pumpkin_core::{PumpkinServer, data::VanillaData, server::Server};
-use tokio::{net::TcpListener, task::JoinHandle};
+use pumpkin_config::{PumpkinConfig, TelemetryConfig};
+use pumpkin_core::{
+    PumpkinServer,
+    server::{
+        Server,
+        host::{PreparedServer, ServerPaths},
+    },
+};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
-pub use config::{EngineConfig, WorldKind};
-use instance::InstanceDirectory;
+pub use capabilities::SubsystemCapabilities;
+pub use config::{EngineConfig, ExecutorBudget, WorldKind};
+pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
 
 /// Configuration, initialization or shutdown failure.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// An instance already owns this process's working directory.
-    #[error("another embedded engine is active in this process")]
+    /// A running instance already has this writable data directory open.
+    #[error("another engine is using this data directory")]
     AlreadyRunning,
     /// Invalid host configuration.
     #[error("invalid server configuration: {0}")]
@@ -35,6 +41,9 @@ pub enum EngineError {
     /// The embedded server could not initialize its world or services.
     #[error("could not initialize Pumpkin: {0}")]
     Setup(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A ticker or final save failed. Cleanup still ran for the remaining worlds.
+    #[error("embedded server shutdown failed: {0}")]
+    Shutdown(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The server task panicked or was cancelled.
     #[error("embedded server task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
@@ -44,11 +53,10 @@ pub enum EngineError {
 pub struct Engine;
 
 impl Engine {
-    /// Bind the listener, open the writable instance directory and initialize the world.
+    /// Return after world loading and the first complete tick, before accepting joins.
     ///
-    /// Run on a Tokio runtime with I/O and timers enabled. This temporarily changes
-    /// the process working directory. Only one engine may run per process. Pumpkin
-    /// may convert existing region files on open, so use a writable copy.
+    /// Run on a Tokio runtime with I/O and timers enabled. Use a separate writable
+    /// directory per engine. Existing region files can be converted on open.
     pub async fn start(config: EngineConfig) -> Result<RunningEngine, EngineError> {
         let (basic, mut advanced) = config.settings()?;
         // Pumpkin normally binds after opening and potentially converting the world.
@@ -56,36 +64,70 @@ impl Engine {
         let listener = TcpListener::bind(advanced.networking.java.address).await?;
         let address = listener.local_addr()?;
         advanced.networking.java.address = address;
-        let mut directory = InstanceDirectory::enter(&config.data_dir)?;
-        world::prepare(&basic.get_world_path(), &basic, config.world)?;
-        let telemetry = TelemetryConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        let mut pumpkin = PumpkinServer::new(
-            basic,
-            advanced,
-            telemetry,
-            VanillaData::load(),
+        let root = path::absolute(&config.data_dir)?;
+        let directory = instance::lock(&root)?;
+        let paths = ServerPaths::under(&root);
+        let (ticks, hooks) = tick::Ticks::new(config.command_capacity)?;
+        world::prepare(&paths.world, &basic, config.world)?;
+        let prepared = PreparedServer::new(
+            PumpkinConfig {
+                basic,
+                advanced,
+                telemetry: TelemetryConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+            },
+            paths,
+            Some(config.workers.for_server()),
+            config.capabilities.for_level(),
             Vec::new(),
-            false,
-        )
-        .await
-        .map_err(|error| EngineError::Setup(Box::new(error)))?;
-
+        )?;
+        let server = prepared.load_worlds().await.map_err(setup_error)?;
+        let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
+            .await
+            .map_err(setup_error)?;
         pumpkin.tcp_listener = Some(listener);
-        let server = Arc::clone(&pumpkin.server);
+
+        // A cancelled start drops the handle, signalling stop. The task retains
+        // the directory lock until the ticker and storage have been shut down.
+        let (ready, started) = oneshot::channel();
         let task = tokio::spawn(async move {
-            pumpkin.start().await;
-            drop(pumpkin);
-            directory.restore()
+            let _directory = directory;
+            let startup = match pumpkin.start_ticker(hooks) {
+                Ok(first_tick) => first_tick.wait().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = startup {
+                pumpkin.server.shutdown().await;
+                return Err(setup_error(error));
+            }
+            if ready.send(()).is_err() {
+                pumpkin.server.stop();
+            }
+            pumpkin
+                .serve()
+                .await
+                .map_err(|error| EngineError::Shutdown(Box::new(error)))
         });
-        Ok(RunningEngine {
+        let mut engine = RunningEngine {
             address,
             server,
+            ticks,
             task: Some(task),
-        })
+        };
+        if started.await.is_err() {
+            engine.wait().await?;
+            return Err(EngineError::Io(io::Error::other(
+                "server stopped before readiness",
+            )));
+        }
+        Ok(engine)
     }
+}
+
+fn setup_error(error: impl std::error::Error + Send + Sync + 'static) -> EngineError {
+    EngineError::Setup(Box::new(error))
 }
 
 /// A player's identity and server-side position at the time of observation.
@@ -108,7 +150,8 @@ pub struct OnlinePlayer {
 pub struct RunningEngine {
     address: SocketAddr,
     server: Arc<Server>,
-    task: Option<JoinHandle<io::Result<()>>>,
+    ticks: tick::Ticks,
+    task: Option<JoinHandle<Result<(), EngineError>>>,
 }
 
 impl RunningEngine {

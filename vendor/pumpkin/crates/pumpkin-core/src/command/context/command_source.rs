@@ -402,8 +402,13 @@ impl CommandSource {
     pub fn send_feedback(&self, message: TextComponent, broadcast_to_ops: bool) {
         if !self.silent {
             let should_send_to_output = self.output.should_receive_feedback();
-            let should_send_to_ops =
-                broadcast_to_ops && self.output.should_broadcast_console_to_ops();
+            let should_send_to_ops = broadcast_to_ops
+                && match (&self.output, &self.server) {
+                    (CommandSender::Console, Some(server)) => {
+                        server.advanced_config.commands.broadcast_console_to_ops
+                    }
+                    _ => self.output.should_broadcast_console_to_ops(),
+                };
 
             if should_send_to_output {
                 self.output.send_message(message.clone());

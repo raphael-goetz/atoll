@@ -476,7 +476,7 @@ impl CommandExecutor for DatapackCreateExecutor {
         }
 
         let server = context.server();
-        let datapacks_dir = server.basic_config.get_world_path().join("datapacks");
+        let datapacks_dir = server.paths.world.join("datapacks");
         let pack_dir = datapacks_dir.join(name_str);
 
         if pack_dir.exists() {

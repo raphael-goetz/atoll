@@ -1187,13 +1187,30 @@ impl World {
         result
     }
 
+    /// Break strong references back to the world after the last save and
+    /// unload callbacks, so the level and its worker pools can be dropped.
+    pub(crate) fn release_references(&self) {
+        self.level.world_portal.store(Arc::new(None));
+        self.entity_tracker.entity_map.clear();
+        self.entities.store(Arc::default());
+        self.players.store(Arc::default());
+        self.players_in_credits.store(Arc::default());
+        while self.pending_portal_teleports.pop().is_some() {}
+    }
+
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
+        if !self.level.capabilities.chunk_saving {
+            return Ok(());
+        }
         self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         self.write_dimension_data(true).await
     }
 
     pub(crate) async fn close_storage(&self) {
+        if !self.level.capabilities.chunk_saving {
+            return self.level.shutdown().await;
+        }
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -3181,13 +3198,18 @@ impl World {
         }
     }
 
+    /// Keep client clock rates consistent with the server's effective game rule.
+    pub(crate) fn advances_daylight(&self) -> bool {
+        self.level.capabilities.daylight_cycle && self.level_info.load().game_rules.advance_time
+    }
+
     pub fn tick_environment(self: &Arc<Self>) {
         let time_of_day = {
             let mut level_time = self
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let advance_time = self.level_info.load().game_rules.advance_time;
+            let advance_time = self.advances_daylight();
             // Vanilla `ServerLevel.tickTime`. Periodic `CUpdateTime` is
             // `forceGameTimeSynchronization` in `Server::tick_worlds`, *before*
             // this increment.
@@ -3254,8 +3276,10 @@ impl World {
                     .level_time
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let time = time_of_day + 24000;
-                guard.set_time(time - time % 24000);
+                if self.level.capabilities.daylight_cycle {
+                    let time = time_of_day + 24000;
+                    guard.set_time(time - time % 24000);
+                }
                 guard.clone()
             };
             level_time.send_time(self);
@@ -10297,6 +10321,11 @@ impl World {
     }
 
     pub async fn save(&self) -> Result<(), String> {
+        // A persisted raid, dragon fight or POI index must not refer to
+        // terrain or entities the host has chosen to discard.
+        if !self.level.capabilities.chunk_saving {
+            return Ok(());
+        }
         self.save_forced_chunks().await;
         let result = self.save_dimension_data(true).await;
 

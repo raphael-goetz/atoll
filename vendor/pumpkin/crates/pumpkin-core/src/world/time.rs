@@ -131,12 +131,7 @@ impl LevelTime {
     }
 
     pub fn send_time(&self, world: &World) {
-        let advance_time = {
-            let lock = world.level_info.load();
-            lock.game_rules.advance_time
-        };
-
-        let (total_ticks, partial_tick, rate) = self.pack_network_state(advance_time);
+        let (total_ticks, partial_tick, rate) = self.pack_network_state(world.advances_daylight());
 
         world.broadcast_editioned(
             &CUpdateTime::new_clock(self.world_age, 0, total_ticks, partial_tick, rate),

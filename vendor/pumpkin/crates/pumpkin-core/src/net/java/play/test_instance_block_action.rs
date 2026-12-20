@@ -133,7 +133,7 @@ impl JavaClient {
             server.clone().spawn_task(async move {
                 let size = if query {
                     if let Some(test) = test {
-                        let world_path = server.basic_config.get_world_path();
+                        let world_path = server.paths.world.clone();
                         server
                             .datapack_manager
                             .load_structure(&world_path, &test.structure)
@@ -298,7 +298,7 @@ impl JavaClient {
                     let player = player.clone();
                     let world = world.clone();
                     server.clone().spawn_task(async move {
-                        let world_path = server.basic_config.get_world_path();
+                        let world_path = server.paths.world.clone();
                         let result =
                             match capture_structure(&world, origin, size, include_entities, true)
                                 .await

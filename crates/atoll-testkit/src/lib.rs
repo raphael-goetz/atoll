@@ -39,7 +39,7 @@ use atoll_pumpkin::{Engine, EngineConfig, EngineError, RunningEngine, WorldKind}
 use atoll_wire::{WireError, serverbound};
 use session::{Action, Change};
 use tokio::{
-    sync::{Mutex, broadcast, mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -290,14 +290,11 @@ impl Bot {
 /// Run a test against the same embedded engine as `atoll-server` in a fresh
 /// offline void world on an ephemeral IPv4 loopback port.
 ///
-/// The engine uses the process working directory. Scenarios run one at a time
-/// and await shutdown before removing their data, including on a returned error.
-/// Use absolute paths for other work in the process while a scenario is active.
+/// Each scenario has an independent directory and can run in parallel. Shutdown
+/// finishes before the directory is removed, including on a returned error.
 pub async fn run_scenario<T, E: From<EngineError>>(
     test: impl AsyncFnOnce(&RunningEngine) -> Result<T, E>,
 ) -> Result<T, E> {
-    static SERIAL: Mutex<()> = Mutex::const_new(());
-    let _guard = SERIAL.lock().await;
     let dir = tempfile::tempdir().map_err(EngineError::Io)?;
     let server = Engine::start(EngineConfig {
         data_dir: dir.path().to_owned(),
