@@ -68,6 +68,7 @@ impl Status {
         node_pid: Option<u32>,
         instances: &[Instance],
         ready: bool,
+        routing_revision: u64,
     ) -> Result<(), ApiError> {
         let lobby: Vec<_> = instances
             .iter()
@@ -87,6 +88,7 @@ impl Status {
             "public": self.public, "online_mode": !self.offline,
             "control_pid": std::process::id(), "node_pid": node_pid,
             "network_id": seed.network_id, "group_id": seed.group_id, "node_id": seed.node_id,
+            "routing_revision": routing_revision,
             "owner_exists": seed.owner_exists, "lobby": lobby, "limbo": true, "ready": ready,
         });
         if self

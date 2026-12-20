@@ -122,6 +122,9 @@ impl RuntimeOutcome {
 pub struct RuntimeReport {
     /// Latest engine acknowledgement.
     pub phase: RuntimePhase,
+    /// Gameplay state, such as `waiting`. Occupancy alone cannot establish this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_phase: Option<String>,
     /// Fixed-size sample for this instance.
     pub metrics: RuntimeMetrics,
     /// Subsystems available in the running engine.
@@ -140,18 +143,25 @@ pub struct RuntimeReport {
     pub outcome: Option<RuntimeOutcome>,
 }
 
+fn runtime_tag(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+}
+
 impl RuntimeReport {
     /// Reject mismatched limits, premature readiness and invalid save receipts.
     pub fn validate(&self, expected: &RuntimeRequirements) -> Result<(), ApiError> {
-        if self.capabilities.len() > 32
-            || self.capabilities.iter().any(|name| {
-                name.is_empty()
-                    || name.len() > 64
-                    || !name.bytes().all(|c| {
-                        c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
-                    })
-            })
+        if self
+            .game_phase
+            .as_ref()
+            .is_some_and(|phase| !runtime_tag(phase))
         {
+            return Err(invalid("game_phase", "Use a short lowercase game phase"));
+        }
+        if self.capabilities.len() > 32 || self.capabilities.iter().any(|name| !runtime_tag(name)) {
             return Err(invalid(
                 "capabilities",
                 "Report up to 32 short subsystem names",
@@ -226,6 +236,10 @@ mod tests {
         report.metrics.tick_count = 2;
         report.validate(&expected).unwrap();
         for invalid in [
+            RuntimeReport {
+                game_phase: Some("invalid phase".into()),
+                ..report.clone()
+            },
             RuntimeReport {
                 release: None,
                 ..report.clone()

@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use atoll_observe::{Counter, Gauge, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
+use atoll_routing::RoutingMetrics;
 
 use crate::ProxyError;
 
@@ -20,6 +21,7 @@ pub(crate) struct Metrics {
     pub(crate) fallbacks: Counter,
     pub(crate) limbo: Gauge,
     pub(crate) retries: Counter,
+    pub(crate) routing: RoutingMetrics,
     latency: Histogram,
     version: Counter,
     auth: Counter,
@@ -37,6 +39,7 @@ impl Metrics {
         let limbo = registry.gauge("atoll_proxy_limbo_players")?;
         limbo.set(0.0);
         Ok(Self {
+            routing: RoutingMetrics::new(&mut registry)?,
             switches: registry.counter("atoll_proxy_switches_total")?,
             switch_failures: registry.counter("atoll_proxy_switch_failures_total")?,
             fallbacks: registry.counter("atoll_proxy_fallbacks_total")?,

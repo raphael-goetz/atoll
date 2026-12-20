@@ -44,16 +44,23 @@ pub enum Intent {
 
 /// Check the handshake and discard the untrusted virtual host.
 pub fn handshake(packet: &[u8]) -> Result<Intent, WireError> {
+    handshake_with_host(packet).map(|(intent, _)| intent)
+}
+
+/// Return the virtual host for routing. Never use this client input as a dial address.
+pub fn handshake_with_host(packet: &[u8]) -> Result<(Intent, String), WireError> {
     let hello = decode::<SHandShake>(packet)?;
-    if hello.server_address.encode_utf16().nth(255).is_some() || hello.server_address.contains('\0')
+    if hello.server_address.encode_utf16().nth(255).is_some()
+        || hello.server_address.chars().any(char::is_control)
     {
         return Err(WireError::Invalid("invalid handshake hostname"));
     }
-    match hello.next_state {
-        ConnectionState::Status => Ok(Intent::Status),
-        ConnectionState::Login => Ok(Intent::Login(hello.protocol_version.0)),
-        _ => Err(WireError::Invalid("unsupported handshake intent")),
-    }
+    let intent = match hello.next_state {
+        ConnectionState::Status => Intent::Status,
+        ConnectionState::Login => Intent::Login(hello.protocol_version.0),
+        _ => return Err(WireError::Invalid("unsupported handshake intent")),
+    };
+    Ok((intent, hello.server_address.into_string()))
 }
 
 /// Validate a status request and respond with the pinned version and current counts.

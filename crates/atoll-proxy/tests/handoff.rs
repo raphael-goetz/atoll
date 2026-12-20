@@ -4,8 +4,14 @@
 use std::{error::Error, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use atoll_proxy::{
-    Backend, DirectoryPublisher, MojangVerifier, Profile, Proxy, ProxyConfig, Snapshot,
-    SwitchError, SwitchHandle,
+    Backend, DirectoryPublisher, MojangVerifier, Profile, Proxy, ProxyConfig, ResolvedPlayers,
+    Snapshot, SwitchError, SwitchHandle,
+};
+use atoll_routing::{CompiledPolicy, Conditions, Purpose, Rule, RuleSet, Selection};
+use atoll_types::{
+    GroupId, InstanceId,
+    players::{PlayerRef, SessionEpoch},
+    social::{MoveOutcome, MoveRequest, MoveTarget},
 };
 use atoll_wire::{
     ConfigPacket, LoginPacket, PROTOCOL_VERSION, PlayPacket, decode_config, decode_login,
@@ -26,6 +32,106 @@ const DEADLINE: Duration = Duration::from_secs(8);
 struct Peer {
     socket: TcpStream,
     compression: Option<usize>,
+}
+
+#[tokio::test]
+async fn policy_publication_changes_a_live_sessions_next_switch() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let target = Backend::ready("target", 1, network.target.local_addr()?, 1);
+        let policy = |revision, selection| {
+            CompiledPolicy::compile(
+                revision,
+                &RuleSet {
+                    rules: vec![Rule {
+                        name: "transfer".into(),
+                        when: Conditions {
+                            host: Some("localhost".into()),
+                            purpose: Some(Purpose::StaffMove),
+                            ..Default::default()
+                        },
+                        selection,
+                        ..Default::default()
+                    }],
+                },
+            )
+        };
+        network.directory.replace(
+            Snapshot::new(2, vec![target.clone()])?
+                .with_policy(Arc::new(policy(7, Selection::Deny)?)),
+        )?;
+        assert_eq!(
+            network
+                .switches
+                .switch(Profile::offline(NAME).id, "target")
+                .await,
+            Err(SwitchError::Unavailable)
+        );
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(network.old.receive().await?, actions::chat_ack(1)?);
+
+        network.directory.replace(
+            Snapshot::new(3, vec![target])?.with_policy(Arc::new(policy(8, Selection::Lobby)?)),
+        )?;
+        let (mut destination, requested) = network.prepare().await?;
+        destination.send(edge::known_packs()?).await?;
+        assert_eq!(
+            network.client.receive().await?,
+            switch::start_configuration()?
+        );
+        network.acknowledge(&mut destination).await?;
+        network.client.send(actions::known_packs()?).await?;
+        assert_eq!(destination.receive().await?, actions::known_packs()?);
+        destination.finish(&mut network.client).await?;
+        requested.await??;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn runtime_moves_distinguish_missing_groups_from_full_instances() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let instance = InstanceId::generate();
+        let group = GroupId::generate();
+        let target = Backend {
+            group: group.to_string(),
+            pending: 1,
+            ..Backend::ready(&instance.to_string(), 1, network.target.local_addr()?, 1)
+        };
+        network.directory.replace(Snapshot::new(2, vec![target])?)?;
+        let players = ResolvedPlayers {
+            player: Profile::offline(NAME).id,
+            leader: None,
+        };
+        let resolve = Arc::new(move |_: MoveRequest| Some(players));
+        for (target, outcome) in [
+            (MoveTarget::Instance(instance), MoveOutcome::Full),
+            (MoveTarget::Group(group), MoveOutcome::Full),
+            (
+                MoveTarget::Group(GroupId::generate()),
+                MoveOutcome::Unavailable,
+            ),
+        ] {
+            let request = MoveRequest {
+                player: PlayerRef::generate(),
+                epoch: SessionEpoch::generate(),
+                target,
+            };
+            assert_eq!(
+                network
+                    .switches
+                    .request_move(request, resolve.clone())
+                    .await,
+                outcome
+            );
+        }
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(network.old.receive().await?, actions::chat_ack(1)?);
+        Ok(())
+    })
+    .await?
 }
 
 impl Peer {
@@ -189,6 +295,108 @@ impl Network {
         assert_eq!(destination.receive().await?, actions::client_information()?);
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn login_for_a_drained_virtual_host_enters_limbo_without_dialing() -> Result {
+    timeout(DEADLINE, async {
+        let listen = (Ipv4Addr::LOCALHOST, 0);
+        let listener = TcpListener::bind(listen).await?;
+        let address = listener.local_addr()?;
+        let backend = TcpListener::bind(listen).await?;
+        let endpoint = backend.local_addr()?;
+        let mut entries: Vec<_> = ["lobby-a", "lobby-b"]
+            .into_iter()
+            .map(|name| Backend {
+                group: "events".into(),
+                draining: true,
+                ..Backend::ready(name, 1, endpoint, 20)
+            })
+            .collect();
+        entries.push(Backend::ready("unrelated", 1, endpoint, 20));
+        let policy = CompiledPolicy::compile(
+            9,
+            &RuleSet {
+                rules: vec![
+                    Rule {
+                        name: "event-host".into(),
+                        when: Conditions {
+                            host: Some("events.example.invalid".into()),
+                            ..Default::default()
+                        },
+                        group: Some("events".into()),
+                        ..Default::default()
+                    },
+                    Rule {
+                        name: "other".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+        )?;
+        let (_publisher, live) =
+            DirectoryPublisher::new(Snapshot::new(1, entries)?.with_policy(Arc::new(policy)));
+        let proxy = Proxy::new(
+            ProxyConfig {
+                listen: address,
+                online_mode: false,
+                compression_threshold: -1,
+                ..Default::default()
+            },
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(live),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        assert_eq!(proxy.routing_revision(), 9);
+        let metrics = proxy.metrics();
+        let join = async {
+            let mut client = Peer::new(TcpStream::connect(address).await?)?;
+            let profile = Profile::offline(NAME);
+            client
+                .send(actions::login_handshake(
+                    "events.example.invalid",
+                    address.port(),
+                    PROTOCOL_VERSION,
+                )?)
+                .await?;
+            client.send(actions::login_start(NAME, profile.id)?).await?;
+            assert_eq!(
+                decode_login(&client.receive().await?)?,
+                LoginPacket::Success {
+                    uuid: profile.id,
+                    compression: false,
+                }
+            );
+            client.send(actions::login_acknowledged()?).await?;
+            for packet in limbo::configuration()? {
+                assert!(client.receive().await? == *packet);
+            }
+            client.send(actions::finish_configuration()?).await?;
+            for packet in limbo::join(false)? {
+                assert_eq!(client.receive().await?, packet);
+            }
+            assert!(matches!(
+                decode_play(&client.receive().await?)?,
+                PlayPacket::SystemMessage(_)
+            ));
+            let report = metrics.render_prometheus();
+            assert!(report.contains("atoll_routing_rejected_draining_total 2\n"));
+            assert!(report.contains("atoll_routing_no_destination_total 1\n"));
+            assert!(report.contains("atoll_proxy_limbo_players 1\n"));
+            Ok::<(), Box<dyn Error>>(())
+        };
+        tokio::select! {
+            biased;
+            _ = backend.accept() => Err("drained host was admitted to a backend".into()),
+            result = proxy.serve(listener) => {
+                result?;
+                Err("proxy stopped before limbo".into())
+            }
+            result = join => result,
+        }
+    })
+    .await?
 }
 
 #[tokio::test]
@@ -405,7 +613,7 @@ async fn three_failed_lobbies_yield_to_limbo_before_retrying_placement() -> Resu
         let mut network = Network::start().await?;
         let mut lobbies = Vec::new();
         let mut entries = Vec::new();
-        for name in ["first", "second", "third", "fourth"] {
+        for name in ["lobby-a", "lobby-b", "lobby-c", "lobby-d"] {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
             entries.push(Backend::ready(name, 1, listener.local_addr()?, 1));
             lobbies.push(listener);

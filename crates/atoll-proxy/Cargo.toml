@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 atoll-observe.workspace = true
+atoll-routing.workspace = true
+atoll-types.workspace = true
 atoll-wire.workspace = true
 clap = { workspace = true, features = ["derive"] }
 hmac.workspace = true

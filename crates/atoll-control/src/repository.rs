@@ -107,6 +107,7 @@ pub struct Prepared<T> {
     /// Private revision preconditions for the registry digest.
     pub observed: Value,
     pub(crate) sample: Option<Box<crate::HealthSample>>,
+    pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
     output: T,
     snapshot: Snapshot,
 }
@@ -146,6 +147,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(sample) = &self.sample {
             sample.commit(tx)?;
+        }
+        if let Some(routing) = &self.routing {
+            routing.commit(tx, network.id)?;
         }
         s.maps.commit(tx)?;
         Ok(self.output.clone())
@@ -239,6 +243,7 @@ impl Snapshot {
                 "networks": self.index_version,
             }),
             sample: None,
+            routing: None,
             impact,
             output,
             snapshot: self,

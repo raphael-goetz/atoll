@@ -9121,6 +9121,51 @@
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "GroupKind": {
+            "description": "Role of all processes managed by a group.",
+            "oneOf": [
+              {
+                "const": "proxy",
+                "description": "Java network edge.",
+                "type": "string"
+              },
+              {
+                "const": "limbo",
+                "description": "Proxy waiting room.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Read-only hub.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Minigame servers.",
+                "type": "string"
+              },
+              {
+                "const": "arena",
+                "description": "Shared match host.",
+                "type": "string"
+              },
+              {
+                "const": "build",
+                "description": "Persistent building sessions.",
+                "type": "string"
+              },
+              {
+                "const": "survival",
+                "description": "Persistent survival simulation.",
+                "type": "string"
+              },
+              {
+                "const": "dev",
+                "description": "Development and hot reload.",
+                "type": "string"
+              }
+            ]
+          },
           "Instance": {
             "description": "Inspect the current placement and its observation history.",
             "properties": {
@@ -9134,6 +9179,17 @@
                 "$ref": "#/components/schemas/instance.list.Output/$defs/GroupId",
                 "description": "Parent group."
               },
+              "group_kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/GroupKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Assigned workload role. Absent on older directory snapshots."
+              },
               "id": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/InstanceId",
                 "description": "Logical replica, reusable only after a confirmed exit."
@@ -9141,6 +9197,17 @@
               "intent": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/Intent",
                 "description": "Current instruction."
+              },
+              "live_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last matching live sample in the newest heartbeat, even if its lease has expired."
               },
               "node_id": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/NodeId",
@@ -9563,6 +9630,13 @@
                 "minimum": 0,
                 "type": [
                   "integer",
+                  "null"
+                ]
+              },
+              "game_phase": {
+                "description": "Gameplay state, such as `waiting`. Occupancy alone cannot establish this.",
+                "type": [
+                  "string",
                   "null"
                 ]
               },
@@ -30495,6 +30569,13 @@
                   "null"
                 ]
               },
+              "game_phase": {
+                "description": "Gameplay state, such as `waiting`. Occupancy alone cannot establish this.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "metrics": {
                 "$ref": "#/components/schemas/node.health.Output/$defs/RuntimeMetrics",
                 "description": "Fixed-size sample for this instance."
@@ -30920,6 +31001,13 @@
                 "minimum": 0,
                 "type": [
                   "integer",
+                  "null"
+                ]
+              },
+              "game_phase": {
+                "description": "Gameplay state, such as `waiting`. Occupancy alone cannot establish this.",
+                "type": [
+                  "string",
                   "null"
                 ]
               },
@@ -34026,6 +34114,2177 @@
         },
         "title": "Array_of_Role",
         "type": "array"
+      },
+      "routing.policy.get.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read the active policy for a network.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/routing.policy.get.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "GetRoutingPolicy",
+        "type": "object"
+      },
+      "routing.policy.get.Output": {
+        "$defs": {
+          "Conditions": {
+            "additionalProperties": false,
+            "description": "All supplied conditions must match. A missing request fact never matches a\ncondition that requires it.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Requested group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "default": null,
+                "description": "Exact host or a wildcard suffix such as `*.example.invalid`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "default": null,
+                "description": "Requested replica.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_party_size": {
+                "default": null,
+                "description": "Inclusive upper bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_party_size": {
+                "default": null,
+                "description": "Inclusive lower bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "party_state": {
+                "default": null,
+                "description": "Required party state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "permissions": {
+                "default": [],
+                "description": "All of these grants must be present.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "default": null,
+                "description": "Requested game phase.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "player_state": {
+                "default": null,
+                "description": "Required player state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "default": null,
+                "description": "Java protocol number.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "purpose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/routing.policy.get.Output/$defs/Purpose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Which routing path to match."
+              },
+              "release": {
+                "default": null,
+                "description": "Session release pin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "host",
+              "group",
+              "instance",
+              "protocol",
+              "release",
+              "permissions",
+              "player_state",
+              "party_state",
+              "min_party_size",
+              "max_party_size",
+              "purpose",
+              "phase"
+            ],
+            "type": "object"
+          },
+          "Purpose": {
+            "description": "Reason for consulting routing. All paths share the same eligibility checks.",
+            "oneOf": [
+              {
+                "const": "join",
+                "description": "Fresh login.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Returning session.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery or automatic placement from limbo, restricted to lobbies.",
+                "type": "string"
+              },
+              {
+                "const": "staff_move",
+                "description": "Directed transfer.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Player requested a mode.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Transfer the whole party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow a visible player to an already resolved destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "An ordered policy clause. Target constraints intersect explicit requests.",
+            "properties": {
+              "group": {
+                "description": "Restrict eligible replicas to this group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "description": "Restrict eligible replicas to this exact instance.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique name shown to authorized operators in explanations.",
+                "type": "string"
+              },
+              "phase": {
+                "description": "Require this game phase on the destination.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release": {
+                "description": "Require this release on the destination, even for an unpinned request.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "selection": {
+                "$ref": "#/components/schemas/routing.policy.get.Output/$defs/Selection",
+                "default": "auto",
+                "description": "Mode of selection for this clause."
+              },
+              "when": {
+                "$ref": "#/components/schemas/routing.policy.get.Output/$defs/Conditions",
+                "default": {
+                  "group": null,
+                  "host": null,
+                  "instance": null,
+                  "max_party_size": null,
+                  "min_party_size": null,
+                  "party_state": null,
+                  "permissions": [],
+                  "phase": null,
+                  "player_state": null,
+                  "protocol": null,
+                  "purpose": null,
+                  "release": null
+                },
+                "description": "Request conditions. Omit for a catch-all."
+              }
+            },
+            "required": [
+              "name",
+              "when",
+              "selection",
+              "group",
+              "instance",
+              "release",
+              "phase"
+            ],
+            "type": "object"
+          },
+          "RuleSet": {
+            "additionalProperties": false,
+            "description": "Ordered source for a publication. An unmatched request fails closed.",
+            "properties": {
+              "rules": {
+                "description": "First match wins, including denial or exhaustion.",
+                "items": {
+                  "$ref": "#/components/schemas/routing.policy.get.Output/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "One complete policy. Revision zero is the built-in policy before the first publication.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/routing.policy.get.Output/$defs/RuleSet",
+            "description": "Ordered rule source."
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/routing.policy.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Controller acceptance time. The built-in policy has no timestamp."
+          },
+          "revision": {
+            "description": "Monotonic within this network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "policy",
+          "published_at"
+        ],
+        "title": "RoutingPublication",
+        "type": "object"
+      },
+      "routing.policy.history.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read an exclusive page of published policies in descending revision order.",
+        "properties": {
+          "before": {
+            "description": "Return revisions strictly older than this revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "From 1 to 100. Defaults to 20.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/routing.policy.history.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "RoutingHistory",
+        "type": "object"
+      },
+      "routing.policy.history.Output": {
+        "$defs": {
+          "Conditions": {
+            "additionalProperties": false,
+            "description": "All supplied conditions must match. A missing request fact never matches a\ncondition that requires it.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Requested group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "default": null,
+                "description": "Exact host or a wildcard suffix such as `*.example.invalid`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "default": null,
+                "description": "Requested replica.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_party_size": {
+                "default": null,
+                "description": "Inclusive upper bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_party_size": {
+                "default": null,
+                "description": "Inclusive lower bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "party_state": {
+                "default": null,
+                "description": "Required party state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "permissions": {
+                "default": [],
+                "description": "All of these grants must be present.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "default": null,
+                "description": "Requested game phase.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "player_state": {
+                "default": null,
+                "description": "Required player state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "default": null,
+                "description": "Java protocol number.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "purpose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/routing.policy.history.Output/$defs/Purpose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Which routing path to match."
+              },
+              "release": {
+                "default": null,
+                "description": "Session release pin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "host",
+              "group",
+              "instance",
+              "protocol",
+              "release",
+              "permissions",
+              "player_state",
+              "party_state",
+              "min_party_size",
+              "max_party_size",
+              "purpose",
+              "phase"
+            ],
+            "type": "object"
+          },
+          "Purpose": {
+            "description": "Reason for consulting routing. All paths share the same eligibility checks.",
+            "oneOf": [
+              {
+                "const": "join",
+                "description": "Fresh login.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Returning session.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery or automatic placement from limbo, restricted to lobbies.",
+                "type": "string"
+              },
+              {
+                "const": "staff_move",
+                "description": "Directed transfer.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Player requested a mode.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Transfer the whole party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow a visible player to an already resolved destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "RoutingPublication": {
+            "description": "One complete policy. Revision zero is the built-in policy before the first publication.",
+            "properties": {
+              "policy": {
+                "$ref": "#/components/schemas/routing.policy.history.Output/$defs/RuleSet",
+                "description": "Ordered rule source."
+              },
+              "published_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/routing.policy.history.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Controller acceptance time. The built-in policy has no timestamp."
+              },
+              "revision": {
+                "description": "Monotonic within this network.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "policy",
+              "published_at"
+            ],
+            "type": "object"
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "An ordered policy clause. Target constraints intersect explicit requests.",
+            "properties": {
+              "group": {
+                "description": "Restrict eligible replicas to this group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "description": "Restrict eligible replicas to this exact instance.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique name shown to authorized operators in explanations.",
+                "type": "string"
+              },
+              "phase": {
+                "description": "Require this game phase on the destination.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release": {
+                "description": "Require this release on the destination, even for an unpinned request.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "selection": {
+                "$ref": "#/components/schemas/routing.policy.history.Output/$defs/Selection",
+                "default": "auto",
+                "description": "Mode of selection for this clause."
+              },
+              "when": {
+                "$ref": "#/components/schemas/routing.policy.history.Output/$defs/Conditions",
+                "default": {
+                  "group": null,
+                  "host": null,
+                  "instance": null,
+                  "max_party_size": null,
+                  "min_party_size": null,
+                  "party_state": null,
+                  "permissions": [],
+                  "phase": null,
+                  "player_state": null,
+                  "protocol": null,
+                  "purpose": null,
+                  "release": null
+                },
+                "description": "Request conditions. Omit for a catch-all."
+              }
+            },
+            "required": [
+              "name",
+              "when",
+              "selection",
+              "group",
+              "instance",
+              "release",
+              "phase"
+            ],
+            "type": "object"
+          },
+          "RuleSet": {
+            "additionalProperties": false,
+            "description": "Ordered source for a publication. An unmatched request fails closed.",
+            "properties": {
+              "rules": {
+                "description": "First match wins, including denial or exhaustion.",
+                "items": {
+                  "$ref": "#/components/schemas/routing.policy.history.Output/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/routing.policy.history.Output/$defs/RoutingPublication"
+        },
+        "title": "Array_of_RoutingPublication",
+        "type": "array"
+      },
+      "routing.policy.publish.Input": {
+        "$defs": {
+          "Conditions": {
+            "additionalProperties": false,
+            "description": "All supplied conditions must match. A missing request fact never matches a\ncondition that requires it.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Requested group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "default": null,
+                "description": "Exact host or a wildcard suffix such as `*.example.invalid`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "default": null,
+                "description": "Requested replica.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_party_size": {
+                "default": null,
+                "description": "Inclusive upper bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_party_size": {
+                "default": null,
+                "description": "Inclusive lower bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "party_state": {
+                "default": null,
+                "description": "Required party state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "permissions": {
+                "default": [],
+                "description": "All of these grants must be present.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "default": null,
+                "description": "Requested game phase.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "player_state": {
+                "default": null,
+                "description": "Required player state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "default": null,
+                "description": "Java protocol number.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "purpose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/routing.policy.publish.Input/$defs/Purpose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Which routing path to match."
+              },
+              "release": {
+                "default": null,
+                "description": "Session release pin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Purpose": {
+            "description": "Reason for consulting routing. All paths share the same eligibility checks.",
+            "oneOf": [
+              {
+                "const": "join",
+                "description": "Fresh login.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Returning session.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery or automatic placement from limbo, restricted to lobbies.",
+                "type": "string"
+              },
+              {
+                "const": "staff_move",
+                "description": "Directed transfer.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Player requested a mode.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Transfer the whole party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow a visible player to an already resolved destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "An ordered policy clause. Target constraints intersect explicit requests.",
+            "properties": {
+              "group": {
+                "description": "Restrict eligible replicas to this group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "description": "Restrict eligible replicas to this exact instance.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique name shown to authorized operators in explanations.",
+                "type": "string"
+              },
+              "phase": {
+                "description": "Require this game phase on the destination.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release": {
+                "description": "Require this release on the destination, even for an unpinned request.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "selection": {
+                "$ref": "#/components/schemas/routing.policy.publish.Input/$defs/Selection",
+                "default": "auto",
+                "description": "Mode of selection for this clause."
+              },
+              "when": {
+                "$ref": "#/components/schemas/routing.policy.publish.Input/$defs/Conditions",
+                "default": {
+                  "group": null,
+                  "host": null,
+                  "instance": null,
+                  "max_party_size": null,
+                  "min_party_size": null,
+                  "party_state": null,
+                  "permissions": [],
+                  "phase": null,
+                  "player_state": null,
+                  "protocol": null,
+                  "purpose": null,
+                  "release": null
+                },
+                "description": "Request conditions. Omit for a catch-all."
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "RuleSet": {
+            "additionalProperties": false,
+            "description": "Ordered source for a publication. An unmatched request fails closed.",
+            "properties": {
+              "rules": {
+                "description": "First match wins, including denial or exhaustion.",
+                "items": {
+                  "$ref": "#/components/schemas/routing.policy.publish.Input/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the routing policy of a network if its active revision still matches.",
+        "properties": {
+          "expected_revision": {
+            "description": "Use zero for the first publication.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/routing.policy.publish.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/routing.policy.publish.Input/$defs/RuleSet",
+            "description": "Complete replacement policy."
+          }
+        },
+        "required": [
+          "network_id",
+          "expected_revision",
+          "policy"
+        ],
+        "title": "PublishRoutingPolicy",
+        "type": "object"
+      },
+      "routing.policy.publish.Output": {
+        "$defs": {
+          "Conditions": {
+            "additionalProperties": false,
+            "description": "All supplied conditions must match. A missing request fact never matches a\ncondition that requires it.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Requested group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "default": null,
+                "description": "Exact host or a wildcard suffix such as `*.example.invalid`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "default": null,
+                "description": "Requested replica.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_party_size": {
+                "default": null,
+                "description": "Inclusive upper bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_party_size": {
+                "default": null,
+                "description": "Inclusive lower bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "party_state": {
+                "default": null,
+                "description": "Required party state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "permissions": {
+                "default": [],
+                "description": "All of these grants must be present.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "default": null,
+                "description": "Requested game phase.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "player_state": {
+                "default": null,
+                "description": "Required player state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "default": null,
+                "description": "Java protocol number.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "purpose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/routing.policy.publish.Output/$defs/Purpose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Which routing path to match."
+              },
+              "release": {
+                "default": null,
+                "description": "Session release pin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "host",
+              "group",
+              "instance",
+              "protocol",
+              "release",
+              "permissions",
+              "player_state",
+              "party_state",
+              "min_party_size",
+              "max_party_size",
+              "purpose",
+              "phase"
+            ],
+            "type": "object"
+          },
+          "Purpose": {
+            "description": "Reason for consulting routing. All paths share the same eligibility checks.",
+            "oneOf": [
+              {
+                "const": "join",
+                "description": "Fresh login.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Returning session.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery or automatic placement from limbo, restricted to lobbies.",
+                "type": "string"
+              },
+              {
+                "const": "staff_move",
+                "description": "Directed transfer.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Player requested a mode.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Transfer the whole party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow a visible player to an already resolved destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "An ordered policy clause. Target constraints intersect explicit requests.",
+            "properties": {
+              "group": {
+                "description": "Restrict eligible replicas to this group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "description": "Restrict eligible replicas to this exact instance.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique name shown to authorized operators in explanations.",
+                "type": "string"
+              },
+              "phase": {
+                "description": "Require this game phase on the destination.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release": {
+                "description": "Require this release on the destination, even for an unpinned request.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "selection": {
+                "$ref": "#/components/schemas/routing.policy.publish.Output/$defs/Selection",
+                "default": "auto",
+                "description": "Mode of selection for this clause."
+              },
+              "when": {
+                "$ref": "#/components/schemas/routing.policy.publish.Output/$defs/Conditions",
+                "default": {
+                  "group": null,
+                  "host": null,
+                  "instance": null,
+                  "max_party_size": null,
+                  "min_party_size": null,
+                  "party_state": null,
+                  "permissions": [],
+                  "phase": null,
+                  "player_state": null,
+                  "protocol": null,
+                  "purpose": null,
+                  "release": null
+                },
+                "description": "Request conditions. Omit for a catch-all."
+              }
+            },
+            "required": [
+              "name",
+              "when",
+              "selection",
+              "group",
+              "instance",
+              "release",
+              "phase"
+            ],
+            "type": "object"
+          },
+          "RuleSet": {
+            "additionalProperties": false,
+            "description": "Ordered source for a publication. An unmatched request fails closed.",
+            "properties": {
+              "rules": {
+                "description": "First match wins, including denial or exhaustion.",
+                "items": {
+                  "$ref": "#/components/schemas/routing.policy.publish.Output/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "One complete policy. Revision zero is the built-in policy before the first publication.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/routing.policy.publish.Output/$defs/RuleSet",
+            "description": "Ordered rule source."
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/routing.policy.publish.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Controller acceptance time. The built-in policy has no timestamp."
+          },
+          "revision": {
+            "description": "Monotonic within this network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "policy",
+          "published_at"
+        ],
+        "title": "RoutingPublication",
+        "type": "object"
+      },
+      "routing.policy.validate.Input": {
+        "$defs": {
+          "Conditions": {
+            "additionalProperties": false,
+            "description": "All supplied conditions must match. A missing request fact never matches a\ncondition that requires it.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Requested group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "default": null,
+                "description": "Exact host or a wildcard suffix such as `*.example.invalid`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "default": null,
+                "description": "Requested replica.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_party_size": {
+                "default": null,
+                "description": "Inclusive upper bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_party_size": {
+                "default": null,
+                "description": "Inclusive lower bound on seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "party_state": {
+                "default": null,
+                "description": "Required party state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "permissions": {
+                "default": [],
+                "description": "All of these grants must be present.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "default": null,
+                "description": "Requested game phase.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "player_state": {
+                "default": null,
+                "description": "Required player state tag.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "default": null,
+                "description": "Java protocol number.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "purpose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/routing.policy.validate.Input/$defs/Purpose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Which routing path to match."
+              },
+              "release": {
+                "default": null,
+                "description": "Session release pin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Purpose": {
+            "description": "Reason for consulting routing. All paths share the same eligibility checks.",
+            "oneOf": [
+              {
+                "const": "join",
+                "description": "Fresh login.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Returning session.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery or automatic placement from limbo, restricted to lobbies.",
+                "type": "string"
+              },
+              {
+                "const": "staff_move",
+                "description": "Directed transfer.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Player requested a mode.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Transfer the whole party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow a visible player to an already resolved destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rule": {
+            "additionalProperties": false,
+            "description": "An ordered policy clause. Target constraints intersect explicit requests.",
+            "properties": {
+              "group": {
+                "description": "Restrict eligible replicas to this group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "description": "Restrict eligible replicas to this exact instance.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique name shown to authorized operators in explanations.",
+                "type": "string"
+              },
+              "phase": {
+                "description": "Require this game phase on the destination.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release": {
+                "description": "Require this release on the destination, even for an unpinned request.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "selection": {
+                "$ref": "#/components/schemas/routing.policy.validate.Input/$defs/Selection",
+                "default": "auto",
+                "description": "Mode of selection for this clause."
+              },
+              "when": {
+                "$ref": "#/components/schemas/routing.policy.validate.Input/$defs/Conditions",
+                "default": {
+                  "group": null,
+                  "host": null,
+                  "instance": null,
+                  "max_party_size": null,
+                  "min_party_size": null,
+                  "party_state": null,
+                  "permissions": [],
+                  "phase": null,
+                  "player_state": null,
+                  "protocol": null,
+                  "purpose": null,
+                  "release": null
+                },
+                "description": "Request conditions. Omit for a catch-all."
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "RuleSet": {
+            "additionalProperties": false,
+            "description": "Ordered source for a publication. An unmatched request fails closed.",
+            "properties": {
+              "rules": {
+                "description": "First match wins, including denial or exhaustion.",
+                "items": {
+                  "$ref": "#/components/schemas/routing.policy.validate.Input/$defs/Rule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rules"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Test a proposed policy without creating a plan.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/routing.policy.validate.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/routing.policy.validate.Input/$defs/RuleSet",
+            "description": "Complete replacement policy."
+          }
+        },
+        "required": [
+          "network_id",
+          "policy"
+        ],
+        "title": "ValidateRoutingPolicy",
+        "type": "object"
+      },
+      "routing.policy.validate.Output": {
+        "$defs": {
+          "FieldError": {
+            "description": "A validation diagnostic that never echoes user input.",
+            "properties": {
+              "message": {
+                "description": "Corrective guidance.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Path within the submitted policy or request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "message"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Diagnostics for all rejected policy fields.",
+        "properties": {
+          "errors": {
+            "description": "Empty when compilation succeeded.",
+            "items": {
+              "$ref": "#/components/schemas/routing.policy.validate.Output/$defs/FieldError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors"
+        ],
+        "title": "RoutingValidation",
+        "type": "object"
+      },
+      "routing.simulate.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Purpose": {
+            "description": "Reason for consulting routing. All paths share the same eligibility checks.",
+            "oneOf": [
+              {
+                "const": "join",
+                "description": "Fresh login.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Returning session.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery or automatic placement from limbo, restricted to lobbies.",
+                "type": "string"
+              },
+              {
+                "const": "staff_move",
+                "description": "Directed transfer.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Player requested a mode.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Transfer the whole party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow a visible player to an already resolved destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "RouteRequest": {
+            "additionalProperties": false,
+            "description": "An identity-free capture of the inputs known to the edge. For live calls,\nonly the virtual host and protocol come from the handshake.",
+            "properties": {
+              "excluded": {
+                "default": [],
+                "description": "Current source and failed destinations for this attempt.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "group": {
+                "default": null,
+                "description": "Explicit group constraint.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "default": "",
+                "description": "Virtual host, never a connection endpoint.",
+                "type": "string"
+              },
+              "instance": {
+                "default": null,
+                "description": "Explicit replica constraint, also used after a visible follow lookup.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "party_size": {
+                "default": 1,
+                "description": "Required seats, including the requester.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "party_state": {
+                "default": null,
+                "description": "Opaque membership tag, such as leader or member.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "permissions": {
+                "default": [],
+                "description": "Effective grants from a trusted source.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "default": null,
+                "description": "Requested game phase.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "player_state": {
+                "default": null,
+                "description": "Opaque state tag, such as returning or spectating.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "default": 779,
+                "description": "Advertised Java protocol.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "purpose": {
+                "$ref": "#/components/schemas/routing.simulate.Input/$defs/Purpose",
+                "default": "join",
+                "description": "Reason for this decision."
+              },
+              "release": {
+                "default": null,
+                "description": "Compatible content release required by the session.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replay a hypothetical join or move without consulting any live admission service.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/routing.simulate.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "request": {
+            "$ref": "#/components/schemas/routing.simulate.Input/$defs/RouteRequest",
+            "description": "Hypothetical request facts, never used to authorize an actual move."
+          }
+        },
+        "required": [
+          "network_id",
+          "request"
+        ],
+        "title": "SimulateRoute",
+        "type": "object"
+      },
+      "routing.simulate.Output": {
+        "$defs": {
+          "Alternative": {
+            "description": "An eligible candidate outranked by the selected target.",
+            "properties": {
+              "capacity": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Capacity",
+                "description": "Seat calculation for this alternative."
+              },
+              "rank": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Rank",
+                "description": "Comparison against the selected target."
+              },
+              "target": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Target",
+                "description": "Exact replica lifetime."
+              }
+            },
+            "required": [
+              "target",
+              "capacity",
+              "rank"
+            ],
+            "type": "object"
+          },
+          "Capacity": {
+            "description": "Inputs and result of the two-limit seat calculation.",
+            "properties": {
+              "available": {
+                "description": "Minimum remaining seats after pending, before this request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "connections": {
+                "description": "Occupied connections.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "limit": {
+                "description": "Total connection cap.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participant_limit": {
+                "description": "Optional participant cap.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "participants": {
+                "description": "Occupied participants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pending": {
+                "description": "Pending seats charged to both limits.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requested": {
+                "description": "Seats requested together.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "weight": {
+                "description": "Lobby weight, with zero meaning blocked.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "limit",
+              "connections",
+              "participant_limit",
+              "participants",
+              "pending",
+              "requested",
+              "available",
+              "weight"
+            ],
+            "type": "object"
+          },
+          "Outcome": {
+            "description": "A local selection is advisory until admission succeeds.",
+            "oneOf": [
+              {
+                "const": "selected",
+                "description": "Eligible destination found.",
+                "type": "string"
+              },
+              {
+                "const": "no_destination",
+                "description": "No admission. An authorized client may wait in limbo.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rank": {
+            "description": "Exact utilization fraction used to compare eligible replicas.\nLobby ratios sort ascending, game ratios descending, then by stable ID.",
+            "properties": {
+              "denominator": {
+                "description": "Relevant limit multiplied by the lobby weight, or the game limit.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lobby": {
+                "description": "Lobbies sort before games when both classes are allowed.",
+                "type": "boolean"
+              },
+              "used": {
+                "description": "Occupied plus pending seats for the relevant limit.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "lobby",
+              "used",
+              "denominator"
+            ],
+            "type": "object"
+          },
+          "Rejected": {
+            "description": "One excluded candidate and its seat calculation.",
+            "properties": {
+              "capacity": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Capacity",
+                "description": "Capacity at evaluation time."
+              },
+              "reason": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Rejection",
+                "description": "First reason it could not be used."
+              },
+              "target": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Target",
+                "description": "Candidate lifetime."
+              }
+            },
+            "required": [
+              "target",
+              "reason",
+              "capacity"
+            ],
+            "type": "object"
+          },
+          "Rejection": {
+            "description": "First failing eligibility check, in a fixed order.",
+            "oneOf": [
+              {
+                "const": "no_rule",
+                "description": "No policy clause matched.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "Policy explicitly denies this request.",
+                "type": "string"
+              },
+              {
+                "const": "group",
+                "description": "Not the requested or permitted group.",
+                "type": "string"
+              },
+              {
+                "const": "instance",
+                "description": "Not the requested or permitted replica.",
+                "type": "string"
+              },
+              {
+                "const": "excluded",
+                "description": "Already attempted, or the current source.",
+                "type": "string"
+              },
+              {
+                "const": "kind",
+                "description": "Wrong destination class.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Lease is no longer live.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "Admissions closed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Failed runtime or process.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "Operator, maintenance or access block.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "Offline node or generation.",
+                "type": "string"
+              },
+              {
+                "const": "unready",
+                "description": "Not ready for play.",
+                "type": "string"
+              },
+              {
+                "const": "protocol",
+                "description": "Incompatible Java protocol.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "Incompatible content release.",
+                "type": "string"
+              },
+              {
+                "const": "phase",
+                "description": "Incompatible game phase.",
+                "type": "string"
+              },
+              {
+                "const": "unknown_occupancy",
+                "description": "Missing a required count.",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "description": "Insufficient capacity for this whole request.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "Stable identity, independent of directory iteration order or endpoint.",
+            "properties": {
+              "generation": {
+                "description": "Exact replica lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "replica": {
+                "description": "Replica ID.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "replica",
+              "generation"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Explanation returned by both the live evaluator and the simulator.",
+        "properties": {
+          "alternatives": {
+            "description": "Other eligible targets in selection order, distinct from lobby recovery.",
+            "items": {
+              "$ref": "#/components/schemas/routing.simulate.Output/$defs/Alternative"
+            },
+            "type": "array"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Capacity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seat calculation for the selected destination."
+          },
+          "fallback_order": {
+            "description": "Eligible lobbies in retry order, excluding the selected replica.",
+            "items": {
+              "$ref": "#/components/schemas/routing.simulate.Output/$defs/Target"
+            },
+            "type": "array"
+          },
+          "fallback_rule": {
+            "description": "Rule used for recovery if the selected destination fails.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "matched_rule": {
+            "description": "First matching clause, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/routing.simulate.Output/$defs/Outcome",
+            "description": "Selection or explicit failure."
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Rank"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selected utilization fraction, before admitting this request."
+          },
+          "rejected": {
+            "description": "Every ineligible candidate, in stable ID order.",
+            "items": {
+              "$ref": "#/components/schemas/routing.simulate.Output/$defs/Rejected"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "Active publication.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Target"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Destination to prepare."
+          }
+        },
+        "required": [
+          "revision",
+          "matched_rule",
+          "outcome",
+          "selected",
+          "capacity",
+          "rank",
+          "alternatives",
+          "rejected",
+          "fallback_rule",
+          "fallback_order"
+        ],
+        "title": "Decision",
+        "type": "object"
       },
       "sanction.explain.Input": {
         "$defs": {
@@ -56385,6 +58644,480 @@
         ],
         "summary": "Inspect built-in and custom roles",
         "x-capability": "auth.admin",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/routing.policy.get": {
+      "post": {
+        "description": "Read the active routing rules and revision for a network",
+        "operationId": "routing.policy.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/routing.policy.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/routing.policy.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the active routing rules and revision for a network",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/routing.policy.history": {
+      "post": {
+        "description": "List published routing revisions, newest first",
+        "operationId": "routing.policy.history",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/routing.policy.history.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/routing.policy.history.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List published routing revisions, newest first",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/routing.policy.publish": {
+      "post": {
+        "description": "Publish validated routing rules if the active revision still matches",
+        "operationId": "routing.policy.publish",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/routing.policy.publish.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/routing.policy.publish.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Publish validated routing rules if the active revision still matches",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/routing.policy.validate": {
+      "post": {
+        "description": "Compile proposed routing rules and report field errors without publishing",
+        "operationId": "routing.policy.validate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/routing.policy.validate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/routing.policy.validate.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Compile proposed routing rules and report field errors without publishing",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/routing.simulate": {
+      "post": {
+        "description": "Explain a join or move against the current directory without changing counters, tickets or reservations",
+        "operationId": "routing.simulate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/routing.simulate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/routing.simulate.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Explain a join or move against the current directory without changing counters, tickets or reservations",
+        "x-capability": "network.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

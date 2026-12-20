@@ -15,9 +15,9 @@ use std::{
 use atoll_api::Api;
 use atoll_auth::Authenticator;
 use atoll_control::{
-    Assignment, Group, GroupRef, Instance, Intent, Phase, RUNTIME_LEASE, Shutdown,
+    Assignment, Group, GroupRef, Instance, Intent, Phase, RoutingPublication, Shutdown,
 };
-use atoll_ops::Registry;
+use atoll_ops::{Applied, Registry};
 use atoll_proxy::{Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot};
 use atoll_store::{EventStream, ReadTransaction, Storage, Subscription};
 use atoll_types::{ApiError, ErrorCode, GroupId, Timestamp};
@@ -222,31 +222,23 @@ async fn instances(
 }
 
 fn backend(instance: &Instance, started: Timestamp, now: Timestamp) -> Backend {
-    let a = &instance.assignment;
-    let runtime = instance
-        .serving_runtime(now)
-        .filter(|r| r.capabilities.contains("velocity") && r.capabilities.contains("java"));
-    // Keep a temporarily unready lifetime in the feed. A removed generation
-    // cannot reappear in a DirectoryPublisher. Only this proxy owns sessions
-    // on the loopback lobby, so its local assignments already include every
-    // connected player. Charging the heartbeat count too would double count.
-    let mut backend = Backend::ready(
-        &a.id.to_string(),
-        a.generation,
-        (Ipv4Addr::LOCALHOST, a.port).into(),
-        runtime
-            .filter(|r| r.has_capacity())
-            .map_or(0, |r| r.connection_limit.min(r.participant_limit)),
-    );
-    backend.lease_until = instance
-        .runtime_at
-        .filter(|at| *at >= started)
-        .and_then(|at| at.checked_add(RUNTIME_LEASE))
-        .and_then(|at| u64::try_from(at.into_jiff().as_second()).ok());
-    backend.ready = runtime.is_some() && backend.lease_until.is_some();
-    backend.draining = a.intent != Intent::Run;
-    backend.release = runtime.and_then(|r| r.release).map(|id| id.to_string());
-    backend
+    let mut replica = instance.routing_replica(now);
+    // Keep the generation visible, but require a heartbeat since this start.
+    replica.ready &= instance.runtime_at.is_some_and(|at| at >= started);
+    Backend::from_replica(
+        replica,
+        (Ipv4Addr::LOCALHOST, instance.assignment.port).into(),
+    )
+}
+
+async fn publication(registry: &Registry, seed: &Seed) -> Result<RoutingPublication, ApiError> {
+    seed::read(
+        registry,
+        &seed.context,
+        "routing.policy.get",
+        json!({"network_id": seed.network_id}),
+    )
+    .await
 }
 
 async fn supervise(
@@ -264,6 +256,7 @@ async fn supervise(
     let mut announced = false;
     let mut reconciled = false;
     let mut revision = 0;
+    let mut policy = Arc::new(publication(registry, seed).await?.compile()?);
     loop {
         if node.exited()? {
             if launched.elapsed() > Duration::from_secs(60) {
@@ -278,15 +271,24 @@ async fn supervise(
             launched = Instant::now();
             failures += 1;
         }
-        let list = instances(registry, seed, Some(seed.group_id)).await?;
+        let mut list = instances(registry, seed, None).await?;
         let now = Timestamp::now();
         let backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
-        let ready = backends.iter().any(|b| b.ready);
+        // Startup and local status still describe the provisioned lobby only.
+        let ready = list
+            .iter()
+            .zip(&backends)
+            .any(|(i, b)| i.assignment.group_id == seed.group_id && b.ready);
+        list.retain(|i| i.assignment.group_id == seed.group_id);
         revision += 1;
         publisher
-            .replace(Snapshot::new(revision, backends).map_err(proxy_error)?)
+            .replace(
+                Snapshot::new(revision, backends)
+                    .map_err(proxy_error)?
+                    .with_policy(policy.clone()),
+            )
             .map_err(proxy_error)?;
-        status.update(seed, node.pid(), &list, ready)?;
+        status.update(seed, node.pid(), &list, ready, policy.revision())?;
         if !announced {
             if ready || seed.desired == 0 {
                 status.announce(seed)?;
@@ -327,7 +329,15 @@ async fn supervise(
         tokio::select! {
             result = node.wait() => result?,
             event = changes.recv() => {
-                event?.ok_or_else(|| unavailable("Control event stream stopped"))?;
+                let event = event?.ok_or_else(|| unavailable("Control event stream stopped"))?;
+                if event.topic == Applied::TOPIC && event.payload["operation"] == "routing.policy.publish" {
+                    // Always reload the latest head. Replayed notifications can
+                    // skip revisions but cannot roll back a newer directory.
+                    let active = publication(registry, seed).await?;
+                    if active.revision > policy.revision() {
+                        policy = Arc::new(active.compile()?);
+                    }
+                }
             }
             () = sleep(Duration::from_secs(10)) => {}
         }

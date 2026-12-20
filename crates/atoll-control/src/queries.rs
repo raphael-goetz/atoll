@@ -6,8 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Assignment, Boundary, Environment, Group, Manifest, Network, Node, NodeHealth, Phase, Query,
-    RuntimeReport, Template, Transition, forbidden, invalid,
+    Assignment, Boundary, Environment, Group, GroupKind, Manifest, Network, Node, NodeHealth,
+    Phase, Query, RuntimeReport, Template, Transition, forbidden, invalid,
     repository::{HISTORY, NETWORKS, Snapshot},
 };
 
@@ -95,8 +95,14 @@ pub struct Instance {
     /// Current desired placement.
     #[serde(flatten)]
     pub assignment: Assignment,
+    /// Assigned workload role. Absent on older directory snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_kind: Option<GroupKind>,
     /// Latest matching observation.
     pub phase: Phase,
+    /// Last matching live sample in the newest heartbeat, even if its lease has expired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_at: Option<Timestamp>,
     /// Latest live server-link observation for this generation, including full servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<RuntimeReport>,
@@ -121,6 +127,17 @@ impl Query for ListInstances {
     type Output = Vec<Instance>;
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        self.at(tx, scope, Timestamp::now())
+    }
+}
+
+impl ListInstances {
+    pub(crate) fn at(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Vec<Instance>, ApiError> {
         match self.group_id {
             Some(id) => scope.group(self.network_id, id)?,
             None => scope.network(self.network_id)?,
@@ -131,11 +148,12 @@ impl Query for ListInstances {
         }
         let mut instances = Vec::new();
         let mut latest = BTreeMap::new();
-        let now = Timestamp::now();
         for a in s.desired.assignments.into_values() {
             if self.group_id.is_none_or(|id| id == a.group_id) {
                 let mut instance = Instance {
+                    group_kind: s.desired.groups.get(&a.group_id).map(|group| group.kind),
                     phase: a.phase(&s.observed),
+                    live_at: None,
                     runtime: None,
                     runtime_at: None,
                     transitions: tx
@@ -158,10 +176,13 @@ impl Query for ListInstances {
                         ),
                     };
                     if let Some(sample) = sample.as_ref()
-                        && let Some(runtime) = instance.current_runtime(sample, now)
+                        && let Some(health) = instance.live_health(sample)
                     {
-                        instance.runtime = Some(runtime.clone());
-                        instance.runtime_at = Some(sample.at);
+                        instance.live_at = Some(sample.at);
+                        if let Some(runtime) = health.current_runtime(sample.at, now) {
+                            instance.runtime = Some(runtime.clone());
+                            instance.runtime_at = Some(sample.at);
+                        }
                     }
                 }
                 instances.push(instance);

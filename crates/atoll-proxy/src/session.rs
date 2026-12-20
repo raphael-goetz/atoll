@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use atoll_routing::Purpose;
 use atoll_wire::{
     WireError, limbo,
     switch::{self, BackendPacket, ClientPacket, ClientState},
@@ -15,7 +16,7 @@ use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
 use crate::{
-    Backend, Profile, Proxy, ProxyError, SwitchError,
+    Profile, Proxy, ProxyError, SwitchError,
     configuration::Client,
     control::{Registration, Request},
     placement::{ATTEMPTS, Target},
@@ -26,6 +27,7 @@ use crate::{
 
 pub(super) struct Session<'a> {
     profile: Profile,
+    host: String,
     ip: IpAddr,
     registration: Registration,
     play: Play<'a>,
@@ -57,6 +59,7 @@ impl<'a> Session<'a> {
         ip: IpAddr,
         registration: Registration,
         target: Target<'a>,
+        host: String,
     ) -> Result<Self, ProxyError> {
         let client = Client {
             link,
@@ -73,6 +76,7 @@ impl<'a> Session<'a> {
                 waiting: None,
             },
             profile,
+            host,
             ip,
             registration,
             recent: Vec::new(),
@@ -80,7 +84,8 @@ impl<'a> Session<'a> {
         };
         match session.play.enter().await {
             Err(ProxyError::Backend) => session.recover(true).await?,
-            result => result?,
+            Ok(()) => session.confirm(),
+            Err(error) => return Err(error),
         }
         Ok(session)
     }
@@ -107,9 +112,16 @@ impl<'a> Session<'a> {
 
     async fn move_to(&mut self, request: Option<Request>) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
-        let replica = request.as_ref().map(|r| r.replica.as_str());
         let started = Instant::now();
-        if replica.is_none() {
+        let mut route = proxy.route_request(self.profile.id, &self.host, Purpose::StaffMove);
+        if let Some(ref directed) = request {
+            if let Err(failure) = directed.check(&proxy.switches, None) {
+                Self::report(request, Err(failure));
+                return Ok(());
+            }
+            directed.apply(&mut route);
+        } else {
+            route = route.fallback();
             proxy.metrics.retries.increment(1);
             if let Some(waiting) = &mut self.play.waiting {
                 waiting.later();
@@ -120,64 +132,63 @@ impl<'a> Session<'a> {
             .target
             .server
             .as_ref()
-            .map(|s| &s.assignment.backend);
-        let cursor = if replica.is_none() {
-            self.play.waiting.as_ref().map_or(0, |w| w.cursor)
+            .map(|s| s.assignment.backend.endpoint);
+        let failed = if request.is_none() {
+            self.recent.as_slice()
         } else {
-            0
+            &[]
         };
-        let assignment = proxy.assign_from(cursor, |b| match replica {
-            Some(name) => b.replica == name && source.is_none_or(|old| old.endpoint != b.endpoint),
-            None => b.lobby && !self.excluded(b),
-        });
-        let result = match assignment {
-            Ok(assignment) => {
-                if replica.is_none()
-                    && let Some(waiting) = &mut self.play.waiting
-                {
-                    // A long prefix of broken endpoints must not starve
-                    // a healthy lobby beyond the immediate fallback budget.
-                    waiting.cursor = assignment.index + 1;
-                }
-                let key = (
-                    assignment.backend.replica.clone(),
-                    assignment.backend.generation,
-                );
-                let prepare = proxy.prepare(assignment, &self.profile, self.ip);
-                match self.play.relay(prepare).await {
-                    Ok(Ok((target, _))) => target.check().map(|()| target),
-                    Ok(Err(ProxyError::Refused(reason))) if replica.is_none() => {
-                        return self
-                            .play
-                            .client
-                            .kick(limbo::disconnect(&reason)?, false)
-                            .await;
-                    }
-                    Ok(Err(error)) => {
-                        if replica.is_none() {
-                            self.remember(key);
-                        }
-                        Err(error)
-                    }
-                    Err(error) => {
-                        Self::report(request, Err(SwitchError::Unavailable));
-                        if matches!(error, ProxyError::Backend) {
-                            return self.recover(false).await;
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-            Err(error) => {
-                if replica.is_none() {
+        let assignment = match proxy.assign(route, source, failed) {
+            Ok(assignment) => assignment,
+            Err(failure) => {
+                if request.is_none() {
                     self.recent.clear();
+                } else {
+                    proxy.metrics.switch_failures.increment(1);
+                }
+                Self::report(request, Err(failure));
+                return Ok(());
+            }
+        };
+        if let Some(ref directed) = request
+            && let Err(failure) = directed.check(&proxy.switches, Some(&assignment.backend))
+        {
+            Self::report(request, Err(failure));
+            return Ok(());
+        }
+        self.registration.moving();
+        let key = (
+            assignment.backend.replica.clone(),
+            assignment.backend.generation,
+        );
+        let prepare = proxy.prepare(assignment, &self.profile, self.ip);
+        let result = match self.play.relay(prepare).await {
+            Ok(Ok((target, _))) => target.check().map(|()| target),
+            Ok(Err(ProxyError::Refused(reason))) if request.is_none() => {
+                return self
+                    .play
+                    .client
+                    .kick(limbo::disconnect(&reason)?, false)
+                    .await;
+            }
+            Ok(Err(error)) => {
+                if request.is_none() {
+                    self.remember(key);
                 }
                 Err(error)
+            }
+            Err(error) => {
+                Self::report(request, Err(SwitchError::Unavailable));
+                if matches!(error, ProxyError::Backend) {
+                    return self.recover(false).await;
+                }
+                return Err(error);
             }
         };
         let target = match result {
             Ok(target) => target,
             Err(error) => {
+                self.confirm();
                 if request.is_some() {
                     proxy.metrics.switch_failures.increment(1);
                     tracing::debug!("Destination preparation failed, preserving current session");
@@ -192,6 +203,16 @@ impl<'a> Session<'a> {
             }
         };
 
+        if let Some(ref directed) = request
+            && let Err(failure) = directed.check(
+                &proxy.switches,
+                target.server.as_ref().map(|s| &s.assignment.backend),
+            )
+        {
+            self.confirm();
+            Self::report(request, Err(failure));
+            return Ok(());
+        }
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
         tokio::select! {
@@ -203,6 +224,7 @@ impl<'a> Session<'a> {
         self.play.target = target;
         match self.play.enter().await {
             Ok(()) => {
+                self.confirm();
                 self.since = Instant::now();
                 proxy.metrics.switches.increment(1);
                 tracing::debug!(
@@ -231,21 +253,26 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn excluded(&self, backend: &Backend) -> bool {
-        self.recent
-            .iter()
-            .any(|(name, generation)| *name == backend.replica && *generation == backend.generation)
+    fn confirm(&mut self) {
+        let destination = self.play.target.server.as_mut().map(|server| {
+            server.assignment.confirm();
+            &server.assignment.backend
+        });
+        self.registration.confirm(destination);
     }
 
     fn remember(&mut self, key: (String, u64)) {
-        if self.recent.len() > ATTEMPTS {
-            self.recent.remove(0);
+        // Keep the entire failed prefix until a limbo retry exhausts the
+        // directory. Otherwise a small set of dead endpoints can starve it.
+        if self.recent.len() >= 4096 {
+            self.recent.clear();
         }
         self.recent.push(key);
     }
 
     async fn recover(&mut self, mut failed_config: bool) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
+        self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
         tracing::debug!(failed_config, "Starting lobby fallback");
         if self.since.elapsed() >= Duration::from_secs(10) {
@@ -268,8 +295,11 @@ impl<'a> Session<'a> {
             }
             let target = if attempt < ATTEMPTS
                 && self.recent.len() <= ATTEMPTS
-                && let Ok(assignment) = proxy.assign(|b| b.lobby && !self.excluded(b))
-            {
+                && let Ok(assignment) = proxy.assign(
+                    proxy.route_request(self.profile.id, &self.host, Purpose::Fallback),
+                    None,
+                    &self.recent,
+                ) {
                 let key = (
                     assignment.backend.replica.clone(),
                     assignment.backend.generation,
@@ -298,10 +328,12 @@ impl<'a> Session<'a> {
             self.play.target = target;
             match self.play.enter().await {
                 Err(ProxyError::Backend) => failed_config = true,
-                result => {
+                Ok(()) => {
+                    self.confirm();
                     self.since = Instant::now();
-                    return result;
+                    return Ok(());
                 }
+                Err(error) => return Err(error),
             }
         }
         Err(ProxyError::Backend)

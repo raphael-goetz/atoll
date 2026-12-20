@@ -15,6 +15,8 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
 | `network.scale` | `group.scale`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
 | `network.read` | `node.health` | Installation or matching network |
+| `network.read` | `routing.policy.get`, `routing.policy.history`, `routing.policy.validate`, `routing.simulate` | Installation or matching network |
+| `network.write` | `routing.policy.publish` | Installation or matching network. A protected environment requires `ops.production` approval. |
 | `node.assignments` | `node.assignments`, `node.artifact` | Enrolled credential and exact network. Artifact reads require a direct pin of a current running assignment. |
 | `node.report` | `node.enroll` | Pre-authorized bootstrap credential for this host and network |
 | `node.report` | `node.report`, `node.heartbeat` | Enrolled credential, exact network and assigned lifetimes |
@@ -44,6 +46,26 @@ operation grant. The agent can then apply the confirmed plan. See the
 Use ordered batches for independent changes. A placement plan binds the
 network's desired and observed revisions. If an earlier step changes these
 revisions, inspect the committed receipts and replan against the new state.
+
+## Route new arrivals
+
+Read `routing.policy.get` with `network_id`. Revision zero is the built-in
+policy. Submit a complete ordered `policy` with the network ID to
+`routing.policy.validate` for field diagnostics. To publish, include
+`expected_revision` from the last read and follow the review process above.
+The [publication transaction](src/routing.rs) compiles the replacement
+before advancing the head. All published revisions can be read newest first
+through `routing.policy.history`. Use the last returned revision as `before`
+for the next page. Restore an older policy by publishing it as a new revision.
+
+Use `routing.simulate` with the network ID and a hypothetical `request` to
+inspect a decision. For managed replicas, use the group and instance IDs
+from `instance.list` as `group` and `instance`. The control plane reads the
+policy and directory in one snapshot. It retains lease evidence for expired
+replicas and excludes unconfirmed runtimes. An authenticated runtime can
+report a `game_phase` such as `waiting`. A process serving players can still
+be waiting for a round to start, so occupancy never determines the game phase.
+Simulation leaves admission state unchanged. A selected target grants no seat.
 
 ## Bring up a desired group
 

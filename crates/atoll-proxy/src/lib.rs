@@ -12,6 +12,7 @@ mod directory;
 mod forwarding;
 mod metrics;
 mod placement;
+mod routing;
 mod session;
 mod transport;
 mod waiting;
@@ -30,6 +31,7 @@ use std::{
 };
 
 use atoll_observe::{MetricError, Registry};
+use atoll_routing::{Purpose, RouteRequest};
 use atoll_wire::{
     PROTOCOL_VERSION, WireError,
     edge::{self, Intent},
@@ -46,11 +48,12 @@ use uuid::Uuid;
 use auth::RsaKeys;
 pub use auth::{AuthError, MojangVerifier, Profile, Property, SessionVerifier, Verification};
 pub use config::ProxyConfig;
-pub use control::{SwitchError, SwitchHandle};
+pub use control::{MoveResolver, ResolvedPlayers, SwitchError, SwitchHandle};
 pub use directory::{
     Backend, BackendDirectory, DirectoryPublisher, LiveDirectory, Snapshot, StaticDirectory,
 };
 use metrics::Metrics;
+use routing::{Assignment, LocalPressure};
 use session::Session;
 use transport::{Link, Phase, Side};
 
@@ -110,11 +113,14 @@ pub trait AdmissionPolicy: Send + Sync {
     }
 }
 
+type RoutingContext = dyn Fn(Uuid) -> RouteRequest + Send + Sync;
+
 /// One listener's state. Dropping its [`Proxy::serve`] future cancels its connections.
 pub struct Proxy {
     config: ProxyConfig,
     secret: String,
     directory: Arc<dyn BackendDirectory>,
+    routing_context: Option<Arc<RoutingContext>>,
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
     rsa: Option<RsaKeys>,
@@ -123,13 +129,7 @@ pub struct Proxy {
     switches: SwitchHandle,
     waiting: Mutex<Vec<Uuid>>,
     // Local pressure only. Cross-proxy reservations belong to atoll-routing.
-    assigned: Mutex<HashMap<(String, u64), u32>>,
-}
-
-struct Assignment<'a> {
-    proxy: &'a Proxy,
-    backend: Backend,
-    index: usize,
+    assigned: Mutex<HashMap<(String, u64), LocalPressure>>,
 }
 
 struct Online<'a>(&'a AtomicU32);
@@ -137,23 +137,6 @@ struct Online<'a>(&'a AtomicU32);
 impl Drop for Online<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Relaxed);
-    }
-}
-
-impl Drop for Assignment<'_> {
-    fn drop(&mut self) {
-        let mut assigned = self
-            .proxy
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (self.backend.replica.clone(), self.backend.generation);
-        if let Some(count) = assigned.get_mut(&key) {
-            *count -= 1;
-            if *count == 0 {
-                assigned.remove(&key);
-            }
-        }
     }
 }
 
@@ -177,6 +160,7 @@ impl Proxy {
             config,
             secret,
             directory,
+            routing_context: None,
             verifier,
             policy: None,
             rsa,
@@ -254,60 +238,6 @@ impl Proxy {
         }
     }
 
-    fn assign(&self, eligible: impl Fn(&Backend) -> bool) -> Result<Assignment<'_>, ProxyError> {
-        self.assign_from(0, eligible)
-    }
-
-    fn assign_from(
-        &self,
-        start: usize,
-        eligible: impl Fn(&Backend) -> bool,
-    ) -> Result<Assignment<'_>, ProxyError> {
-        let view = self.directory.snapshot();
-        let entries = view.backends();
-        let start = start.min(entries.len());
-        let mut assigned = self
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for index in (start..entries.len()).chain(0..start) {
-            let b = &entries[index];
-            if !eligible(b) {
-                continue;
-            }
-            let key = (b.replica.clone(), b.generation);
-            let count = assigned.get(&key).copied().unwrap_or_default();
-            if b.available(count) {
-                assigned.insert(key, count + 1);
-                return Ok(Assignment {
-                    proxy: self,
-                    backend: b.clone(),
-                    index,
-                });
-            }
-        }
-        Err(ProxyError::Backend)
-    }
-
-    fn current(&self, selected: &Backend) -> bool {
-        let others = self
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(selected.replica.clone(), selected.generation))
-            .copied()
-            .unwrap_or_default()
-            .saturating_sub(1);
-        self.directory.snapshot().backends().iter().any(|b| {
-            b.replica == selected.replica
-                && b.generation == selected.generation
-                && b.endpoint == selected.endpoint
-                && b.lobby == selected.lobby
-                && b.release == selected.release
-                && b.available(others)
-        })
-    }
-
     async fn connection(&self, socket: TcpStream, ip: IpAddr) -> Result<(), ProxyError> {
         let started = Instant::now();
         let client = Link::new(socket, Side::Client, &self.metrics.client)?;
@@ -334,7 +264,8 @@ impl Proxy {
         mut client: Link,
         ip: IpAddr,
     ) -> Result<Option<Session<'a>>, ProxyError> {
-        match edge::handshake(&client.receive().await?)? {
+        let (intent, host) = edge::handshake_with_host(&client.receive().await?)?;
+        match intent {
             Intent::Status => {
                 client.transition(Phase::Status)?;
                 let packet = client.receive().await?;
@@ -368,7 +299,13 @@ impl Proxy {
         };
         let prepared = async {
             let registration = self.switches.register(&profile)?;
-            let target = self.initial(&profile, ip).await?;
+            let purpose = if registration.reconnect {
+                Purpose::Reconnect
+            } else {
+                Purpose::Join
+            };
+            let route = self.route_request(profile.id, &host, purpose);
+            let target = self.initial(&profile, ip, route).await?;
             Ok::<_, ProxyError>((registration, target))
         }
         .await;
@@ -397,7 +334,7 @@ impl Proxy {
             } => result?,
         };
         Ok(Some(
-            Session::start(self, client, profile, ip, registration, target).await?,
+            Session::start(self, client, profile, ip, registration, target, host).await?,
         ))
     }
 

@@ -3,6 +3,7 @@
 
 use std::{net::IpAddr, time::Duration};
 
+use atoll_routing::RouteRequest;
 use atoll_wire::{
     ConfigPacket, LoginPacket, PROTOCOL_VERSION, decode_config, decode_login, edge, limbo,
     serverbound,
@@ -11,7 +12,7 @@ use atoll_wire::{
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 
 use crate::{
-    Assignment, Backend, Profile, Proxy, ProxyError, forwarding, revoked,
+    Assignment, Profile, Proxy, ProxyError, forwarding, revoked,
     transport::{Link, Peer, Phase, Side},
 };
 
@@ -25,7 +26,7 @@ pub(super) struct Server<'a> {
 
 impl Server<'_> {
     pub(super) fn current(&self) -> bool {
-        self.assignment.proxy.current(&self.assignment.backend)
+        self.assignment.current()
     }
 
     pub(super) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
@@ -88,15 +89,18 @@ impl Proxy {
         &self,
         profile: &Profile,
         ip: IpAddr,
+        mut route: RouteRequest,
     ) -> Result<(Target<'_>, Vec<u8>), ProxyError> {
         let mut failed = Vec::new();
         for _ in 0..ATTEMPTS {
-            let Ok(assignment) =
-                self.assign(|b| (failed.is_empty() || b.lobby) && !failed.contains(&b.replica))
-            else {
+            let Ok(assignment) = self.assign(route.clone(), None, &failed) else {
                 break;
             };
-            failed.push(assignment.backend.replica.clone());
+            failed.push((
+                assignment.backend.replica.clone(),
+                assignment.backend.generation,
+            ));
+            route = route.fallback();
             match self.prepare(assignment, profile, ip).await {
                 Err(ProxyError::Backend) => continue,
                 result => return result,
@@ -140,7 +144,7 @@ impl Proxy {
             let (link, success, first) = tokio::select! {
                 biased;
                 () = revoked(&mut admission) => return Err(ProxyError::Denied),
-                result = self.forward(selected, profile, ip) => result?,
+                result = self.forward(&assignment, profile, ip) => result?,
             };
             let server = Server {
                 link,
@@ -160,14 +164,14 @@ impl Proxy {
 
     async fn forward(
         &self,
-        selected: &Backend,
+        assignment: &Assignment<'_>,
         profile: &Profile,
         ip: IpAddr,
     ) -> Result<(Peer, Vec<u8>, Vec<u8>), ProxyError> {
-        if !self.current(selected) {
+        if !assignment.current() {
             return Err(ProxyError::Backend);
         }
-        let endpoint = selected.endpoint;
+        let endpoint = assignment.backend.endpoint;
         let socket = TcpStream::connect(endpoint)
             .await
             .map_err(|_| ProxyError::Backend)?;
@@ -185,7 +189,7 @@ impl Proxy {
             .await?;
         let query = backend.receive().await?;
         check_refusal(&query)?;
-        if !self.current(selected) {
+        if !assignment.current() {
             return Err(ProxyError::Backend);
         }
         // A missing or malformed forwarding query fails closed. Transport

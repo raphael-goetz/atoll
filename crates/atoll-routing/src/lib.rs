@@ -1,4 +1,15 @@
-//! Routing rules, registry snapshots, seat reservations, admission queues and party-aware
-//! matchmaking.
+//! Compiled, local routing decisions over an immutable directory capture.
 //!
-//! Roadmap steps 51–54 and 56.
+//! [CompiledPolicy::evaluate] is pure and can be replayed by the simulator.
+//! [CompiledPolicy::route] additionally records bounded, redacted telemetry.
+//! Selection never grants or reserves a seat.
+
+mod decision;
+mod metrics;
+mod model;
+mod policy;
+
+pub use decision::*;
+pub use metrics::RoutingMetrics;
+pub use model::*;
+pub use policy::{CompiledPolicy, FieldError, ValidationErrors};
