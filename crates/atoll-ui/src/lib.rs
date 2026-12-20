@@ -61,6 +61,8 @@ pub fn stylesheet() -> String {
         palette::CSS,
         shell::CSS,
         controls::CSS,
+        controls::checks::CSS,
+        controls::slider::CSS,
         data::CSS,
         panes::CSS,
     ]

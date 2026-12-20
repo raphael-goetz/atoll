@@ -4,12 +4,18 @@
 use crate::{Glyph, Icon};
 use dioxus::prelude::*;
 
+pub(crate) mod checks;
 mod choices;
 mod fields;
+mod number;
+pub(crate) mod slider;
 mod tabs;
 
+pub use checks::*;
 pub use choices::*;
 pub use fields::*;
+pub use number::*;
+pub use slider::*;
 pub use tabs::*;
 
 #[cfg(feature = "gallery")]
@@ -47,8 +53,16 @@ pub enum ButtonVariant {
     Neutral,
     /// Main next step for the current task.
     Primary,
+    /// Filled alternative action. Neutral remains its backwards-compatible spelling.
+    Secondary,
     /// Low-emphasis action on a neutral surface.
     Quiet,
+    /// Transparent toolbar action. Quiet has the same appearance.
+    Ghost,
+    /// Underlined action. Use `href` to navigate.
+    Link,
+    /// Raised face in a translucent frame for prominent play actions.
+    Game,
     /// Consequential action after review.
     Destructive,
 }
@@ -58,24 +72,32 @@ impl ButtonVariant {
         match self {
             Self::Neutral => "neutral",
             Self::Primary => "primary",
+            Self::Secondary => "secondary",
             Self::Quiet => "quiet",
+            Self::Ghost => "ghost",
+            Self::Link => "link",
+            Self::Game => "game",
             Self::Destructive => "destructive",
         }
     }
 }
 
-/// Native action, disclosure or toggle. Pass a verb such as “Saving” while pending.
-/// Pending buttons retain focus and ignore further activation. For unavailable actions
-/// pass `disabled` and use `described_by` to point to a visible explanation.
+/// Native action, disclosure or toggle. Set `href` for a navigation link.
+/// Pass a verb such as “Saving” in `pending`, or use `loading` for dots alone.
+/// Both retain focus and block activation. For unavailable actions pass `disabled`
+/// and use `described_by` to point to a visible explanation.
 #[component]
 pub fn Button(
     label: String,
-    on_press: EventHandler<()>,
+    #[props(default)] on_press: EventHandler<()>,
     #[props(default)] variant: ButtonVariant,
     #[props(default)] size: ControlSize,
     #[props(default)] disabled: bool,
     #[props(default)] icon_only: bool,
     #[props(default)] submit: bool,
+    #[props(default)] loading: bool,
+    #[props(default)] full_width: bool,
+    href: Option<String>,
     id: Option<String>,
     icon: Option<Glyph>,
     pending: Option<String>,
@@ -84,75 +106,127 @@ pub fn Button(
     controls: Option<String>,
     described_by: Option<String>,
 ) -> Element {
-    let busy = pending.is_some();
+    let busy = loading || pending.is_some();
+    let blocked = disabled || busy;
+    let dots_only = loading && pending.is_none();
     let square = icon_only && icon.is_some();
+    let full = full_width && !square;
     let mut tooltip_dismissed = use_signal(|| false);
     let mut activated_width = use_signal(|| None::<String>);
     // A namespaced property uses CSSOM under a strict CSP. Omit the
     // attribute entirely until a pending button has a measured width.
     let mut sizing = Vec::new();
-    if busy
+    if pending.is_some()
         && !square
+        && !full
         && let Some(width) = activated_width()
     {
         sizing.push(Attribute::new("inline-size", width, Some("style"), false));
     }
     let name = pending.as_deref().unwrap_or(&label);
-    let leading = if busy {
+    let accessible_name = if dots_only {
+        Some(format!("{label} · Loading"))
+    } else {
+        square.then(|| name.to_owned())
+    };
+    let leading = if pending.is_some() {
         Some(Glyph::Clock)
     } else if pressed == Some(true) {
         Some(Glyph::Check)
     } else {
         icon
     };
+    let content = rsx! {
+        if let Some(glyph) = leading { Icon { glyph } }
+        if !square {
+            span { class: "ui-btn-text",
+                if pending.is_some() {
+                    span { class: "ui-btn-reserve", aria_hidden: "true", "{label}" }
+                }
+                span { "{name}" }
+            }
+            if expanded.is_some() { Icon { glyph: Glyph::ChevronDown } }
+        }
+        if dots_only { span { class: "ui-btn-progress", aria_hidden: "true" } }
+    };
+    let game = variant == ButtonVariant::Game;
+    let class = if game {
+        "ui-btn ui-game-frame"
+    } else {
+        "ui-btn"
+    };
+    let face = if game {
+        rsx! { span { class: "ui-game-face", {content} } }
+    } else {
+        content
+    };
+    let dismiss_tip = move |event: KeyboardEvent| {
+        if square
+            && expanded != Some(true)
+            && !tooltip_dismissed()
+            && owns_key(&event)
+            && event.key() == Key::Escape
+        {
+            event.stop_propagation();
+            event.prevent_default();
+            tooltip_dismissed.set(true);
+        }
+    };
+    let activate = move |event: MouseEvent| {
+        if blocked {
+            event.prevent_default();
+            event.stop_propagation();
+        } else {
+            if !square && !full {
+                activated_width.set(button_width(&event));
+            }
+            on_press.call(());
+        }
+    };
+    let dismissed = (square && tooltip_dismissed()).then_some("true");
+    if let Some(url) = href {
+        return rsx! {
+            a {
+                class, id, href: (!blocked).then_some(url),
+                role: blocked.then_some("link"), tabindex: (busy && !disabled).then_some("0"),
+                "data-size": size.token(), "data-variant": variant.token(),
+                "data-square": square.then_some("true"), "data-full": full.then_some("true"),
+                "data-tip-dismissed": dismissed, "data-loading": dots_only.then_some("true"),
+                aria_label: accessible_name, aria_describedby: described_by,
+                aria_busy: busy.then_some("true"), aria_disabled: blocked.then_some("true"),
+                onclick: activate, onkeydown: dismiss_tip,
+                onpointerenter: move |_| tooltip_dismissed.set(false),
+                onfocus: move |_| tooltip_dismissed.set(false),
+                ..sizing,
+                {face}
+            }
+        };
+    }
     rsx! {
         button {
-            class: "ui-btn",
+            class,
             id,
             r#type: if submit && !busy { "submit" } else { "button" },
             "data-size": size.token(),
             "data-variant": variant.token(),
             "data-square": square.then_some("true"),
-            "data-tip-dismissed": (square && tooltip_dismissed()).then_some("true"),
+            "data-tip-dismissed": dismissed,
+            "data-full": full.then_some("true"),
+            "data-loading": dots_only.then_some("true"),
             disabled,
-            aria_label: square.then_some(name),
+            aria_label: accessible_name,
             aria_pressed: pressed.map(|v| v.to_string()),
             aria_expanded: expanded.map(|v| v.to_string()),
             aria_controls: controls,
             aria_busy: busy.then_some("true"),
             aria_disabled: busy.then_some("true"),
             aria_describedby: described_by,
-            onclick: move |event| {
-                if busy || disabled {
-                    event.prevent_default();
-                    event.stop_propagation();
-                } else {
-                    if !square {
-                        activated_width.set(button_width(&event));
-                    }
-                    on_press.call(());
-                }
-            },
+            onclick: activate,
             onpointerenter: move |_| tooltip_dismissed.set(false),
             onfocus: move |_| tooltip_dismissed.set(false),
-            onkeydown: move |event| {
-                if square && expanded != Some(true) && !tooltip_dismissed() && owns_key(&event) && event.key() == Key::Escape {
-                    event.stop_propagation();
-                    event.prevent_default();
-                    tooltip_dismissed.set(true);
-                }
-            },
+            onkeydown: dismiss_tip,
             ..sizing,
-            if let Some(glyph) = leading { Icon { glyph } }
-            if !square {
-                span { class: "ui-btn-text",
-                    if busy {
-                        span { class: "ui-btn-reserve", aria_hidden: "true", "{label}" }
-                    }
-                    span { "{name}" }
-                }
-                if expanded.is_some() { Icon { glyph: Glyph::ChevronDown } }
-            }
+            {face}
         }
     }
 }
@@ -169,7 +243,7 @@ fn button_width(_event: &MouseEvent) -> Option<String> {
             .target()?
             .dyn_into::<web_sys::Element>()
             .ok()?;
-        let button = target.closest("button").ok()??;
+        let button = target.closest(".ui-btn").ok()??;
         let width = button.get_bounding_client_rect().width();
         Some(format!("{width}px"))
     }
@@ -252,46 +326,101 @@ pub(crate) fn focus(_id: &str) {
 }
 
 pub(crate) const CSS: &str = r#"
-.ui-btn, .ui-field {
+.ui-btn, .ui-field, .ui-tabs {
     --control-height:var(--size-md);
     --control-padding:calc(var(--space-3) + var(--space-half));
 }
-:is(.ui-btn,.ui-field)[data-size=sm] { --control-height:var(--size-sm); --control-padding:var(--space-3) }
-:is(.ui-btn,.ui-field)[data-size=lg] { --control-height:var(--size-lg); --control-padding:var(--space-4) }
-.ui-btn, .ui-tab, .ui-field label {
-    font:var(--type-label); letter-spacing:var(--tracking-label);
+:is(.ui-btn,.ui-field,.ui-tabs)[data-size=sm] { --control-height:var(--size-sm); --control-padding:var(--space-3) }
+:is(.ui-btn,.ui-field,.ui-tabs)[data-size=lg] { --control-height:var(--size-lg); --control-padding:var(--space-4) }
+.ui-btn, .ui-tab, .ui-field > label, .ui-field-label, .ui-field-inline > label {
+    font:400 1rem/1.25 var(--font-pixel,ui-monospace),monospace;
+    letter-spacing:var(--tracking-label); text-transform:uppercase;
+}
+.ui-btn, .ui-game-face {
+    display:inline-flex; align-items:center; justify-content:center; gap:var(--space-2);
+    position:relative; padding:var(--space-1) var(--control-padding);
 }
 .ui-btn {
-    display:inline-flex; align-items:center; justify-content:center; gap:var(--space-2);
     min-block-size:var(--control-height); max-inline-size:100%; min-inline-size:var(--size-sm);
-    padding:var(--space-1) var(--control-padding); position:relative; cursor:pointer;
-    color:var(--text); background:var(--surface); border:var(--stroke-hairline) solid var(--edge);
-    border-radius:var(--radius-control); overflow-wrap:anywhere; text-align:center;
+    cursor:pointer; color:var(--text); background:var(--card,var(--raised));
+    border:var(--stroke-hairline) solid var(--card-edge,var(--border)); border-radius:0;
+    overflow-wrap:anywhere; text-align:center; text-decoration:none;
 }
 .ui-btn-text { display:grid; min-inline-size:0 }
 .ui-btn-text > span { grid-area:1 / 1 }
 .ui-btn-reserve { visibility:hidden }
-.ui-btn[data-square] { inline-size:var(--control-height); block-size:var(--control-height); padding:0; flex:none; anchor-scope:--ui-tip; anchor-name:--ui-tip }
-.ui-btn[data-variant=quiet] { border-color:transparent; background:transparent }
-.ui-btn:is(:hover,.ui-preview-hover > *):enabled { background:var(--raised) }
-.ui-btn[data-variant=neutral]:is(:hover,.ui-preview-hover > *):enabled { border-color:var(--accent) }
-.ui-btn:is(:active,.ui-preview-press > *):enabled { background:var(--selected) }
-.ui-btn[data-variant=neutral]:is(:active,.ui-preview-press > *):enabled { border-color:var(--accent) }
-.ui-btn[data-variant=primary]:enabled { color:var(--on-action); background:var(--action); border-color:var(--action-edge) }
-.ui-btn[data-variant=primary]:is(:hover,.ui-preview-hover > *):enabled { background:var(--action-hover) }
-.ui-btn[data-variant=primary]:is(:active,.ui-preview-press > *):enabled { background:var(--action-pressed) }
-.ui-btn[data-variant=destructive]:enabled { background:var(--danger-soft); color:var(--danger); border-color:var(--danger) }
-.ui-btn[data-variant=destructive]:is(:hover,.ui-preview-hover > *):enabled { box-shadow:inset 0 0 0 1px }
-.ui-btn[data-variant=destructive]:is(:active,.ui-preview-press > *):enabled { box-shadow:inset 0 0 0 2px }
-.ui-btn[aria-pressed=true]:enabled { color:var(--accent); background:var(--selected); border-color:var(--accent) }
+.ui-btn[data-full] { inline-size:100% }
+.ui-btn[data-square] {
+    inline-size:var(--control-height); block-size:var(--control-height);
+    padding:0; flex:none; anchor-scope:--ui-tip; anchor-name:--ui-tip;
+}
+.ui-btn:is([data-variant=quiet],[data-variant=ghost],[data-variant=link]) {
+    border-color:transparent; background:transparent;
+}
+.ui-btn[data-variant=link] { color:var(--accent); text-decoration:underline; text-underline-offset:0.25em }
+.ui-btn[data-variant=primary] { color:var(--on-action); background:var(--action); border-color:var(--action-edge) }
+.ui-btn[data-variant=destructive] {
+    background:var(--tag-red,#bb2437); border-color:var(--tag-red,#bb2437); color:var(--on-tag-red,white);
+}
+.ui-btn[aria-pressed=true] { color:var(--accent); background:var(--selected); border-color:var(--accent) }
+.ui-btn:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) {
+    border-color:var(--edge-strong,var(--text));
+}
+.ui-btn:is([data-variant=quiet],[data-variant=ghost],[data-variant=link]):not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) {
+    background:var(--card,var(--raised));
+}
+.ui-btn[data-variant=primary]:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) { background:var(--action-hover) }
+.ui-btn:not(:disabled,[aria-disabled=true],[data-variant=game]):is(:active,.ui-preview-press > *) {
+    color:var(--accent); background:var(--selected); border-color:var(--accent);
+}
+.ui-btn[data-variant=primary]:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *) {
+    background:var(--action-pressed); color:var(--on-action); border-color:var(--action-edge);
+}
+.ui-btn[data-variant=destructive]:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *) {
+    color:var(--danger); background:var(--danger-soft); border-color:var(--danger);
+}
+
+/* Swap the frame's bottom space to the top without moving the hit target. */
+.ui-btn.ui-game-frame {
+    --game-depth:var(--space-1h);
+    --game-height:calc(var(--control-height) + var(--space-4));
+    min-block-size:var(--game-height); align-items:stretch; padding:0 0 var(--game-depth);
+    background:var(--game-frame,rgb(24 89 184 / 0.4)); border:var(--stroke-strong,2px) solid var(--card-edge,var(--border));
+    transition:padding var(--motion-base) var(--ease-standard), border-color var(--motion-base) var(--ease-standard);
+}
+.ui-game-face {
+    flex:auto; color:white; background:var(--game-accent,#1859b8);
+    border:var(--stroke-strong,2px) solid var(--game-face-edge,rgb(255 255 255 / 0.4));
+    text-shadow:var(--shadow-pixel-text,2px 2px 0 rgb(0 0 0 / 0.5));
+}
+.ui-game-frame[data-square] { inline-size:var(--game-height); block-size:var(--game-height) }
+.ui-btn[data-square] .ui-game-face { padding:0 }
+.ui-btn:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) .ui-game-face { border-color:white }
+.ui-game-frame:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *) {
+    padding-block:var(--game-depth) 0;
+}
 .ui-btn[aria-busy=true] { cursor:progress }
+.ui-btn[data-loading] :is(.ui-icon,.ui-btn-text) { visibility:hidden }
+.ui-btn-progress { position:absolute; inset:0; margin:auto }
+.ui-btn[aria-busy=true]:not([data-loading]) .ui-icon:first-child path { visibility:hidden }
+.ui-btn-progress, .ui-btn[aria-busy=true]:not([data-loading]) .ui-icon:first-child {
+    inline-size:16px; block-size:16px;
+    background:linear-gradient(currentColor 0 0) 0 50% / 4px 4px no-repeat,
+        linear-gradient(currentColor 0 0) 50% 50% / 4px 4px no-repeat,
+        linear-gradient(currentColor 0 0) 100% 50% / 4px 4px no-repeat;
+    animation:ui-progress-dots 900ms steps(3,end) infinite;
+}
+@keyframes ui-progress-dots {
+    0% { clip-path:inset(0 12px 0 0) }
+    100% { clip-path:inset(0 -6px 0 0) }
+}
 /* The name is always on the button. Only generate a visual copy while the
    trigger is active, so loading CSS or changing themes cannot reveal hints. */
 .ui-btn[data-square]:not(:where([data-tip-dismissed],[aria-expanded=true])):is(:hover,:focus-visible)::after {
     content:attr(aria-label); position:absolute; inset-block-start:calc(100% + var(--space-1h));
     z-index:var(--layer-popover); inline-size:max-content; max-inline-size:min(24ch, 50vw);
     padding:var(--space-1h) var(--space-2); background:var(--raised); color:var(--text);
-    border:1px solid var(--edge); border-radius:var(--radius-control); box-shadow:var(--shadow-menu);
+    border:1px solid var(--edge); border-radius:0; text-transform:none;
     font:var(--type-caption); letter-spacing:var(--tracking-caption); animation:ui-control-pop var(--motion-base) var(--ease-standard)
 }
 .ui-btn[data-square]:not([data-tip-dismissed],[aria-expanded=true]):hover::before {
@@ -304,92 +433,292 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-combo-popup:not([hidden]) { animation:ui-control-pop var(--motion-base) var(--ease-standard) }
 @keyframes ui-control-pop { from { opacity:0; transform:translateY(-4px) } }
-.ui-field { display:flex; flex-direction:column; gap:var(--space-1h); min-inline-size:0; overflow-wrap:anywhere }
-.ui-field :is(input,textarea,select) {
-    inline-size:100%; min-inline-size:var(--ui-target); min-block-size:var(--control-height);
-    padding:var(--space-1) var(--control-padding); border-radius:var(--radius-control);
-    border:var(--stroke-hairline) solid var(--edge); color:var(--text); background:var(--canvas);
-    font:var(--type-body); letter-spacing:var(--tracking-body);
+.ui-field {
+    --field-extra:0px;
+    display:flex; flex-direction:column; gap:var(--space-1h); min-inline-size:0; overflow-wrap:anywhere;
 }
-.ui-field :is(input,select) {
+.ui-field-inline { display:flex; gap:var(--space-2); align-items:center }
+.ui-field-inline > label { cursor:pointer }
+.ui-field-inline:has(:disabled) > label { color:var(--muted); cursor:default }
+.ui-field :where(input:not([type=checkbox],[type=radio],[type=range]),textarea,select),
+.ui-text-area[data-mirror]::after {
+    inline-size:100%; min-inline-size:var(--ui-target); min-block-size:var(--control-height);
+    padding:calc(var(--space-1) - var(--field-extra)) calc(var(--control-padding) - var(--field-extra)); border-radius:0;
+    border:var(--stroke-hairline) solid var(--edge); color:var(--text); background:var(--canvas);
+    font:var(--type-body); font-family:var(--font-body,var(--font-ui)); letter-spacing:var(--tracking-body);
+    transition:border-color var(--motion-base) var(--ease-standard);
+}
+.ui-field-box > :is(input,select) {
     margin:0; block-size:max(var(--control-height), calc(1lh + var(--space-2) + 2 * var(--stroke-hairline)));
 }
 .ui-field select { -webkit-appearance:none; appearance:none; text-overflow:ellipsis }
-.ui-field textarea { padding-block:var(--space-2); resize:vertical }
+.ui-input-row:has(.ui-btn) input[type=search]::-webkit-search-cancel-button,
+.ui-number input::-webkit-inner-spin-button, .ui-number input::-webkit-outer-spin-button { appearance:none }
+.ui-number input { appearance:textfield; font-variant-numeric:tabular-nums }
+.ui-number { flex-wrap:wrap }
+.ui-number .ui-field-box { flex:1 1 4em; min-inline-size:var(--ui-target) }
+.ui-number .ui-field-unit { overflow-wrap:anywhere }
+.ui-text-area { flex:1; display:grid; grid-template-columns:minmax(0,1fr) }
+.ui-text-area textarea, .ui-text-area[data-mirror]::after {
+    grid-area:1 / 1; padding-block:calc(var(--space-2) - var(--field-extra)); white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.ui-text-area textarea { resize:vertical; margin:0 }
+.ui-text-area[data-mirror] textarea { resize:none }
+/* Match line wrapping without layout reads. A space preserves a trailing newline. */
+.ui-text-area[data-mirror]::after { content:attr(data-mirror) " "; visibility:hidden }
 .ui-field :is(input,textarea)::placeholder { color:var(--muted); opacity:1 }
-.ui-field :is(input,textarea,select):hover { border-color:var(--accent) }
-.ui-field :is(input,textarea,select)[aria-invalid=true] { border-color:var(--danger) }
-.ui-field-help, .ui-field-error {
+.ui-field :where(input:not([type=checkbox],[type=radio],[type=range]),textarea,select):enabled:is(:hover,.ui-preview-hover *) {
+    border-color:var(--edge-strong,var(--text));
+}
+.ui-field :where(input:not([type=checkbox],[type=radio],[type=range]),textarea,select):enabled:is(:focus,:active,.ui-preview-focus *,.ui-preview-press *) {
+    --field-extra:calc(var(--stroke-strong,2px) - var(--stroke-hairline));
+    border-color:var(--focus); border-width:var(--stroke-strong,2px);
+}
+.ui .ui-field :is(input,textarea,select)[aria-invalid=true] { border-color:var(--danger) }
+.ui-field-help, .ui-field-error, .ui-field-count {
     font:var(--type-caption); letter-spacing:var(--tracking-caption); color:var(--muted);
 }
+.ui-field-count { text-align:end; font-variant-numeric:tabular-nums }
 .ui-field-error { color:var(--danger) }
 .ui-input-row { display:flex; gap:var(--space-2); align-items:center; min-inline-size:0 }
 .ui-field-box { flex:1 1 auto; min-inline-size:0; position:relative; display:flex; align-items:center }
 .ui-field-box > svg { position:absolute; pointer-events:none; color:var(--muted); inset-inline-start:var(--control-padding) }
-.ui-field-box[data-leading] input { padding-inline-start:calc(var(--control-padding) + var(--icon-inline) + var(--space-2)) }
+.ui-field-box[data-leading] input { padding-inline-start:calc(var(--control-padding) + var(--icon-inline) + var(--space-2) - var(--field-extra)) }
 .ui-field-box[data-trailing] > svg { inset-inline:auto var(--control-padding) }
-.ui-field-box[data-trailing] > :is(input,select) { padding-inline-end:calc(var(--control-padding) + var(--icon-inline) + var(--space-2)) }
+.ui-field-box[data-trailing] > :is(input,select) { padding-inline-end:calc(var(--control-padding) + var(--icon-inline) + var(--space-2) - var(--field-extra)) }
 .ui-field-unit { color:var(--muted); max-inline-size:40% }
 .ui-combo-popup {
     position:absolute; inset-block-start:calc(100% + var(--space-1)); inset-inline:0;
     z-index:var(--layer-popover); max-block-size:min(320px, var(--room, 50dvh)); overflow:auto;
     padding:var(--space-1); background:var(--surface); color:var(--text);
-    border:1px solid var(--edge); border-radius:var(--radius-panel); box-shadow:var(--shadow-menu);
+    border:var(--stroke-strong,2px) solid var(--edge); border-radius:0;
 }
 .ui-combo-popup[data-above=true] { inset-block:auto calc(100% + var(--space-1)) }
 .ui-combo-popup ul { padding:0; margin:0; list-style:none }
 .ui-combo-popup li {
     display:flex; align-items:center; gap:var(--space-2); cursor:pointer; padding:var(--space-1) var(--space-3);
-    min-block-size:var(--size-md); border-radius:var(--radius-control);
+    min-block-size:var(--size-md); border-radius:0;
 }
 .ui-combo-popup li:hover { background:var(--raised) }
 .ui-combo-popup li[aria-selected=true] { background:var(--selected); color:var(--accent) }
-.ui-combo-popup li[data-active=true] { box-shadow:inset 0 0 0 var(--stroke-focus) var(--focus) }
+.ui-combo-popup li[data-active=true] { outline:var(--stroke-focus) solid var(--focus); outline-offset:-2px }
 .ui-combo-popup li[aria-disabled=true] { color:var(--muted); background:var(--canvas); cursor:default }
 .ui-combo-message { padding:var(--space-2); display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2) }
 .ui-control-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:var(--space-4); align-items:start }
-.ui-preview-focus > .ui-btn { outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
+.ui-control-columns { gap:var(--space-6); border-block-start:1px solid var(--border); padding-block:var(--space-4) }
+.ui-control-columns h4, .ui-action-line > strong { color:var(--muted); font:var(--type-code) }
+.ui-action-line > strong { flex:0 0 6rem }
+.ui-control-samples h3:not(:first-child) { margin-block-start:var(--space-4) }
+.ui-preview-focus > .ui-btn, .ui-preview-focus :is(.ui-field-box > input,textarea,select,.ui-tab[aria-selected=true]) {
+    outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset);
+}
 .ui-control-samples .ui-field-box:has(.ui-combo-popup:not([hidden])) { display:grid; gap:var(--space-1); grid-template-columns:minmax(0,1fr) }
 .ui-control-samples .ui-field-box[data-trailing] > svg { grid-area:1 / 1 }
 .ui-control-samples .ui-combo-popup { position:static }
 
 .ui-tabs { min-inline-size:0 }
 .ui-tablist {
-    display:flex; gap:var(--space-2); overflow-x:auto; padding:var(--space-1);
-    border-block-end:1px solid var(--border); scroll-padding-inline:var(--space-1);
+    display:flex; gap:var(--space-1); overflow-x:auto; padding:var(--space-1);
+    scroll-padding-inline:var(--space-1);
 }
 .ui-tab {
-    color:var(--muted); background:transparent; min-block-size:var(--space-10);
-    flex:none; padding:var(--space-1) var(--space-3); cursor:pointer;
-    border:0; border-block-end:2px solid transparent;
+    --tab-depth:var(--space-1h);
+    position:relative; isolation:isolate; flex:none; cursor:pointer;
+    min-block-size:calc(var(--control-height) + var(--space-3));
+    color:var(--text); background:var(--surface);
+    padding:var(--space-1) var(--control-padding) calc(var(--space-1) + var(--tab-depth));
+    border:var(--stroke-strong,2px) solid var(--card-edge,var(--border)); border-radius:0;
 }
-.ui-tab:hover:enabled { background:var(--raised) }
-.ui-tab:active:enabled { background:var(--selected) }
-.ui-tab[aria-selected=true] { color:var(--accent); border-color:var(--accent) }
-.ui-tabs [role=tabpanel] { margin-block-start:var(--space-4) }
-.ui-btn:disabled, .ui-tab:disabled, .ui-field :is(input,textarea,select):disabled {
-    color:var(--muted); background:var(--canvas); border:1px solid var(--border); opacity:1; cursor:default;
-    -webkit-text-fill-color:currentColor;
+.ui-tab::before {
+    content:""; position:absolute; inset:0 0 var(--tab-depth); z-index:-1;
+    border:var(--stroke-strong,2px) solid var(--edge);
+    background:var(--card,var(--raised));
+}
+.ui-tab:enabled:is(:hover,.ui-preview-hover *)::before { border-color:var(--edge-strong,var(--text)) }
+.ui-tab:enabled:is(:active,.ui-preview-press *), .ui-tab[aria-selected=true] {
+    padding-block:calc(var(--space-1) + var(--tab-depth)) var(--space-1);
+    border-color:transparent; background:var(--canvas);
+}
+.ui-tab:enabled:is(:active,.ui-preview-press *)::before, .ui-tab[aria-selected=true]::before {
+    inset:var(--tab-depth) 0 0; background:var(--surface); border-color:var(--card-edge,var(--border));
+}
+.ui-tab[aria-selected=true]::after {
+    content:""; position:absolute; inset-inline:30%; inset-block-end:0;
+    block-size:var(--stroke-strong,2px); background:currentColor;
+}
+.ui-tabs [role=tabpanel] { margin-block-start:var(--space-2) }
+.ui-tab:disabled::before { background:var(--canvas); border-color:var(--border) }
+.ui-btn:is(:disabled,[aria-disabled=true]:not([aria-busy=true])), .ui-btn:disabled .ui-game-face,
+.ui-btn[aria-disabled=true]:not([aria-busy=true]) .ui-game-face, .ui-tab:disabled,
+.ui-field :where(input:not([type=checkbox],[type=radio],[type=range]),textarea,select):disabled {
+    color:var(--muted); background:var(--canvas); border-color:var(--border); opacity:1; cursor:default;
+    text-shadow:none; -webkit-text-fill-color:currentColor;
 }
 @media (pointer:coarse) {
-    .ui .ui-btn, .ui .ui-field { --control-height:var(--size-lg) }
+    .ui :is(.ui-btn,.ui-field,.ui-tabs) { --control-height:var(--size-lg) }
     .ui .ui-combo-popup li, .ui .ui-tab, .ui .ui-btn { min-block-size:var(--size-lg); min-inline-size:var(--size-lg) }
 }
 @media (forced-colors:active) {
-    .ui .ui-btn, .ui .ui-field :is(input,textarea,select) { border-color:ButtonText }
+    .ui .ui-btn, .ui .ui-game-face, .ui .ui-field :is(input,textarea,select) { border-color:ButtonText }
     .ui .ui-tab[aria-selected=true], .ui .ui-btn[aria-pressed=true] { border-color:Highlight }
+    .ui-tab[aria-selected=true]::after { background:Highlight; forced-color-adjust:none }
     .ui-combo-popup li[data-active=true] { outline:2px solid Highlight; outline-offset:-2px }
+    .ui-btn[aria-busy=true] .ui-icon:first-child path { visibility:visible }
+    .ui-btn-progress { forced-color-adjust:none; color:ButtonText }
 }
 "#;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn render(root: fn() -> Element) -> String {
+    let mut dom = VirtualDom::new(root);
+    dom.rebuild_in_place();
+    dioxus::ssr::render(&dom)
+}
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
-    fn render(root: fn() -> Element) -> String {
-        let mut dom = VirtualDom::new(root);
-        dom.rebuild_in_place();
-        dioxus::ssr::render(&dom)
+    #[test]
+    fn game_face_sits_inside_the_pressable_frame_and_loading_keeps_its_label() {
+        let html = render(|| {
+            rsx! {
+                div { class: "ui-preview-press",
+                    Button { label: "Launch", variant: ButtonVariant::Game, size: ControlSize::Large,
+                        icon: Glyph::Play, full_width: true, on_press: |_| {} }
+                }
+                Button { label: "Deploy", variant: ButtonVariant::Game, submit: true, loading: true, on_press: |_| {} }
+            }
+        });
+        assert_eq!(html.matches("class=\"ui-btn ui-game-frame\"").count(), 2);
+        assert_eq!(html.matches("class=\"ui-game-face\"").count(), 2);
+        assert!(html.contains("data-variant=\"game\""));
+        assert!(html.contains("data-size=\"lg\""));
+        assert!(html.contains("data-full=\"true\""));
+        assert!(html.contains("aria-label=\"Deploy · Loading\""));
+        assert!(html.contains("aria-busy=\"true\" aria-disabled=\"true\""));
+        assert!(html.contains("class=\"ui-btn-progress\""));
+        assert!(html.contains(">Deploy</span>"));
+        assert!(!html.contains("type=\"submit\""));
+        for cue in [
+            ".ui-game-frame:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *)",
+            "padding-block:var(--game-depth) 0",
+            "var(--game-frame,",
+            "var(--game-face-edge,",
+            "var(--shadow-pixel-text,",
+        ] {
+            assert!(CSS.contains(cue), "{cue}");
+        }
+    }
+
+    #[test]
+    fn links_follow_native_navigation_only_when_available() {
+        let html = render(|| {
+            rsx! {
+                Button { label: "Maps", variant: ButtonVariant::Secondary, href: "#maps" }
+                Button { label: "Server", variant: ButtonVariant::Ghost, href: "#server", disabled: true }
+                Button { label: "Logs", icon: Glyph::Files, icon_only: true, href: "#logs", loading: true }
+                Button { label: "Retry", variant: ButtonVariant::Link, on_press: |_| {} }
+            }
+        });
+        assert_eq!(html.matches("<a ").count(), 3);
+        assert_eq!(html.matches(" href=").count(), 1);
+        assert!(html.contains("href=\"#maps\""));
+        assert_eq!(html.matches("role=\"link\"").count(), 2);
+        assert_eq!(html.matches("aria-disabled=\"true\"").count(), 2);
+        assert!(html.contains("aria-label=\"Logs · Loading\""));
+        assert!(html.contains("data-variant=\"link\""));
+        assert_eq!(html.matches("<button ").count(), 1);
+    }
+
+    #[test]
+    fn a_required_combo_keeps_hint_and_error_connected_while_loading() {
+        let html = render(|| {
+            rsx! {
+                ComboBox { id: "active-map", label: "Map", required: true,
+                    selected: Choice::new("pier", "Pier"), options: crate::ReadState::Loading,
+                    hint: "Choose a map.", error: "Choose an available map.",
+                    on_select: |_| {}, on_retry: |_| {} }
+            }
+        });
+        for cue in [
+            "for=\"active-map\"",
+            "value=\"Pier\"",
+            "required=true",
+            "readonly=true",
+            "aria-busy=\"true\"",
+            "aria-invalid=\"true\"",
+            "aria-expanded=\"false\"",
+            "aria-describedby=\"active-map-hint active-map-error\"",
+            "role=\"status\"",
+        ] {
+            assert!(html.contains(cue), "{cue}");
+        }
+        assert!(!html.contains("aria-activedescendant"));
+    }
+
+    #[test]
+    fn specialized_text_inputs_name_their_actions_and_keep_secrets_out_of_html() {
+        let html = render(|| {
+            rsx! {
+                SearchField { id: "find-map", label: "Map", value: "Harbor", hint: "Filter maps.", on_edit: |_| {} }
+                PasswordField { id: "code", label: "Access key", value: "private-draft",
+                    required: true, autocomplete: "current-password", error: "Try again.", on_edit: |_| {} }
+            }
+        });
+        assert!(html.contains("type=\"search\""));
+        assert!(html.contains("aria-label=\"Clear Map\""));
+        assert!(html.contains("aria-describedby=\"find-map-hint\""));
+        assert!(html.contains("for=\"code\""));
+        assert!(html.contains("type=\"password\""));
+        assert!(html.contains("autocomplete=\"current-password\""));
+        assert!(html.contains("aria-controls=\"code\""));
+        assert!(html.contains("aria-describedby=\"code-error\""));
+        assert!(html.contains("aria-invalid=\"true\""));
+        assert!(html.contains(">Show</span>"));
+        assert!(!html.contains("private-draft"));
+    }
+
+    #[test]
+    fn textarea_mirrors_wrapping_and_counts_the_same_units_as_maxlength() {
+        let html = render(|| {
+            rsx! {
+                TextArea { id: "notes", label: "Notes", value: "🌊\n", max_length: 12, rows: 2,
+                    hint: "Include the map name.", error: "Add a name.", on_edit: |_| {} }
+                TextArea { id: "plain", label: "Draft", value: "", counter: false, autosize: false, on_edit: |_| {} }
+            }
+        });
+        assert!(html.contains("for=\"notes\""));
+        assert!(html.contains("rows=\"2\""));
+        assert!(html.contains("maxlength=\"12\""));
+        assert!(html.contains("aria-describedby=\"notes-hint notes-error notes-count\""));
+        assert_eq!(html.matches("data-mirror=").count(), 1);
+        assert!(html.contains("id=\"notes-count\">3 / 12 characters"));
+        assert!(!html.contains("plain-count"));
+    }
+
+    #[test]
+    fn number_draft_has_named_steppers_and_the_lower_limit_disables_only_decrement() {
+        let html = render(|| {
+            rsx! {
+                NumberField { id: "limit", label: "Limit", value: "4", min: 4, max: 32, step: 4, unit: "players",
+                    required: true, hint: "Multiple of four.", error: "Choose a larger group.", on_edit: |_| {} }
+            }
+        });
+        for cue in [
+            "for=\"limit\"",
+            "type=\"number\"",
+            "step=\"4\"",
+            "aria-valuenow=\"4\"",
+            "aria-label=\"Decrease Limit\"",
+            "aria-label=\"Increase Limit\"",
+            "aria-invalid=\"true\"",
+            "aria-describedby=\"limit-hint limit-error limit-unit\"",
+        ] {
+            assert!(html.contains(cue), "{cue}");
+        }
+        assert_eq!(html.matches("disabled=true").count(), 1);
+        assert_eq!(html.matches("aria-controls=\"limit\"").count(), 2);
     }
 
     #[test]
