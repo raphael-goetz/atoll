@@ -55,7 +55,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ⬜ |
+| 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ✅ |
 | 32 | Asset pipeline | Content-addressed textures, models and sounds with bounded decoding and validation | 9 | ⬜ |
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ⬜ |
 | 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ⬜ |
