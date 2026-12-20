@@ -191,6 +191,7 @@ fn Catalog() -> Element {
                 section { class:"ui-stack", id:"controls", h2 { "Controls" } ControlsGallery {} }
                 section { class:"ui-stack", id:"navigation",
                     h2 { "Navigation" }
+                    NavigationGallery {}
                     div { class:"ui-row",
                         ThemeToggle {theme:Theme::Dark, on_change: |_| {}}
                         ThemeToggle {theme:Theme::Light, on_change: |_| {}}
