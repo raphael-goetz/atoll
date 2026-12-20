@@ -101,7 +101,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 61 | Kraken core | Schemas, content identity, append-only revisions, canonical digests | 9 | ✅ |
-| 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ⬜ |
+| 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ✅ |
 | 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ⬜ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |
 | 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ⬜ |
