@@ -190,3 +190,8 @@ produces a reset. Access is checked before delivery and during idle periods,
 so revocation also terminates quiet streams. Native and WASM callers use
 `atoll_client::Client::events` and persist the last processed cursor for
 recovery across restarts.
+
+## Outbound webhooks
+
+See [webhook delivery](webhooks.md) for registry operations, subscription
+scope, key rotation, the signed envelope, retry policy and failure recovery.

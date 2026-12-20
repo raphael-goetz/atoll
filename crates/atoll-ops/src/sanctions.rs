@@ -211,7 +211,11 @@ impl<I: Proposal> Mutation for Decide<I> {
             reviewer: verified.reviewer.parse().map_err(|_| denied())?,
             permanent: verified.grants.iter().any(|g| g == PERMANENT),
         };
-        decisions::commit(tx, network, confirmation, input.change(), Timestamp::now())
+        let now = Timestamp::now();
+        let change = input.change();
+        let receipt = decisions::commit(tx, network, confirmation, change, now)?;
+        crate::hooks::events::sanction_decided(tx, network, receipt.id, change, now)?;
+        Ok(receipt)
     }
 
     fn audit_target(output: &Receipt, _: &Impact) -> String {

@@ -192,6 +192,10 @@ pub trait Storage: Clone + Send + Sync + 'static {
     /// for new commits. Start with zero for the entire log.
     fn subscribe_from(&self, after: u64) -> Self::Events;
 
+    /// Trusted local directory for this installation's outbox key material.
+    /// Files here are outside both the logical database and the blob namespace.
+    fn data_dir(&self) -> &std::path::Path;
+
     /// Content-addressed bytes associated with this store.
     fn blobs(&self) -> &BlobStore;
 }
