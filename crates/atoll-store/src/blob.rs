@@ -175,6 +175,14 @@ impl BlobStore {
         Ok(bytes)
     }
 
+    /// Stream an existing object through BLAKE3 before committing a reference.
+    /// Enforces the size limit and digest even when read verification is disabled.
+    /// This does not renew the object's collection grace period.
+    pub fn verify(&self, id: BlobId) -> Result<(), BlobError> {
+        let _guard = self.collection.read().map_err(lock_error)?;
+        self.verify_file(&self.open_file(id)?, id)
+    }
+
     /// Delete unreachable objects whose last publication is at least
     /// `grace_period` old. Return the number of published objects removed.
     /// Expired staging files are removed separately and do not count.
@@ -240,6 +248,15 @@ impl BlobStore {
         self.check_size(io::copy(&mut bounded, out)?)
     }
 
+    fn verify_file(&self, file: &File, id: BlobId) -> Result<(), BlobError> {
+        let mut hash = blake3::Hasher::new();
+        self.copy_bounded(file, &mut hash)?;
+        if hash.finalize() != id.0 {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(())
+    }
+
     fn location(&self, id: BlobId) -> (PathBuf, PathBuf) {
         let hex = id.0.to_hex();
         let dir = self.root.join(&hex[..2]);
@@ -267,14 +284,10 @@ impl BlobStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             result => result?,
         };
-        let mut hash = blake3::Hasher::new();
-        match self.copy_bounded(&file, &mut hash) {
-            Err(BlobError::TooLarge { .. }) => return Ok(false),
-            result => result?,
-        }
-        if hash.finalize() != id.0 {
+        match self.verify_file(&file, id) {
             // A verified new copy can atomically replace a damaged object.
-            return Ok(false);
+            Err(BlobError::TooLarge { .. } | BlobError::Corrupt) => return Ok(false),
+            result => result?,
         }
         // A newly reused object needs the same grace as a fresh publication.
         file.set_modified(SystemTime::now())?;
@@ -287,11 +300,7 @@ impl BlobStore {
 
     fn publish(&self, mut staged: NamedTempFile, id: BlobId) -> Result<(), BlobError> {
         staged.rewind()?;
-        let mut hash = blake3::Hasher::new();
-        self.copy_bounded(staged.as_file(), &mut hash)?;
-        if hash.finalize() != id.0 {
-            return Err(BlobError::Corrupt);
-        }
+        self.verify_file(staged.as_file(), id)?;
         let (dir, path) = self.location(id);
         fs::create_dir_all(&dir)?;
         check_directory(&dir)?;
@@ -378,6 +387,32 @@ mod tests {
             Err(BlobError::TooLarge { limit: 0 })
         ));
         assert_eq!(small.get(small.put(&[])?)?, b"");
+        Ok(())
+    }
+
+    #[test]
+    fn verification_always_checks_the_full_object_without_renewing_grace() -> TestResult {
+        let data = tempfile::tempdir()?;
+        let store = BlobStore::open(data.path())?.with_verify_on_read(false);
+        let mut bytes = vec![4; 128 * 1024];
+        let id = store.put(&bytes)?;
+        let file = store.open_file(id)?;
+        file.set_modified(SystemTime::UNIX_EPOCH)?;
+        store.verify(id)?;
+        assert_eq!(file.metadata()?.modified()?, SystemTime::UNIX_EPOCH);
+        assert!(matches!(
+            store.clone().with_max_bytes(16).verify(id),
+            Err(BlobError::TooLarge { limit: 16 })
+        ));
+        let (_, path) = store.location(id);
+        *bytes.last_mut().unwrap() = 5;
+        fs::write(&path, &bytes)?;
+        assert!(matches!(store.verify(id), Err(BlobError::Corrupt)));
+        fs::remove_file(path)?;
+        assert!(matches!(
+            store.verify(id),
+            Err(BlobError::Io(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
         Ok(())
     }
 

@@ -147,7 +147,11 @@ fn check_dependencies(
 
 // The store offers point lookups. Keep one link per distinct retained payload
 // so collection can enumerate roots without knowing every key or retired ID.
-fn retain(tx: &mut impl WriteTransaction, network: NetworkId, digest: BlobId) -> Result<()> {
+pub(crate) fn retain(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    digest: BlobId,
+) -> Result<()> {
     let key = (network, Some(digest));
     if tx.get(BLOBS, &key)?.is_none() {
         let head = (network, None);
