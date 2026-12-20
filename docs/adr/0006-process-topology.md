@@ -32,8 +32,8 @@ Start with `atoll up`, join through the proxy and observe the player in Studio a
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 14–20, 23–29, 58–60 and 97–98.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/cloud.md](../requirements/cloud.md), CL-001–018, CL-021–023 and CL-032–037.
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-001–005.
-- [raphael-goetz/atoll/docs/requirements/runtime.md](../requirements/runtime.md), RT-007–012, RT-029–038.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 14–20, 23–29, 58–60 and 97–98.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/cloud.md](../requirements/cloud.md), CL-001–018, CL-021–023 and CL-032–037.
+- [docs/requirements/platform.md](../requirements/platform.md), PL-001–005.
+- [docs/requirements/runtime.md](../requirements/runtime.md), RT-007–012, RT-029–038.

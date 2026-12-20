@@ -39,7 +39,7 @@ For example, step 52 races requests for two remaining seats under [NW-022](netwo
 
 ## Scope and evidence
 
-[raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md) defines delivery steps. [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md) fixes crate boundaries, storage, licensing constraints and build targets. These take precedence over alternative designs in the research. Each Steps cell cites the corresponding rows of that roadmap. Public implementation references beside the tables use `owner/repo/path`. Proposed requirements describe Atoll behavior. They make no claim of equivalent behavior in a reference project.
+[docs/ROADMAP.md](../ROADMAP.md) defines delivery steps. [docs/architecture/crate-map.md](../architecture/crate-map.md) fixes crate boundaries, storage, licensing constraints and build targets. These take precedence over alternative designs in the research. Each Steps cell cites the corresponding rows of that roadmap. Public implementation references beside the tables use `owner/repo/path`. Proposed requirements describe Atoll behavior. They make no claim of equivalent behavior in a reference project.
 
 Shared obligations have one primary home. [Platform](platform.md) covers installation, identity, security, audit and accessibility. [Operations](ai.md) defines the common execution contract for Studio, REST, CLI and MCP. Domain files specify the additional outcomes to test. For instance, [content](content.md#hosting-and-client-readiness) decides when a pack is applied, [routing](network.md#backend-switching-and-fallback) enforces that decision at a switch and [Kraken](cms.md#delivery-and-safe-activation) controls when a release can activate.
 

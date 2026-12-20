@@ -30,9 +30,9 @@ Build twice with permuted input order and compare bytes and digests for every ou
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 31–38, 41–44, 50 and 61–67.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/content.md](../requirements/content.md), CT-001–021 and CT-038–041.
-- [raphael-goetz/atoll/docs/requirements/cms.md](../requirements/cms.md), KR-001–006, KR-012–029.
-- [raphael-goetz/atoll/docs/requirements/runtime.md](../requirements/runtime.md), RT-017–021.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 31–38, 41–44, 50 and 61–67.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/content.md](../requirements/content.md), CT-001–021 and CT-038–041.
+- [docs/requirements/cms.md](../requirements/cms.md), KR-001–006, KR-012–029.
+- [docs/requirements/runtime.md](../requirements/runtime.md), RT-017–021.
 - [Xiao-MoMi/craft-engine/core/src/main/java/net/momirealms/craftengine/core/pack/allocator/VisualBlockStateAllocator.java](https://github.com/Xiao-MoMi/craft-engine/blob/1a0958f5d3a7b1fa4e20b67e56d57bd732b94b86/core/src/main/java/net/momirealms/craftengine/core/pack/allocator/VisualBlockStateAllocator.java), a precedent for retaining visual assignments.

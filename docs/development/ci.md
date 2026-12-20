@@ -1,6 +1,6 @@
 # Continuous integration
 
-[raphael-goetz/atoll/.github/workflows/ci.yml](../../.github/workflows/ci.yml)
+[.github/workflows/ci.yml](../../.github/workflows/ci.yml)
 runs on pull requests, pushes to `main`, manual dispatch and a weekly schedule.
 A newer run on the same ref cancels the previous one.
 
@@ -20,7 +20,7 @@ to a shared dependency against the engine before the weekly run.
 ## Run the checks locally
 
 Start at the repository root with rustup. Keep an existing `CARGO_TARGET_DIR`
-to reuse build artifacts. [raphael-goetz/atoll/rust-toolchain.toml](../../rust-toolchain.toml)
+to reuse build artifacts. [rust-toolchain.toml](../../rust-toolchain.toml)
 selects stable Rust, rustfmt, Clippy and both WASM targets. Install cargo-deny
 once if the pinned version is missing.
 
@@ -31,9 +31,9 @@ cargo install cargo-deny --locked --version 0.22.3
 ### Fast checks
 
 Formatting covers the workspace. The first dependency check uses
-[raphael-goetz/atoll/deny.toml](../../deny.toml) for the full graph, including
+[deny.toml](../../deny.toml) for the full graph, including
 engine dependencies. It reads package metadata without compiling Pumpkin.
-The next three apply [raphael-goetz/atoll/deny-permissive.toml](../../deny-permissive.toml)
+The next three apply [deny-permissive.toml](../../deny-permissive.toml)
 to each public library and its transitive dependencies. These trees need a
 permissive license option even though the workspace allows GPL-3.0-only.
 
@@ -88,8 +88,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked \
   weekly, manual and change-triggered runs reuse dependencies. Only `main`
   saves caches, limiting churn from short-lived branches. Keep the path filter,
   exclusions and package lists aligned with the
-  [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
+  [docs/architecture/crate-map.md](../architecture/crate-map.md).
   Cargo can still build an excluded package as a dependency of a selected one.
-- [raphael-goetz/atoll/.github/dependabot.yml](../../.github/dependabot.yml)
+- [.github/dependabot.yml](../../.github/dependabot.yml)
   groups weekly version updates by ecosystem, one group for Actions and one
   for Cargo. Both exclude the pinned `vendor/pumpkin/` subtree.

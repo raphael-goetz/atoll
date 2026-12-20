@@ -2,8 +2,8 @@
 
 ## Before coding
 
-1. Read [raphael-goetz/atoll/docs/ROADMAP.md](docs/ROADMAP.md). Identify the assigned step, prerequisites and acceptance check.
-2. Read [raphael-goetz/atoll/docs/architecture/crate-map.md](docs/architecture/crate-map.md), then the relevant [ADRs](docs/adr/) and [requirements](docs/requirements/). Check the [style guide](docs/style-guide/) for Studio work.
+1. Read [docs/ROADMAP.md](docs/ROADMAP.md). Identify the assigned step, prerequisites and acceptance check.
+2. Read [docs/architecture/crate-map.md](docs/architecture/crate-map.md), then the relevant [ADRs](docs/adr/) and [requirements](docs/requirements/). Check the [style guide](docs/style-guide/) for Studio work.
 3. Stay within that step. Preserve concurrent edits. Propose crate changes and unrelated fixes in the step report.
 
 ## Boundaries
@@ -11,7 +11,7 @@
 - Write all code in Rust, including browser code, game logic and development automation. Use `xtask` for repository tools. Follow the crate map for documentation, configuration, WIT, generated CSS and static assets.
 - Keep domain logic in Rust APIs. Define operations in `atoll-ops` and keep HTTP, MCP and CLI adapters thin. The default installation must work without external infrastructure or paid services.
 - Only `atoll-wire` for the Java protocol and `atoll-pumpkin` for engine internals may depend directly on Pumpkin. Other crates use their Rust interfaces. Keep Pumpkin types behind those interfaces.
-- Treat `vendor/pumpkin` as read-only outside assigned engine hook steps. Isolate each hook change so the orchestrator can make one commit per concern. Log each patch in [raphael-goetz/atoll/vendor/PATCHES.md](vendor/PATCHES.md), including the files, upstream status and reason.
+- Treat `vendor/pumpkin` as read-only outside assigned engine hook steps. Isolate each hook change so the orchestrator can make one commit per concern. Log each patch in [vendor/PATCHES.md](vendor/PATCHES.md), including the files, upstream status and reason.
 - Keep `atoll-types`, `atoll-client` and `atoll-game-sdk` permissively licensed. Check their entire dependency trees for GPL code. The workspace-wide [license policy](deny.toml) alone cannot enforce this boundary.
 
 ## Implementation

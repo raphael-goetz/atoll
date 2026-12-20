@@ -4,7 +4,7 @@
 
 ## Context
 
-A promotion changes an environment's active release, records who authorized it and schedules delivery. A crash between separate writes could expose a release without a history or leave consumers unaware of it. Packs and world snapshots can also share large, unchanged assets across revisions. See [raphael-goetz/atoll/docs/requirements/cms.md](../requirements/cms.md), KR-015–019, and [raphael-goetz/atoll/docs/requirements/maps.md](../requirements/maps.md), MP-022–025.
+A promotion changes an environment's active release, records who authorized it and schedules delivery. A crash between separate writes could expose a release without a history or leave consumers unaware of it. Packs and world snapshots can also share large, unchanged assets across revisions. See [docs/requirements/cms.md](../requirements/cms.md), KR-015–019, and [docs/requirements/maps.md](../requirements/maps.md), MP-022–025.
 
 ## Decision
 
@@ -31,8 +31,8 @@ Interrupt a promotion before and after commit. Readers must see either the old r
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 9, 61–67, 75 and 97.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-012–017.
-- [raphael-goetz/atoll/Cargo.toml](../../Cargo.toml), shared storage dependencies.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 9, 61–67, 75 and 97.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/platform.md](../requirements/platform.md), PL-012–017.
+- [Cargo.toml](../../Cargo.toml), shared storage dependencies.
 - [cberner/redb/README.md](https://github.com/cberner/redb/blob/master/README.md), Rust embedded transactions.

@@ -1,6 +1,6 @@
 # Operations, agents and AI assistance
 
-The Steps column cites `raphael-goetz/atoll/docs/ROADMAP.md`. The registry, transports and optional inference follow `raphael-goetz/atoll/docs/architecture/crate-map.md`. An operator can use every management workflow without configuring a model in Atoll. [Platform](platform.md) defines identity, access checks and audit for all callers.
+The Steps column cites `docs/ROADMAP.md`. The registry, transports and optional inference follow `docs/architecture/crate-map.md`. An operator can use every management workflow without configuring a model in Atoll. [Platform](platform.md) defines identity, access checks and audit for all callers.
 
 ## One operation contract
 

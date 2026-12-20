@@ -1,0 +1,422 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_content::{
+    AssetRef, CarrierFamily, ContentId, ContentSet, Definition, Font, Glyph, Key, Sound,
+    SoundSource,
+};
+use atoll_store::BlobId;
+use serde_json::{Value, json};
+
+use super::{
+    Allocations, AssetSource, Diagnostic, DiagnosticCode, Files, Overlay, Target, TargetProfile,
+    canonical_json, carriers, escape, overlay,
+};
+use crate::assets::{self, DeclaredKind, Limits, TexturePurpose};
+
+pub(super) struct Renderer<'a> {
+    pub(super) content: &'a ContentSet,
+    pub(super) profile: &'a TargetProfile,
+    pub(super) files: Files,
+    pub(super) limits: Limits,
+    pub(super) roots: BTreeMap<String, (String, bool)>,
+    pub(super) atlases: BTreeMap<&'static str, BTreeSet<String>>,
+    blobs: &'a dyn AssetSource,
+    allocations: &'a Allocations,
+    size: u64,
+}
+
+fn limit(path: &str) -> Diagnostic {
+    Diagnostic::error(
+        DiagnosticCode::LimitExceeded,
+        path,
+        "Pack exceeds a target size or count limit",
+    )
+}
+
+pub(super) fn invalid(path: &str, error: assets::Diagnostics) -> Diagnostic {
+    Diagnostic::error(DiagnosticCode::InvalidAsset, path, error.message)
+}
+
+/// Convert a namespaced authored file to the Java resource name, without
+/// duplicating an existing directory prefix or extension.
+pub(super) fn location(key: &Key, folder: &str, suffix: &str) -> String {
+    let path = key.path().strip_prefix(folder).unwrap_or(key.path());
+    let path = path.strip_suffix(suffix).unwrap_or(path);
+    format!("{}:{path}", key.namespace())
+}
+
+pub(super) fn file(resource: &str, folder: &str, suffix: &str) -> String {
+    let (namespace, name) = resource.split_once(':').unwrap_or(("minecraft", resource));
+    format!("assets/{namespace}/{folder}/{name}{suffix}")
+}
+
+impl<'a> Renderer<'a> {
+    pub(super) fn new(
+        content: &'a ContentSet,
+        blobs: &'a dyn AssetSource,
+        profile: &'a TargetProfile,
+        allocations: &'a Allocations,
+    ) -> Self {
+        Self {
+            content,
+            blobs,
+            profile,
+            allocations,
+            files: BTreeMap::new(),
+            limits: Limits::default(),
+            size: 0,
+            roots: BTreeMap::new(),
+            atlases: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn read(
+        &self,
+        asset: &AssetRef,
+        path: &str,
+        missing: DiagnosticCode,
+    ) -> Result<Vec<u8>, Diagnostic> {
+        let invalid = || {
+            Diagnostic::error(
+                DiagnosticCode::InvalidAsset,
+                path,
+                "Blob digest does not match the snapshot",
+            )
+        };
+        let id = asset.hash.to_string().parse().map_err(|_| invalid())?;
+        let bytes = self
+            .blobs
+            .read(id)
+            .map_err(|e| match e {
+                atoll_store::BlobError::Corrupt => invalid(),
+                _ => Diagnostic::error(
+                    DiagnosticCode::Storage,
+                    path,
+                    "Cannot read asset from storage",
+                ),
+            })?
+            .ok_or_else(|| {
+                Diagnostic::error(missing, path, format!("Missing blob for {}", asset.path))
+            })?;
+        if bytes.len() > self.limits.max_bytes {
+            return Err(limit(path));
+        }
+        if BlobId::digest(&bytes) != id {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn put(
+        &mut self,
+        name: String,
+        bytes: Vec<u8>,
+        path: &str,
+    ) -> Result<(), Diagnostic> {
+        if let Some(prior) = self.files.get(&name) {
+            if prior != &bytes {
+                return Err(Diagnostic::error(
+                    DiagnosticCode::OutputConflict,
+                    path,
+                    format!("Multiple resources generate {name}"),
+                ));
+            }
+            return Ok(());
+        }
+        self.size += bytes.len() as u64;
+        if self.size > self.profile.max_bytes
+            || self.files.len() >= self.profile.max_files
+            || name.len() > u16::MAX as usize
+        {
+            return Err(limit(path));
+        }
+        self.files.insert(name, bytes);
+        Ok(())
+    }
+
+    pub(super) fn json(
+        &mut self,
+        name: String,
+        value: &Value,
+        path: &str,
+    ) -> Result<(), Diagnostic> {
+        self.put(name, canonical_json(value)?, path)
+    }
+
+    pub(super) fn generate(&mut self) -> Result<(), Diagnostic> {
+        let major = self.profile.pack_format;
+        let version = [major, self.profile.minor];
+        let meta = match self.profile.target {
+            Target::Java26_4_1 => {
+                json!({"description":"Atoll","min_format":version,"max_format":version})
+            }
+            Target::Java1_21_4 => json!({"description":"Atoll","pack_format":major}),
+        };
+        self.json("pack.mcmeta".into(), &json!({"pack":meta}), "/target")?;
+
+        let mut events = BTreeMap::new();
+        let mut models = BTreeMap::new();
+        let entries: BTreeMap<_, _> = self
+            .content
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.id, (i, entry)))
+            .collect();
+        let slots: BTreeMap<_, _> = self
+            .allocations
+            .blocks
+            .assignments
+            .iter()
+            .filter(|a| !a.retired)
+            .map(|a| ((a.id, &a.when), a.slot))
+            .collect();
+        for (id, (index, entry)) in &entries {
+            let path = format!("/entries/{index}/definition/data");
+            let key = &entry.key;
+            let empty = BTreeMap::new();
+            let appearance = match &entry.definition {
+                Definition::Item(item) => Some((&item.model, &empty, "item")),
+                Definition::Furniture(furniture) => Some((&furniture.model, &empty, "furniture")),
+                Definition::Rig(rig) => Some((&rig.model, &rig.textures, "rig")),
+                _ => None,
+            };
+            if let Some((source, bindings, kind)) = appearance {
+                let selector = &self.allocations.item_models[id];
+                let mut model = format!("{}:{kind}/{}", selector.namespace(), selector.path());
+                if kind == "rig" {
+                    model.push_str("/root");
+                }
+                self.model(source, bindings, &model, &path, true, kind != "item")?;
+                self.item(selector.as_str(), &model, &path)?;
+                continue;
+            }
+            match &entry.definition {
+                Definition::Block(block) => {
+                    let default = BTreeMap::new();
+                    let mut appearances = vec![(&default, &block.model, path.clone())];
+                    for (i, variant) in block.variants.iter().enumerate() {
+                        if let Some(model) = &variant.model {
+                            appearances.push((
+                                &variant.when,
+                                model,
+                                format!("{path}/variants/{i}"),
+                            ));
+                        }
+                    }
+                    for (when, source, pointer) in appearances {
+                        let slot = slots[&(*id, when)];
+                        let display = block.carrier == CarrierFamily::DisplayEntity;
+                        let mut model = if key.namespace() == "minecraft" {
+                            format!("atoll:block/{id}").to_ascii_lowercase()
+                        } else {
+                            format!("{}:block/{}", key.namespace(), key.path())
+                        };
+                        if !when.is_empty() {
+                            model.push_str(&format!("/variant_{slot}"));
+                        }
+                        self.model(source, &block.textures, &model, &pointer, display, false)?;
+                        if display {
+                            self.item(&format!("atoll:display/{slot}"), &model, &pointer)?;
+                        }
+                        models.insert((*id, when.clone()), model);
+                    }
+                }
+                Definition::Font(font) => self.font(*id, key, font, &path)?,
+                Definition::Sound(sound) => {
+                    let event = self.sound(sound, &path, |id| &entries[&id].1.key)?;
+                    let catalog = events.entry(key.namespace()).or_insert_with(|| json!({}));
+                    catalog[key.path()] = event;
+                }
+                _ => {}
+            }
+        }
+        for (namespace, catalog) in events {
+            self.json(
+                format!("assets/{namespace}/sounds.json"),
+                &catalog,
+                "/entries",
+            )?;
+        }
+        for (name, value) in carriers::blockstates(&self.allocations.blocks, &models, major) {
+            self.json(name, &value, "/entries")?;
+        }
+        Ok(())
+    }
+
+    fn item(&mut self, selector: &str, model: &str, path: &str) -> Result<(), Diagnostic> {
+        self.json(
+            file(selector, "items", ".json"),
+            &json!({
+                "model":{"type":"minecraft:model", "model": model}
+            }),
+            path,
+        )
+    }
+
+    fn font(
+        &mut self,
+        id: ContentId,
+        key: &Key,
+        font: &Font,
+        path: &str,
+    ) -> Result<(), Diagnostic> {
+        let mut providers = Vec::new();
+        let mut advances = BTreeMap::new();
+        for (name, glyph) in &font.glyphs {
+            let ch = self.allocations.glyphs[&id][name];
+            match glyph {
+                Glyph::Bitmap {
+                    source,
+                    ascent,
+                    height,
+                    ..
+                } => {
+                    let pointer = format!("{path}/glyphs/{}/source", escape(name));
+                    let resource = self.texture(source, &pointer, TexturePurpose::General)?;
+                    providers.push(json!({"type":"bitmap", "file":format!("{resource}.png"),
+                        "height":height, "ascent":ascent, "chars":[ch]}));
+                }
+                Glyph::Space { advance } => {
+                    advances.insert(ch, *advance);
+                }
+            }
+        }
+        if !advances.is_empty() {
+            providers.push(json!({"type":"space","advances":advances}));
+        }
+        self.json(
+            file(key.as_str(), "font", ".json"),
+            &json!({"providers":providers}),
+            path,
+        )
+    }
+
+    fn sound(
+        &mut self,
+        sound: &Sound,
+        path: &str,
+        key: impl Fn(ContentId) -> &'a Key,
+    ) -> Result<Value, Diagnostic> {
+        let mut variants = Vec::new();
+        for (i, variant) in sound.variants.iter().enumerate() {
+            let mut value =
+                json!({"weight":variant.weight,"volume":variant.volume,"pitch":variant.pitch});
+            match &variant.source {
+                SoundSource::File {
+                    asset,
+                    stream,
+                    preload,
+                    attenuation_distance,
+                } => {
+                    let pointer = format!("{path}/variants/{i}/source/asset");
+                    let name = location(&asset.path, "sounds/", ".ogg");
+                    let bytes = self.read(asset, &pointer, DiagnosticCode::MissingAsset)?;
+                    assets::sound::validate(&bytes, &self.limits)
+                        .map_err(|e| invalid(&pointer, e))?;
+                    self.put(file(&name, "sounds", ".ogg"), bytes, &pointer)?;
+                    value["name"] = json!(name);
+                    value["stream"] = json!(stream);
+                    value["preload"] = json!(preload);
+                    if let Some(distance) = attenuation_distance {
+                        value["attenuation_distance"] = json!(distance);
+                    }
+                }
+                SoundSource::Event { sound } => {
+                    value["type"] = json!("event");
+                    value["name"] = json!(key(*sound));
+                }
+            }
+            variants.push(value);
+        }
+        let mut event = json!({"sounds":variants});
+        if let Some(subtitle) = &sound.subtitle {
+            event["subtitle"] = json!(subtitle);
+        }
+        Ok(event)
+    }
+
+    pub(super) fn texture(
+        &mut self,
+        asset: &AssetRef,
+        path: &str,
+        purpose: TexturePurpose,
+    ) -> Result<String, Diagnostic> {
+        let resource = location(&asset.path, "textures/", ".png");
+        let name = file(&resource, "textures", ".png");
+        let bytes = self.read(asset, path, DiagnosticCode::MissingTexture)?;
+        let meta_key = format!("{}.mcmeta", asset.path);
+        let sidecar = self.binding(&meta_key).or_else(|| {
+            (!asset.path.path().ends_with(".png"))
+                .then(|| self.binding(&format!("{}.png.mcmeta", asset.path)))
+                .flatten()
+        });
+        let meta = sidecar
+            .as_ref()
+            .map(|sidecar| self.read(sidecar, path, DiagnosticCode::MissingAsset))
+            .transpose()?;
+        let kind = DeclaredKind::Texture {
+            purpose,
+            mcmeta: meta.as_deref(),
+        };
+        assets::image::validate(&bytes, kind, &self.limits).map_err(|e| invalid(path, e))?;
+        if let Some(meta) = meta {
+            let value = assets::json::parse(&meta, &self.limits, self.limits.max_json_nodes)
+                .map_err(|e| invalid(path, e))?;
+            self.json(format!("{name}.mcmeta"), &value, path)?;
+        }
+        self.put(name, bytes, path)?;
+        Ok(resource)
+    }
+
+    pub(super) fn binding(&self, name: &str) -> Option<AssetRef> {
+        let (key, hash) = self
+            .content
+            .assets
+            .get_key_value(&name.parse::<Key>().ok()?)?;
+        Some(AssetRef {
+            path: key.clone(),
+            hash: hash.clone(),
+        })
+    }
+
+    pub(super) fn merge(&mut self, overlays: &[Overlay]) -> Result<(), Diagnostic> {
+        let mut total = 0u64;
+        for (index, (name, bytes)) in overlays.iter().flat_map(|o| &o.files).enumerate() {
+            total += bytes.len() as u64;
+            if total > self.profile.max_bytes
+                || index >= self.profile.max_files
+                || name.len() > u16::MAX as usize
+            {
+                return Err(limit("/overlays"));
+            }
+        }
+        // Choose the client entry points first. Their models may come from
+        // either the snapshot or an imported pack.
+        let is_entry = |name: &str| {
+            matches!(name.split('/').nth(2), Some("items" | "blockstates"))
+                && name.starts_with("assets/")
+                && name.ends_with(".json")
+        };
+        overlay::merge_where(&mut self.files, overlays, is_entry)?;
+        self.resolve_models(overlays)?;
+        for (atlas, resources) in std::mem::take(&mut self.atlases) {
+            let sources: Vec<_> = resources
+                .into_iter()
+                .map(|name| json!({"type":"minecraft:single","resource":name}))
+                .collect();
+            self.json(
+                format!("assets/minecraft/atlases/{atlas}.json"),
+                &json!({"sources":sources}),
+                "/entries",
+            )?;
+        }
+        overlay::merge_where(&mut self.files, overlays, |name| !is_entry(name))?;
+        if self.files.len() > self.profile.max_files
+            || self.files.values().map(|v| v.len() as u64).sum::<u64>() > self.profile.max_bytes
+        {
+            return Err(limit("/pack"));
+        }
+        Ok(())
+    }
+}

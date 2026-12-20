@@ -3,3 +3,4 @@
 //! Roadmap steps 32–34, 42 and 50.
 
 pub mod assets;
+pub mod compiler;

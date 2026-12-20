@@ -11,6 +11,7 @@ publish.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 blake3.workspace = true
+getrandom.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

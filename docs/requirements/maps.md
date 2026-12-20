@@ -1,6 +1,6 @@
 # Maps, building and 3D review
 
-The Steps column refers to `raphael-goetz/atoll/docs/ROADMAP.md`. The crate boundaries follow `raphael-goetz/atoll/docs/architecture/crate-map.md`. The build server edits a workspace. A checkpoint freezes a revision. A release names the exact revision approved for deployment. Preview tiles are disposable.
+The Steps column refers to `docs/ROADMAP.md`. The crate boundaries follow `docs/architecture/crate-map.md`. The build server edits a workspace. A checkpoint freezes a revision. A release names the exact revision approved for deployment. Preview tiles are disposable.
 
 ## Build sessions and permissions
 
@@ -51,7 +51,7 @@ Opening a Pumpkin level can convert terrain and entity files, as shown in `Pumpk
 
 ## Metadata, review and delivery
 
-The map contract spans steps 75–77 in `raphael-goetz/atoll/docs/ROADMAP.md`. [Kraken](cms.md) supplies versioned game schemas and the [control plane](cloud.md) allocates instances.
+The map contract spans steps 75–77 in `docs/ROADMAP.md`. [Kraken](cms.md) supplies versioned game schemas and the [control plane](cloud.md) allocates instances.
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|
@@ -79,7 +79,7 @@ The two levels of detail draw on `BlueMap-Minecraft/BlueMap/core/src/main/java/d
 
 ## Studio browser and comparison
 
-The streaming reference is `BlueMap-Minecraft/BlueMap/common/webapp/src/js/map/TileManager.js`. Atoll's renderer is the Rust/WASM `atoll-mapview` crate defined in `raphael-goetz/atoll/docs/architecture/crate-map.md`.
+The streaming reference is `BlueMap-Minecraft/BlueMap/common/webapp/src/js/map/TileManager.js`. Atoll's renderer is the Rust/WASM `atoll-mapview` crate defined in `docs/architecture/crate-map.md`.
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|

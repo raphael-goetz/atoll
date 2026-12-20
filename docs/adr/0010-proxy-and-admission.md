@@ -30,7 +30,7 @@ Race two proxies for one seat. Admit one player, queue the other and replay the 
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 17–18, 34, 51–58 and 82.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/network.md](../requirements/network.md), NW-001–005, NW-008–039.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 17–18, 34, 51–58 and 82.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/network.md](../requirements/network.md), NW-001–005, NW-008–039.
 - [Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/net/proxy/velocity.rs](../../vendor/pumpkin/crates/pumpkin-core/src/net/proxy/velocity.rs), backend forwarding validation.

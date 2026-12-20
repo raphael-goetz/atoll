@@ -2,7 +2,7 @@
 
 Atoll puts network management, the player proxy and content publishing on one machine. Game servers run as supervised children. That lets an operator restart a lobby independently, run several matches in one arena process and add another machine without changing how games or tools address the network.
 
-This is the **target architecture**. [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md) tracks delivery. Step 20 tests the first complete path with a bot joining through the proxy and appearing in Studio and MCP. The [decision index](../adr/README.md) records the trade-offs. The [glossary](../glossary.md) defines the terms used here.
+This is the **target architecture**. [docs/ROADMAP.md](../ROADMAP.md) tracks delivery. Step 20 tests the first complete path with a bot joining through the proxy and appearing in Studio and MCP. The [decision index](../adr/README.md) records the trade-offs. The [glossary](../glossary.md) defines the terms used here.
 
 [Runtime](#runtime-topology) · [Data ownership](#data-ownership) · [Protocols](#protocols) · [Content release](#content-release-flow) · [Player join](#a-player-joins-through-the-proxy) · [MCP operation](#an-mcp-operation-reaches-the-control-plane) · [Failures](#failure-handling) · [Scaling](#from-one-machine-to-many)
 
@@ -31,11 +31,11 @@ flowchart TB
     CMS -->|release snapshots| Game
 ```
 
-`atoll up` starts the local roles and has the agent launch a lobby. The distribution supplies the server runtime and compiled Studio assets. One installation and a writable data directory suffice. The default setup requires no external database, broker, container service or model provider. See [ADR-0004](../adr/0004-storage.md), [ADR-0006](../adr/0006-process-topology.md) and [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-001–007.
+`atoll up` starts the local roles and has the agent launch a lobby. The distribution supplies the server runtime and compiled Studio assets. One installation and a writable data directory suffice. The default setup requires no external database, broker, container service or model provider. See [ADR-0004](../adr/0004-storage.md), [ADR-0006](../adr/0006-process-topology.md) and [docs/requirements/platform.md](../requirements/platform.md), PL-001–007.
 
 ### Process and crate boundaries
 
-[raphael-goetz/atoll/docs/architecture/crate-map.md](crate-map.md) is the authoritative per-crate reference for responsibilities, build targets, licenses and allowed dependencies. The following boundaries show how the crates work together.
+[docs/architecture/crate-map.md](crate-map.md) is the authoritative per-crate reference for responsibilities, build targets, licenses and allowed dependencies. The following boundaries show how the crates work together.
 
 1. **Management.** Studio, CLI and MCP share typed operations. Domain crates implement the rules. `atoll-control` compares desired assignments with reports from `atoll-node`. Before spawning a child, the node reserves a port, working directory and resource budget and verifies the release.
 2. **Simulation.** Each `atoll-server` uses a distro for its role, such as lobby, arena, build, survival or development. A distro combines compiled features with a runtime profile. Only `atoll-pumpkin` adapts Pumpkin internals. `atoll-wire` isolates the Java protocol used by the proxy, limbo and bots. A child becomes ready after authenticated registration, endpoint checks, world and content initialization and successful ticks.
@@ -46,7 +46,7 @@ These boundaries follow [ADR-0001](../adr/0001-rust-workspace.md), [ADR-0002](..
 
 ## Data ownership
 
-A domain authorizes changes to its own records. `atoll-store` supplies the shared transaction, migration, blob and outbox mechanisms. Only the authoritative control installation opens the embedded store. Other processes use operations and verified local caches. See [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-010–017, and [ADR-0013](../adr/0013-security-and-privacy.md).
+A domain authorizes changes to its own records. `atoll-store` supplies the shared transaction, migration, blob and outbox mechanisms. Only the authoritative control installation opens the embedded store. Other processes use operations and verified local caches. See [docs/requirements/platform.md](../requirements/platform.md), PL-010–017, and [ADR-0013](../adr/0013-security-and-privacy.md).
 
 | Data | Authority | What other components may use |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ A domain authorizes changes to its own records. `atoll-store` supplies the share
 | Live match state and guest resources | `atoll-game-host` | A guest uses scoped handles. The host checks ownership and roster before accepting a result. |
 | Player profiles, progress and rewards | The player registry links identities and profiles. The host validates settlement through typed persistence operations. | Commit the result, statistics, grants and receipt together. Retrying a result cannot grant a second reward. |
 
-Kraken owns authored definitions. Live capacity, player progress, sanctions and evidence stay with their respective domains. See [raphael-goetz/atoll/docs/requirements/cms.md](../requirements/cms.md), KR-001, [raphael-goetz/atoll/docs/requirements/moderation.md](../requirements/moderation.md), MD-001–009, and [raphael-goetz/atoll/docs/requirements/gameplay.md](../requirements/gameplay.md), GM-028–032.
+Kraken owns authored definitions. Live capacity, player progress, sanctions and evidence stay with their respective domains. See [docs/requirements/cms.md](../requirements/cms.md), KR-001, [docs/requirements/moderation.md](../requirements/moderation.md), MD-001–009, and [docs/requirements/gameplay.md](../requirements/gameplay.md), GM-028–032.
 
 ## Protocols
 
@@ -74,7 +74,7 @@ Kraken owns authored definitions. Live capacity, player progress, sanctions and 
 | Kraken, consumers and players | Ordered WebSocket snapshots and changes with acknowledgements. HTTP serves immutable artifacts by digest. Minecraft pack responses carry a per-push UUID. |
 | Game and host | Rust guests use `atoll-game-sdk` and versioned WIT imports. Only granted host functions are available. |
 
-The operation and trust contracts are in [ADR-0005](../adr/0005-operation-registry.md), [ADR-0010](../adr/0010-proxy-and-admission.md), [ADR-0011](../adr/0011-ai-clients.md) and [ADR-0013](../adr/0013-security-and-privacy.md). Server registration and acknowledgements follow [raphael-goetz/atoll/docs/requirements/cloud.md](../requirements/cloud.md), CL-008–018.
+The operation and trust contracts are in [ADR-0005](../adr/0005-operation-registry.md), [ADR-0010](../adr/0010-proxy-and-admission.md), [ADR-0011](../adr/0011-ai-clients.md) and [ADR-0013](../adr/0013-security-and-privacy.md). Server registration and acknowledgements follow [docs/requirements/cloud.md](../requirements/cloud.md), CL-008–018.
 
 ## Content release flow
 
@@ -97,7 +97,7 @@ flowchart TD
 
 Kraken freezes an immutable release. `atoll-content` validates permanent IDs and allocations, `atoll-model` bakes models and `atoll-pack` produces deterministic target-specific packs. Publish only after every artifact is durable and the environment's expected generation still matches. Rollback promotes a retained manifest under a new generation.
 
-Publication, runtime activation and client readiness are distinct. A server may stage a release while a match finishes on its old one. For a required pack, the player must report successful application before dependent visuals appear. See [ADR-0008](../adr/0008-content-releases.md), [raphael-goetz/atoll/docs/requirements/cms.md](../requirements/cms.md), KR-012–029, and [raphael-goetz/atoll/docs/requirements/content.md](../requirements/content.md), CT-007–021.
+Publication, runtime activation and client readiness are distinct. A server may stage a release while a match finishes on its old one. For a required pack, the player must report successful application before dependent visuals appear. See [ADR-0008](../adr/0008-content-releases.md), [docs/requirements/cms.md](../requirements/cms.md), KR-012–029, and [docs/requirements/content.md](../requirements/content.md), CT-007–021.
 
 ## A player joins through the proxy
 
@@ -135,7 +135,7 @@ sequenceDiagram
     end
 ```
 
-Hold all party seats together. If a pack fails or times out, withhold play on that destination. On a known failure release the hold. If arrival is uncertain, reconcile the reservation before trying a new destination. A forwarded identity alone never grants admission. See [ADR-0010](../adr/0010-proxy-and-admission.md) and [raphael-goetz/atoll/docs/requirements/network.md](../requirements/network.md), NW-008–039.
+Hold all party seats together. If a pack fails or times out, withhold play on that destination. On a known failure release the hold. If arrival is uncertain, reconcile the reservation before trying a new destination. A forwarded identity alone never grants admission. See [ADR-0010](../adr/0010-proxy-and-admission.md) and [docs/requirements/network.md](../requirements/network.md), NW-008–039.
 
 ## An MCP operation reaches the control plane
 
@@ -166,7 +166,7 @@ sequenceDiagram
     N-->>C: Report readiness or failure
 ```
 
-`atoll-ops` rejects stale plans and unauthorized requests before committing a change. A retry of an identical authorized request returns the prior receipt. A receipt confirms acceptance. Readiness follows the node's report. The optional `atoll-ai` copilot has the same limits. See [ADR-0005](../adr/0005-operation-registry.md), [ADR-0011](../adr/0011-ai-clients.md) and [raphael-goetz/atoll/docs/requirements/ai.md](../requirements/ai.md), AI-009–026.
+`atoll-ops` rejects stale plans and unauthorized requests before committing a change. A retry of an identical authorized request returns the prior receipt. A receipt confirms acceptance. Readiness follows the node's report. The optional `atoll-ai` copilot has the same limits. See [ADR-0005](../adr/0005-operation-registry.md), [ADR-0011](../adr/0011-ai-clients.md) and [docs/requirements/ai.md](../requirements/ai.md), AI-009–026.
 
 ## Failure handling
 
@@ -189,4 +189,4 @@ Requirement IDs above refer to the linked [network](../requirements/network.md),
 3. **Enroll another node.** Give its agent a scoped identity. Place work only where capacity, startup peaks, release compatibility and world ownership allow. Cache verified artifacts locally. Keep a single control authority and the same API.
 4. **Add proxies or change storage when needed.** Share session ownership, reservations and presence across proxies. Roll out a canary, compare health, then drain old replicas. Additional nodes do not require a database change. A later PostgreSQL adapter must pass the same storage tests. Container and Kubernetes drivers remain optional.
 
-See [raphael-goetz/atoll/docs/requirements/cloud.md](../requirements/cloud.md), CL-019–037, and [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 20, 23–30, 52–60, 97 and 99.
+See [docs/requirements/cloud.md](../requirements/cloud.md), CL-019–037, and [docs/ROADMAP.md](../ROADMAP.md), steps 20, 23–30, 52–60, 97 and 99.

@@ -10,7 +10,7 @@ Two engine decisions happen too early for a high-level plugin alone. Opening a l
 
 Vendor upstream Pumpkin as a **squashed git subtree** at `vendor/pumpkin`. Pin [Pumpkin-MC/Pumpkin at d93303e](https://github.com/Pumpkin-MC/Pumpkin/commit/d93303e89fb90750181d11867d7492383399a1c2) (2026-12-20). Exclude its workspace from ours and use Cargo path dependencies. Only `atoll-wire` and `atoll-pumpkin` may depend directly on Pumpkin crates. The first adapts the Java protocol and the second adapts the engine. Keep upstream types inside these two crates. Atoll does not use the [crate map’s plugin SDK exception](../architecture/crate-map.md#rules).
 
-Use existing interfaces where they suffice. Offer generic hooks upstream first. Maintain remaining engine changes as a reviewed patch series, one concern per commit. Log each patch in [raphael-goetz/atoll/vendor/PATCHES.md](../../vendor/PATCHES.md) with its purpose, files and upstream status. Keep product policy, game code and Kraken schemas in Atoll.
+Use existing interfaces where they suffice. Offer generic hooks upstream first. Maintain remaining engine changes as a reviewed patch series, one concern per commit. Log each patch in [vendor/PATCHES.md](../../vendor/PATCHES.md) with its purpose, files and upstream status. Keep product policy, game code and Kraken schemas in Atoll.
 
 ### Planned hooks
 
@@ -45,7 +45,7 @@ On a candidate pin, replay the series, retire merged patches and compare the res
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 7–8, 21–23, 30, 34–38 and 43–50.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/Cargo.toml](../../Cargo.toml), workspace exclusions and path dependencies.
-- [raphael-goetz/atoll/docs/requirements/runtime.md](../requirements/runtime.md), RT-001–005, RT-007–028 and RT-040.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 7–8, 21–23, 30, 34–38 and 43–50.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [Cargo.toml](../../Cargo.toml), workspace exclusions and path dependencies.
+- [docs/requirements/runtime.md](../requirements/runtime.md), RT-001–005, RT-007–028 and RT-040.

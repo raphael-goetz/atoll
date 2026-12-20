@@ -34,7 +34,7 @@ Use locale-aware numbers and dates. Show units in headers or beside values. Use 
 
 ## Token contract
 
-[`raphael-goetz/atoll/design/tokens.json`](../../design/tokens.json) is authoritative. It uses the [Design Tokens Community Group format](https://www.designtokens.org/tr/2025.10/format/) and [sRGB color objects](https://www.designtokens.org/tr/2025.10/color/). [`raphael-goetz/atoll/design/tokens.css`](../../design/tokens.css) is the browser projection. Change JSON first, then update the projection, pair tables and specimen in the same change.
+[`design/tokens.json`](../../design/tokens.json) is authoritative. It uses the [Design Tokens Community Group format](https://www.designtokens.org/tr/2025.10/format/) and [sRGB color objects](https://www.designtokens.org/tr/2025.10/color/). [`design/tokens.css`](../../design/tokens.css) is the browser projection. Change JSON first, then update the projection, pair tables and specimen in the same change.
 
 - Use `theme.dark` by default. Choose `theme.light` with `data-theme="light"` on the root element before the first paint. Save only an explicit user choice. Both groups have the same keys. Scoped previews can set either value on their own root.
 - Drop `theme.<mode>.` from each mode path. Join remaining segments with hyphens and prefix `--`. Thus `theme.dark.rarity.epic` becomes `--rarity-epic` and `space.4` becomes `--space-4`. Keep same-mode aliases as `var()`. Resolve cross-mode aliases to the referenced literal at build time. Emit sRGB as 8-bit hex, including alpha via `rgb()` where needed. Keep dimensions and durations in their declared units.

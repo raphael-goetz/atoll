@@ -2,7 +2,7 @@
 
 A definition describes the rules. A component implements decisions. A match runs one pinned release with a roster and a seed. A result records the outcome and its settlement.
 
-The Steps column cites `raphael-goetz/atoll/docs/ROADMAP.md`. `raphael-goetz/atoll/docs/architecture/crate-map.md` assigns native execution to `atoll-game-host`, the guest library to `atoll-game-sdk` and testing to `atoll-testkit`. [Routing](network.md) owns seat allocation, [runtime](runtime.md) owns world overlays and [Kraken](cms.md) owns publication.
+The Steps column cites `docs/ROADMAP.md`. `docs/architecture/crate-map.md` assigns native execution to `atoll-game-host`, the guest library to `atoll-game-sdk` and testing to `atoll-testkit`. [Routing](network.md) owns seat allocation, [runtime](runtime.md) owns world overlays and [Kraken](cms.md) owns publication.
 
 ## Execution and isolation
 

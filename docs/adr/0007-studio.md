@@ -4,13 +4,13 @@
 
 ## Context
 
-An operator needs a live overview on the same installation that a builder uses to inspect maps and animations. Both need shared controls and accurate previews. The map browser must work without joining the game. See [raphael-goetz/atoll/docs/requirements/maps.md](../requirements/maps.md), MP-034–046.
+An operator needs a live overview on the same installation that a builder uses to inspect maps and animations. Both need shared controls and accurate previews. The map browser must work without joining the game. See [docs/requirements/maps.md](../requirements/maps.md), MP-034–046.
 
 ## Decision
 
 Build `atoll-studio` as a **Dioxus 0.7** client-side Rust app compiled to WebAssembly. Serve its static assets from `atoll`. Use `atoll-client` for JSON requests and authorized WebSocket updates ([ADR-0005](0005-operation-registry.md)). Keep permission checks on the server.
 
-- `atoll-ui` implements the [style guide](../style-guide/README.md) with shared components and CSS generated from [raphael-goetz/atoll/design/tokens.json](../../design/tokens.json). Show the active environment and mark stale telemetry.
+- `atoll-ui` implements the [style guide](../style-guide/README.md) with shared components and CSS generated from [design/tokens.json](../../design/tokens.json). Show the active environment and mark stale telemetry.
 - Share `atoll-content` validation and `atoll-model` animation sampling with the runtime. Treat server validation as authoritative.
 - Generate textured map tiles at multiple detail levels in `atoll-mapgen` off the simulation thread. Stream visible tiles into `atoll-mapview`. Use **wgpu** for 3D views, preferring WebGPU with a WebGL2 fallback. Keep common rendering and picking within fallback limits.
 
@@ -29,9 +29,9 @@ Load Studio from `atoll` alone. Replay a model sample against the server result.
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 2, 13, 19, 44, 71–74 and 78–80.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md).
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-028–034.
-- [raphael-goetz/atoll/Cargo.toml](../../Cargo.toml), Dioxus web and wgpu features.
-- [raphael-goetz/atoll/docs/style-guide/README.md](../style-guide/README.md), principles and token use.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 2, 13, 19, 44, 71–74 and 78–80.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md).
+- [docs/requirements/platform.md](../requirements/platform.md), PL-028–034.
+- [Cargo.toml](../../Cargo.toml), Dioxus web and wgpu features.
+- [docs/style-guide/README.md](../style-guide/README.md), principles and token use.
 - [gfx-rs/wgpu/README.md](https://github.com/gfx-rs/wgpu/blob/trunk/README.md), WebGPU and WebGL2 on WASM.

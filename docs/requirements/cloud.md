@@ -1,6 +1,6 @@
 # Control plane, nodes and operating cost
 
-Steps refer to `raphael-goetz/atoll/docs/ROADMAP.md`. Under `raphael-goetz/atoll/docs/architecture/crate-map.md`, `atoll-control` decides what should run and `atoll-node` supervises processes. The [runtime](runtime.md) reports what is running. [Network](network.md) owns live session and seat transactions. [Platform](platform.md) covers the single-binary installation and shared security controls.
+Steps refer to `docs/ROADMAP.md`. Under `docs/architecture/crate-map.md`, `atoll-control` decides what should run and `atoll-node` supervises processes. The [runtime](runtime.md) reports what is running. [Network](network.md) owns live session and seat transactions. [Platform](platform.md) covers the single-binary installation and shared security controls.
 
 A group is a set of replicas governed by one template revision, placement policy and scaling policy. An instance is one replica with an identity and generation that survive controller restarts. A new process lifetime gets a new generation.
 
@@ -91,7 +91,7 @@ The single-machine demonstration and the larger planning exercise answer differe
 
 ### CL-050 single-host fixture
 
-Use the **provisional** targets in [raphael-goetz/atoll/docs/vision.md](../vision.md) for a Linux VPS with at most 4 virtual CPUs, 8 GiB RAM and €20 in recurring monthly charges. Include required storage, traffic and add-ons. State tax, region, discounts and backup assumptions.
+Use the **provisional** targets in [docs/vision.md](../vision.md) for a Linux VPS with at most 4 virtual CPUs, 8 GiB RAM and €20 in recurring monthly charges. Include required storage, traffic and add-ons. State tax, region, discounts and backup assumptions.
 
 1. Configure ten groups with scale-to-zero for idle games. Run the proxy, lobby parkour, both reference games, pack hosting, Kraken, moderation and Studio on the host. Generate load elsewhere.
 2. Repeat three 30-minute runs with 100 bots, starting with 50 in the lobby, 24 in each of two arena processes and two queued. Exercise parties, packs, chat, combat, switches, reconnects, settlement and a map rollout and rollback. Check for zero double admissions, lost committed results or unexpected disconnects.
@@ -99,7 +99,7 @@ Use the **provisional** targets in [raphael-goetz/atoll/docs/vision.md](../visio
 
 ### CL-051 planning fixture
 
-Use these **provisional scenario inputs** for 35 game processes and three independent entry hosts. The anonymized game and entry reservations are summarized in [raphael-goetz/atoll/docs/vision.md](../vision.md). Historical invoices and measured utilization were not found. The remaining figures are assumptions for testing the calculation.
+Use these **provisional scenario inputs** for 35 game processes and three independent entry hosts. The anonymized game and entry reservations are summarized in [docs/vision.md](../vision.md). Historical invoices and measured utilization were not found. The remaining figures are assumptions for testing the calculation.
 
 | Workload | Comparison CPU units | Comparison GiB | Atoll CPU units | Atoll GiB |
 |---|---:|---:|---:|---:|

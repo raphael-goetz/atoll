@@ -29,6 +29,6 @@ Run `cargo check --workspace`, build the browser and guest targets separately, a
 
 ## Evidence
 
-- [raphael-goetz/atoll/docs/ROADMAP.md](../ROADMAP.md), steps 4–7, 9–10, 44, 91–92 and 100.
-- [raphael-goetz/atoll/docs/architecture/crate-map.md](../architecture/crate-map.md), especially the license columns and Rules.
-- [raphael-goetz/atoll/docs/requirements/platform.md](../requirements/platform.md), PL-008–010 and PL-035–037.
+- [docs/ROADMAP.md](../ROADMAP.md), steps 4–7, 9–10, 44, 91–92 and 100.
+- [docs/architecture/crate-map.md](../architecture/crate-map.md), especially the license columns and Rules.
+- [docs/requirements/platform.md](../requirements/platform.md), PL-008–010 and PL-035–037.

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 use atoll_ops::SystemInfoOutput;
-use atoll_types::{ApiError, ErrorCode};
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId};
 use serde_json::Value;
 
 fn run(args: &[&str]) -> Output {
@@ -95,4 +95,49 @@ fn modes_are_mutually_exclusive() {
     let output = run(&["ops", "call", "system.info", "--dry-run", "--plan"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn owner_bootstrap_is_local_single_use_and_redacts_credentials() {
+    let data = tempfile::tempdir().unwrap();
+    let bootstrap = |handle: &str| {
+        let password = OperationId::generate().to_string();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atoll"))
+            .args(["auth", "bootstrap", "--data-dir"])
+            .arg(data.path())
+            .args([
+                "--handle",
+                handle,
+                "--display-name",
+                "Test Operator",
+                "--json",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{password}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(&password));
+            assert!(!text.contains(handle));
+            assert!(!text.contains("Test Operator"));
+        }
+        output
+    };
+
+    let first = bootstrap("first_owner");
+    assert!(first.status.success());
+    assert!(first.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(result.as_object().unwrap().len(), 1);
+    serde_json::from_value::<AccountId>(result["account_id"].clone()).unwrap();
+
+    let second = bootstrap("other_owner");
+    assert_eq!(second.status.code(), Some(5));
+    assert!(second.stdout.is_empty());
+    let error: ApiError = serde_json::from_slice(&second.stderr).unwrap();
+    assert_eq!(error.code, ErrorCode::Conflict);
 }
