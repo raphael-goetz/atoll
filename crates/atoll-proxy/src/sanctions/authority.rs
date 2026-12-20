@@ -32,6 +32,8 @@ use axum::{
     routing::post,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
 const READ: &str = "moderation.read";
@@ -79,6 +81,7 @@ struct Host {
     store: Store,
     network: NetworkId,
     proxies: BTreeMap<TokenId, InstanceId>,
+    local: Option<(InstanceId, [u8; 32])>,
     // Login on any proxy supersedes the player's previous handle. Keep the
     // proof in-process and serialize its replacement with registry updates.
     sessions: Mutex<BTreeMap<PlayerId, PlayerSession>>,
@@ -95,7 +98,20 @@ pub fn authority(
     network: NetworkId,
     proxies: BTreeMap<TokenId, InstanceId>,
 ) -> Router {
-    let host = Host::new(store, network, proxies);
+    router(Host::new(store, network, proxies))
+}
+
+/// Mount the same authority for one bundled proxy on a loopback listener.
+/// The returned bearer is private to this router's lifetime, including
+/// first startup before any staff account exists.
+pub fn local_authority(store: Store, network: NetworkId, proxy: InstanceId) -> (Router, String) {
+    let token = hex::encode(rand::random::<[u8; 32]>());
+    let mut host = Host::new(store, network, BTreeMap::new());
+    host.local = Some((proxy, Sha256::digest(token.as_bytes()).into()));
+    (router(host), token)
+}
+
+fn router(host: Host) -> Router {
     Router::new()
         .route("/sanctions", post(handle))
         .layer(DefaultBodyLimit::max(32 * 1024))
@@ -166,6 +182,7 @@ impl Host {
             store,
             network,
             proxies,
+            local: None,
             sessions: Mutex::default(),
         }
     }
@@ -182,6 +199,14 @@ impl Host {
             != Some(self.network)
         {
             return Err(StatusCode::FORBIDDEN);
+        }
+        if let Some((proxy, verifier)) = self.local {
+            if !bool::from(verifier.ct_eq(Sha256::digest(secret.as_bytes()).as_slice())) {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            let mut principal = Principal::new("local-proxy", [READ]);
+            principal.scope = format!("network:{}", self.network);
+            return Ok((principal, proxy));
         }
         let principal = self
             .auth
@@ -334,9 +359,8 @@ impl Host {
         }
         // A lost disconnect report retains at most one handle per player,
         // bounded by the maximum simultaneous connections per trusted edge.
-        if sessions.len() >= self.proxies.len().saturating_mul(65_536)
-            && !sessions.contains_key(&player)
-        {
+        let edges = self.proxies.len() + usize::from(self.local.is_some());
+        if sessions.len() >= edges.saturating_mul(65_536) && !sessions.contains_key(&player) {
             return Err(UNAVAILABLE);
         }
         let session = start(sessions.get(&player))?;

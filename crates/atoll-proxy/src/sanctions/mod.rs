@@ -16,7 +16,7 @@ use tokio::{sync::watch, task::JoinSet};
 
 use crate::{Proxy, ProxyError, commands};
 use authority::Request;
-pub use authority::authority;
+pub use authority::{authority, local_authority};
 pub(crate) use gate::{Gate, Identity};
 use replica::Shared;
 

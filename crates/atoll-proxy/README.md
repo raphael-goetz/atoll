@@ -78,8 +78,16 @@ The local pair runs independently until you enable the optional
 `[sanctions]` table in [the example](atoll.example.toml). For a moderated
 network, configure **every** proxy and [require forwarding on every
 backend](../atoll-server/README.md#sanctions-on-managed-sessions). Keep the
-listener in online mode for public use. The [`atoll up` launcher](../atoll/src/up.rs)
-does not yet mount the authority or enroll its bundled proxy.
+listener in online mode for public use.
+
+[`atoll up`](../atoll/src/up.rs) automatically mounts the authority on the
+loopback management listener and enrolls its bundled proxy with a fresh
+in-memory credential on each start. The proxy keeps its cursor and policy
+under `proxy/sanctions` in the control data directory and uses a ten-second
+freshness window. When a bootstrap owner exists and the network has no
+moderation policy, [setup](../atoll/src/up/seed.rs) enables that owner's
+network-wide sanctions on individual players. Existing policy is preserved.
+The following manual steps apply to separately hosted proxies.
 
 1. In the control host, configure [staff authority and sanction
    operations](../atoll-moderation/README.md#configure-staff-authority).

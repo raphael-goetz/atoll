@@ -317,6 +317,7 @@ dependencies = [
  "atoll-client",
  "atoll-control",
  "atoll-mcp",
+ "atoll-moderation",
  "atoll-node",
  "atoll-observe",
  "atoll-ops",
