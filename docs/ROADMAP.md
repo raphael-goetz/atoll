@@ -15,9 +15,9 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 3 | Vision, principles, glossary | `docs/vision.md` states mission, personas, non-goals and cost targets; `docs/glossary.md` defines every domain term | 1 | ✅ |
 | 4 | Architecture and ADRs | `docs/architecture/overview.md` covers topology, data flows and the crate map; ADRs record stack, Pumpkin strategy, storage, API, extension model and licensing | 1 | ✅ |
 | 5 | Workspace skeleton | Every crate in `docs/architecture/crate-map.md` exists and `cargo check --workspace` passes; toolchain, lints, disk-friendly profiles, `AGENTS.md`, `README.md` | 4 | ✅ |
-| 6 | CI | GitHub Actions run fmt, clippy (warnings denied), tests, cargo-deny and the WASM build of browser crates; green on `main` | 5 | ⬜ |
-| 7 | Pumpkin vendored | `vendor/pumpkin` is a pinned squashed subtree with `vendor/PATCHES.md`; `atoll-pumpkin` and `atoll-wire` compile against it | 5 | 🔄 |
-| 8 | Server boots | `atoll-server` embeds Pumpkin through `atoll-pumpkin`, boots a void world from `atoll.toml` and accepts a client on the pinned Java version | 7 | ⬜ |
+| 6 | CI | GitHub Actions run fmt, clippy (warnings denied), tests, cargo-deny and the WASM build of browser crates; green on `main` | 5 | 🔄 |
+| 7 | Pumpkin vendored | `vendor/pumpkin` is a pinned squashed subtree with `vendor/PATCHES.md`; `atoll-pumpkin` and `atoll-wire` compile against it | 5 | ✅ |
+| 8 | Server boots | `atoll-server` embeds Pumpkin through `atoll-pumpkin`, boots a void world from `atoll.toml` and accepts a client on the pinned Java version | 7 | ✅ |
 | 9 | Shared foundations | `atoll-types`, `atoll-observe` and `atoll-store` v0 (redb tables, BLAKE3 blob store, outbox) with conformance tests | 5 | ✅ |
 | 10 | Operation registry | `atoll-ops` defines typed operations with permissions, risk, dry-run, plan and apply; one demo operation is reachable through REST, CLI and MCP from a single definition | 9 | ⬜ |
 

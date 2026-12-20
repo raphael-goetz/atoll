@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Classify changes
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      fast: ${{ steps.paths.outputs.fast }}
+      engine: ${{ steps.paths.outputs.engine }}
+    steps:
+      # The PR merge commit and its base fit in two levels. A multi-commit
+      # push may also need to fetch the previous tip of the private branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
+          persist-credentials: ${{ github.event_name == 'push' }}
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: paths
+        with:
+          token: '' # Use Git for both events, including large PRs.
+          base: ${{ github.event.pull_request.base.sha || github.ref }}
+          predicate-quantifier: some-with-excludes
+          filters: |
+            fast:
+              - '**'
+              - '!docs/**'
+              - '!design/**'
+              - '!**/*.md'
+            engine:
+              - 'crates/atoll-wire/**'
+              - 'crates/atoll-pumpkin/**'
+              - 'crates/atoll-server/**'
+              - 'crates/atoll-testkit/**'
+              - 'crates/atoll-proxy/**'
+              - 'vendor/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '!**/*.md'
+
+  fast:
+    name: Fast checks
+    needs: changes
+    # Dispatch and schedule skip the changes job. Only dispatch needs fast checks.
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.fast == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip2
+      - name: Formatting
+        run: cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
+      - name: Workspace dependency policy
+        run: cargo deny --locked --all-features check
+      - name: Permissive dependency trees
+        run: |
+          cargo deny --locked --all-features --manifest-path crates/atoll-types/Cargo.toml --config deny-permissive.toml check licenses
+          cargo deny --locked --all-features --manifest-path crates/atoll-client/Cargo.toml --config deny-permissive.toml check licenses
+          cargo deny --locked --all-features --manifest-path crates/atoll-game-sdk/Cargo.toml --config deny-permissive.toml check licenses
+      - name: Clippy
+        run: >-
+          cargo clippy --locked --workspace
+          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server
+          --exclude atoll-testkit --exclude atoll-proxy
+          --all-targets -- -D warnings
+      - name: Tests
+        run: >-
+          cargo test --locked --workspace
+          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server
+          --exclude atoll-testkit --exclude atoll-proxy
+      - name: Browser WASM
+        run: >-
+          cargo build --locked --target wasm32-unknown-unknown
+          -p atoll-types -p atoll-client -p atoll-content -p atoll-model
+          -p atoll-mapview -p atoll-ui -p atoll-studio
+      - name: Guest SDK
+        run: cargo check --locked --target wasm32-wasip2 -p atoll-game-sdk
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc --locked --workspace
+          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server
+          --exclude atoll-testkit --exclude atoll-proxy --no-deps
+
+  engine:
+    name: Engine
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' || needs.changes.outputs.engine == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: atoll-engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
+      - name: Clippy
+        run: >-
+          cargo clippy --locked
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy
+          --all-targets -- -D warnings
+      - name: Build
+        run: >-
+          cargo build --locked
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy
+      - name: Tests
+        run: >-
+          cargo test --locked
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc --locked
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy
+          --no-deps
