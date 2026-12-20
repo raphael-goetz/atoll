@@ -33,14 +33,18 @@ unwrap_used = "deny"
 # Shared foundations. Each runtime selects its own Tokio features.
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
+atoll-ops = { path = "crates/atoll-ops" }
+atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
 blake3 = "1.8.9"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
+jsonschema = { version = "0.60.2", default-features = false }
 redb = "5.0.1"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+serde_path_to_error = "0.1.20"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
@@ -51,10 +55,10 @@ ulid = { version = "3.0.0", default-features = false }
 uuid = { version = "1.29.3", features = ["serde"] }
 
 # Control plane and clients.
-axum = { version = "0.8.9", features = ["ws"] }
-clap = { version = "4.6.10", features = ["derive"] }
+axum = { version = "0.8.9", default-features = false }
+clap = "4.6.10"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-rmcp = { version = "3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["server", "transport-io"] }
 tower = "0.5.3"
 
 # Studio, content and game components.

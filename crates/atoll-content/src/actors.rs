@@ -1,0 +1,289 @@
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{AssetRef, ContentId, DropEntry, Inspect, Key, Kind, RichText};
+
+/// X, Y and Z in blocks relative to the owning object's origin.
+pub type Vec3 = [f32; 3];
+
+/// Axis-aligned volume in local coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bounds {
+    /// Lower corner.
+    pub min: Vec3,
+    /// Upper corner, strictly above the minimum along every axis.
+    pub max: Vec3,
+}
+
+impl Bounds {
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.position("/min", &self.min);
+        cx.position("/max", &self.max);
+        for axis in 0..3 {
+            if self.max[axis] <= self.min[axis] {
+                cx.invalid(
+                    &format!("/max/{axis}"),
+                    "Box must have positive extent along this axis",
+                );
+            }
+        }
+    }
+}
+
+/// How to orient a placed furnishing around its vertical axis.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Rotation {
+    /// Always keep the authored orientation.
+    Fixed,
+    /// Snap to the closest cardinal direction.
+    Cardinal,
+    /// Snap to the nearest sixteenth of a turn.
+    SixteenWay,
+    /// Use the exact placement yaw.
+    Free,
+}
+
+/// One rider position relative to a furnishing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Seat {
+    /// Rider anchor.
+    pub position: Vec3,
+    /// Rider orientation relative to the furniture in degrees.
+    pub yaw: f32,
+}
+
+/// A placeable model with independent physical and clickable volumes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Furniture {
+    /// Source model.
+    pub model: AssetRef,
+    /// Placement rule.
+    pub rotation: Rotation,
+    /// Rider anchors, in boarding order.
+    #[serde(default)]
+    pub seats: Vec<Seat>,
+    /// Solid volumes.
+    #[serde(default)]
+    pub collision_boxes: Vec<Bounds>,
+    /// Volumes for targeting and interaction.
+    #[serde(default)]
+    pub interaction_boxes: Vec<Bounds>,
+}
+
+impl Furniture {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.asset("/model", &self.model);
+        for (i, seat) in self.seats.iter().enumerate() {
+            cx.position(&format!("/seats/{i}/position"), &seat.position);
+            if !seat.yaw.is_finite() {
+                cx.invalid(&format!("/seats/{i}/yaw"), "Seat yaw must be finite");
+            }
+        }
+        for (name, boxes) in [
+            ("collision_boxes", &self.collision_boxes),
+            ("interaction_boxes", &self.interaction_boxes),
+        ] {
+            for (i, bounds) in boxes.iter().enumerate() {
+                cx.at(&format!("/{name}/{i}"), |cx| bounds.inspect(cx));
+            }
+        }
+    }
+}
+
+/// Shared animated model input. Bone and clip extraction belongs to the model importer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rig {
+    /// Source Blockbench model.
+    pub model: AssetRef,
+    /// External textures by model texture variable.
+    #[serde(default)]
+    pub textures: BTreeMap<String, AssetRef>,
+}
+
+impl Rig {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.asset("/model", &self.model);
+        cx.textures(&self.textures);
+    }
+}
+
+/// Authoritative statistics shared by all of a mob's hitboxes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MobStats {
+    /// Maximum health in hit points.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub max_health: f32,
+    /// Movement speed in blocks per tick.
+    #[schemars(range(min = 0))]
+    pub movement_speed: f32,
+    /// Base attack strength in hit points.
+    #[schemars(range(min = 0))]
+    pub attack_damage: f32,
+}
+
+/// Declarative AI behavior, evaluated in priority order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Goal {
+    /// Walk within a radius of the home position.
+    Wander {
+        /// Positive radius in blocks.
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        radius: f32,
+    },
+    /// Face the nearest visible player.
+    LookAtPlayer {
+        /// Positive maximum distance in blocks.
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        range: f32,
+    },
+    /// Strike a nearby target.
+    Melee {
+        /// Positive attack reach in blocks.
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        reach: f32,
+        /// Minimum ticks between attacks.
+        #[schemars(range(min = 1))]
+        cooldown_ticks: u32,
+    },
+}
+
+impl Goal {
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        let (path, distance) = match *self {
+            Self::Wander { radius } => ("/radius", radius),
+            Self::LookAtPlayer { range } => ("/range", range),
+            Self::Melee {
+                reach,
+                cooldown_ticks,
+            } => {
+                if cooldown_ticks == 0 {
+                    cx.invalid("/cooldown_ticks", "Melee cooldown must be positive");
+                }
+                ("/reach", reach)
+            }
+        };
+        if !distance.is_finite() || distance <= 0.0 {
+            cx.invalid(path, "Goal distance must be finite and positive");
+        }
+    }
+}
+
+/// Weighted eligibility rule for natural spawning.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnRule {
+    /// Required biome registry key.
+    pub biome: Key,
+    /// Lowest eligible light level, inclusive.
+    #[schemars(range(max = 15))]
+    pub min_light: u8,
+    /// Highest eligible light level, inclusive.
+    #[schemars(range(max = 15))]
+    pub max_light: u8,
+    /// Relative frequency among eligible candidates.
+    #[schemars(range(min = 1))]
+    pub weight: u32,
+}
+
+/// An animated actor with one authoritative health pool and drop table.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mob {
+    /// Permanent ID of a [`Rig`].
+    pub model: ContentId,
+    /// Base statistics.
+    pub stats: MobStats,
+    /// Damage targets relative to the actor.
+    pub hitboxes: Vec<Bounds>,
+    /// Highest priority first.
+    #[serde(default)]
+    pub goals: Vec<Goal>,
+    /// Independent rolls on death.
+    #[serde(default)]
+    pub drops: Vec<DropEntry>,
+    /// Empty for manually spawned actors.
+    #[serde(default)]
+    pub spawn_rules: Vec<SpawnRule>,
+}
+
+impl Mob {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.reference("/model", self.model, Kind::Rig);
+        if !self.stats.max_health.is_finite() || self.stats.max_health <= 0.0 {
+            cx.invalid(
+                "/stats/max_health",
+                "Maximum health must be finite and positive",
+            );
+        }
+        for (path, value) in [
+            ("/stats/movement_speed", self.stats.movement_speed),
+            ("/stats/attack_damage", self.stats.attack_damage),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                cx.invalid(path, "Stat must be finite and nonnegative");
+            }
+        }
+        for (i, bounds) in self.hitboxes.iter().enumerate() {
+            cx.at(&format!("/hitboxes/{i}"), |cx| bounds.inspect(cx));
+        }
+        for (i, goal) in self.goals.iter().enumerate() {
+            cx.at(&format!("/goals/{i}"), |cx| goal.inspect(cx));
+        }
+        for (i, drop) in self.drops.iter().enumerate() {
+            cx.at(&format!("/drops/{i}"), |cx| drop.inspect(cx));
+        }
+        for (i, rule) in self.spawn_rules.iter().enumerate() {
+            cx.at(&format!("/spawn_rules/{i}"), |cx| {
+                if rule.min_light > 15 {
+                    cx.invalid("/min_light", "Minimum light cannot exceed 15");
+                }
+                if rule.max_light > 15 || rule.max_light < rule.min_light {
+                    cx.invalid(
+                        "/max_light",
+                        "Maximum light must be between minimum light and 15",
+                    );
+                }
+                if rule.weight == 0 {
+                    cx.invalid("/weight", "Spawn weight must be positive");
+                }
+            });
+        }
+    }
+}
+
+/// A non-player character with localized dialogue and an optional operation binding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Npc {
+    /// Permanent ID of a [`Rig`].
+    pub model: ContentId,
+    /// Nameplate text.
+    pub display_name: RichText,
+    /// Dialogue lines in authored order.
+    #[serde(default)]
+    pub dialogue: Vec<RichText>,
+    /// Registered operation invoked when the player interacts.
+    pub on_interact: Option<String>,
+}
+
+impl Npc {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.reference("/model", self.model, Kind::Rig);
+        cx.rich_text("/display_name", &self.display_name);
+        for (i, line) in self.dialogue.iter().enumerate() {
+            cx.rich_text(&format!("/dialogue/{i}"), line);
+        }
+        if let Some(action) = &self.on_interact {
+            cx.operation("/on_interact", action);
+        }
+    }
+}

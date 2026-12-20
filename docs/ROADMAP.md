@@ -15,17 +15,17 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 3 | Vision, principles, glossary | `docs/vision.md` states mission, personas, non-goals and cost targets; `docs/glossary.md` defines every domain term | 1 | ✅ |
 | 4 | Architecture and ADRs | `docs/architecture/overview.md` covers topology, data flows and the crate map; ADRs record stack, Pumpkin strategy, storage, API, extension model and licensing | 1 | ✅ |
 | 5 | Workspace skeleton | Every crate in `docs/architecture/crate-map.md` exists and `cargo check --workspace` passes; toolchain, lints, disk-friendly profiles, `AGENTS.md`, `README.md` | 4 | ✅ |
-| 6 | CI | GitHub Actions run fmt, clippy (warnings denied), tests, cargo-deny and the WASM build of browser crates; green on `main` | 5 | ⬜ |
+| 6 | CI | GitHub Actions run fmt, clippy (warnings denied), tests, cargo-deny and the WASM build of browser crates; green on `main` | 5 | 🔄 |
 | 7 | Pumpkin vendored | `vendor/pumpkin` is a pinned squashed subtree with `vendor/PATCHES.md`; `atoll-pumpkin` and `atoll-wire` compile against it | 5 | ✅ |
 | 8 | Server boots | `atoll-server` embeds Pumpkin through `atoll-pumpkin`, boots a void world from `atoll.toml` and accepts a client on the pinned Java version | 7 | ✅ |
 | 9 | Shared foundations | `atoll-types`, `atoll-observe` and `atoll-store` v0 (redb tables, BLAKE3 blob store, outbox) with conformance tests | 5 | ✅ |
-| 10 | Operation registry | `atoll-ops` defines typed operations with permissions, risk, dry-run, plan and apply; one demo operation is reachable through REST, CLI and MCP from a single definition | 9 | ⬜ |
+| 10 | Operation registry | `atoll-ops` defines typed operations with permissions, risk, dry-run, plan and apply; one demo operation is reachable through REST, CLI and MCP from a single definition | 9 | ✅ |
 
 ## Phase 2: Walking skeleton (M2 "`atoll up` runs a network")
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 11 | Test bots | `atoll-testkit` bot logs in, receives play state, chats and moves against `atoll-server` in an integration test | 8 | ⬜ |
+| 11 | Test bots | `atoll-testkit` bot logs in, receives play state, chats and moves against `atoll-server` in an integration test | 8 | ✅ |
 | 12 | Auth and RBAC | Staff accounts, capabilities, scoped tokens and the audit log; every operation checks permissions | 10 | ⬜ |
 | 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ⬜ |
 | 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ⬜ |
@@ -55,7 +55,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ⬜ |
+| 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ✅ |
 | 32 | Asset pipeline | Content-addressed textures, models and sounds with bounded decoding and validation | 9 | ⬜ |
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ⬜ |
 | 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ⬜ |
@@ -100,7 +100,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 61 | Kraken core | Schemas, content identity, append-only revisions, canonical digests | 9 | ⬜ |
+| 61 | Kraken core | Schemas, content identity, append-only revisions, canonical digests | 9 | ✅ |
 | 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ⬜ |
 | 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ⬜ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |

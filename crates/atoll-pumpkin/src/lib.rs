@@ -12,6 +12,7 @@ use std::{io, net::SocketAddr, sync::Arc};
 use pumpkin_config::TelemetryConfig;
 use pumpkin_core::{PumpkinServer, data::VanillaData, server::Server};
 use tokio::{net::TcpListener, task::JoinHandle};
+use uuid::Uuid;
 
 pub use config::{EngineConfig, WorldKind};
 use instance::InstanceDirectory;
@@ -87,6 +88,21 @@ impl Engine {
     }
 }
 
+/// A player's identity and server-side position at the time of observation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnlinePlayer {
+    /// UUID assigned to this profile at login.
+    pub uuid: Uuid,
+    /// Current profile name.
+    pub name: String,
+    /// East-west coordinate in blocks.
+    pub x: f64,
+    /// Height of the player's feet in blocks.
+    pub y: f64,
+    /// North-south coordinate in blocks.
+    pub z: f64,
+}
+
 /// A bound server. Dropping the handle requests a stop without waiting for saves.
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
@@ -99,6 +115,24 @@ impl RunningEngine {
     /// Actual Java listener address, including the OS-assigned port for port zero.
     pub fn local_addr(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Snapshot players across all worlds in unspecified order.
+    ///
+    /// Positions are sampled independently while the server keeps ticking.
+    pub fn online_players(&self) -> Vec<OnlinePlayer> {
+        let mut players = Vec::new();
+        self.server.for_each_player(|player| {
+            let position = player.position();
+            players.push(OnlinePlayer {
+                uuid: player.gameprofile.id,
+                name: player.gameprofile.name.clone(),
+                x: position.x,
+                y: position.y,
+                z: position.z,
+            });
+        });
+        players
     }
 
     /// Wait for a server-initiated stop. Safe to cancel in a Tokio select.
