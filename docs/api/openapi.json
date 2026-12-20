@@ -8734,6 +8734,2403 @@
         "title": "Array_of_Role",
         "type": "array"
       },
+      "sanction.explain.Input": {
+        "$defs": {
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Inspect the original terms, every amendment and the current projection.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/sanction.explain.Input/$defs/SanctionId",
+            "description": "Sanction in the caller's network."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Explain",
+        "type": "object"
+      },
+      "sanction.explain.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AddressRange": {
+            "additionalProperties": false,
+            "description": "Keyed, network-specific address selector. A full-width prefix selects one\naddress. The same key and network are needed to match a connection.",
+            "properties": {
+              "ipv6": {
+                "description": "Native IPv6, after converting mapped IPv4 addresses to IPv4.",
+                "type": "boolean"
+              },
+              "prefix": {
+                "description": "Number of leading address bits in the selector.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "description": "Opaque keyed digest of the masked prefix, family, length and network.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ipv6",
+              "prefix",
+              "token"
+            ],
+            "type": "object"
+          },
+          "Adjustment": {
+            "description": "A review never overwrites the original sanction or an earlier review.",
+            "properties": {
+              "decision": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Decision",
+                "description": "Who reviewed the change and why."
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.explain.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A strictly shorter expiry, or null for a full revocation."
+              }
+            },
+            "required": [
+              "decision",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Decision": {
+            "description": "The authority assigns the identities and time from the confirmed transaction.",
+            "properties": {
+              "confirmed_by": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/AccountId",
+                "description": "Staff member who personally confirmed this change."
+              },
+              "decided_at": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Timestamp",
+                "description": "Transaction time."
+              },
+              "policy_revision": {
+                "description": "Revision of the network's authority limits at that time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "description": "Staff rationale.",
+                "type": "string"
+              },
+              "requested_by": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/AccountId",
+                "description": "Staff principal, or the account that delegated the proposal."
+              },
+              "revision": {
+                "description": "Subject revision resulting from this decision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requested_by",
+              "confirmed_by",
+              "decided_at",
+              "policy_revision",
+              "revision",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Explanation": {
+            "additionalProperties": false,
+            "description": "A snapshot of Kraken message markup, with placeholders already resolved.\nThe packaged variant must remain available without a CMS connection.",
+            "properties": {
+              "network_default": {
+                "description": "Locale used when neither the requested locale nor its language matches.",
+                "type": "string"
+              },
+              "packaged": {
+                "description": "Last resort, even when no translation exists for the network default.",
+                "type": "string"
+              },
+              "translations": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Canonical locale tags mapped to their reviewed markup.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "network_default",
+              "translations",
+              "packaged"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Restriction": {
+            "additionalProperties": false,
+            "description": "Enforcement projection of one decision. Revoke by removing only this ID\nfrom the projection. Keep the original terms in the authority's history.",
+            "properties": {
+              "address": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.explain.Output/$defs/AddressRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Additional selector. Matches other players connecting from this range."
+              },
+              "address_exemptions": {
+                "description": "Staff protected from secondary address matches at issue. The authority\nsupplies this set, never the player or sanction request.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.explain.Output/$defs/PlayerRef"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.explain.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exclusive end. Absent for permanent or one-shot actions."
+              },
+              "explanation": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Explanation",
+                "description": "Immutable, player-visible explanation."
+              },
+              "id": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/SanctionId",
+                "description": "Stable decision reference, also used to deduplicate one-shot actions."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/SanctionKind",
+                "description": "Authorized action."
+              },
+              "scope": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/SanctionScope",
+                "description": "Where this action applies."
+              },
+              "starts_at": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Timestamp",
+                "description": "Inclusive start."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/PlayerRef",
+                "description": "Opaque player reference from this network's player registry."
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "address",
+              "kind",
+              "scope",
+              "explanation",
+              "starts_at",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "Sanction": {
+            "description": "Staff history of one sanction, including immutable terms at issue.",
+            "properties": {
+              "adjustments": {
+                "description": "Subsequent decisions in increasing subject revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.explain.Output/$defs/Adjustment"
+                },
+                "type": "array"
+              },
+              "case_id": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/CaseId",
+                "description": "Owning case."
+              },
+              "issuance": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Decision",
+                "description": "The confirming staff member is the accountable issuer."
+              },
+              "original": {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Restriction",
+                "description": "Original terms, including the subject and player-facing copy."
+              }
+            },
+            "required": [
+              "case_id",
+              "original",
+              "issuance",
+              "adjustments"
+            ],
+            "type": "object"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionKind": {
+            "description": "The action as authorized, including all parameters needed at the edge.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "One notification without a denial.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One disconnect of an exact session generation.",
+                "properties": {
+                  "kick": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "$ref": "#/components/schemas/sanction.explain.Output/$defs/SessionEpoch",
+                        "description": "Target generation, never a wildcard."
+                      }
+                    },
+                    "required": [
+                      "epoch"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kick"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "ban",
+                "description": "Refuse access in scope.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse dispatch on each of the named channels.",
+                "properties": {
+                  "mute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channels": {
+                        "description": "Canonical channel names, including registered custom channels.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "channels"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "mute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Limit play to a designated destination and retain access to help.",
+                "properties": {
+                  "confine": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "$ref": "#/components/schemas/sanction.explain.Output/$defs/InstanceId",
+                        "description": "The only permitted backend."
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "confine"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/sanction.explain.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/sanction.explain.Output/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Reconstruction of a single sanction's current state.",
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.explain.Output/$defs/Restriction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most recent terms, absent after revocation."
+          },
+          "sanction": {
+            "$ref": "#/components/schemas/sanction.explain.Output/$defs/Sanction",
+            "description": "Original decision and complete adjustment history."
+          },
+          "subject_revision": {
+            "description": "Latest subject revision for optimistic concurrency.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sanction",
+          "current",
+          "subject_revision"
+        ],
+        "title": "Details",
+        "type": "object"
+      },
+      "sanction.issue.Input": {
+        "$defs": {
+          "AddressRange": {
+            "additionalProperties": false,
+            "description": "Keyed, network-specific address selector. A full-width prefix selects one\naddress. The same key and network are needed to match a connection.",
+            "properties": {
+              "ipv6": {
+                "description": "Native IPv6, after converting mapped IPv4 addresses to IPv4.",
+                "type": "boolean"
+              },
+              "prefix": {
+                "description": "Number of leading address bits in the selector.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "description": "Opaque keyed digest of the masked prefix, family, length and network.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ipv6",
+              "prefix",
+              "token"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Explanation": {
+            "additionalProperties": false,
+            "description": "A snapshot of Kraken message markup, with placeholders already resolved.\nThe packaged variant must remain available without a CMS connection.",
+            "properties": {
+              "network_default": {
+                "description": "Locale used when neither the requested locale nor its language matches.",
+                "type": "string"
+              },
+              "packaged": {
+                "description": "Last resort, even when no translation exists for the network default.",
+                "type": "string"
+              },
+              "translations": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Canonical locale tags mapped to their reviewed markup.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "network_default",
+              "packaged"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionKind": {
+            "description": "The action as authorized, including all parameters needed at the edge.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "One notification without a denial.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One disconnect of an exact session generation.",
+                "properties": {
+                  "kick": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "$ref": "#/components/schemas/sanction.issue.Input/$defs/SessionEpoch",
+                        "description": "Target generation, never a wildcard."
+                      }
+                    },
+                    "required": [
+                      "epoch"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kick"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "ban",
+                "description": "Refuse access in scope.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse dispatch on each of the named channels.",
+                "properties": {
+                  "mute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channels": {
+                        "description": "Canonical channel names, including registered custom channels.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "channels"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "mute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Limit play to a designated destination and retain access to help.",
+                "properties": {
+                  "confine": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "$ref": "#/components/schemas/sanction.issue.Input/$defs/InstanceId",
+                        "description": "The only permitted backend."
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "confine"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/sanction.issue.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/sanction.issue.Input/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Propose a sanction in the authenticated network. Times are absolute so a\ndelayed confirmation cannot silently extend the reviewed terms.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.issue.Input/$defs/AddressRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional additional address or network prefix selector."
+          },
+          "case_id": {
+            "$ref": "#/components/schemas/sanction.issue.Input/$defs/CaseId",
+            "description": "Owning moderation case."
+          },
+          "expected_revision": {
+            "description": "Last observed subject revision, initially zero.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.issue.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end. Omit for a one-shot or permanent action."
+          },
+          "explanation": {
+            "$ref": "#/components/schemas/sanction.issue.Input/$defs/Explanation",
+            "description": "Reviewed, localized snapshot."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/sanction.issue.Input/$defs/SanctionKind",
+            "description": "Action and any session, channel or destination parameters."
+          },
+          "reason": {
+            "description": "Staff rationale, never sent to players or the outbox.",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/sanction.issue.Input/$defs/SanctionScope",
+            "description": "Where this action applies."
+          },
+          "starts_at": {
+            "$ref": "#/components/schemas/sanction.issue.Input/$defs/Timestamp",
+            "description": "Inclusive start."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/sanction.issue.Input/$defs/PlayerRef",
+            "description": "Opaque, network-local reference."
+          }
+        },
+        "required": [
+          "subject",
+          "expected_revision",
+          "case_id",
+          "reason",
+          "kind",
+          "scope",
+          "explanation",
+          "starts_at"
+        ],
+        "title": "Issue",
+        "type": "object"
+      },
+      "sanction.issue.Output": {
+        "$defs": {
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Small, non-sensitive receipt suitable for idempotent retry.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/sanction.issue.Output/$defs/SanctionId",
+            "description": "Changed sanction."
+          },
+          "revision": {
+            "description": "Subject revision after the operation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "sanction.list.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read a player's decisions in issue order.",
+        "properties": {
+          "after": {
+            "default": 0,
+            "description": "Continue after the position returned by the preceding page.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/sanction.list.Input/$defs/PlayerRef",
+            "description": "Target in this network."
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "title": "List",
+        "type": "object"
+      },
+      "sanction.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AddressRange": {
+            "additionalProperties": false,
+            "description": "Keyed, network-specific address selector. A full-width prefix selects one\naddress. The same key and network are needed to match a connection.",
+            "properties": {
+              "ipv6": {
+                "description": "Native IPv6, after converting mapped IPv4 addresses to IPv4.",
+                "type": "boolean"
+              },
+              "prefix": {
+                "description": "Number of leading address bits in the selector.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "description": "Opaque keyed digest of the masked prefix, family, length and network.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ipv6",
+              "prefix",
+              "token"
+            ],
+            "type": "object"
+          },
+          "Adjustment": {
+            "description": "A review never overwrites the original sanction or an earlier review.",
+            "properties": {
+              "decision": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/Decision",
+                "description": "Who reviewed the change and why."
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A strictly shorter expiry, or null for a full revocation."
+              }
+            },
+            "required": [
+              "decision",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Decision": {
+            "description": "The authority assigns the identities and time from the confirmed transaction.",
+            "properties": {
+              "confirmed_by": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/AccountId",
+                "description": "Staff member who personally confirmed this change."
+              },
+              "decided_at": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/Timestamp",
+                "description": "Transaction time."
+              },
+              "policy_revision": {
+                "description": "Revision of the network's authority limits at that time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "description": "Staff rationale.",
+                "type": "string"
+              },
+              "requested_by": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/AccountId",
+                "description": "Staff principal, or the account that delegated the proposal."
+              },
+              "revision": {
+                "description": "Subject revision resulting from this decision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requested_by",
+              "confirmed_by",
+              "decided_at",
+              "policy_revision",
+              "revision",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Explanation": {
+            "additionalProperties": false,
+            "description": "A snapshot of Kraken message markup, with placeholders already resolved.\nThe packaged variant must remain available without a CMS connection.",
+            "properties": {
+              "network_default": {
+                "description": "Locale used when neither the requested locale nor its language matches.",
+                "type": "string"
+              },
+              "packaged": {
+                "description": "Last resort, even when no translation exists for the network default.",
+                "type": "string"
+              },
+              "translations": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Canonical locale tags mapped to their reviewed markup.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "network_default",
+              "translations",
+              "packaged"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Restriction": {
+            "additionalProperties": false,
+            "description": "Enforcement projection of one decision. Revoke by removing only this ID\nfrom the projection. Keep the original terms in the authority's history.",
+            "properties": {
+              "address": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.list.Output/$defs/AddressRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Additional selector. Matches other players connecting from this range."
+              },
+              "address_exemptions": {
+                "description": "Staff protected from secondary address matches at issue. The authority\nsupplies this set, never the player or sanction request.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.list.Output/$defs/PlayerRef"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exclusive end. Absent for permanent or one-shot actions."
+              },
+              "explanation": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/Explanation",
+                "description": "Immutable, player-visible explanation."
+              },
+              "id": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/SanctionId",
+                "description": "Stable decision reference, also used to deduplicate one-shot actions."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/SanctionKind",
+                "description": "Authorized action."
+              },
+              "scope": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/SanctionScope",
+                "description": "Where this action applies."
+              },
+              "starts_at": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/Timestamp",
+                "description": "Inclusive start."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/PlayerRef",
+                "description": "Opaque player reference from this network's player registry."
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "address",
+              "kind",
+              "scope",
+              "explanation",
+              "starts_at",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "Sanction": {
+            "description": "Staff history of one sanction, including immutable terms at issue.",
+            "properties": {
+              "adjustments": {
+                "description": "Subsequent decisions in increasing subject revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.list.Output/$defs/Adjustment"
+                },
+                "type": "array"
+              },
+              "case_id": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/CaseId",
+                "description": "Owning case."
+              },
+              "issuance": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/Decision",
+                "description": "The confirming staff member is the accountable issuer."
+              },
+              "original": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/Restriction",
+                "description": "Original terms, including the subject and player-facing copy."
+              }
+            },
+            "required": [
+              "case_id",
+              "original",
+              "issuance",
+              "adjustments"
+            ],
+            "type": "object"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionKind": {
+            "description": "The action as authorized, including all parameters needed at the edge.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "One notification without a denial.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One disconnect of an exact session generation.",
+                "properties": {
+                  "kick": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "$ref": "#/components/schemas/sanction.list.Output/$defs/SessionEpoch",
+                        "description": "Target generation, never a wildcard."
+                      }
+                    },
+                    "required": [
+                      "epoch"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kick"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "ban",
+                "description": "Refuse access in scope.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse dispatch on each of the named channels.",
+                "properties": {
+                  "mute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channels": {
+                        "description": "Canonical channel names, including registered custom channels.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "channels"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "mute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Limit play to a designated destination and retain access to help.",
+                "properties": {
+                  "confine": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "$ref": "#/components/schemas/sanction.list.Output/$defs/InstanceId",
+                        "description": "The only permitted backend."
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "confine"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/sanction.list.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/sanction.list.Output/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A bounded page. Continue even after an empty filtered page if a position remains.",
+        "properties": {
+          "items": {
+            "description": "Decisions in issue order.",
+            "items": {
+              "$ref": "#/components/schemas/sanction.list.Output/$defs/Sanction"
+            },
+            "type": "array"
+          },
+          "next_after": {
+            "description": "Pass as `after` to scan the next window.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "subject_revision": {
+            "description": "Present for a single player's history, including an empty one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "subject_revision",
+          "next_after"
+        ],
+        "title": "SanctionPage",
+        "type": "object"
+      },
+      "sanction.preview.Input": {
+        "$defs": {
+          "AddressRange": {
+            "additionalProperties": false,
+            "description": "Keyed, network-specific address selector. A full-width prefix selects one\naddress. The same key and network are needed to match a connection.",
+            "properties": {
+              "ipv6": {
+                "description": "Native IPv6, after converting mapped IPv4 addresses to IPv4.",
+                "type": "boolean"
+              },
+              "prefix": {
+                "description": "Number of leading address bits in the selector.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "description": "Opaque keyed digest of the masked prefix, family, length and network.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ipv6",
+              "prefix",
+              "token"
+            ],
+            "type": "object"
+          },
+          "Check": {
+            "description": "Final action after routing, alias resolution and mutable handlers.",
+            "oneOf": [
+              {
+                "const": "login",
+                "description": "Initial admission.",
+                "type": "string"
+              },
+              {
+                "const": "reconnect",
+                "description": "Admission after reconnect.",
+                "type": "string"
+              },
+              {
+                "const": "transfer",
+                "description": "Destination change, including direct requests from limbo.",
+                "type": "string"
+              },
+              {
+                "const": "fallback",
+                "description": "Recovery destination.",
+                "type": "string"
+              },
+              {
+                "const": "quick_join",
+                "description": "Quick join.",
+                "type": "string"
+              },
+              {
+                "const": "party_move",
+                "description": "Move with a party.",
+                "type": "string"
+              },
+              {
+                "const": "follow",
+                "description": "Follow another player.",
+                "type": "string"
+              },
+              {
+                "const": "staff_transfer",
+                "description": "Staff-initiated move.",
+                "type": "string"
+              },
+              {
+                "const": "live",
+                "description": "Re-evaluate the attached session on a policy change.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Chat, including programmatic delivery.",
+                "properties": {
+                  "chat": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channel": {
+                        "description": "Final dispatch channel, e.g. `public`, `direct`, `party` or `clan`.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "channel"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "chat"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A command after resolving aliases and determining its final effect.",
+                "properties": {
+                  "command": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channel": {
+                        "description": "Set for every chat-producing command, including custom dispatch.\nOmit only for a verified non-chat command.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "help",
+                "description": "Explicitly authorized help, support or appeal route.",
+                "type": "string"
+              },
+              {
+                "const": "move",
+                "description": "Movement in the current world.",
+                "type": "string"
+              },
+              {
+                "const": "interact",
+                "description": "World or entity interaction.",
+                "type": "string"
+              },
+              {
+                "const": "inventory",
+                "description": "Protected inventory action.",
+                "type": "string"
+              }
+            ]
+          },
+          "CheckContext": {
+            "additionalProperties": false,
+            "description": "Host-authenticated facts about a player and the proposed action. At an\nenforcement boundary these must come from the connection and directory.",
+            "properties": {
+              "addresses": {
+                "default": [],
+                "description": "Complete keyed prefix set derived once from the verified peer.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.preview.Input/$defs/AddressRange"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "check": {
+                "$ref": "#/components/schemas/sanction.preview.Input/$defs/Check",
+                "description": "The action being finalized."
+              },
+              "epoch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.preview.Input/$defs/SessionEpoch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current authenticated session generation for live kicks."
+              },
+              "group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.preview.Input/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Proposed destination group, or the attached group during play."
+              },
+              "locale": {
+                "default": "",
+                "description": "Viewer locale, including Java client spellings.",
+                "type": "string"
+              },
+              "server": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.preview.Input/$defs/InstanceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Proposed destination, or the attached backend during play."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/sanction.preview.Input/$defs/PlayerRef",
+                "description": "Network-local authenticated subject."
+              }
+            },
+            "required": [
+              "subject",
+              "check"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Simulate final enforcement using the current projection without consuming kicks.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.preview.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Evaluation instant. Defaults to now."
+          },
+          "context": {
+            "$ref": "#/components/schemas/sanction.preview.Input/$defs/CheckContext",
+            "description": "Final resolved action, session and destination."
+          }
+        },
+        "required": [
+          "context"
+        ],
+        "title": "PreviewPolicy",
+        "type": "object"
+      },
+      "sanction.preview.Output": {
+        "$defs": {
+          "Effect": {
+            "description": "One applicable effect. Overlapping effects retain separate identities.",
+            "properties": {
+              "blocks": {
+                "description": "Whether this effect independently denies the action being checked.",
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/components/schemas/sanction.preview.Output/$defs/SanctionId",
+                "description": "Decision that produced this effect."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/sanction.preview.Output/$defs/SanctionKind",
+                "description": "Action, including the permitted destination for confinement."
+              },
+              "message": {
+                "description": "Localized, rendered plain text safe to send as a literal component.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "message",
+              "blocks"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionKind": {
+            "description": "The action as authorized, including all parameters needed at the edge.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "One notification without a denial.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One disconnect of an exact session generation.",
+                "properties": {
+                  "kick": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "$ref": "#/components/schemas/sanction.preview.Output/$defs/SessionEpoch",
+                        "description": "Target generation, never a wildcard."
+                      }
+                    },
+                    "required": [
+                      "epoch"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kick"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "ban",
+                "description": "Refuse access in scope.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse dispatch on each of the named channels.",
+                "properties": {
+                  "mute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channels": {
+                        "description": "Canonical channel names, including registered custom channels.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "channels"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "mute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Limit play to a designated destination and retain access to help.",
+                "properties": {
+                  "confine": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "$ref": "#/components/schemas/sanction.preview.Output/$defs/InstanceId",
+                        "description": "The only permitted backend."
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "confine"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Combined result for one action. Always use `allowed` for the final gate.",
+        "properties": {
+          "allowed": {
+            "description": "Every applicable restriction and verification check permits the action.",
+            "type": "boolean"
+          },
+          "effects": {
+            "description": "All applicable effects in deterministic sanction ID order.",
+            "items": {
+              "$ref": "#/components/schemas/sanction.preview.Output/$defs/Effect"
+            },
+            "type": "array"
+          },
+          "incomplete": {
+            "description": "A missing or invalid fact prevented a safe allow decision.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed",
+          "incomplete",
+          "effects"
+        ],
+        "title": "PolicyDecision",
+        "type": "object"
+      },
+      "sanction.reduce.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Shorten one restriction without changing its original terms.",
+        "properties": {
+          "expected_revision": {
+            "description": "Last observed subject revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/sanction.reduce.Input/$defs/Timestamp",
+            "description": "New exclusive end, earlier than the current end if one exists."
+          },
+          "id": {
+            "$ref": "#/components/schemas/sanction.reduce.Input/$defs/SanctionId",
+            "description": "Decision being shortened."
+          },
+          "reason": {
+            "description": "Staff rationale for the reduction.",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/sanction.reduce.Input/$defs/PlayerRef",
+            "description": "Opaque player reference."
+          }
+        },
+        "required": [
+          "subject",
+          "id",
+          "expected_revision",
+          "expires_at",
+          "reason"
+        ],
+        "title": "Reduce",
+        "type": "object"
+      },
+      "sanction.reduce.Output": {
+        "$defs": {
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Small, non-sensitive receipt suitable for idempotent retry.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/sanction.reduce.Output/$defs/SanctionId",
+            "description": "Changed sanction."
+          },
+          "revision": {
+            "description": "Subject revision after the operation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "sanction.revoke.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Withdraw one decision without removing its record.",
+        "properties": {
+          "expected_revision": {
+            "description": "Last observed subject revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/sanction.revoke.Input/$defs/SanctionId",
+            "description": "Decision being withdrawn."
+          },
+          "reason": {
+            "description": "Staff rationale for withdrawal.",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/sanction.revoke.Input/$defs/PlayerRef",
+            "description": "Opaque player reference."
+          }
+        },
+        "required": [
+          "subject",
+          "id",
+          "expected_revision",
+          "reason"
+        ],
+        "title": "Revoke",
+        "type": "object"
+      },
+      "sanction.revoke.Output": {
+        "$defs": {
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Small, non-sensitive receipt suitable for idempotent retry.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/sanction.revoke.Output/$defs/SanctionId",
+            "description": "Changed sanction."
+          },
+          "revision": {
+            "description": "Subject revision after the operation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "sanction.search.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/sanction.search.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/sanction.search.Input/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Search a bounded window of the network's issue index. Filters intersect.",
+        "properties": {
+          "active_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.search.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Include only decisions effective at this instant."
+          },
+          "after": {
+            "default": 0,
+            "description": "Continue after the position returned by the preceding page.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.search.Input/$defs/CaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by case."
+          },
+          "issuer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.search.Input/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by original confirming staff member."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.search.Input/$defs/SanctionScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Match an exact scope."
+          }
+        },
+        "title": "Search",
+        "type": "object"
+      },
+      "sanction.search.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AddressRange": {
+            "additionalProperties": false,
+            "description": "Keyed, network-specific address selector. A full-width prefix selects one\naddress. The same key and network are needed to match a connection.",
+            "properties": {
+              "ipv6": {
+                "description": "Native IPv6, after converting mapped IPv4 addresses to IPv4.",
+                "type": "boolean"
+              },
+              "prefix": {
+                "description": "Number of leading address bits in the selector.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "description": "Opaque keyed digest of the masked prefix, family, length and network.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ipv6",
+              "prefix",
+              "token"
+            ],
+            "type": "object"
+          },
+          "Adjustment": {
+            "description": "A review never overwrites the original sanction or an earlier review.",
+            "properties": {
+              "decision": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/Decision",
+                "description": "Who reviewed the change and why."
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.search.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A strictly shorter expiry, or null for a full revocation."
+              }
+            },
+            "required": [
+              "decision",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Decision": {
+            "description": "The authority assigns the identities and time from the confirmed transaction.",
+            "properties": {
+              "confirmed_by": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/AccountId",
+                "description": "Staff member who personally confirmed this change."
+              },
+              "decided_at": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/Timestamp",
+                "description": "Transaction time."
+              },
+              "policy_revision": {
+                "description": "Revision of the network's authority limits at that time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "description": "Staff rationale.",
+                "type": "string"
+              },
+              "requested_by": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/AccountId",
+                "description": "Staff principal, or the account that delegated the proposal."
+              },
+              "revision": {
+                "description": "Subject revision resulting from this decision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requested_by",
+              "confirmed_by",
+              "decided_at",
+              "policy_revision",
+              "revision",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Explanation": {
+            "additionalProperties": false,
+            "description": "A snapshot of Kraken message markup, with placeholders already resolved.\nThe packaged variant must remain available without a CMS connection.",
+            "properties": {
+              "network_default": {
+                "description": "Locale used when neither the requested locale nor its language matches.",
+                "type": "string"
+              },
+              "packaged": {
+                "description": "Last resort, even when no translation exists for the network default.",
+                "type": "string"
+              },
+              "translations": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Canonical locale tags mapped to their reviewed markup.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "network_default",
+              "translations",
+              "packaged"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Restriction": {
+            "additionalProperties": false,
+            "description": "Enforcement projection of one decision. Revoke by removing only this ID\nfrom the projection. Keep the original terms in the authority's history.",
+            "properties": {
+              "address": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.search.Output/$defs/AddressRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Additional selector. Matches other players connecting from this range."
+              },
+              "address_exemptions": {
+                "description": "Staff protected from secondary address matches at issue. The authority\nsupplies this set, never the player or sanction request.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.search.Output/$defs/PlayerRef"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/sanction.search.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exclusive end. Absent for permanent or one-shot actions."
+              },
+              "explanation": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/Explanation",
+                "description": "Immutable, player-visible explanation."
+              },
+              "id": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/SanctionId",
+                "description": "Stable decision reference, also used to deduplicate one-shot actions."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/SanctionKind",
+                "description": "Authorized action."
+              },
+              "scope": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/SanctionScope",
+                "description": "Where this action applies."
+              },
+              "starts_at": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/Timestamp",
+                "description": "Inclusive start."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/PlayerRef",
+                "description": "Opaque player reference from this network's player registry."
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "address",
+              "kind",
+              "scope",
+              "explanation",
+              "starts_at",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "Sanction": {
+            "description": "Staff history of one sanction, including immutable terms at issue.",
+            "properties": {
+              "adjustments": {
+                "description": "Subsequent decisions in increasing subject revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/sanction.search.Output/$defs/Adjustment"
+                },
+                "type": "array"
+              },
+              "case_id": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/CaseId",
+                "description": "Owning case."
+              },
+              "issuance": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/Decision",
+                "description": "The confirming staff member is the accountable issuer."
+              },
+              "original": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/Restriction",
+                "description": "Original terms, including the subject and player-facing copy."
+              }
+            },
+            "required": [
+              "case_id",
+              "original",
+              "issuance",
+              "adjustments"
+            ],
+            "type": "object"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionKind": {
+            "description": "The action as authorized, including all parameters needed at the edge.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "One notification without a denial.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One disconnect of an exact session generation.",
+                "properties": {
+                  "kick": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "$ref": "#/components/schemas/sanction.search.Output/$defs/SessionEpoch",
+                        "description": "Target generation, never a wildcard."
+                      }
+                    },
+                    "required": [
+                      "epoch"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kick"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "ban",
+                "description": "Refuse access in scope.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse dispatch on each of the named channels.",
+                "properties": {
+                  "mute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channels": {
+                        "description": "Canonical channel names, including registered custom channels.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "channels"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "mute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Limit play to a designated destination and retain access to help.",
+                "properties": {
+                  "confine": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "$ref": "#/components/schemas/sanction.search.Output/$defs/InstanceId",
+                        "description": "The only permitted backend."
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "confine"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/sanction.search.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/sanction.search.Output/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A bounded page. Continue even after an empty filtered page if a position remains.",
+        "properties": {
+          "items": {
+            "description": "Decisions in issue order.",
+            "items": {
+              "$ref": "#/components/schemas/sanction.search.Output/$defs/Sanction"
+            },
+            "type": "array"
+          },
+          "next_after": {
+            "description": "Pass as `after` to scan the next window.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "subject_revision": {
+            "description": "Present for a single player's history, including an empty one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "subject_revision",
+          "next_after"
+        ],
+        "title": "SanctionPage",
+        "type": "object"
+      },
       "system.info.Input": {
         "additionalProperties": false,
         "description": "No parameters are required to inspect the running installation.",
@@ -15924,6 +18321,737 @@
         ],
         "summary": "Inspect built-in and custom roles",
         "x-capability": "auth.admin",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.explain": {
+      "post": {
+        "description": "Inspect original terms, reviews and current restrictions",
+        "operationId": "sanction.explain",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.explain.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/sanction.explain.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect original terms, reviews and current restrictions",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.issue": {
+      "post": {
+        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "operationId": "sanction.issue",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.issue.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/sanction.issue.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Warn, kick, mute, ban or confine a player after staff confirmation",
+        "x-capability": "moderation.sanction",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.list": {
+      "post": {
+        "description": "Read a player's sanction history and revision",
+        "operationId": "sanction.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/sanction.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read a player's sanction history and revision",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.preview": {
+      "post": {
+        "description": "Evaluate the final action without consuming a kick or warning",
+        "operationId": "sanction.preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.preview.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/sanction.preview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Evaluate the final action without consuming a kick or warning",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.reduce": {
+      "post": {
+        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "operationId": "sanction.reduce",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.reduce.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/sanction.reduce.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Shorten a restriction after independent staff review",
+        "x-capability": "moderation.sanction",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.revoke": {
+      "post": {
+        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "operationId": "sanction.revoke",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.revoke.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/sanction.revoke.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Withdraw a sanction after independent staff review",
+        "x-capability": "moderation.sanction",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/sanction.search": {
+      "post": {
+        "description": "Search network decisions by case, issuer, scope and effective time",
+        "operationId": "sanction.search",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/sanction.search.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/sanction.search.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Search network decisions by case, issuer, scope and effective time",
+        "x-capability": "moderation.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
