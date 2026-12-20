@@ -12,6 +12,7 @@ mod model;
 mod planner;
 mod queries;
 mod repository;
+mod routing;
 mod runtime;
 
 pub use commands::*;
@@ -22,6 +23,7 @@ pub use model::*;
 pub use planner::*;
 pub use queries::*;
 pub use repository::{Boundary, Change, Prepared, Query, retained_blobs};
+pub use routing::*;
 pub use runtime::*;
 
 use atoll_types::{ApiError, ErrorCode};

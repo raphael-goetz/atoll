@@ -150,7 +150,7 @@ where
 }
 
 macro_rules! contracts {
-    ($($handler:ident, $register:ident, $domain:ident {
+    ($($handler:ident, $register:ident, $domain:ident, idempotent = $idempotent:literal {
         $($input:ty => $name:expr, $capability:expr, $risk:ident, $summary:literal;)*
     })*) => {
         $($(
@@ -162,7 +162,7 @@ macro_rules! contracts {
                 const SUMMARY: &'static str = $summary;
                 const DESCRIPTION: &'static str = $summary;
                 const RISK: Risk = Risk::$risk;
-                const IDEMPOTENT: bool = matches!(Self::RISK, Risk::Read);
+                const IDEMPOTENT: bool = $idempotent;
             }
         )*)*
 
@@ -176,7 +176,7 @@ macro_rules! contracts {
 }
 
 contracts! {
-    Read, register_read, Query {
+    Read, register_read, Query, idempotent = true {
         domain::ListNetworks => "network.list", "network.read", Read, "List visible network budgets";
         domain::ListEnvironments => "environment.list", "network.read", Read, "List deployment environments";
         domain::ListNodes => "node.list", "network.read", Read, "List hosts, capacity and placement eligibility";
@@ -185,9 +185,16 @@ contracts! {
         domain::ListGroups => "group.list", "network.read", Read, "List groups and scaling policies in a network";
         domain::GroupRef => "group.get", "network.read", Read, "Inspect a group and its scaling policy";
         domain::ListInstances => "instance.list", "network.read", Read, "Inspect placements, lifecycle history and live server reports including player counts";
+        domain::GetRoutingPolicy => "routing.policy.get", "network.read", Read, "Read the active routing rules and revision for a network";
+        domain::RoutingHistory => "routing.policy.history", "network.read", Read, "List published routing revisions, newest first";
+        domain::ValidateRoutingPolicy => "routing.policy.validate", "network.read", Read, "Compile proposed routing rules and report field errors without publishing";
+        domain::SimulateRoute => "routing.simulate", "network.read", Read, "Explain a join or move against the current directory without changing counters, tickets or reservations";
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
-    Write, register_mutation, Change {
+    Write, register_mutation, Change, idempotent = true {
+        domain::PublishRoutingPolicy => "routing.policy.publish", "network.write", Write, "Publish validated routing rules if the active revision still matches";
+    }
+    Write, register_mutation, Change, idempotent = false {
         domain::CreateNetwork => "network.create", "network.write", Write, "Create a network and set its process budget";
         domain::CreateEnvironment => "environment.create", "network.write", Write, "Add a deployment environment";
         domain::RegisterNode => "node.register", "network.write", Write, "Bind a node credential to a host and reserve headroom";

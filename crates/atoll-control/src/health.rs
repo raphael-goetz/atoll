@@ -120,13 +120,8 @@ impl Instance {
         self.serving(self.runtime.as_ref()?)
     }
 
-    // Keep occupancy independent of admission. A full server must still be
-    // visible to operators, even though no more players may be routed to it.
-    pub(crate) fn current_runtime<'a>(
-        &self,
-        latest: &'a HealthSample,
-        now: Timestamp,
-    ) -> Option<&'a RuntimeReport> {
+    // Keep lease evidence for explanations when the runtime itself has expired.
+    pub(crate) fn live_health<'a>(&self, latest: &'a HealthSample) -> Option<&'a InstanceHealth> {
         let a = &self.assignment;
         let transition = self.transitions.last()?;
         if latest.heartbeat.node_id != a.node_id
@@ -134,18 +129,23 @@ impl Instance {
             || transition.node_id != a.node_id
             || transition.phase != self.phase
             || latest.at < transition.at
-            || now.duration_since(latest.at)? >= RUNTIME_LEASE
             || self.phase.terminal()
         {
             return None;
         }
-        let health = latest
+        latest
             .heartbeat
             .instances
             .iter()
-            .find(|h| h.instance_id == a.id && h.generation == a.generation && h.live)?;
-        let runtime = health.runtime.as_ref()?;
-        (!runtime.phase.accepting() || health.ready).then_some(runtime)
+            .find(|h| h.instance_id == a.id && h.generation == a.generation && h.live)
+    }
+
+    fn current_runtime<'a>(
+        &self,
+        latest: &'a HealthSample,
+        now: Timestamp,
+    ) -> Option<&'a RuntimeReport> {
+        self.live_health(latest)?.current_runtime(latest.at, now)
     }
 
     /// Look up this current assignment in the owner's newest health sample.
@@ -173,6 +173,17 @@ impl Instance {
             && runtime.phase.accepting()
             && runtime.metrics.tick_count >= 2)
             .then_some(runtime)
+    }
+}
+
+impl InstanceHealth {
+    // Full servers stay visible until the sample expires.
+    pub(crate) fn current_runtime(&self, at: Timestamp, now: Timestamp) -> Option<&RuntimeReport> {
+        if now.duration_since(at)? >= RUNTIME_LEASE {
+            return None;
+        }
+        let runtime = self.runtime.as_ref()?;
+        (!runtime.phase.accepting() || self.ready).then_some(runtime)
     }
 }
 
@@ -386,6 +397,8 @@ mod tests {
         let now = Timestamp::now();
         let node_id = NodeId::generate();
         let mut instance = Instance {
+            group_kind: Some(crate::GroupKind::Lobby),
+            live_at: None,
             runtime: None,
             runtime_at: None,
             assignment: Assignment {
@@ -466,6 +479,46 @@ mod tests {
             assert!(instance.serving_runtime(expired).is_none());
             assert!(!runtime.has_capacity());
         }
+
+        instance.live_at = Some(now);
+        assert!(!instance.routing_replica(now).ready);
+        runtime
+            .capabilities
+            .extend(["java".into(), "velocity".into()]);
+        runtime.game_phase = Some("waiting".into());
+        instance.group_kind = Some(crate::GroupKind::Arena);
+        instance.runtime = Some(runtime);
+        let replica = instance.routing_replica(now);
+        assert!(replica.ready && replica.online && !replica.lobby);
+        assert_eq!(replica.phase.as_deref(), Some("waiting"));
+        assert_eq!(replica.group, instance.assignment.group_id.to_string());
+        assert_eq!(replica.replica, instance.assignment.id.to_string());
+        assert_eq!(
+            (replica.connections, replica.participants),
+            (Some(9), Some(9))
+        );
+        assert_eq!((replica.capacity, replica.participant_limit), (10, Some(8)));
+        assert_eq!(replica.protocol, crate::JAVA_PROTOCOL as i32);
+        instance.group_kind = Some(crate::GroupKind::Build);
+        assert_eq!(instance.routing_replica(now).phase, None);
+        instance.group_kind = Some(crate::GroupKind::Game);
+        instance.runtime.as_mut().unwrap().game_phase = None;
+        assert!(!instance.routing_replica(now).ready);
+        instance.assignment.intent = Intent::Drain;
+        assert!(instance.routing_replica(now).draining);
+        instance.assignment.intent = Intent::Run;
+        instance.runtime = None;
+        instance.runtime_at = None;
+        let stale = instance.routing_replica(expired);
+        assert!(!stale.ready);
+        assert_eq!(
+            stale.lease_until,
+            u64::try_from(expired.into_jiff().as_second()).ok()
+        );
+        instance.live_at = None;
+        assert!(!instance.routing_replica(now).online);
+        instance.phase = Phase::Failed;
+        assert!(instance.routing_replica(now).failed);
     }
 
     #[test]

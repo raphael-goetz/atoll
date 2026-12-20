@@ -18,7 +18,6 @@ pub(super) struct Waiting<'a> {
     challenge: Option<i64>,
     pub(super) pulse: Instant,
     pub(super) retry: Instant,
-    pub(super) cursor: usize,
     delay: Duration,
 }
 
@@ -38,7 +37,6 @@ impl<'a> Waiting<'a> {
             challenge: None,
             pulse: Instant::now(),
             retry: Instant::now() + Duration::from_secs(1),
-            cursor: 0,
             delay: Duration::from_secs(1),
         }
     }

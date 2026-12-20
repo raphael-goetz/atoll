@@ -104,6 +104,7 @@ struct Ready {
     node_pid: u32,
     network_id: NetworkId,
     group_id: GroupId,
+    routing_revision: u64,
     owner_exists: bool,
     online_mode: bool,
     limbo: bool,
@@ -544,6 +545,27 @@ async fn bundled_proxy_enforces_an_owner_ban_on_reconnect() -> Result<()> {
         .await?
         .with_scope(Scope::Network(ready.network_id));
     let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    // Publishing a new rule set must reach the running proxy without
+    // replacing its sanction feed or interrupting established players.
+    assert_eq!(ready.routing_revision, 0);
+    change(
+        &staff,
+        "routing.policy.publish",
+        json!({
+            "network_id": ready.network_id,
+            "expected_revision": 0,
+            "policy": {"rules": [{"name": "pause-joins", "selection": "deny"}]}
+        }),
+    )
+    .await?;
+    timeout(WAIT, async {
+        while status(data.path()).await?.routing_revision != 1 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for routing policy at bundled proxy")??;
     lobby_echo(&mut bot, "before ban").await?;
     let subject = staff
         .read::<PlayerRef>("player.lookup", &json!({"name":"Visitor"}))

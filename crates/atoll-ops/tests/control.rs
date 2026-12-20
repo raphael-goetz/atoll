@@ -197,6 +197,40 @@ impl FakeNode {
             .change(control::NODE_REPORT, self.observation(assignment, phase))
             .await;
     }
+
+    fn ready_heartbeat(&self, snapshot: &Value) -> Value {
+        let assignment = &snapshot["assignments"][0];
+        let manifest: Manifest = serde_json::from_value(assignment["manifest"].clone()).unwrap();
+        let required = RuntimeRequirements::from(&manifest);
+        let mut runtime = RuntimeReport {
+            phase: RuntimePhase::Ready,
+            capabilities: required.required_capabilities,
+            release: required.release,
+            connection_limit: required.connection_limit,
+            participant_limit: required.participant_limit,
+            connections: Some(0),
+            participants: Some(0),
+            ..Default::default()
+        };
+        runtime
+            .capabilities
+            .extend(["java".to_owned(), "velocity".to_owned()]);
+        runtime.metrics.tick_count = 2;
+        runtime.metrics.tps_milli = 20_000;
+        runtime.metrics.rss_bytes = 512;
+        json!({
+            "network_id": self.network, "node_id": self.id, "generation": snapshot["generation"],
+            "architecture": "test", "labels": ["test"], "logical_cpus": 4,
+            "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
+            "cached_digests": [manifest.configuration],
+            "instances": [{
+                "instance_id":assignment["id"], "generation": assignment["generation"],
+                "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+                "attempts": 1, "limits_enforced": false, "log_rotations": 0, "log_error": false,
+                "runtime": runtime
+            }]
+        })
+    }
 }
 
 fn release(store: &Store, network: NetworkId) -> ReleaseId {
@@ -291,6 +325,189 @@ impl Fixture {
         input["replicas"] = json!(replicas);
         input
     }
+}
+
+#[tokio::test]
+async fn routing_publication_is_scoped_validated_and_audited_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let reader = host.client(Principal::new("reader", ["network.read"]));
+    let mut outside = Principal::new("operator", ["network.read", "network.write"]);
+    outside.scope = format!("network:{}", NetworkId::generate());
+    let outside = host.client(outside);
+    let scope = json!({"network_id": f.network});
+    let get = "routing.policy.get";
+    let publish = "routing.policy.publish";
+    let validate = "routing.policy.validate";
+    let history = "routing.policy.history";
+    let mut policy = reader.read(get, scope.clone()).await;
+    assert_eq!(policy["revision"], 0);
+    policy["policy"]["rules"][0]["name"] = json!("primary");
+    let proposal = json!({"network_id": f.network, "policy": policy["policy"]});
+    let mut input = proposal.clone();
+    input["expected_revision"] = json!(0);
+    outside.denied(get, scope.clone()).await;
+    outside.denied(history, scope.clone()).await;
+    outside.denied(validate, proposal.clone()).await;
+    outside.denied(publish, input.clone()).await;
+    reader.denied(publish, input.clone()).await;
+    assert_eq!(reader.read(validate, proposal).await["errors"], json!([]));
+
+    let plan = op.plan(publish, &input).await;
+    let stale = op.plan(publish, &input).await;
+    assert_eq!(reader.read(get, scope.clone()).await["revision"], 0);
+    let ctx = op.ctx.fresh().with_approval(&plan, &op.ctx.principal);
+    let apply = || {
+        host.registry
+            .dispatch(&ctx, publish, apply_call(input.clone(), &plan))
+    };
+    let receipt = apply().await.unwrap();
+    assert_eq!(receipt["revision"], 1);
+    assert_eq!(apply().await.unwrap(), receipt);
+    let audit = host
+        .store
+        .read(|tx| tx.get(AUDIT, &ctx.request_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(audit.value, publish);
+    assert_eq!(
+        op.apply(publish, input, &stale).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+
+    let mut invalid = json!({"network_id": f.network, "policy": {"rules": []}});
+    let errors = reader.read(validate, invalid.clone()).await;
+    assert!(
+        errors["errors"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("rules")
+    );
+    invalid["expected_revision"] = json!(1);
+    let error = op.preview(publish, invalid).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(
+        error
+            .field_paths()
+            .iter()
+            .any(|path| path.ends_with("rules"))
+    );
+    assert_eq!(reader.read(get, scope.clone()).await, receipt);
+    assert_eq!(reader.read(history, scope).await, json!([receipt]));
+}
+
+#[tokio::test]
+async fn routing_publication_rechecks_production_approval_before_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let scope = json!({"network_id": f.network});
+    let mut policy = op.read("routing.policy.get", scope.clone()).await["policy"].clone();
+    policy["rules"][0]["name"] = json!("reviewed");
+    let proposal = json!({"network_id": f.network, "policy": policy, "expected_revision": 0});
+    let publish = "routing.policy.publish";
+    let development = op.plan(publish, &proposal).await;
+    op.change(
+        "environment.create",
+        json!({"network_id": f.network, "name": "prod"}),
+    )
+    .await;
+    let stale = op
+        .apply(publish, proposal.clone(), &development)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict);
+    let plan = op.plan(publish, &proposal).await;
+    assert!(
+        plan.impact
+            .approvals
+            .iter()
+            .any(|grant| grant == "ops.production")
+    );
+    let error = host
+        .registry
+        .dispatch(
+            &op.ctx.fresh(),
+            publish,
+            apply_call(proposal.clone(), &plan),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert_eq!(op.read("routing.policy.get", scope).await["revision"], 0);
+    assert_eq!(
+        op.apply(publish, proposal, &plan).await.unwrap()["revision"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn routing_simulation_reads_the_live_directory_without_changing_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network,
+            "expected_revision": 0,
+            "policy": {"rules": [
+                {"name": "hub", "when": {"host": "play.example.invalid"}, "selection": "lobby"},
+                {"name": "closed", "selection": "deny"}
+            ]}
+        }),
+    )
+    .await;
+    let assignment = &f.node.poll(&host).await["assignments"][0];
+    for phase in ["preparing", "starting", "ready"] {
+        f.node.report(&host, assignment, phase).await;
+    }
+    let snapshot = f.node.poll(&host).await;
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, f.node.ready_heartbeat(&snapshot))
+        .await;
+    let before = op.read("instance.list", f.group.clone()).await;
+    let simulate = "routing.simulate";
+    let mut viewer = Principal::new("reader", ["network.read"]);
+    viewer.scope = format!("network:{}", f.network);
+    let reader = host.client(viewer);
+    let descriptor = host
+        .registry
+        .descriptor_by_tool("routing_simulate")
+        .unwrap();
+    assert_eq!(descriptor.name, simulate);
+    assert!(host.registry.mcp_allowed(simulate));
+    assert!(!descriptor.supports_plan);
+    let request = json!({
+        "network_id": f.network,
+        "request": {"host": "play.example.invalid", "protocol": 779}
+    });
+    let mut foreign = request.clone();
+    foreign["network_id"] = json!(NetworkId::generate());
+    reader.denied(simulate, foreign).await;
+    let result = reader.read(simulate, request.clone()).await;
+    assert_eq!(result["revision"], 1);
+    assert_eq!(result["matched_rule"], "hub");
+    assert_eq!(result["outcome"], "selected");
+    assert_eq!(result["selected"]["replica"], assignment["id"]);
+    assert_eq!(result["selected"]["generation"], assignment["generation"]);
+    assert_eq!(reader.read(simulate, request.clone()).await, result);
+    assert_eq!(f.node.poll(&host).await, snapshot);
+    assert_eq!(op.read("instance.list", f.group.clone()).await, before);
+
+    let mut drain = f.group;
+    drain["instance_id"] = assignment["id"].clone();
+    drain["generation"] = assignment["generation"].clone();
+    op.change("instance.drain", drain).await;
+    let result = reader.read(simulate, request).await;
+    assert_eq!(result["outcome"], "no_destination");
+    assert_eq!(result["rejected"][0]["reason"], "draining");
+    assert_eq!(result["fallback_order"], json!([]));
 }
 
 #[tokio::test]
@@ -659,42 +876,16 @@ async fn health_is_bounded_to_the_reporting_identity_and_never_advances_placemen
     let node = f.node.client(&host);
     let operator = host.operator();
     let snapshot = f.node.poll(&host).await;
-    let assignment = &snapshot["assignments"][0];
-    let mut heartbeat = json!({
-        "network_id": f.network, "node_id": f.node.id, "generation": snapshot["generation"],
-        "architecture": "test", "labels": ["test"], "logical_cpus": 4,
-        "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
-        "cached_digests": [f.template["manifest"]["configuration"]],
-        "instances": [{
-            "instance_id":assignment["id"], "generation": assignment["generation"],
-            "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
-            "attempts": 1, "limits_enforced": false, "log_rotations": 0, "log_error": false
-        }]
-    });
+    let mut heartbeat = f.node.ready_heartbeat(&snapshot);
     let name = control::NODE_HEARTBEAT;
     // A live process alone cannot attest to engine readiness.
-    let error = node.preview(name, heartbeat.clone()).await.unwrap_err();
+    let mut unconfirmed = heartbeat.clone();
+    unconfirmed["instances"][0]["runtime"] = Value::Null;
+    let error = node.preview(name, unconfirmed).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert!(error.field_paths().contains(&"instances"));
 
     // Even a ready runtime matching the assignment cannot advance placement.
-    let manifest: Manifest = serde_json::from_value(assignment["manifest"].clone()).unwrap();
-    let required = RuntimeRequirements::from(&manifest);
-    let mut runtime = RuntimeReport {
-        phase: RuntimePhase::Ready,
-        capabilities: required.required_capabilities,
-        release: required.release,
-        connection_limit: required.connection_limit,
-        participant_limit: required.participant_limit,
-        connections: Some(0),
-        participants: Some(0),
-        ..Default::default()
-    };
-    runtime.metrics.tick_count = 2;
-    runtime.metrics.tps_milli = 20_000;
-    runtime.metrics.rss_bytes = 512;
-    heartbeat["instances"][0]["runtime"] = json!(runtime);
-
     let other_node = other.client(&host);
     other_node.denied(name, heartbeat.clone()).await;
     let mut forged = heartbeat.clone();
@@ -748,7 +939,9 @@ async fn health_is_bounded_to_the_reporting_identity_and_never_advances_placemen
         node.preview(name, stale).await.unwrap_err().code,
         ErrorCode::Conflict
     );
-    f.node.report(&host, assignment, "failed").await;
+    f.node
+        .report(&host, &snapshot["assignments"][0], "failed")
+        .await;
     assert_eq!(
         node.preview(name, heartbeat.clone())
             .await

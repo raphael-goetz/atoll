@@ -9,7 +9,7 @@ login_timeout_ms = 10000
 max_connections = 512
 secret_file = "data/forwarding.secret"
 
-# Order matters. Mark ready only after the backend is up and reachable.
+# Mark ready only after the backend is up and reachable. Ties use replica IDs.
 [[backends]]
 replica = "lobby"
 generation = 1

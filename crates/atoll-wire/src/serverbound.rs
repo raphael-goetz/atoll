@@ -206,6 +206,16 @@ mod tests {
 
     #[test]
     fn login_and_configuration_use_state_specific_packets() -> Result<(), WireError> {
+        let login = login_handshake("play.example.invalid", 25565, PROTOCOL_VERSION)?;
+        assert_eq!(
+            crate::edge::handshake_with_host(&login)?,
+            (
+                crate::edge::Intent::Login(PROTOCOL_VERSION),
+                "play.example.invalid".into()
+            )
+        );
+        let injected = login_handshake("play.example.invalid\0forwarded", 25565, PROTOCOL_VERSION)?;
+        assert!(crate::edge::handshake_with_host(&injected).is_err());
         let handshake =
             decode::<SHandShake>(&login_handshake("localhost", 25565, PROTOCOL_VERSION)?)?;
         assert_eq!(handshake.next_state, ConnectionState::Login);

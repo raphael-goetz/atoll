@@ -467,6 +467,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-kraken",
  "atoll-observe",
+ "atoll-routing",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -736,6 +737,7 @@ dependencies = [
  "atoll-moderation",
  "atoll-observe",
  "atoll-ops",
+ "atoll-routing",
  "atoll-store",
  "atoll-types",
  "atoll-wire",
@@ -785,6 +787,14 @@ dependencies = [
 [[package]]
 name = "atoll-routing"
 version = "0.0.0"
+dependencies = [
+ "atoll-observe",
+ "schemars",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "atoll-server"

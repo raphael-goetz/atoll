@@ -687,9 +687,13 @@ async fn proxy_restarts_at_its_disk_cursor_and_replays_a_ban_before_login() -> R
             .transfer_rejected("Traveler", "Review your case")
             .await?;
         assert!(server.online_players().is_empty());
+        let metrics = restarted.metrics.render_prometheus();
+        assert!(metrics.contains("atoll_routing_decisions_total 0\n"));
         sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;
         let mut released = restarted.connect("Traveler").await?;
         chat_echo(&mut released, "ban expired").await?;
+        let metrics = restarted.metrics.render_prometheus();
+        assert!(metrics.contains("atoll_routing_decisions_total 1\n"));
         released.disconnect().await?;
         restarted.stop().await;
         control.stop().await

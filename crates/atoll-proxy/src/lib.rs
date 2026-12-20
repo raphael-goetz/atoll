@@ -13,6 +13,7 @@ mod directory;
 mod forwarding;
 mod metrics;
 mod placement;
+mod routing;
 pub mod sanctions;
 mod session;
 mod transport;
@@ -32,7 +33,7 @@ use std::{
 };
 
 use atoll_observe::{MetricError, Registry};
-use atoll_types::moderation::Check;
+use atoll_routing::{Purpose, RouteRequest};
 use atoll_wire::{
     PROTOCOL_VERSION, WireError,
     edge::{self, Intent},
@@ -49,11 +50,12 @@ use uuid::Uuid;
 use auth::RsaKeys;
 pub use auth::{AuthError, MojangVerifier, Profile, Property, SessionVerifier, Verification};
 pub use config::ProxyConfig;
-pub use control::{SwitchError, SwitchHandle};
+pub use control::{MoveResolver, ResolvedPlayers, SwitchError, SwitchHandle};
 pub use directory::{
     Backend, BackendDirectory, DirectoryPublisher, LiveDirectory, Snapshot, StaticDirectory,
 };
 use metrics::Metrics;
+use routing::{Assignment, LocalPressure};
 use session::Session;
 use transport::{Link, Phase, Side};
 
@@ -78,6 +80,9 @@ pub enum ProxyError {
     /// No eligible backend, or it failed the forwarding exchange.
     #[error("backend unavailable")]
     Backend,
+    /// Eligible destinations lack seats for the requested party.
+    #[error("destination full")]
+    Full,
     /// A backend refused this login. The reason is for the client only.
     #[error("backend refused login")]
     Refused(String),
@@ -119,11 +124,14 @@ pub trait AdmissionPolicy: Send + Sync {
     }
 }
 
+type RoutingContext = dyn Fn(Uuid) -> RouteRequest + Send + Sync;
+
 /// One listener's state. Dropping its [`Proxy::serve`] future cancels its connections.
 pub struct Proxy {
     config: ProxyConfig,
     secret: String,
     directory: Arc<dyn BackendDirectory>,
+    routing_context: Option<Arc<RoutingContext>>,
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
     sanctions: Option<sanctions::Edge>,
@@ -133,14 +141,7 @@ pub struct Proxy {
     switches: SwitchHandle,
     waiting: Mutex<Vec<Uuid>>,
     // Local pressure only. Cross-proxy reservations belong to atoll-routing.
-    assigned: Mutex<HashMap<(String, u64), u32>>,
-}
-
-struct Assignment<'a> {
-    gate: sanctions::Gate,
-    proxy: &'a Proxy,
-    backend: Backend,
-    index: usize,
+    assigned: Mutex<HashMap<(String, u64), LocalPressure>>,
 }
 
 struct Online<'a>(&'a AtomicU32);
@@ -148,23 +149,6 @@ struct Online<'a>(&'a AtomicU32);
 impl Drop for Online<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Relaxed);
-    }
-}
-
-impl Drop for Assignment<'_> {
-    fn drop(&mut self) {
-        let mut assigned = self
-            .proxy
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (self.backend.replica.clone(), self.backend.generation);
-        if let Some(count) = assigned.get_mut(&key) {
-            *count -= 1;
-            if *count == 0 {
-                assigned.remove(&key);
-            }
-        }
     }
 }
 
@@ -188,6 +172,7 @@ impl Proxy {
             config,
             secret,
             directory,
+            routing_context: None,
             verifier,
             policy: None,
             sanctions: None,
@@ -266,68 +251,6 @@ impl Proxy {
         }
     }
 
-    async fn assign_from(
-        &self,
-        start: usize,
-        identity: Option<&sanctions::Identity>,
-        action: Check,
-        eligible: impl Fn(&Backend) -> bool,
-    ) -> Result<Assignment<'_>, ProxyError> {
-        let view = self.directory.snapshot();
-        let entries = view.backends();
-        let start = start.min(entries.len());
-        let mut failure = ProxyError::Backend;
-        for index in (start..entries.len()).chain(0..start) {
-            let b = &entries[index];
-            if !eligible(b) {
-                continue;
-            }
-            let gate = sanctions::Gate::new(identity, Some(b), action.clone());
-            if let Err(error) = gate.verify().await {
-                // Denied groups consume neither capacity nor the retry budget.
-                failure = error;
-                continue;
-            }
-            let mut assigned = self
-                .assigned
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let key = (b.replica.clone(), b.generation);
-            let count = assigned.get(&key).copied().unwrap_or_default();
-            if b.available(count) {
-                assigned.insert(key, count + 1);
-                return Ok(Assignment {
-                    gate,
-                    proxy: self,
-                    backend: b.clone(),
-                    index,
-                });
-            }
-        }
-        Err(failure)
-    }
-
-    fn current(&self, selected: &Backend) -> bool {
-        let others = self
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(selected.replica.clone(), selected.generation))
-            .copied()
-            .unwrap_or_default()
-            .saturating_sub(1);
-        self.directory.snapshot().backends().iter().any(|b| {
-            b.replica == selected.replica
-                && b.generation == selected.generation
-                && b.endpoint == selected.endpoint
-                && b.group == selected.group
-                && b.instance == selected.instance
-                && b.lobby == selected.lobby
-                && b.release == selected.release
-                && b.available(others)
-        })
-    }
-
     async fn connection(&self, socket: TcpStream, ip: IpAddr) -> Result<(), ProxyError> {
         let started = Instant::now();
         let client = Link::new(socket, Side::Client, &self.metrics.client)?;
@@ -354,7 +277,7 @@ impl Proxy {
         mut client: Link,
         ip: IpAddr,
     ) -> Result<Option<Session<'a>>, ProxyError> {
-        let intent = edge::handshake(&client.receive().await?)?;
+        let (intent, host) = edge::handshake_with_host(&client.receive().await?)?;
         match intent {
             Intent::Status => {
                 client.transition(Phase::Status)?;
@@ -397,9 +320,16 @@ impl Proxy {
                         .await?,
                 );
             }
-            let target = self
-                .initial(&profile, ip, registration.identity.as_ref())
-                .await?;
+            let identity = registration.identity.as_ref();
+            // Routing recognizes only recent, confirmed sessions. The
+            // sanction edge independently chooses its login check.
+            let purpose = if registration.reconnect {
+                Purpose::Reconnect
+            } else {
+                Purpose::Join
+            };
+            let route = self.route_request(profile.id, &host, purpose);
+            let target = self.initial(&profile, ip, identity, route).await?;
             Ok::<_, ProxyError>((registration, target))
         }
         .await;
@@ -428,7 +358,7 @@ impl Proxy {
             } => result?,
         };
         Ok(Some(
-            Session::start(self, client, profile, ip, registration, target).await?,
+            Session::start(self, client, profile, ip, registration, target, host).await?,
         ))
     }
 

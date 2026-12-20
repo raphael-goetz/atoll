@@ -1,7 +1,8 @@
 # Atoll proxy
 
-The proxy answers Java status on its own and connects each authenticated
-player to the first eligible backend in configuration order. With no available
+The proxy answers Java status on its own and uses the
+[compiled routing policy](../atoll-routing/src/lib.rs) for login, reconnect,
+directed moves, fallback and retries from limbo. With no available
 backend it can hold the player in a built-in spectator world. The pinned release
 is Java **26.4.1**, protocol **779**. Other versions can ping and receive a
 client-localized version message at login. See [the wire adapter](../atoll-wire/src/edge.rs)
@@ -54,23 +55,45 @@ assertion that registration, reachability and engine readiness are satisfied.
 Use a new generation after replacement. Missing occupancy means unknown,
 so set `connections = 0` for an empty backend. Optional fields are
 `lease_until` (Unix seconds), `phase`, `release`, `capabilities` (strings),
-`participant_limit` and `participants`. An active participant limit requires
+`participant_limit`, `participants`, `weight` and `pending`. For a managed
+backend, supply the control directory's `group` and `instance` IDs together.
+The group ID is authoritative for both routing and network sanctions.
+A standalone backend without these IDs can use `routing_group` to name
+its group for routing.
+Lobby selection uses weighted utilization including pending seats. Game
+selection favors the fullest eligible waiting game that fits the request.
+The stable replica ID breaks ties. An active participant limit requires
 a known participant count. Report counts excluding this proxy's sessions,
 which it tracks locally from assignment through disconnect. Set
 `draining = true` to refuse new connections while allowing current players
 to finish. The proxy also excludes the phase `draining`, unready or expired
-replicas, unknown or exhausted capacity and a mismatched `protocol` (defaults
+replicas, `online = false`, `blocked = true`, `failed = true`,
+unknown or exhausted capacity and a mismatched `protocol` (defaults
 to 779). Set `lobby = false` on game servers to exclude them from automatic
 fallback and placement from limbo. Static entries default to lobby eligibility.
 
 [BackendDirectory](src/directory.rs) exposes immutable snapshots. A control
-plane can publish full, revision-ordered replacements through
-`DirectoryPublisher`. This lets a consumer skip revisions without losing a
-removal. The proxy rejects stale generations, rechecks the selected generation
+plane publishes the directory and policy together via `Snapshot::with_policy`
+and `DirectoryPublisher`. The latter reports policy changes in structured
+logs. `Snapshot::policy_revision` and `Proxy::routing_revision` expose the
+current policy revision. New decisions use the latest complete view.
+Established play continues across policy changes. The proxy rejects stale
+revisions and generations, rechecks eligibility and the selected generation
 before forwarding and suspends new assignments if the publisher disappears.
+Managed heartbeats include local sessions. For each occupancy count,
+the proxy uses the larger of that report and the current local connections.
+Pending local seats count in addition to the directory's pending seats.
 The standalone process loads a static list at startup. Local
 connection limits are per proxy. Shared reservations and cross-proxy ownership
 belong to later [roadmap steps](../../docs/ROADMAP.md).
+
+The virtual host can match a rule but never supplies a network endpoint.
+`Proxy::with_routing_context` supplies effective permissions, player and party
+state, size, phase and release pins from a trusted local snapshot.
+Configured switch staff receive the `proxy.switch` routing permission.
+The listener classifies a return within 30 seconds of a confirmed disconnect
+as a reconnect, retaining at most 4,096 recent disconnects. That classification
+confers no rights. Login and every move still run the admission checks.
 
 ## Network sanctions
 
@@ -228,6 +251,14 @@ the destination's play login. Every destination gets a fresh policy check.
 The same handle provides `quick_join`, `party_move` and `follow` for
 authorized moves. Each call checks one player's destination.
 
+`SwitchHandle::request_move` accepts a
+[`MoveRequest`](../atoll-types/src/social/policy.rs) for an instance, a
+group, or a party leader on this listener. Its trusted resolver must
+revalidate the requester, session epochs, membership revision and visibility
+from current local data. The proxy checks the confirmed destination again
+before dialing and cutover. Hidden and absent leaders both return
+`Unavailable`. A changed destination invalidates a pending follow.
+
 The [session owner](src/session.rs) keeps the original connection playing
 through forwarding and the first valid configuration frame. A refusal or
 timeout here leaves the current world intact. The proxy sends Start
@@ -265,7 +296,7 @@ timeout translations and Pumpkin's exact shutdown text `Server stopped`
 trigger fallback. A staff kick with that exact text is indistinguishable
 from [engine shutdown](../../vendor/pumpkin/crates/pumpkin-core/src/lib.rs).
 Other kicks in an attached session reach the client verbatim. Fallback tries
-at most three eligible lobbies in directory order, skipping failed generations.
+at most three eligible lobbies in routing policy order, skipping failed generations.
 Each preparation gets at most three seconds or one quarter of the login
 deadline, whichever is shorter.
 
@@ -332,7 +363,10 @@ to [the listener](src/metrics.rs). Use `Proxy::metrics().render_prometheus()`
 for counts, bytes, failure categories and login latency. It also exposes
 `atoll_proxy_switches_total`, `atoll_proxy_switch_failures_total`,
 `atoll_proxy_fallbacks_total`, `atoll_proxy_limbo_players` and
-`atoll_proxy_limbo_retries_total`. The binary uses
+`atoll_proxy_limbo_retries_total`. Routing exports
+`atoll_routing_decisions_total`, `atoll_routing_no_destination_total`
+and [fixed rejection counters](../atoll-routing/src/metrics.rs).
+The binary uses
 `atoll-observe` tracing and opens no metrics port.
 
 Run the [loopback scenarios](../atoll-testkit/tests/proxy.rs) with

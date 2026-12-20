@@ -4,9 +4,9 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
+use atoll_routing::{CompiledPolicy, Replica};
 use atoll_types::{GroupId, InstanceId};
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -25,6 +25,10 @@ pub struct Backend {
     pub instance: Option<InstanceId>,
     /// Stable replica identifier.
     pub replica: String,
+    /// Optional group name for standalone replicas without a trusted group ID.
+    /// A control-plane group ID takes precedence for routing and sanctions.
+    #[serde(default)]
+    pub routing_group: String,
     /// Monotonic lifetime number for this replica.
     pub generation: u64,
     /// Trusted destination, independent of the client's handshake host.
@@ -32,9 +36,18 @@ pub struct Backend {
     pub endpoint: SocketAddr,
     /// Eligible for new connections in this generation.
     pub ready: bool,
+    /// Reachable according to the directory.
+    #[serde(default = "default_true")]
+    pub online: bool,
+    /// Maintenance or access policy blocks this destination.
+    #[serde(default)]
+    pub blocked: bool,
+    /// Runtime or health checks have failed.
+    #[serde(default)]
+    pub failed: bool,
     /// Accept automatic fallback and placement from limbo. Defaults to true
     /// for the standalone lobby configuration.
-    #[serde(default = "default_lobby")]
+    #[serde(default = "default_true")]
     pub lobby: bool,
     /// Keep existing sessions, refuse all new assignments.
     #[serde(default)]
@@ -44,11 +57,20 @@ pub struct Backend {
     pub protocol: i32,
     /// Maximum simultaneous connections.
     pub capacity: u32,
-    /// Connections already in use outside this proxy, including spectators.
+    /// Relative weight for lobby distribution.
+    #[serde(default = "default_weight")]
+    pub weight: u32,
+    /// Seats pending in the directory.
+    #[serde(default)]
+    pub pending: u32,
+    /// Runtime occupancy includes this proxy's sessions for managed backends.
+    #[serde(skip)]
+    pub includes_local: bool,
+    /// Connections already in use, including spectators.
     pub connections: Option<u32>,
     /// Optional maximum number of active players.
     pub participant_limit: Option<u32>,
-    /// Active players outside this proxy.
+    /// Active players reported in the directory.
     pub participants: Option<u32>,
     /// Unix time in seconds. Static entries can omit the lease.
     pub lease_until: Option<u64>,
@@ -61,8 +83,11 @@ pub struct Backend {
     pub release: Option<String>,
 }
 
-fn default_lobby() -> bool {
+fn default_true() -> bool {
     true
+}
+fn default_weight() -> u32 {
+    1
 }
 fn default_protocol() -> i32 {
     atoll_wire::PROTOCOL_VERSION
@@ -75,13 +100,20 @@ impl Backend {
             group: None,
             instance: None,
             replica: replica.into(),
+            routing_group: String::new(),
             generation,
             endpoint,
             ready: true,
+            online: true,
+            blocked: false,
+            failed: false,
             lobby: true,
             draining: false,
             protocol: atoll_wire::PROTOCOL_VERSION,
             capacity,
+            weight: 1,
+            pending: 0,
+            includes_local: false,
             connections: Some(0),
             participant_limit: None,
             participants: None,
@@ -92,34 +124,83 @@ impl Backend {
         }
     }
 
-    pub(crate) fn available(&self, assigned: u32) -> bool {
-        self.ready
-            && !self.draining
-            && self.protocol == atoll_wire::PROTOCOL_VERSION
-            && !self
-                .phase
-                .as_deref()
-                .is_some_and(|phase| phase.eq_ignore_ascii_case("draining"))
-            && self
-                .connections
-                .is_some_and(|count| assigned < self.capacity.saturating_sub(count))
-            && self.participant_limit.is_none_or(|limit| {
-                self.participants
-                    .is_some_and(|count| assigned < limit.saturating_sub(count))
-            })
-            && self.lease_until.is_none_or(|expiry| {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .is_ok_and(|age| age.as_secs() < expiry)
-            })
+    /// Attach an authority-supplied endpoint to a managed directory entry.
+    /// Moderated publishers must supply the trusted group and instance separately.
+    pub fn from_replica(replica: Replica, endpoint: SocketAddr) -> Self {
+        Self {
+            group: None,
+            instance: None,
+            endpoint,
+            includes_local: true,
+            replica: replica.replica,
+            routing_group: replica.group,
+            generation: replica.generation,
+            ready: replica.ready,
+            online: replica.online,
+            blocked: replica.blocked,
+            failed: replica.failed,
+            lobby: replica.lobby,
+            draining: replica.draining,
+            protocol: replica.protocol,
+            capacity: replica.capacity,
+            weight: replica.weight,
+            pending: replica.pending,
+            connections: replica.connections,
+            participant_limit: replica.participant_limit,
+            participants: replica.participants,
+            lease_until: replica.lease_until,
+            phase: replica.phase,
+            release: replica.release,
+            capabilities: Vec::new(),
+        }
+    }
+
+    pub(crate) fn effective_group(&self) -> String {
+        self.group
+            .map_or_else(|| self.routing_group.clone(), |id| id.to_string())
+    }
+
+    pub(crate) fn candidate(&self, assigned: u32) -> Replica {
+        // A managed heartbeat already counts established local players.
+        // Static entries report external occupancy only. Neither can erase
+        // local pressure or turn unknown occupancy into a zero.
+        let occupied = |reported: u32| {
+            if self.includes_local {
+                reported.max(assigned)
+            } else {
+                reported.saturating_add(assigned)
+            }
+        };
+        Replica {
+            replica: self.replica.clone(),
+            group: self.effective_group(),
+            generation: self.generation,
+            ready: self.ready,
+            online: self.online,
+            blocked: self.blocked,
+            failed: self.failed,
+            lobby: self.lobby,
+            draining: self.draining,
+            protocol: self.protocol,
+            capacity: self.capacity,
+            weight: self.weight,
+            pending: self.pending,
+            connections: self.connections.map(occupied),
+            participant_limit: self.participant_limit,
+            participants: self.participants.map(occupied),
+            lease_until: self.lease_until,
+            phase: self.phase.clone(),
+            release: self.release.clone(),
+        }
     }
 }
 
-/// A complete view in selection order, atomically replaced on publication.
+/// A complete view and its compiled policy, atomically replaced on publication.
 #[derive(Debug)]
 pub struct Snapshot {
     revision: u64,
     backends: Vec<Backend>,
+    pub(crate) policy: Arc<CompiledPolicy>,
 }
 
 impl Snapshot {
@@ -139,7 +220,23 @@ impl Snapshot {
         {
             return Err(ProxyError::Config("invalid or duplicate backend"));
         }
-        Ok(Self { revision, backends })
+        Ok(Self {
+            revision,
+            backends,
+            policy: Arc::default(),
+        })
+    }
+
+    /// Publish this validated policy together with the corresponding directory.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Arc<CompiledPolicy>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Active routing policy revision, independent of the directory revision.
+    pub fn policy_revision(&self) -> u64 {
+        self.policy.revision()
     }
 
     /// Source revision in the authority's order.
@@ -176,7 +273,7 @@ impl BackendDirectory for StaticDirectory {
     }
 }
 
-/// A single writer for a future control-plane subscription. Only complete
+/// A single writer for the control-plane subscription. Only complete
 /// snapshots are accepted, so a reconnect or skipped revision cannot lose a
 /// removal. Retain the last generation across removals to fence late reports.
 pub struct DirectoryPublisher {
@@ -194,6 +291,7 @@ impl BackendDirectory for LiveDirectory {
             return Arc::new(Snapshot {
                 revision: current.revision,
                 backends: Vec::new(),
+                policy: current.policy.clone(),
             });
         }
         current
@@ -224,6 +322,7 @@ impl DirectoryPublisher {
         let current = self.sender.borrow().clone();
         let active: HashSet<_> = current.backends.iter().map(|b| &b.replica).collect();
         if next.revision <= current.revision
+            || next.policy_revision() < current.policy_revision()
             || next.backends.iter().any(|b| {
                 self.generations.get(&b.replica).is_some_and(|old| {
                     b.generation < *old || (b.generation == *old && !active.contains(&b.replica))
@@ -234,6 +333,12 @@ impl DirectoryPublisher {
         }
         for b in &next.backends {
             self.generations.insert(b.replica.clone(), b.generation);
+        }
+        if next.policy_revision() != current.policy_revision() {
+            tracing::info!(
+                revision = next.policy_revision(),
+                "Activated routing policy"
+            );
         }
         self.sender.send_replace(Arc::new(next));
         Ok(())
@@ -247,6 +352,46 @@ mod tests {
 
     fn lobby() -> Backend {
         Backend::ready("lobby", 1, (Ipv4Addr::LOCALHOST, 25566).into(), 5)
+    }
+
+    #[test]
+    fn routing_and_sanctions_share_the_trusted_group() -> Result<(), ProxyError> {
+        let mut backend = lobby();
+        backend.routing_group = "standalone".into();
+        assert_eq!(backend.candidate(0).group, "standalone");
+        let group = GroupId::generate();
+        backend.group = Some(group);
+        assert!(Snapshot::new(1, vec![backend.clone()]).is_err());
+        backend.instance = Some(InstanceId::generate());
+        let snapshot = Snapshot::new(1, vec![backend])?;
+        assert_eq!(snapshot.backends()[0].candidate(0).group, group.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn managed_occupancy_includes_the_listener_but_static_counts_are_external() {
+        let mut backend = lobby();
+        backend.connections = Some(2);
+        backend.pending = 1;
+        let replica = backend.candidate(0);
+        assert_eq!(backend.candidate(2).connections, Some(4));
+        let managed = Backend::from_replica(replica.clone(), backend.endpoint);
+        assert_eq!(managed.candidate(2), replica);
+        assert_eq!(managed.candidate(3).connections, Some(3));
+    }
+
+    #[test]
+    fn policy_and_directory_revisions_cannot_move_backwards()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let policy = CompiledPolicy::compile(4, &atoll_routing::RuleSet::default())?;
+        let (mut publisher, reader) = DirectoryPublisher::new(Snapshot::new(1, vec![lobby()])?);
+        let before = reader.snapshot();
+        publisher.replace(Snapshot::new(2, vec![lobby()])?.with_policy(Arc::new(policy)))?;
+        assert_eq!(before.policy_revision(), 0);
+        assert_eq!(reader.snapshot().policy_revision(), 4);
+        assert!(publisher.replace(Snapshot::new(3, vec![lobby()])?).is_err());
+        assert_eq!(reader.snapshot().revision(), 2);
+        Ok(())
     }
 
     #[test]
@@ -273,26 +418,36 @@ mod tests {
 
     #[test]
     fn readiness_counts_and_leases_are_independent() {
+        let available = |b: &Backend, assigned| {
+            let request = atoll_routing::RouteRequest {
+                protocol: atoll_wire::PROTOCOL_VERSION,
+                ..Default::default()
+            };
+            CompiledPolicy::default()
+                .evaluate(&request, &[b.candidate(assigned)], 1)
+                .selected
+                .is_some()
+        };
         let mut b = lobby();
         b.participant_limit = Some(1);
-        assert!(!b.available(0));
+        assert!(!available(&b, 0));
         b.participants = Some(0);
-        assert!(b.available(0));
-        assert!(!b.available(1));
+        assert!(available(&b, 0));
+        assert!(!available(&b, 1));
         b.participant_limit = None;
         b.connections = Some(4);
-        assert!(b.available(0));
-        assert!(!b.available(1));
+        assert!(available(&b, 0));
+        assert!(!available(&b, 1));
         b.connections = Some(5);
-        assert!(!b.available(0));
+        assert!(!available(&b, 0));
         b.connections = None;
-        assert!(!b.available(0));
+        assert!(!available(&b, 0));
         b.connections = Some(0);
         b.ready = false;
-        assert!(!b.available(0));
+        assert!(!available(&b, 0));
         b.ready = true;
         b.lease_until = Some(0);
-        assert!(!b.available(0));
+        assert!(!available(&b, 0));
         assert!(StaticDirectory::new(vec![b.clone(), b]).is_err());
     }
 }

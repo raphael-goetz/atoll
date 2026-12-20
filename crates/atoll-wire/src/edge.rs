@@ -46,17 +46,24 @@ pub enum Intent {
 
 /// Check the handshake and discard the untrusted virtual host.
 pub fn handshake(packet: &[u8]) -> Result<Intent, WireError> {
+    handshake_with_host(packet).map(|(intent, _)| intent)
+}
+
+/// Return the virtual host for routing. Never use this client input as a dial address.
+pub fn handshake_with_host(packet: &[u8]) -> Result<(Intent, String), WireError> {
     let hello = decode::<SHandShake>(packet)?;
-    if hello.server_address.encode_utf16().nth(255).is_some() || hello.server_address.contains('\0')
+    if hello.server_address.encode_utf16().nth(255).is_some()
+        || hello.server_address.chars().any(char::is_control)
     {
         return Err(WireError::Invalid("invalid handshake hostname"));
     }
-    match hello.next_state {
-        ConnectionState::Status => Ok(Intent::Status),
-        ConnectionState::Login => Ok(Intent::Login(hello.protocol_version.0)),
-        ConnectionState::Transfer => Ok(Intent::Transfer(hello.protocol_version.0)),
-        _ => Err(WireError::Invalid("unsupported handshake intent")),
-    }
+    let intent = match hello.next_state {
+        ConnectionState::Status => Intent::Status,
+        ConnectionState::Login => Intent::Login(hello.protocol_version.0),
+        ConnectionState::Transfer => Intent::Transfer(hello.protocol_version.0),
+        _ => return Err(WireError::Invalid("unsupported handshake intent")),
+    };
+    Ok((intent, hello.server_address.into_string()))
 }
 
 /// Validate a status request and respond with the pinned version and current counts.
@@ -329,6 +336,21 @@ mod tests {
 
     use super::*;
     use crate::{serverbound as actions, write_varint};
+
+    #[test]
+    fn transfer_preserves_intent_and_validates_the_routing_host() -> Result<(), WireError> {
+        let host = "play.example.invalid";
+        let packet = actions::transfer_handshake(host, 25565, PROTOCOL_VERSION)?;
+        assert_eq!(handshake(&packet)?, Intent::Transfer(PROTOCOL_VERSION));
+        assert_eq!(
+            handshake_with_host(&packet)?,
+            (Intent::Transfer(PROTOCOL_VERSION), host.to_owned())
+        );
+        let invalid =
+            actions::transfer_handshake("play\n.example.invalid", 25565, PROTOCOL_VERSION)?;
+        assert!(handshake_with_host(&invalid).is_err());
+        Ok(())
+    }
 
     #[test]
     fn rsa_layout_stays_separate_from_pinned_key_exchange() -> Result<(), WireError> {

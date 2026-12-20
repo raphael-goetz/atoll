@@ -1,9 +1,10 @@
 //! Reserve local capacity before dialing. A prepared connection owns its
 //! assignment until it fails, gets superseded, or disconnects.
 
-use atoll_types::moderation::Check;
 use std::{net::IpAddr, time::Duration};
 
+use atoll_routing::RouteRequest;
+use atoll_types::moderation::Check;
 use atoll_wire::{
     ConfigPacket, LoginPacket, PROTOCOL_VERSION, decode_config, decode_login, edge, limbo,
     serverbound,
@@ -12,7 +13,7 @@ use atoll_wire::{
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 
 use crate::{
-    Assignment, Backend, Profile, Proxy, ProxyError, forwarding, revoked,
+    Assignment, Profile, Proxy, ProxyError, forwarding, revoked,
     sanctions::{Gate, Identity},
     transport::{Link, Peer, Phase, Side},
 };
@@ -27,7 +28,7 @@ pub(super) struct Server<'a> {
 
 impl Server<'_> {
     pub(super) fn current(&self) -> bool {
-        self.assignment.proxy.current(&self.assignment.backend)
+        self.assignment.current()
     }
 
     pub(super) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
@@ -100,19 +101,22 @@ impl Proxy {
         profile: &Profile,
         ip: IpAddr,
         identity: Option<&Identity>,
+        mut route: RouteRequest,
     ) -> Result<(Target<'_>, Vec<u8>), ProxyError> {
         let mut failed = Vec::new();
         let action = identity.map_or(Check::Login, Identity::initial);
         for _ in 0..ATTEMPTS {
             let Ok(assignment) = self
-                .assign_from(0, identity, action.clone(), |b| {
-                    (failed.is_empty() || b.lobby) && !failed.contains(&b.replica)
-                })
+                .assign(route.clone(), None, &failed, identity, action.clone())
                 .await
             else {
                 break;
             };
-            failed.push(assignment.backend.replica.clone());
+            failed.push((
+                assignment.backend.replica.clone(),
+                assignment.backend.generation,
+            ));
+            route = route.fallback();
             match self.prepare(assignment, profile, ip).await {
                 Err(ProxyError::Backend) => continue,
                 result => return result,
@@ -156,7 +160,7 @@ impl Proxy {
             let (link, success, first) = tokio::select! {
                 biased;
                 () = revoked(&mut admission) => return Err(ProxyError::Denied),
-                result = self.forward(selected, profile, ip, &assignment.gate) => result?,
+                result = self.forward(&assignment, profile, ip) => result?,
             };
             let gate = std::mem::take(&mut assignment.gate);
             let server = Server {
@@ -178,15 +182,14 @@ impl Proxy {
 
     async fn forward(
         &self,
-        selected: &Backend,
+        assignment: &Assignment<'_>,
         profile: &Profile,
         ip: IpAddr,
-        gate: &Gate,
     ) -> Result<(Peer, Vec<u8>, Vec<u8>), ProxyError> {
-        if !self.current(selected) {
+        if !assignment.current() {
             return Err(ProxyError::Backend);
         }
-        let endpoint = selected.endpoint;
+        let endpoint = assignment.backend.endpoint;
         let socket = TcpStream::connect(endpoint)
             .await
             .map_err(|_| ProxyError::Backend)?;
@@ -204,12 +207,12 @@ impl Proxy {
             .await?;
         let query = backend.receive().await?;
         check_refusal(&query)?;
-        if !self.current(selected) {
+        if !assignment.current() {
             return Err(ProxyError::Backend);
         }
         // A missing or malformed forwarding query fails closed. Transport
         // failure after a valid query is a recoverable placement failure.
-        gate.verify().await?;
+        assignment.gate.verify().await?;
         let answer = forwarding::answer(&query, profile, ip, self.secret.as_bytes())?;
         backend
             .send(answer)

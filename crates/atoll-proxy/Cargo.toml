@@ -12,6 +12,7 @@ anyhow.workspace = true
 atoll-auth.workspace = true
 atoll-moderation.workspace = true
 atoll-observe.workspace = true
+atoll-routing.workspace = true
 atoll-ops.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
