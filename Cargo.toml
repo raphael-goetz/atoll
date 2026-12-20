@@ -40,11 +40,13 @@ atoll-node = { path = "crates/atoll-node" }
 atoll-kraken = { path = "crates/atoll-kraken" }
 atoll-import = { path = "crates/atoll-import" }
 atoll-moderation = { path = "crates/atoll-moderation" }
+atoll-chat = { path = "crates/atoll-chat" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }
 atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
+aho-corasick = "1.1.5"
 argon2 = "0.5.3"
 blake3 = "1.8.9"
 bson = "3.1.0"
@@ -70,6 +72,7 @@ toml = { version = "1.2", default-features = false, features = ["parse", "serde"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 ulid = { version = "3.0.0", default-features = false }
+unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["serde"] }
 
 # Control plane and clients.

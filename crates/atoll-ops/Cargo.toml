@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+atoll-chat.workspace = true
 atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-import.workspace = true

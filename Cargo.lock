@@ -408,6 +408,22 @@ name = "atoll-build"
 version = "0.0.0"
 
 [[package]]
+name = "atoll-chat"
+version = "0.0.0"
+dependencies = [
+ "aho-corasick",
+ "atoll-moderation",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "atoll-client"
 version = "0.0.0"
 dependencies = [
@@ -653,6 +669,7 @@ name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
  "atoll-auth",
+ "atoll-chat",
  "atoll-content",
  "atoll-control",
  "atoll-import",
