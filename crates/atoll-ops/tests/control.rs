@@ -1,6 +1,7 @@
 //! Exercise the same plan, commit, authorization and recovery path as a remote node.
 #![cfg(test)]
 
+use atoll_control::{Manifest, RuntimePhase, RuntimeReport, RuntimeRequirements};
 use atoll_kraken::{DraftEdit, Kraken, Schema};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
@@ -671,6 +672,29 @@ async fn health_is_bounded_to_the_reporting_identity_and_never_advances_placemen
         }]
     });
     let name = control::NODE_HEARTBEAT;
+    // A live process alone cannot attest to engine readiness.
+    let error = node.preview(name, heartbeat.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.field_paths().contains(&"instances"));
+
+    // Even a ready runtime matching the assignment cannot advance placement.
+    let manifest: Manifest = serde_json::from_value(assignment["manifest"].clone()).unwrap();
+    let required = RuntimeRequirements::from(&manifest);
+    let mut runtime = RuntimeReport {
+        phase: RuntimePhase::Ready,
+        capabilities: required.required_capabilities,
+        release: required.release,
+        connection_limit: required.connection_limit,
+        participant_limit: required.participant_limit,
+        connections: Some(0),
+        participants: Some(0),
+        ..Default::default()
+    };
+    runtime.metrics.tick_count = 2;
+    runtime.metrics.tps_milli = 20_000;
+    runtime.metrics.rss_bytes = 512;
+    heartbeat["instances"][0]["runtime"] = json!(runtime);
+
     let other_node = other.client(&host);
     other_node.denied(name, heartbeat.clone()).await;
     let mut forged = heartbeat.clone();
