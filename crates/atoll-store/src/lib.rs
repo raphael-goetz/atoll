@@ -93,6 +93,11 @@ pub struct Migration {
 
 /// A consistent snapshot, also available inside a write transaction.
 pub trait ReadTransaction {
+    /// Last outbox sequence visible in this very snapshot, or zero for an
+    /// empty log. Pass to [Storage::subscribe_from] after reading initial
+    /// state in the same closure, even if a writer commits before subscribing.
+    fn outbox_tail(&self) -> Result<u64>;
+
     /// Read a value, returning `None` for an absent key or uncreated table.
     /// A schema mismatch is an error even if the key is absent.
     fn get<K: Serialize + ?Sized, V: DeserializeOwned>(

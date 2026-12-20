@@ -1,4 +1,4 @@
-//! Network-scoped authoring, review and immutable release storage for Kraken.
+//! Network-scoped authoring, review, immutable release storage and distribution.
 //!
 //! A [Kraken] handle operates on one network in the control process. Give it
 //! an already-open store. Calls are synchronous and belong on a blocking worker
@@ -57,6 +57,17 @@
 //! and publisher to receive the original release. [Kraken::promote] and
 //! [Kraken::rollback] open reviewable drafts with locked source snapshots.
 //!
+//! ## Distribution
+//!
+//! The transport-independent [distribution::Hub] follows committed generations.
+//! Use [distribution::drive] with typed streams or enable `websocket` and pass
+//! an upgraded socket to `distribution::drive_websocket`. Derive a grant in
+//! the authenticated network context before accepting the hello. Enable
+//! `client` on servers and proxies for durable staging and typed match views.
+//! Provision the offline projection fingerprint from [distribution::Grant::projection]
+//! together with the local schema and freshness policy. The cache uses a
+//! dedicated store, independent of the authoritative tables below.
+//!
 //! ## Storage layout
 //!
 //! All tables use version 1 of the `atoll-store` JSON encoding. Every key
@@ -75,7 +86,10 @@
 //! | `kraken.draft_edits` | draft ID, edit version | previous base and changes for conflict diagnostics |
 //! | `kraken.candidates` | submission digest | immutable [Candidate] |
 //! | `kraken.releases` | release ID | immutable [ReleaseManifest] |
+//! | `kraken.generations` | environment, generation | immutable release ID |
 //! | `kraken.release_audit` | release ID | immutable [ReleaseAudit] |
+//! | `kraken.distribution` | environment | replay floor and rollout policy |
+//! | `kraken.consumers` | environment, consumer | [distribution::ConsumerStatus] |
 //!
 //! Each payload is a blob at the BLAKE3 digest of its [canonical_json] bytes.
 //! This sorts object keys recursively, preserves arrays and strings, removes
@@ -93,7 +107,10 @@
 //! network, environment, release, generation and manifest digest.
 
 mod canonical;
+#[cfg(feature = "client")]
+pub mod client;
 mod conflicts;
+pub mod distribution;
 mod draft;
 mod graph;
 mod index;

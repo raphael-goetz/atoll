@@ -213,6 +213,8 @@ pub(crate) const ENVIRONMENTS: Table<NetworkId, Environments> =
     Table::new("kraken.environments", 1);
 pub(crate) const RELEASES: Table<(NetworkId, ReleaseId), ReleaseManifest> =
     Table::new("kraken.releases", 1);
+pub(crate) const GENERATIONS: Table<(NetworkId, String, u64), ReleaseId> =
+    Table::new("kraken.generations", 1);
 pub(crate) const AUDIT: Table<(NetworkId, ReleaseId), ReleaseAudit> =
     Table::new("kraken.release_audit", 1);
 
