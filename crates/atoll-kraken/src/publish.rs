@@ -404,7 +404,9 @@ impl<S: Storage> Kraken<S> {
     }
 
     fn receipt(&self, release: ReleaseId, publisher: AccountId) -> Result<ReleaseManifest> {
-        if self.release_audit(release)?.publisher != publisher {
+        if publisher == crate::privacy::expired_actor()
+            || self.release_audit(release)?.publisher != publisher
+        {
             return Err(conflict("draft already published by another account"));
         }
         self.release(release)

@@ -89,7 +89,7 @@
 //! | `kraken.candidates` | submission digest | immutable [Candidate] |
 //! | `kraken.releases` | release ID | immutable [ReleaseManifest] |
 //! | `kraken.generations` | environment, generation | immutable release ID |
-//! | `kraken.release_audit` | release ID | immutable [ReleaseAudit] |
+//! | `kraken.release_audit` | release ID | [ReleaseAudit] with attribution subject to [privacy] |
 //! | `kraken.distribution` | environment | replay floor and rollout policy |
 //! | `kraken.consumers` | environment, consumer | [distribution::ConsumerStatus] |
 //!
@@ -118,6 +118,7 @@ mod draft;
 mod graph;
 mod index;
 mod model;
+pub mod privacy;
 mod publish;
 mod release;
 mod schema;

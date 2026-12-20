@@ -39,6 +39,8 @@ pub enum Step {
 /// round-trippable and safe to persist in private staging. Never accept secrets.
 /// The planned effect is acceptance of the work and its eventual publication.
 pub trait JobOperation: Operation<Output = JobRef> {
+    /// Keep a review private unless a second staff member must confirm it.
+    const PRIVATE_REVIEW: bool = true;
     /// Require staff confirmation in addition to risk-derived policies.
     const HUMAN_CONFIRMATION: bool = false;
 
@@ -95,6 +97,7 @@ fn review<O: JobOperation>(input: &Value, preview: &Preview) -> Result<String, A
 }
 
 impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
+    const PRIVATE_REVIEW: bool = O::PRIVATE_REVIEW;
     const HUMAN_CONFIRMATION: bool = O::HUMAN_CONFIRMATION;
     const PRIVATE_EVENTS: bool = true;
 
@@ -268,6 +271,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
         }
         ctx.principal.authorize(O::CAPABILITY, None)?;
         ctx.request_id = record.request_id;
+        ctx = ctx.with_service(JobRef { job_id: id });
         let mut stage = store
             .read(|tx| tx.get(STAGING, &id))?
             .ok_or_else(internal)?
@@ -380,6 +384,11 @@ impl Registry {
             worker(store, &claim, ctx)
         });
         if let Err(error) = result {
+            if error.retryable {
+                // Leave the checkpoint and bounded lease intact. The next claim
+                // retries this step, subject to the same expiry and attempt cap.
+                return Ok(true);
+            }
             // The failed publication rolled back. Never copy step or domain
             // error text into a job report, as it may refer to private input.
             claim.update(store, |record, tx| {
@@ -387,6 +396,15 @@ impl Registry {
             })?;
         }
         Ok(true)
+    }
+
+    /// Run the registered maintenance tasks once on a blocking worker.
+    /// Each task owns its durable deadline and must tolerate concurrent workers.
+    pub fn run_maintenance(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
+        for task in &self.maintenance {
+            task(store, now)?;
+        }
+        Ok(())
     }
 
     /// Run a lightweight control-host worker until shutdown. More workers may
@@ -397,12 +415,21 @@ impl Registry {
         restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
     ) -> Result<(), ApiError> {
         let restore = Arc::new(restore);
+        let mut next = tokio::time::Instant::now();
         loop {
             let (registry, store, restore) = (self.clone(), store.clone(), restore.clone());
-            let busy =
-                tokio::task::spawn_blocking(move || registry.run_job_step(&store, &*restore))
-                    .await
-                    .map_err(|_| internal())??;
+            let due = tokio::time::Instant::now() >= next;
+            if due {
+                next = tokio::time::Instant::now() + Duration::from_secs(60);
+            }
+            let busy = tokio::task::spawn_blocking(move || {
+                if due {
+                    registry.run_maintenance(&store, Timestamp::now())?;
+                }
+                registry.run_job_step(&store, &*restore)
+            })
+            .await
+            .map_err(|_| internal())??;
             if !busy {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }

@@ -1,5 +1,7 @@
 //! Store the directory separately from passwords so reads can never serialize a hash.
 
+pub(crate) mod privacy;
+
 use atoll_ops::{
     Context, Preview, PrincipalKind,
     auth::{AssignRole, Change, CreateAccount, DisableAccount, ListAccounts, ListRoles, Query},

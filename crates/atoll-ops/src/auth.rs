@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
     Risk,
-    audit::{AuditQuery, AuditRow},
+    audit::{AuditExport, AuditQuery, AuditRow},
 };
 
 pub use atoll_types::Scope;
@@ -371,6 +371,14 @@ contract!(
     "Inspect a filtered page of redacted audit events"
 );
 contract!(
+    AuditExport,
+    Page<AuditRow>,
+    "audit.export",
+    "audit.export",
+    Read,
+    "Export a filtered page of redacted audit events as JSON"
+);
+contract!(
     GetAgentPolicy,
     AgentPolicy,
     "agent.policy.get",
@@ -496,4 +504,11 @@ where
 {
     registry.register_read(Handler::<S, GetAgentPolicy>(PhantomData))?;
     registry.register_mutation(Handler::<S, AgentPolicy>(PhantomData))
+}
+
+/// Install export separately from inspection, with its own authority on every page.
+pub fn register_audit_export<S: Query<AuditExport>>(
+    registry: &mut Registry,
+) -> Result<(), RegistrationError> {
+    registry.register_read(Handler::<S, AuditExport>(PhantomData))
 }

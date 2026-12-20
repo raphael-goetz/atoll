@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Kraken, ReleaseKind, ReleaseManifest, Result, ReviewPolicy, RevisionRef, conflicts,
-    release::{conflict, environment, release},
+    release::{AUDIT, conflict, environment, release},
     schema::invalid,
     storage,
 };
@@ -101,7 +101,7 @@ pub struct Draft {
     pub candidate: Option<BlobId>,
     /// Lifecycle state at the last transition.
     pub status: DraftStatus,
-    /// Append-only discussion and decisions across submissions.
+    /// Discussion and decisions across submissions, subject to privacy retention.
     pub reviews: Vec<Review>,
 }
 
@@ -255,33 +255,21 @@ pub(crate) fn rebase(
 impl<S: Storage> Kraken<S> {
     /// Start an independent changeset against the current destination release.
     pub fn create_draft(&self, target: &str, name: &str, author: AccountId) -> Result<Draft> {
-        self.open_draft(target, name, author, author, ReleaseKind::Changes)
+        self.open_draft(target, name, author, ReleaseKind::Changes)
     }
 
     /// Propose the exact retained snapshot for another environment. Submit,
     /// review and publish the returned draft under the destination policy.
     pub fn promote(&self, source: ReleaseId, target: &str, author: AccountId) -> Result<Draft> {
-        let audit = self.release_audit(source)?;
-        if audit.environment == target {
-            return Err(invalid("promote to a different environment"));
-        }
-        self.open_draft(
-            target,
-            "Promotion",
-            author,
-            audit.content_author,
-            ReleaseKind::Promotion(source),
-        )
+        self.open_draft(target, "Promotion", author, ReleaseKind::Promotion(source))
     }
 
     /// Propose an older snapshot as a new generation of its own environment.
     pub fn rollback(&self, source: ReleaseId, author: AccountId) -> Result<Draft> {
-        let audit = self.release_audit(source)?;
         self.open_draft(
-            &audit.environment,
+            &self.release_audit(source)?.environment,
             "Rollback",
             author,
-            audit.content_author,
             ReleaseKind::Rollback(source),
         )
     }
@@ -291,13 +279,29 @@ impl<S: Storage> Kraken<S> {
         target: &str,
         name: &str,
         author: AccountId,
-        content_author: AccountId,
         kind: ReleaseKind,
     ) -> Result<Draft> {
         if name.trim().is_empty() {
             return Err(invalid("provide a draft name"));
         }
         Ok(self.store.write(|tx| {
+            // Read provenance in the same writer that copies it. A concurrent
+            // erasure must never be undone by a promotion or rollback.
+            let content_author = match kind {
+                ReleaseKind::Changes => author,
+                ReleaseKind::Promotion(id) | ReleaseKind::Rollback(id) => {
+                    let audit = tx
+                        .get(AUDIT, &(self.network, id))?
+                        .ok_or_else(|| {
+                            ApiError::new(ErrorCode::NotFound, "unknown Kraken release audit")
+                        })?
+                        .value;
+                    if matches!(kind, ReleaseKind::Promotion(_)) && audit.environment == target {
+                        return Err(invalid("promote to a different environment").into());
+                    }
+                    audit.content_author
+                }
+            };
             let env = environment(tx, self.network, target)?;
             if let ReleaseKind::Rollback(source) = kind
                 && env.active == Some(source)

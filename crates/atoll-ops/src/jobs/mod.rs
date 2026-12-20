@@ -20,6 +20,15 @@ use crate::{
 pub(crate) use worker::Worker;
 pub use worker::{JobOperation, Step};
 
+pub(crate) type Maintenance = Box<dyn Fn(&Store, Timestamp) -> Result<(), ApiError> + Send + Sync>;
+
+/// Test whether private staging is still needed by an admitted job.
+pub fn active(tx: &impl ReadTransaction, id: JobId, now: Timestamp) -> Result<bool, ApiError> {
+    Ok(queue(tx)?
+        .iter()
+        .any(|slot| slot.id == id && slot.expires_at > now))
+}
+
 atoll_types::define_id!(JobId, "job");
 
 /// Jobs in flight per subject, shared by every scope and delegation.
@@ -119,7 +128,8 @@ struct Record {
 
 impl Record {
     fn visible(&self, p: &Principal) -> bool {
-        self.owner.subject == p.id
+        self.owner.kind != PrincipalKind::Anonymous
+            && self.owner.subject == p.id
             && self.owner.scope == p.scope
             && (p.kind() == PrincipalKind::Staff
                 || (self.owner.kind == p.kind()
@@ -146,6 +156,11 @@ impl Record {
 
     fn finish(&mut self, tx: &mut WriteTx, state: State) -> Result<(), ApiError> {
         let id = self.job.job_id;
+        if state == State::Committed && self.job.operation == crate::privacy::ERASE_JOB {
+            // A self-erasure just detached the owner inside this transaction.
+            // Do not restore its credentials from the worker's pre-commit copy.
+            self.owner = tx.get(JOBS, &id)?.ok_or_else(internal)?.value.owner;
+        }
         self.job.state = state;
         tx.delete(STAGING, &id, None)?;
         let mut active = queue(tx)?;
@@ -238,6 +253,97 @@ fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiEr
         .get(HISTORY, subject)?
         .map(|r| r.value)
         .unwrap_or_default())
+}
+
+pub(crate) fn has_activity(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+) -> Result<bool, ApiError> {
+    for actor in ids.actors() {
+        if !history(tx, actor)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(queue(tx)?.iter().any(|slot| ids.matches(&slot.subject)))
+}
+
+pub(crate) fn privacy_history(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+    cutoff: Timestamp,
+) -> Result<Vec<Value>, ApiError> {
+    let mut selected = Vec::new();
+    for actor in ids.actors() {
+        selected.extend(history(tx, actor)?);
+    }
+    selected.extend(
+        queue(tx)?
+            .into_iter()
+            .filter(|s| ids.matches(&s.subject))
+            .map(|s| s.id),
+    );
+    let mut rows = Vec::new();
+    for id in selected {
+        let Some(row) = tx.get(JOBS, &id)? else {
+            continue;
+        };
+        let job = row.value.job;
+        if ids.matches(&row.value.owner.subject) && job.updated_at > cutoff {
+            rows.push(json!({
+                "operation": job.operation,
+                "submitted_at": job.submitted_at,
+                "updated_at": job.updated_at,
+                "state": job.state,
+            }));
+        }
+    }
+    Ok(rows)
+}
+
+pub(crate) fn erase_derived(
+    tx: &mut WriteTx,
+    ids: &crate::privacy::Identities,
+    current: JobId,
+) -> Result<(), ApiError> {
+    for actor in ids.actors() {
+        for id in history(tx, actor)? {
+            tx.delete(JOBS, &id, None)?;
+        }
+        tx.delete(HISTORY, actor, None)?;
+    }
+
+    let mut active = queue(tx)?;
+    let mut cancel = Vec::new();
+    for slot in &active {
+        let id = slot.id;
+        if ids.matches(&slot.subject) {
+            tx.delete(STAGING, &id, None)?;
+            if id == current {
+                // Keep the terminal outcome in a bounded anonymous history.
+                // No principal may read or replay notifications for it.
+                let mut row = tx.get(JOBS, &id)?.ok_or_else(internal)?;
+                row.value.owner = JobOwner::from(&Principal::anonymous());
+                tx.put(JOBS, &id, &row.value, Some(row.version))?;
+            } else {
+                // Removing the record also fences any in-flight worker.
+                tx.delete(JOBS, &id, None)?;
+            }
+        } else if id != current
+            && let Some(stage) = tx.get(STAGING, &id)?
+            && (ids.referenced(&stage.value.input) || ids.referenced(&stage.value.checkpoint))
+        {
+            cancel.push(id);
+        }
+    }
+    active.retain(|slot| !ids.matches(&slot.subject));
+    tx.put(ACTIVE, &(), &active, None)?;
+    // Staff may have a pending export of the same subject. Erase the private
+    // staging and leave them a normal, redacted cancellation receipt.
+    for id in cancel {
+        let mut row = tx.get(JOBS, &id)?.ok_or_else(internal)?;
+        row.value.finish(tx, State::Cancelled)?;
+    }
+    Ok(())
 }
 
 fn internal() -> ApiError {

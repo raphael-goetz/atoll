@@ -103,6 +103,112 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     batch::register(registry)
 }
 
+fn purge(tx: &mut WriteTx, id: PlanId) -> Result<(), ApiError> {
+    tx.delete(REVIEWS, &id, None)?;
+    tx.delete(CONSENTS, &id, None)?;
+    crate::mutation::expire(tx, id)?;
+    batch::expire(tx, id)
+}
+
+pub(crate) struct Expired {
+    plans: std::collections::BTreeSet<PlanId>,
+    actors: Vec<String>,
+}
+
+impl Expired {
+    pub(crate) fn len(&self) -> usize {
+        self.plans.len()
+    }
+
+    pub(crate) fn prune(self, tx: &mut WriteTx) -> Result<usize, ApiError> {
+        let count = self.len();
+        for actor in self.actors {
+            let Some(mut index) = tx.get(INDEX, &actor)? else {
+                continue;
+            };
+            index.value.retain(|(id, _)| !self.plans.contains(id));
+            if index.value.is_empty() {
+                tx.delete(INDEX, &actor, Some(index.version))?;
+            } else {
+                tx.put(INDEX, &actor, &index.value, Some(index.version))?;
+            }
+        }
+        for id in self.plans {
+            purge(tx, id)?;
+        }
+        Ok(count)
+    }
+}
+
+pub(crate) fn expired(tx: &impl ReadTransaction, now: Timestamp) -> Result<Expired, ApiError> {
+    let mut plans = crate::mutation::expired_plans(tx, now)?;
+    let mut actors = Vec::new();
+    // Applied plans may still have live consents needed by a queued job.
+    tx.visit(CONSENTS, |id, proof| {
+        if proof.value.expires_at <= now {
+            plans.insert(id);
+        }
+        Ok(())
+    })?;
+    tx.visit(INDEX, |actor, row| {
+        let mut affected = row.value.is_empty();
+        for (id, when) in row.value {
+            if when <= now {
+                plans.insert(id);
+                affected = true;
+            }
+        }
+        if affected {
+            actors.push(actor);
+        }
+        Ok(())
+    })?;
+    Ok(Expired { plans, actors })
+}
+
+pub(crate) fn erase_derived(
+    tx: &mut WriteTx,
+    ids: &crate::privacy::Identities,
+) -> Result<(), ApiError> {
+    for actor in ids.actors() {
+        if let Some(index) = tx.get(INDEX, actor)? {
+            for (id, _) in index.value {
+                purge(tx, id)?;
+            }
+            tx.delete(INDEX, actor, Some(index.version))?;
+        }
+    }
+
+    // Staff may still have pending plans about the erased account. An
+    // erased reviewer can also have approved another person's proposal.
+    let mut plans = Vec::new();
+    tx.visit(REVIEWS, |id, row| {
+        let impact = row.value.view.plan.impact;
+        if impact.resources.iter().any(|key| ids.matches(key)) || ids.referenced(&impact.changes) {
+            plans.push((id, row.value.subject));
+        }
+        Ok(())
+    })?;
+    for (id, actor) in plans {
+        purge(tx, id)?;
+        if let Some(mut index) = tx.get(INDEX, &actor)? {
+            index.value.retain(|(plan, _)| *plan != id);
+            tx.put(INDEX, &actor, &index.value, Some(index.version))?;
+        }
+    }
+    let mut approvals = Vec::new();
+    tx.visit(CONSENTS, |id, row| {
+        if ids.matches(&row.value.reviewer) {
+            approvals.push(id);
+        }
+        Ok(())
+    })?;
+    for id in approvals {
+        tx.delete(CONSENTS, &id, None)?;
+    }
+    Ok(())
+}
+
 pub(super) fn remember<O: Mutation>(
     ctx: &Context,
     tx: &mut WriteTx,
@@ -119,10 +225,7 @@ pub(super) fn remember<O: Mutation>(
     let now = Timestamp::now();
     for &(id, expires) in &index {
         if expires <= now {
-            tx.delete(REVIEWS, &id, None)?;
-            tx.delete(CONSENTS, &id, None)?;
-            crate::mutation::expire(tx, id)?;
-            batch::expire(tx, id)?;
+            purge(tx, id)?;
         }
     }
     index.retain(|(_, expires)| *expires > now);
@@ -138,7 +241,7 @@ pub(super) fn remember<O: Mutation>(
         owner: owner(&ctx.principal)?,
         subject: ctx.principal.id.clone(),
         capability: O::CAPABILITY.into(),
-        private: O::PRIVATE_EVENTS,
+        private: O::PRIVATE_REVIEW,
         related_grants,
         view: View {
             operation: O::NAME.into(),

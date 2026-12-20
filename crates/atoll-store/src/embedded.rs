@@ -181,7 +181,40 @@ fn lookup<V: DeserializeOwned>(
         .transpose()
 }
 
+fn visit_rows<K: DeserializeOwned, V: DeserializeOwned>(
+    rows: &impl ReadableTable<&'static [u8], (u64, &'static [u8])>,
+    mut visit: impl FnMut(K, Record<V>) -> Result<()>,
+) -> Result<()> {
+    for pair in rows.iter()? {
+        let (key, row) = pair?;
+        let (version, bytes) = row.value();
+        visit(
+            serde_json::from_slice(key.value())?,
+            Record {
+                version,
+                value: serde_json::from_slice(bytes)?,
+            },
+        )?;
+    }
+    Ok(())
+}
+
 impl ReadTransaction for Snapshot {
+    fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        visit: impl FnMut(K::Owned, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        K::Owned: DeserializeOwned,
+    {
+        let definition = table.definition()?;
+        if table.check_schema(self.schema_version(table.name)?)? {
+            visit_rows(&self.0.open_table(definition)?, visit)?;
+        }
+        Ok(())
+    }
+
     fn outbox_tail(&self) -> Result<u64> {
         Ok(self
             .0
@@ -212,6 +245,21 @@ impl ReadTransaction for Snapshot {
 }
 
 impl ReadTransaction for WriteTx {
+    fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        visit: impl FnMut(K::Owned, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        K::Owned: DeserializeOwned,
+    {
+        let definition = table.definition()?;
+        if table.check_schema(self.schema_version(table.name)?)? {
+            visit_rows(&self.tx.open_table(definition)?, visit)?;
+        }
+        Ok(())
+    }
+
     fn outbox_tail(&self) -> Result<u64> {
         Ok(self
             .tx

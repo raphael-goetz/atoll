@@ -1,0 +1,660 @@
+//! Exercise privacy operations through real staff and verified linked sessions.
+//! Drop every store handle between the first checkpoint and publication.
+#![cfg(test)]
+
+use std::{
+    io::{Cursor, Read},
+    time::Duration,
+};
+
+use atoll_auth::{
+    AuditLog, Authenticator, Issued, Scope,
+    players::{PlayerSession, Subject},
+    registry,
+};
+use atoll_kraken::{DraftId, Kraken, ReviewDecision};
+use atoll_ops::{
+    AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
+    jobs::{Job, JobRef, State},
+};
+use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store};
+use atoll_types::{
+    ApiError, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
+    players::{Destination, PlayerRef, Profile},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use zip::ZipArchive;
+
+struct Host {
+    auth: Authenticator,
+    registry: Registry,
+    store: Store,
+}
+
+impl Host {
+    fn open(dir: &tempfile::TempDir) -> Self {
+        let store = Store::open(dir.path()).unwrap();
+        Self {
+            auth: Authenticator::new(store.clone()),
+            registry: registry().unwrap(),
+            store,
+        }
+    }
+
+    fn staff(&self, session: &Issued, network: Option<NetworkId>) -> Context {
+        let principal = self
+            .auth
+            .authenticate(
+                &session.token,
+                PrincipalKind::Staff,
+                network.map(Scope::Network),
+            )
+            .unwrap();
+        self.auth.context(principal)
+    }
+
+    fn linked(&self, session: &Issued, network: NetworkId) -> Context {
+        let proof = self
+            .auth
+            .verify_external(network, "atoll", &session.token)
+            .unwrap();
+        let link = self.auth.linked_session(&proof).unwrap();
+        self.auth.linked_context(&link).unwrap()
+    }
+
+    async fn read(&self, ctx: &Context, op: &str, input: Value) -> Result<Value, ApiError> {
+        self.registry
+            .dispatch(
+                &ctx.fresh(),
+                op,
+                Call {
+                    input,
+                    ..Call::default()
+                },
+            )
+            .await
+    }
+
+    async fn plan(&self, ctx: &Context, op: &str, input: &Value) -> Result<Plan, ApiError> {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let value = self.registry.dispatch(&ctx.fresh(), op, call).await?;
+        Ok(serde_json::from_value(value).unwrap())
+    }
+
+    async fn change(&self, ctx: &Context, op: &str, input: Value) -> Value {
+        let plan = self.plan(ctx, op, &input).await.unwrap();
+        let request = ctx.fresh().with_approval(&plan, &ctx.principal);
+        self.registry
+            .dispatch(&request, op, apply(&plan, input))
+            .await
+            .unwrap()
+    }
+
+    async fn link(
+        &self,
+        staff: &Context,
+        game: &PlayerSession,
+        user: &Issued,
+        name: &str,
+    ) -> PlayerRef {
+        let lookup = self
+            .read(staff, "player.lookup", json!({"name":name}))
+            .await
+            .unwrap();
+        let reference: PlayerRef = serde_json::from_value(lookup).unwrap();
+        let proof = self
+            .auth
+            .verify_external(game.subject().network, "atoll", &user.token)
+            .unwrap();
+        let start = staff.fresh().with_service(proof);
+        let challenge = self
+            .change(
+                &start,
+                "player.link.start",
+                json!({
+                    "reference":reference, "provider":"atoll"
+                }),
+            )
+            .await;
+        let code = challenge["confirmation"].as_str().unwrap();
+        let confirm = staff.fresh().with_service(game.link_decision(code, true));
+        self.change(
+            &confirm,
+            "player.link.confirm",
+            json!({
+                "reference":reference, "confirmation":code, "accept":true
+            }),
+        )
+        .await;
+        reference
+    }
+
+    fn step(&self) -> bool {
+        self.registry
+            .run_job_step(&self.store, |owner| self.auth.job_context(owner))
+            .unwrap()
+    }
+
+    async fn status(&self, actor: &Context, job: JobRef) -> Job {
+        let value = self.read(actor, "job.get", json!(job)).await.unwrap();
+        serde_json::from_value(value).unwrap()
+    }
+
+    async fn finish(&self, actor: &Context, job: JobRef) {
+        let mut status = self.status(actor, job).await;
+        while status.state != State::Committed {
+            assert!(
+                matches!(status.state, State::Queued | State::Running),
+                "{status:?}"
+            );
+            let before = status.progress;
+            assert!(self.step());
+            status = self.status(actor, job).await;
+            assert!(status.progress > before, "{status:?}");
+        }
+        assert_eq!(status.progress, 100);
+        assert!(status.result_ref.is_none());
+        assert!(!self.step());
+    }
+}
+
+fn apply(plan: &Plan, input: Value) -> Call {
+    Call {
+        mode: Mode::Apply,
+        input,
+        plan_id: Some(plan.plan_id),
+    }
+}
+
+struct Fixture {
+    owner: Issued,
+    owner_password: String,
+    account: Issued,
+    agent: String,
+    game: PlayerSession,
+    reference: PlayerRef,
+    other: PlayerRef,
+    draft: DraftId,
+}
+
+impl Fixture {
+    async fn seed(host: &Host) -> Self {
+        let owner_password = OperationId::generate().to_string();
+        host.auth
+            .bootstrap("operator", "OtherPerson", &owner_password)
+            .unwrap();
+        let owner = host
+            .auth
+            .login("operator", &owner_password, "fixture")
+            .unwrap();
+        let admin = host.staff(&owner, None);
+        let password = OperationId::generate().to_string();
+        let id = host
+            .change(
+                &admin,
+                "account.create",
+                json!({
+                    "handle":"sample", "display_name":"OwnAccount", "password":password
+                }),
+            )
+            .await;
+        host.change(
+            &admin,
+            "role.assign",
+            json!({"account_id":id, "role":"viewer"}),
+        )
+        .await;
+        let account = host.auth.login("sample", &password, "fixture").unwrap();
+        // An expired row awaiting its first policy sweep must never be copied
+        // into a new export, even though its actor matches the subject.
+        host.store
+            .write(|tx| {
+                AuditLog.record(
+                    tx,
+                    &AuditEvent {
+                        actor: &account.account_id.to_string(),
+                        kind: PrincipalKind::Staff,
+                        delegation: None,
+                        target: "staff".into(),
+                        approved_by: None,
+                        scope: "local",
+                        request_id: OperationId::generate(),
+                        operation: "fixture.expired",
+                        risk: Risk::Write,
+                        plan_id: PlanId::generate(),
+                        digest: "fixture",
+                        timestamp: "1970-01-01T00:00:00Z".parse().unwrap(),
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let user = host.staff(&account, None);
+        let token = json!({
+            "kind":"agent", "capabilities":["system.read"], "label":"sensitive-label",
+            "expires_at":Timestamp::now().checked_add(Duration::from_secs(3600)).unwrap()
+        });
+        let issued = host.change(&user, "token.create", token.clone()).await;
+        let agent = issued["token"].as_str().unwrap().to_string();
+        let revoked = host.change(&user, "token.create", token).await;
+        host.change(&user, "token.revoke", json!({"token_id":revoked["id"]}))
+            .await;
+
+        let network = NetworkId::generate();
+        let staff = host.staff(&owner, Some(network));
+        let login = |name: &str, player: &str| {
+            host.auth
+                .player_login(
+                    Subject {
+                        network,
+                        player: player.parse().unwrap(),
+                    },
+                    Profile {
+                        name: name.into(),
+                        skin: None,
+                    },
+                    Destination {
+                        proxy: InstanceId::generate(),
+                        backend: InstanceId::generate(),
+                        world: "lobby".into(),
+                    },
+                )
+                .unwrap()
+        };
+        let game = login("OwnProfile", "00000000-0000-4000-8000-000000000001");
+        let bystander = login("OtherProfile", "00000000-0000-4000-8000-000000000002");
+        let reference = host.link(&staff, &game, &account, "OwnProfile").await;
+        let other = host.link(&staff, &bystander, &owner, "OtherProfile").await;
+
+        let cms = Kraken::new(host.store.clone(), network);
+        let draft = cms
+            .create_draft("dev", "hidden-title", account.account_id)
+            .unwrap()
+            .id;
+        let candidate = cms.submit_draft(draft, 0).unwrap();
+        cms.review(
+            draft,
+            candidate.digest,
+            owner.account_id,
+            ReviewDecision::Comment("hidden-discussion".into()),
+        )
+        .unwrap();
+        Self {
+            owner,
+            owner_password,
+            account,
+            agent,
+            game,
+            reference,
+            other,
+            draft,
+        }
+    }
+
+    async fn archive(&self, host: &Host, actor: &Context, job: JobRef, locale: &str) -> String {
+        let download = host
+            .read(actor, "privacy.download", json!(job))
+            .await
+            .unwrap();
+        let expires: Timestamp = serde_json::from_value(download["expires_at"].clone()).unwrap();
+        assert!(expires > Timestamp::now());
+        let bytes = STANDARD
+            .decode(download["archive_base64"].as_str().unwrap())
+            .unwrap();
+        let id = BlobId::digest(&bytes);
+        let blobs = host.store.blobs();
+        blobs.private_exports().unwrap().verify(id).unwrap();
+        assert!(blobs.get(id).is_err());
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(zip.len(), 2);
+        let data: Value = serde_json::from_reader(zip.by_name("data.json").unwrap()).unwrap();
+        let mut readme = String::new();
+        zip.by_name("README.txt")
+            .unwrap()
+            .read_to_string(&mut readme)
+            .unwrap();
+        assert!(!readme.trim().is_empty());
+        assert_eq!(data["locale"], locale);
+        let sections = &data["sections"];
+        assert!(
+            sections["operations"]
+                .to_string()
+                .contains("privacy.export")
+        );
+        assert!(sections["players"].to_string().contains("OwnProfile"));
+        assert!(sections["players"].to_string().contains("lobby"));
+        assert_eq!(sections["accounts"]["display_name"], "OwnAccount");
+        assert_eq!(
+            sections["accounts"]["sessions"].as_array().unwrap().len(),
+            1
+        );
+        let delegations = sections["delegations"].as_array().unwrap();
+        assert_eq!(delegations.len(), 1);
+        assert_eq!(delegations[0]["kind"], "agent");
+        assert!(sections["audit"].to_string().contains("auth.login"));
+        if locale == "en" {
+            // The earlier German export is itself a registered private source.
+            let exports = sections["exports"].as_array().unwrap();
+            assert_eq!(exports.len(), 1);
+            assert!(exports[0]["expires_at"].is_string());
+        }
+        assert!(
+            sections["kraken"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["draft"] == json!(self.draft) && entry["role"] == "author")
+        );
+        let encoded = data.to_string();
+        for marker in [
+            "OtherPerson",
+            "OtherProfile",
+            "hidden-title",
+            "hidden-discussion",
+            "fixture.expired",
+            "sensitive-label",
+            "verifier",
+            "argon2",
+            &self.owner.account_id.to_string(),
+            &self.other.to_string(),
+            &self.account.token,
+            &self.agent,
+            &self.game.session().epoch.to_string(),
+        ] {
+            assert!(!encoded.contains(marker) && !readme.contains(marker));
+        }
+        readme
+    }
+}
+
+#[tokio::test]
+async fn verified_privacy_jobs_resume_once_redact_downloads_and_erase_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let (f, job, progress) = {
+        let host = Host::open(&dir);
+        let f = Fixture::seed(&host).await;
+        let network = f.game.subject().network;
+        let player = host.linked(&f.account, network);
+        let staff = host.staff(&f.owner, Some(network));
+        let input = json!({"reference":f.reference, "locale":"de"});
+        let other = json!({"reference":f.other, "locale":"de"});
+        let unlinked = host.auth.player_context(&f.game).unwrap();
+        for (actor, request) in [(&staff, &input), (&unlinked, &input), (&player, &other)] {
+            let error = host
+                .plan(actor, "privacy.export", request)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error.code,
+                ErrorCode::Forbidden | ErrorCode::InvalidInput
+            ));
+            assert!(!json!(error).to_string().contains(&f.other.to_string()));
+        }
+        let plan = host.plan(&player, "privacy.export", &input).await.unwrap();
+        let call = apply(&plan, input);
+        let submit = player.fresh();
+        let receipt = host
+            .registry
+            .dispatch(&submit, "privacy.export", call.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            host.registry
+                .dispatch(&submit, "privacy.export", call)
+                .await
+                .unwrap(),
+            receipt
+        );
+        let job: JobRef = serde_json::from_value(receipt).unwrap();
+        assert!(host.step());
+        let progress = host.status(&player, job).await.progress;
+        assert!((1..100).contains(&progress));
+        (f, job, progress)
+    };
+
+    let host = Host::open(&dir);
+    let network = f.game.subject().network;
+    let staff = host.staff(&f.owner, Some(network));
+    let player = host.linked(&f.account, network);
+    let unrelated = host.linked(&f.owner, network);
+    assert_eq!(host.status(&player, job).await.progress, progress);
+    host.finish(&player, job).await;
+    assert!(
+        host.read(&unrelated, "privacy.download", json!(job))
+            .await
+            .is_err()
+    );
+    let de = f.archive(&host, &player, job, "de").await;
+    let admin = host.staff(&f.owner, None);
+    let publication = host
+        .read(
+            &admin,
+            "audit.query",
+            json!({
+                "operation":"job.publish", "target":job.job_id, "outcome":"success"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(publication["items"].as_array().unwrap().len(), 1);
+    assert_eq!(publication["items"][0]["actor"], "player");
+    assert!(publication["items"][0]["delegation"].is_null());
+
+    let request = json!({"reference":f.reference, "reason":"subject_request"});
+    let mut english = request.clone();
+    english["locale"] = json!("en");
+    let staff_job: JobRef =
+        serde_json::from_value(host.change(&staff, "privacy.export", english).await).unwrap();
+    host.finish(&staff, staff_job).await;
+    let en = f.archive(&host, &staff, staff_job, "en").await;
+    assert_ne!(en, de);
+
+    let plan = host.plan(&staff, "privacy.erase", &request).await.unwrap();
+    let call = apply(&plan, request);
+    let error = host
+        .registry
+        .dispatch(&staff.fresh(), "privacy.erase", call.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(host.auth.player_context(&f.game).is_ok());
+    let approved = staff.fresh().with_approval(&plan, &staff.principal);
+    let erasure: JobRef = serde_json::from_value(
+        host.registry
+            .dispatch(&approved, "privacy.erase", call)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let cursor = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    host.finish(&staff, erasure).await;
+    let mut events = host.store.subscribe_from(cursor);
+    let end = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    let mut scheduled = 0;
+    for _ in cursor..end {
+        let event = events.recv().await.unwrap().unwrap();
+        if event.topic == "privacy.backup.expire" {
+            scheduled += 1;
+            assert_eq!(event.payload[0], json!(erasure.job_id));
+            let erased: Timestamp = serde_json::from_value(event.payload[1].clone()).unwrap();
+            let deadline: Timestamp = serde_json::from_value(event.payload[2].clone()).unwrap();
+            assert_eq!(
+                deadline.duration_since(erased),
+                Some(Duration::from_secs(30 * 86_400))
+            );
+        }
+        let text = event.payload.to_string();
+        assert!(!text.contains(&f.reference.to_string()));
+        assert!(!text.contains(&f.account.account_id.to_string()));
+    }
+    assert_eq!(scheduled, 1);
+    drop(events);
+    assert!(host.auth.player_context(&f.game).is_err());
+    for (secret, kind) in [
+        (&f.account.token, PrincipalKind::Staff),
+        (&f.agent, PrincipalKind::Agent),
+    ] {
+        assert!(host.auth.authenticate(secret, kind, None).is_err());
+    }
+    assert!(
+        host.read(&player, "privacy.download", json!(job))
+            .await
+            .is_err()
+    );
+    assert!(
+        host.read(&staff, "privacy.download", json!(staff_job))
+            .await
+            .is_err()
+    );
+    assert!(
+        host.read(&staff, "player.lookup", json!({"name":"OwnProfile"}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.read(&staff, "player.lookup", json!({"name":"OtherProfile"}))
+            .await
+            .unwrap(),
+        json!(f.other)
+    );
+    assert!(
+        !host
+            .store
+            .read(|tx| atoll_kraken::privacy::discover(tx, f.account.account_id))
+            .unwrap()
+    );
+    assert!(
+        host.store
+            .read(|tx| atoll_kraken::privacy::discover(tx, f.owner.account_id))
+            .unwrap()
+    );
+    let directory = host.read(&admin, "account.list", json!({})).await.unwrap();
+    assert!(!directory.to_string().contains("OwnAccount"));
+    let report = host
+        .read(&admin, "privacy.retention.preview", json!({}))
+        .await
+        .unwrap();
+    let hold = report["protected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hold| hold["source"] == "audit" && hold["reason"] == "security_audit")
+        .unwrap();
+    let review: Timestamp = serde_json::from_value(hold["review_at"].clone()).unwrap();
+    let until: Timestamp = serde_json::from_value(hold["until"].clone()).unwrap();
+    assert!(Timestamp::now() < review && review <= until);
+    assert!(hold["id"].is_string());
+
+    // Export the surviving account. Its expiry is independent of the first
+    // account's erasure and must remove the actual private file as well.
+    let surviving: JobRef = serde_json::from_value(
+        host.change(
+            &staff,
+            "privacy.export",
+            json!({"reference":f.other, "reason":"subject_request"}),
+        )
+        .await,
+    )
+    .unwrap();
+    host.finish(&staff, surviving).await;
+    let download = host
+        .read(&staff, "privacy.download", json!(surviving))
+        .await
+        .unwrap();
+    let expires: Timestamp = serde_json::from_value(download["expires_at"].clone()).unwrap();
+    let id = BlobId::digest(
+        &STANDARD
+            .decode(download["archive_base64"].as_str().unwrap())
+            .unwrap(),
+    );
+    let private = host.store.blobs().private_exports().unwrap();
+    private.verify(id).unwrap();
+    host.registry.run_maintenance(&host.store, expires).unwrap();
+    assert!(private.get(id).is_err());
+    // Advancing the scheduler also expires staff sessions. Reauthenticate to
+    // show that the result itself is gone for the correct, authorized person.
+    let login = host
+        .auth
+        .login("operator", &f.owner_password, "fixture")
+        .unwrap();
+    let fresh = host.staff(&login, Some(network));
+    assert!(fresh.principal.allows("privacy.export"));
+    assert!(
+        host.read(&fresh, "privacy.download", json!(surviving))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (f, job) = {
+        let host = Host::open(&dir);
+        let f = Fixture::seed(&host).await;
+        let network = f.game.subject().network;
+        let player = host.linked(&f.account, network);
+        let staff = host.staff(&f.owner, Some(network));
+        let plan = host
+            .plan(&player, "privacy.erase", &json!({}))
+            .await
+            .unwrap();
+        let call = apply(&plan, json!({}));
+        let self_approved = player.fresh().with_approval(&plan, &player.principal);
+        let error = host
+            .registry
+            .dispatch(&self_approved, "privacy.erase", call.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        let review = json!({"plan_id":plan.plan_id, "digest":plan.digest});
+        assert!(host.plan(&player, "plan.approve", &review).await.is_err());
+        host.change(&staff, "plan.approve", review).await;
+        let job: JobRef = serde_json::from_value(
+            host.registry
+                .dispatch(&player.fresh(), "privacy.erase", call)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(host.step());
+        assert!((1..100).contains(&host.status(&player, job).await.progress));
+        assert!(host.auth.player_context(&f.game).is_ok());
+        (f, job)
+    };
+
+    let host = Host::open(&dir);
+    // Erasure invalidates the linked requester. Its audit receipt remains
+    // inspectable by authorized staff even after the player session is gone.
+    for _ in 0..100 {
+        if !host.step() {
+            break;
+        }
+    }
+    assert!(!host.step());
+    assert!(host.auth.player_context(&f.game).is_err());
+    let admin = host.staff(&f.owner, None);
+    let receipt = host
+        .read(
+            &admin,
+            "audit.query",
+            json!({
+                "operation":"job.publish", "target":job.job_id, "outcome":"success"
+            }),
+        )
+        .await
+        .unwrap();
+    let rows = receipt["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["actor"], "player");
+    assert_eq!(
+        rows[0]["metadata"]["approved_by"],
+        json!(f.owner.account_id)
+    );
+    assert!(!receipt.to_string().contains(&f.reference.to_string()));
+}

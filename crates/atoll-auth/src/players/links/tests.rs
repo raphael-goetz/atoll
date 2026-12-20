@@ -40,6 +40,7 @@ struct Fixture {
     external: VerifiedExternal,
     game: PlayerSession,
     reference: PlayerRef,
+    staff_token: String,
     _dir: tempfile::TempDir,
 }
 
@@ -52,6 +53,7 @@ impl Fixture {
         let password = OperationId::generate().to_string();
         auth.bootstrap("owner", "Owner", &password).unwrap();
         let staff = auth.login("owner", &password, "fixture").unwrap();
+        let staff_token = staff.token.clone();
         let context = |scope| {
             auth.context(
                 auth.authenticate(&staff.token, PrincipalKind::Staff, scope)
@@ -103,6 +105,7 @@ impl Fixture {
             external,
             game,
             reference: serde_json::from_value(reference).unwrap(),
+            staff_token,
             _dir: dir,
         }
     }
@@ -185,6 +188,104 @@ impl Fixture {
         );
         issued["confirmation"].as_str().unwrap().into()
     }
+}
+
+#[tokio::test]
+async fn an_existing_provider_string_cannot_assert_a_local_account() {
+    let f = Fixture::new().await;
+    let subject = f.game.subject();
+    let account = ExternalAccount {
+        provider: LOCAL_PROVIDER.into(),
+        subject: f.staff.principal.id.clone(),
+    };
+    f.auth
+        .store
+        .write(|tx| {
+            let link = AccountLink {
+                account: account.clone(),
+                generation: LinkId::generate(),
+                linked_at: Timestamp::now(),
+            };
+            tx.put(LINKS, &subject, &vec![link], None)?;
+            tx.put(EXTERNAL, &(subject.network, account), &subject.player, None)?;
+            assert!(
+                crate::players::privacy::resolve_target(tx, subject.network, f.reference).is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        f.auth
+            .verify_external(subject.network, LOCAL_PROVIDER, &f.staff_token)
+            .is_err()
+    );
+    assert!(
+        f.auth
+            .verify_external(subject.network, LOCAL_PROVIDER, &f.provider.assertion())
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn linked_jobs_require_the_original_proof_and_cannot_cross_provider_boundaries() {
+    use atoll_ops::jobs::JobOwner;
+
+    let f = Fixture::new().await;
+    let subject = f.game.subject();
+    let challenge = f.start().await;
+    let (ctx, input) = f.decision(&challenge, true);
+    let plan = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+    f.apply(&ctx, Confirm::NAME, &input, &plan).await.unwrap();
+    let social = f.auth.linked_session(&f.verify()).unwrap();
+    let player = f.auth.linked_context(&social).unwrap().principal;
+    assert!(player.allows("privacy.export"));
+    let restarted = Authenticator::new(f.auth.store.clone());
+    let mut owner = JobOwner::from(&player);
+    assert!(restarted.job_context(&owner).is_ok());
+    owner.policy_revision = format!("link-v1/{}", OperationId::generate());
+    assert!(restarted.job_context(&owner).is_err());
+
+    let assertion = f
+        .auth
+        .verify_external(subject.network, LOCAL_PROVIDER, &f.staff_token)
+        .unwrap();
+    let ctx = f.staff.fresh().with_service(assertion);
+    let input = json!({"reference": f.reference, "provider": LOCAL_PROVIDER});
+    let plan = f.plan(&ctx, Start::NAME, &input).await.unwrap();
+    let issued = f.apply(&ctx, Start::NAME, &input, &plan).await.unwrap();
+    let (ctx, input) = f.decision(issued["confirmation"].as_str().unwrap(), true);
+    let plan = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+    f.apply(&ctx, Confirm::NAME, &input, &plan).await.unwrap();
+    assert!(!player.allows("privacy.export"));
+    assert!(f.auth.linked_context(&social).is_err());
+    let social = f.auth.linked_session(&f.verify()).unwrap();
+    assert!(f.auth.linked_context(&social).is_err());
+
+    let assertion = f
+        .auth
+        .verify_external(subject.network, LOCAL_PROVIDER, &f.staff_token)
+        .unwrap();
+    let elsewhere = Subject {
+        network: NetworkId::generate(),
+        ..subject
+    };
+    f.auth
+        .store
+        .read(|tx| {
+            assert!(available(tx, elsewhere, &assertion.account).is_err());
+            Ok(())
+        })
+        .unwrap();
+    let session = f.auth.linked_session(&assertion).unwrap();
+    let local = f.auth.linked_context(&session).unwrap().principal;
+    let owner = JobOwner::from(&local);
+    assert!(restarted.job_context(&owner).is_ok());
+    assert!(local.allows("privacy.erase"));
+    assert!(!local.allows("auth.admin"));
+    f.auth.rotate_session(&f.staff_token).unwrap();
+    assert!(!local.allows("privacy.export"));
+    assert!(restarted.job_context(&owner).is_err());
+    assert!(f.auth.linked_session(&assertion).is_err());
 }
 
 struct RejectAudit;

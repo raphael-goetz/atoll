@@ -47,8 +47,10 @@ use atoll_ops::{
 };
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp,
-    players::{AccountLink, ExternalAccount, IdentityHistory, Period, PlayerRef, Profile, Session},
+    AccountId, ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp,
+    players::{
+        AccountLink, ExternalAccount, IdentityHistory, LinkId, Period, PlayerRef, Profile, Session,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +62,7 @@ pub(super) use operations::register;
 pub use sessions::{PlayerSession, PresenceComponent, with_current_session};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Subject {
     /// Owning network.
     pub network: NetworkId,
@@ -80,7 +82,7 @@ struct PlayerRecord {
 macro_rules! player_tables {
     ($($id:ident: $key:ty => $value:ty = $name:literal;)+) => {
         $(const $id: Table<$key, $value> = Table::new(concat!("players.", $name), 1);)+
-        const PLAYER_TABLES: &[&str] = &[$($id.name),+];
+        pub(crate) const PLAYER_TABLES: &[&str] = &[$($id.name),+];
     };
 }
 
@@ -92,6 +94,8 @@ player_tables! {
     SESSIONS: Subject => Vec<Session> = "sessions";
     LINKS: Subject => Vec<AccountLink> = "links";
     EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";
+    STAFF_LINKS: AccountId => (Subject, LinkId) = "accounts";
+    LINKED_SESSIONS: Subject => Vec<links::Grant> = "linked_sessions";
     PENDING: Subject => Pending = "pending";
 }
 

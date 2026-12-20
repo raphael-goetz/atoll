@@ -1,16 +1,37 @@
-//! Append-only audit records. Only the sequence counter is ever updated.
+//! Append-only audit records with explicit, irreversible retention pruning.
 
-use atoll_ops::audit::{AuditQuery, AuditRow};
+use atoll_ops::{
+    PrincipalKind,
+    audit::{AuditQuery, AuditRow},
+};
 use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, Cursor, ErrorCode, Page};
+use atoll_types::{AccountId, ApiError, Cursor, ErrorCode, Page, players::PlayerRef};
 
 const HEAD: Table<(), u64> = Table::new("auth.audit_head", 1);
-const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
+pub(crate) const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
+// A hold can keep one old row while newer rows expire. Track those holes
+// without retaining their payloads. Collapse contiguous holes into one counter
+// so the cost of a normal scan stays bounded by the retained history.
+const PRUNED_THROUGH: Table<(), u64> = Table::new("auth.audit_pruned_through", 1);
+const PRUNED: Table<u64, ()> = Table::new("auth.audit_pruned", 1);
 
 // Bound work even for a sparse filter over a long history.
 const SCAN_BUDGET: u64 = 512;
 
-pub(crate) fn append(tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+pub(crate) fn append(tx: &mut WriteTx, mut row: AuditRow) -> Result<(), ApiError> {
+    // Apply the same rule to committed player requests, rejected calls and
+    // reads. A network-scoped player reference must remain erasable.
+    if row.kind == PrincipalKind::Local && row.actor.parse::<AccountId>().is_err() {
+        row.delegation = None;
+        row.actor = if row.actor.starts_with(PlayerRef::PREFIX) {
+            "player".into()
+        } else {
+            "local".into()
+        };
+    }
+    if row.target.starts_with(PlayerRef::PREFIX) {
+        row.target = "player".into();
+    }
     let head = tx.get(HEAD, &())?;
     let sequence = head
         .as_ref()
@@ -19,6 +40,29 @@ pub(crate) fn append(tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
         .ok_or(atoll_store::Error::Exhausted)?;
     tx.put(ROWS, &sequence, &row, Some(0))?;
     tx.put(HEAD, &(), &sequence, Some(head.map_or(0, |h| h.version)))?;
+    Ok(())
+}
+
+fn floor(tx: &impl ReadTransaction) -> Result<u64, ApiError> {
+    Ok(tx.get(PRUNED_THROUGH, &())?.map_or(0, |row| row.value))
+}
+
+/// Remove a record selected by the retention policy. Never reuse its sequence.
+pub(crate) fn remove(tx: &mut WriteTx, sequence: u64) -> Result<(), ApiError> {
+    if !tx.delete(ROWS, &sequence, None)? {
+        return Ok(());
+    }
+    if floor(tx)?.checked_add(1) != Some(sequence) {
+        tx.put(PRUNED, &sequence, &(), Some(0))?;
+        return Ok(());
+    }
+    let mut through = sequence;
+    while let Some(next) = through.checked_add(1)
+        && tx.delete(PRUNED, &next, None)?
+    {
+        through = next;
+    }
+    tx.put(PRUNED_THROUGH, &(), &through, None)?;
     Ok(())
 }
 
@@ -68,14 +112,23 @@ pub(crate) fn query(
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Invalid audit cursor"))?,
     };
 
-    let stop = next.saturating_sub(SCAN_BUDGET);
+    let floor = floor(tx)?;
+    let stop = next.saturating_sub(SCAN_BUDGET).max(floor);
+    let cutoff = crate::privacy::audit_cutoff(tx)?;
     let mut items = Vec::with_capacity(limit);
     while next > stop {
-        let row = tx
-            .get(ROWS, &next)?
-            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Incomplete audit history"))?
-            .value;
-        if matches(&row, &input) {
+        let Some(record) = tx.get(ROWS, &next)? else {
+            if tx.get(PRUNED, &next)?.is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::Internal,
+                    "Incomplete audit history",
+                ));
+            }
+            next -= 1;
+            continue;
+        };
+        let row = record.value;
+        if row.timestamp > cutoff && matches(&row, &input) {
             if items.len() == limit {
                 break;
             }
@@ -83,15 +136,15 @@ pub(crate) fn query(
         }
         next -= 1;
     }
-    let next_cursor = (next > 0).then(|| Cursor::new(format!("{next}.{fingerprint}")));
+    let next_cursor = (next > floor).then(|| Cursor::new(format!("{next}.{fingerprint}")));
     Ok(Page { items, next_cursor })
 }
 
 #[cfg(test)]
 mod tests {
-    use atoll_ops::{PrincipalKind, audit::Outcome};
+    use atoll_ops::audit::Outcome;
     use atoll_store::{Storage, Store};
-    use atoll_types::{AccountId, OperationId, Timestamp};
+    use atoll_types::{OperationId, Timestamp};
 
     use super::*;
 
@@ -141,6 +194,80 @@ mod tests {
             .read(|tx| {
                 assert!(tx.get(STATE, &())?.unwrap().value);
                 assert_eq!(query(tx, AuditQuery::default())?.items, vec![row]);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn expiry_and_pruning_preserve_cursors_and_detect_unmarked_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut expired = event(Outcome::Success);
+        expired.timestamp = "1970-01-01T00:00:00Z".parse().unwrap();
+        let first = event(Outcome::Denied);
+        let last = event(Outcome::Success);
+        store
+            .write(|tx| {
+                append(tx, first.clone())?;
+                append(tx, expired)?;
+                append(tx, last.clone())?;
+                let page = query(tx, AuditQuery::default())?;
+                assert_eq!(page.items, [last.clone(), first.clone()]);
+                let page = query(
+                    tx,
+                    AuditQuery {
+                        limit: Some(1),
+                        ..Default::default()
+                    },
+                )?;
+                assert_eq!(page.items, std::slice::from_ref(&last));
+                assert!(page.next_cursor.is_some());
+                remove(tx, 2)?;
+                let tail = query(
+                    tx,
+                    AuditQuery {
+                        cursor: page.next_cursor,
+                        ..Default::default()
+                    },
+                )?;
+                assert_eq!(tail.items, [first]);
+                assert_eq!(floor(tx)?, 0);
+                remove(tx, 1)?;
+                remove(tx, 1)?;
+                assert_eq!(floor(tx)?, 2);
+                assert!(tx.get(PRUNED, &2)?.is_none());
+                assert_eq!(query(tx, AuditQuery::default())?.items, [last]);
+                tx.delete(ROWS, &3, None)?;
+                assert_eq!(
+                    query(tx, AuditQuery::default()).unwrap_err().code,
+                    ErrorCode::Internal
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn player_references_are_absent_from_reads_denials_and_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let marker = PlayerRef::from_ulid(42_u128.into()).to_string();
+        store
+            .write(|tx| {
+                for outcome in [Outcome::Success, Outcome::Denied, Outcome::Failed] {
+                    let mut row = event(outcome);
+                    row.kind = PrincipalKind::Local;
+                    row.actor.clone_from(&marker);
+                    row.delegation = Some(marker.clone());
+                    row.target.clone_from(&marker);
+                    assert!(!format!("{row:?}").contains(&marker));
+                    append(tx, row)?;
+                }
+                let page = query(tx, AuditQuery::default())?;
+                assert_eq!(page.items.len(), 3);
+                assert!(page.items.iter().all(|row| row.actor == "player"));
+                assert!(!serde_json::to_string(&page)?.contains(&marker));
                 Ok(())
             })
             .unwrap();

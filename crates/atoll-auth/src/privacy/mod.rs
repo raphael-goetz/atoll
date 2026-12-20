@@ -1,0 +1,337 @@
+//! Installation privacy inventory. Declare each persistent table independently
+//! from the handler that owns it. [crate::register_with_privacy] refuses an
+//! incomplete or ambiguous inventory before installing any operation.
+//!
+//! Use [Retention::protect] in the same transaction as a preservation decision.
+//! Owners check [Retention::disposition] in erasure, preview and enforcement,
+//! including for indexes and derived data. See `docs/architecture/privacy.md`.
+
+mod files;
+mod handlers;
+mod retention;
+
+use std::collections::BTreeSet;
+
+use atoll_ops::{
+    Context, Preview, PrincipalKind, RegistrationError,
+    jobs::{JobId, JobRef, Step},
+    privacy::{self, Change, Download, Inspect, Report, Request},
+};
+use atoll_store::{ReadTransaction, Snapshot, Storage, Store, WriteTx};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Timestamp, players::PlayerRef};
+use serde_json::{Value, json};
+
+use crate::{Service, accounts, agent, audit, forbidden, global_staff, players, preview, roles};
+
+pub(crate) use retention::audit_cutoff;
+pub use retention::{Disposition, Retention};
+
+/// Verified identity. Only a confirmed installation link can supply an account.
+#[derive(Clone, Copy)]
+pub struct Target {
+    /// Network and authenticated game identity.
+    pub subject: players::Subject,
+    /// Opaque reference valid only in this network.
+    pub reference: PlayerRef,
+    /// Installation account, if independently verified.
+    pub account: Option<AccountId>,
+}
+
+/// All callbacks are mandatory. Discovery and export run on the same snapshot.
+/// Release only the redaction callback's projection to the private archive.
+pub struct Source {
+    /// Stable archive section and review queue name.
+    pub name: &'static str,
+    /// Primary data, secondary indexes and derived records owned here.
+    pub tables: &'static [&'static str],
+    /// Find a subject, including expired and protected records.
+    pub discover: fn(&Snapshot, Target) -> Result<bool, ApiError>,
+    /// Select eligible records only. Never return credentials.
+    pub export: fn(&Snapshot, Target, &Retention) -> Result<Option<Value>, ApiError>,
+    /// Strip third parties and protected fields before staging.
+    pub redact: fn(Target, Value) -> Result<Value, ApiError>,
+    /// Purge eligible rows and their indexes or record a preservation exception.
+    pub erase: fn(&mut WriteTx, Target, &Retention, JobId) -> Result<(), ApiError>,
+    /// Count records that enforcement would purge.
+    pub preview: fn(&Snapshot, &Retention) -> Result<usize, ApiError>,
+    /// Enforce this owner's retention policy and return the affected count.
+    pub retain: fn(&mut WriteTx, &Retention) -> Result<usize, ApiError>,
+}
+
+/// Startup builder. The order of registered owners is pinned in each plan.
+pub struct Registry {
+    known: BTreeSet<&'static str>,
+    sources: Vec<Source>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        let known = [
+            players::PLAYER_TABLES,
+            accounts::privacy::TABLES,
+            agent::privacy::TABLES,
+            &[audit::ROWS.name],
+            atoll_kraken::privacy::TABLES,
+            privacy::DERIVED_TABLES,
+            files::TABLES,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+        Self {
+            known,
+            sources: handlers::builtins(),
+        }
+    }
+}
+
+impl Registry {
+    /// Include the independent table inventory of a data owner.
+    pub fn require(&mut self, tables: &'static [&'static str]) {
+        self.known.extend(tables);
+    }
+
+    /// Register a complete handler set. Duplicate sections or table owners
+    /// and undeclared tables fail [Self::check] at installation.
+    pub fn register(&mut self, source: Source) {
+        self.sources.push(source);
+    }
+
+    /// Verify both directions of coverage, including player secondary indexes.
+    pub fn check(&self) -> Result<(), RegistrationError> {
+        let error = RegistrationError::PrivacyCoverage;
+        let mut names = BTreeSet::new();
+        let mut tables = BTreeSet::new();
+        // One monotonically increasing progress checkpoint per handler.
+        if self.sources.len() > 99
+            || players::privacy::PrivacyRegistry::default()
+                .check_coverage(&[])
+                .is_err()
+        {
+            return Err(error);
+        }
+        for source in &self.sources {
+            if source.name.is_empty()
+                || !names.insert(source.name)
+                || !source
+                    .name
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c == b'_')
+                || source.tables.is_empty()
+                || source
+                    .tables
+                    .iter()
+                    .any(|&name| name.is_empty() || !tables.insert(name))
+            {
+                return Err(error);
+            }
+        }
+        if tables != self.known {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install(
+        self,
+        registry: &mut atoll_ops::Registry,
+    ) -> Result<(), RegistrationError> {
+        self.check()?;
+        privacy::register(registry, Engine(self))
+    }
+}
+
+// Only installed operations may call publishing and policy callbacks.
+struct Engine(Registry);
+
+fn unavailable() -> ApiError {
+    ApiError::new(ErrorCode::Internal, "Privacy data unavailable")
+}
+
+fn store(ctx: &Context) -> Result<&Store, ApiError> {
+    Ok(&ctx.service::<Service>()?.0.store)
+}
+
+fn target(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+    input: &Request,
+    erase: bool,
+) -> Result<Target, ApiError> {
+    let actor = &ctx.principal;
+    let network: NetworkId = actor
+        .scope
+        .strip_prefix("network:")
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(forbidden)?;
+    let reference = match actor.kind() {
+        PrincipalKind::Local if actor.generation().is_some() && actor.credential().is_some() => {
+            players::privacy::verify_request(tx, actor)?;
+            let own = actor.id.parse().map_err(|_| forbidden())?;
+            if input.reference.is_some_and(|id| id != own) || input.reason.is_some() {
+                return Err(forbidden());
+            }
+            own
+        }
+        PrincipalKind::Staff if input.reason.is_some() => input.reference.ok_or_else(forbidden)?,
+        _ => return Err(forbidden()),
+    };
+    let (subject, account) = players::privacy::resolve_target(tx, network, reference)?;
+    if let Some(id) = account {
+        // Network-only staff must not administer installation-wide accounts.
+        if actor.kind() == PrincipalKind::Staff {
+            let requester = actor.id.parse().map_err(|_| forbidden())?;
+            let staff = accounts::account(tx, requester)?.value;
+            let grant = if erase {
+                "privacy.erase"
+            } else {
+                "privacy.export"
+            };
+            if !roles::grants(tx, &staff.assignments, None)?.contains(grant) {
+                return Err(forbidden());
+            }
+        }
+        if erase {
+            accounts::privacy::erasable(tx, id)?;
+        }
+    }
+    Ok(Target {
+        subject,
+        reference,
+        account,
+    })
+}
+
+impl privacy::Service for Engine {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &Request,
+        erase: bool,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let target = target(tx, ctx, input, erase)?;
+        let names: Vec<_> = self.0.sources.iter().map(|s| s.name).collect();
+        let (version, policy) = retention::policy(tx)?;
+        let mut result = preview(
+            target.reference,
+            json!([
+                target.subject,
+                target.reference,
+                target.account,
+                version,
+                names
+            ]),
+            json!({"erase":erase,"sources":names,"reason":input.reason,
+                "linked_account":target.account.is_some(),"revoke_sessions":erase,
+                "backup_days":policy.backups,"export_hours":policy.export_hours}),
+        );
+        result.impact.affected_players = Some(1);
+        Ok(result)
+    }
+
+    fn step(
+        &self,
+        ctx: &Context,
+        input: &Request,
+        erase: bool,
+        checkpoint: Value,
+    ) -> Result<Step, ApiError> {
+        let job = ctx.service::<JobRef>()?.job_id;
+        let store = store(ctx)?;
+        let index = if checkpoint.is_null() {
+            0
+        } else {
+            serde_json::from_value(checkpoint).map_err(|_| unavailable())?
+        };
+        let sources = &self.0.sources;
+        if index == sources.len() {
+            return if erase {
+                Ok(Step::Ready(Value::Null))
+            } else {
+                files::assemble(store, job, input.locale, sources)
+            };
+        }
+        let source = sources.get(index).ok_or_else(unavailable)?;
+        let now = Timestamp::now();
+        let (who, section) = store.read(|tx| {
+            let who = target(tx, ctx, input, erase)?;
+            let limits = Retention::load(tx, now)?;
+            let found = (source.discover)(tx, who)?;
+            let section = if !erase && found {
+                (source.export)(tx, who, &limits)?
+                    .map(|v| (source.redact)(who, v))
+                    .transpose()?
+            } else {
+                None
+            };
+            Ok((who, section))
+        })?;
+        if !erase {
+            files::stage(store, ctx, input, who, job, source.name, section)?;
+        }
+        let completed = index + 1;
+        Ok(Step::Progress {
+            percent: (completed * 100 / (sources.len() + 1)) as u8,
+            checkpoint: json!(completed),
+        })
+    }
+
+    fn publish(
+        &self,
+        ctx: &Context,
+        input: &Request,
+        erase: bool,
+        ready: Value,
+        tx: &mut WriteTx,
+    ) -> Result<(), ApiError> {
+        let job = ctx.service::<JobRef>()?.job_id;
+        let who = target(tx, ctx, input, erase)?;
+        let limits = Retention::load(tx, Timestamp::now())?;
+        if erase {
+            // Discovery is resumable. All irreversible effects share this fenced
+            // transaction with the receipt, so no partial erasure can commit.
+            for source in &self.0.sources {
+                (source.erase)(tx, who, &limits, job)?;
+            }
+            files::schedule_backup_expiry(tx, who, job, &limits)?;
+        } else {
+            files::publish(store(ctx)?, tx, job, ready, &limits)?;
+        }
+        retention::outcome(tx, ctx, input, erase, job)
+    }
+
+    fn download(&self, ctx: &Context, job: JobRef) -> Result<Download, ApiError> {
+        files::download(store(ctx)?, ctx, job.job_id, Timestamp::now())
+    }
+
+    fn report(&self, ctx: &Context, _: Inspect) -> Result<Report, ApiError> {
+        global_staff(ctx)?;
+        store(ctx)?
+            .read(|tx| Ok(self.0.report(tx, Timestamp::now())?))
+            .map_err(Into::into)
+    }
+
+    fn review(
+        &self,
+        ctx: &Context,
+        input: &Change,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        global_staff(ctx)?;
+        retention::review(tx, input, Timestamp::now())
+    }
+
+    fn change(&self, ctx: &Context, input: Change, tx: &mut WriteTx) -> Result<(), ApiError> {
+        global_staff(ctx)?;
+        retention::change(tx, input)
+    }
+
+    fn maintain(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
+        self.0.maintain(store, now)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -141,6 +141,10 @@ without extending its lifetime. A custom host must install its domain
 services on the restored context too. See the [resumable test operation](../../crates/atoll-ops/src/jobs/tests.rs)
 and [job API](../api/README.md).
 
+The [privacy workflow](privacy.md) uses the same worker for resumable subject
+requests and scheduled retention. It covers session verification, destructive
+approval, authenticated downloads and adding a new data owner.
+
 ## HTTP and browser clients
 
 The host opens one store and builds `atoll_api::Api` with that store and

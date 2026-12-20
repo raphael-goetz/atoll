@@ -373,9 +373,11 @@ name = "atoll-auth"
 version = "0.0.0"
 dependencies = [
  "argon2",
+ "atoll-kraken",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
+ "base64 0.22.1",
  "blake3",
  "getrandom 0.4.4",
  "schemars",
@@ -384,6 +386,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]

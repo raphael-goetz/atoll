@@ -1,6 +1,8 @@
 //! Store a hash index for lookup and a separate, fixed-length verifier. A
 //! credential record is always resolved against the live staff account.
 
+pub(crate) mod privacy;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use atoll_ops::{
@@ -162,7 +164,7 @@ impl Credential {
         let mut grants = roles::grants(tx, &issuer.assignments, scope)?;
         // Player management is available only in an exact staff network scope.
         if self.delegation.is_some() || !matches!(scope, Some(Scope::Network(_))) {
-            grants.retain(|grant| !grant.starts_with("players."));
+            grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
         }
         // Staff may delegate these grants but only an explicitly scoped node
         // credential can discover or exercise them. Check the stored boundary
@@ -401,7 +403,7 @@ impl Authenticator {
         scope: Scope,
     ) -> Result<Principal, ApiError> {
         if !matches!(kind, PrincipalKind::Agent | PrincipalKind::Api) {
-            return Err(denied());
+            return Err(self.failure("auth.authenticate", OperationId::generate(), denied()));
         }
         self.authenticate_for(credential, kind, Some(scope), true)
     }
@@ -419,6 +421,14 @@ impl Authenticator {
     /// Restore the original credential for trusted, persisted job work without
     /// extending its lifetime. Never supply an owner from transport input.
     pub fn job_context(&self, owner: &atoll_ops::jobs::JobOwner) -> Result<Context, ApiError> {
+        self.restore_job_owner(owner)
+            .map_err(|error| self.failure("job.authenticate", OperationId::generate(), error))
+    }
+
+    fn restore_job_owner(&self, owner: &atoll_ops::jobs::JobOwner) -> Result<Context, ApiError> {
+        if owner.kind == PrincipalKind::Local {
+            return self.linked_job_context(owner);
+        }
         let credential = owner.credential.ok_or_else(denied)?;
         let scope = parse_scope(&owner.scope)?;
         let principal = self.store.read(|tx| {
@@ -483,7 +493,7 @@ impl Authenticator {
                 )?;
                 Ok(issued)
             })
-            .map_err(Into::into)
+            .map_err(|e| self.failure("auth.login", request_id, e.into()))
     }
 
     fn verify_login(

@@ -4,10 +4,15 @@
 
 use std::{sync::Arc, time::Duration};
 
-use atoll_ops::{Context, Mutation, Operation, Preview, RegistrationError, Registry, Risk};
+mod authority;
+pub(crate) use authority::verify_request;
+
+use atoll_ops::{
+    Context, Mutation, Operation, Preview, PrincipalKind, RegistrationError, Registry, Risk,
+};
 use atoll_store::{ReadTransaction, Record, Storage, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, NetworkId, Timestamp,
+    AccountId, ApiError, ErrorCode, NetworkId, OperationId, Timestamp,
     players::{AccountLink, ExternalAccount, LinkId, PlayerRef, SessionEpoch},
 };
 use schemars::JsonSchema;
@@ -16,12 +21,67 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 
 use super::{
-    EXTERNAL, LINKS, LIVE, PENDING, PlayerSession, Subject, operations::network, random, resolve,
-    sessions,
+    EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, PENDING, PlayerSession, STAFF_LINKS, Subject,
+    operations::network, random, resolve, sessions,
 };
-use crate::{Authenticator, conflict, denied, forbidden, invalid, preview};
+use crate::{
+    Authenticator, Scope, conflict, credentials::privacy::StaffSession, denied, forbidden, invalid,
+    preview,
+};
 
 const LIFETIME: Duration = Duration::from_secs(300);
+const LOCAL_PROVIDER: &str = "atoll";
+
+fn local_id(external: &ExternalAccount) -> Result<Option<AccountId>, ApiError> {
+    (external.provider == LOCAL_PROVIDER)
+        .then(|| external.subject.parse().map_err(|_| denied()))
+        .transpose()
+}
+
+fn check_proof(
+    tx: &impl ReadTransaction,
+    external: &ExternalAccount,
+    staff: Option<&StaffSession>,
+) -> Result<(), ApiError> {
+    match (local_id(external)?, staff) {
+        (Some(id), Some(session)) => session.check(tx, id),
+        (None, None) => Ok(()),
+        _ => Err(denied()),
+    }
+}
+
+// Provider names were previously caller-defined. A matching string from a
+// legacy external provider must never grant access to a local staff identity.
+pub(super) fn verified_account(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    link: &AccountLink,
+) -> Result<Option<AccountId>, ApiError> {
+    let id = local_id(&link.account)?;
+    if let Some(id) = id
+        && tx
+            .get(STAFF_LINKS, &id)?
+            .is_none_or(|row| row.value != (subject, link.generation))
+    {
+        return Err(denied());
+    }
+    Ok(id)
+}
+
+pub(super) fn remove_staff_link(
+    tx: &mut WriteTx,
+    subject: Subject,
+    link: &AccountLink,
+) -> Result<(), ApiError> {
+    if link.account.provider == LOCAL_PROVIDER
+        && let Ok(id) = link.account.subject.parse::<AccountId>()
+        && let Some(row) = tx.get(STAFF_LINKS, &id)?
+        && row.value == (subject, link.generation)
+    {
+        tx.delete(STAFF_LINKS, &id, Some(row.version))?;
+    }
+    Ok(())
+}
 
 /// Provider integration installed by the host. Verify account control and
 /// audience, returning only the provider's canonical, stable account subject.
@@ -39,14 +99,30 @@ pub struct VerifiedExternal {
     account: ExternalAccount,
     binding: Option<LinkId>,
     expires_at: Timestamp,
+    staff: Option<StaffSession>,
+    assertion: OperationId,
 }
 
 /// Player-only external session bound to the exact generation of a link.
 /// Revalidate with [Authenticator::linked_context] for each request.
+#[derive(Clone, Copy)]
 pub struct LinkedSession {
     subject: Subject,
-    generation: LinkId,
-    expires_at: Timestamp,
+    assertion: OperationId,
+}
+
+// Keep the verified deadline server-side. The reference and link generation
+// visible to staff are insufficient to forge a worker identity after restart.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Grant {
+    assertion: OperationId,
+    pub(super) generation: LinkId,
+    pub(super) expires_at: Timestamp,
+    staff: Option<StaffSession>,
+}
+
+pub(super) fn refers_to(pending: &Pending, id: AccountId) -> bool {
+    pending.account.provider == LOCAL_PROVIDER && pending.account.subject == id.to_string()
 }
 
 /// The exact challenge and choice observed by the authenticated proxy.
@@ -102,6 +178,7 @@ fn external_binding(
         .into_iter()
         .find(|l| l.account == *account)
         .ok_or_else(denied)?;
+    verified_account(tx, subject, &link)?;
     Ok(Some((subject, link.generation)))
 }
 
@@ -113,6 +190,8 @@ impl Authenticator {
     }
 
     /// Check a provider assertion without persisting the proof or its diagnostics.
+    /// The reserved `atoll` provider requires a current interactive staff
+    /// session. Third-party verifiers cannot assert a local account identity.
     pub fn verify_external(
         &self,
         network: NetworkId,
@@ -127,27 +206,47 @@ impl Authenticator {
         {
             return Err(invalid("Invalid provider namespace"));
         }
-        let subject = self
-            .external_verifier
-            .as_ref()
-            .ok_or_else(denied)?
-            .verify(network, provider, proof)
-            .map_err(|_| denied())?;
+        let failure = || self.failure("player.verify_external", OperationId::generate(), denied());
+        let (subject, staff) = if provider == LOCAL_PROVIDER {
+            let principal =
+                self.authenticate(proof, PrincipalKind::Staff, Some(Scope::Network(network)))?;
+            let session = StaffSession::new(&principal)?;
+            (principal.id, Some(session))
+        } else {
+            let subject = self
+                .external_verifier
+                .as_ref()
+                .ok_or_else(failure)?
+                .verify(network, provider, proof)
+                .map_err(|_| failure())?;
+            (subject, None)
+        };
         if subject.trim().is_empty() || subject.len() > 256 || subject.contains(char::is_control) {
-            return Err(denied());
+            return Err(failure());
         }
         let account = ExternalAccount {
             provider: provider.into(),
             subject,
         };
-        let binding = self.store.read(|tx| {
-            Ok(external_binding(tx, network, &account)?.map(|(_, generation)| generation))
-        })?;
+        let binding = self
+            .store
+            .read(|tx| {
+                Ok(external_binding(tx, network, &account)?.map(|(_, generation)| generation))
+            })
+            .map_err(|err| {
+                self.failure(
+                    "player.verify_external",
+                    OperationId::generate(),
+                    err.into(),
+                )
+            })?;
         Ok(VerifiedExternal {
             network,
             account,
             binding,
             expires_at: expires(Timestamp::now())?,
+            staff,
+            assertion: OperationId::generate(),
         })
     }
 
@@ -155,38 +254,40 @@ impl Authenticator {
     /// binding that was already present at verification can be used to log in.
     pub fn linked_session(&self, external: &VerifiedExternal) -> Result<LinkedSession, ApiError> {
         self.store
-            .read(|tx| {
-                if external.expires_at <= Timestamp::now() {
+            .write(|tx| {
+                let now = Timestamp::now();
+                if external.expires_at <= now {
                     return Err(denied().into());
                 }
                 let (subject, generation) =
                     external_binding(tx, external.network, &external.account)?
                         .filter(|(_, id)| Some(*id) == external.binding)
                         .ok_or_else(denied)?;
+                check_proof(tx, &external.account, external.staff.as_ref())?;
+                let mut grants = tx
+                    .get(LINKED_SESSIONS, &subject)?
+                    .map(|row| row.value)
+                    .unwrap_or_default();
+                if !grants
+                    .iter()
+                    .any(|grant| grant.assertion == external.assertion)
+                {
+                    grants.retain(|grant| grant.expires_at > now);
+                    grants.push(Grant {
+                        assertion: external.assertion,
+                        generation,
+                        expires_at: external.expires_at,
+                        staff: external.staff.clone(),
+                    });
+                    tx.put(LINKED_SESSIONS, &subject, &grants, None)?;
+                    super::record(tx, subject, "player.linked_session")?;
+                }
                 Ok(LinkedSession {
                     subject,
-                    generation,
-                    expires_at: external.expires_at,
+                    assertion: external.assertion,
                 })
             })
-            .map_err(Into::into)
-    }
-
-    /// Recheck expiry and link generation. Re-linking the same accounts cannot
-    /// bring a previously issued session back to life.
-    pub fn linked_context(&self, session: &LinkedSession) -> Result<Context, ApiError> {
-        self.store
-            .read(|tx| {
-                if session.expires_at <= Timestamp::now()
-                    || !accounts(tx, session.subject)?
-                        .iter()
-                        .any(|l| l.generation == session.generation)
-                {
-                    return Err(denied().into());
-                }
-                Ok(self.unprivileged(tx, session.subject)?)
-            })
-            .map_err(Into::into)
+            .map_err(|e| self.failure("player.linked_session", OperationId::generate(), e.into()))
     }
 }
 
@@ -196,6 +297,8 @@ pub(super) struct Pending {
     pub(super) epoch: SessionEpoch,
     pub(super) expires_at: Timestamp,
     pub(super) verifier: [u8; 32],
+    #[serde(default)]
+    pub(super) staff: Option<StaffSession>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -276,6 +379,11 @@ fn available(
     subject: Subject,
     account: &ExternalAccount,
 ) -> Result<(), ApiError> {
+    if let Some(id) = local_id(account)?
+        && tx.get(STAFF_LINKS, &id)?.is_some()
+    {
+        return Err(conflict("Account already linked"));
+    }
     if tx
         .get(EXTERNAL, &(subject.network, account.clone()))?
         .is_some()
@@ -309,6 +417,7 @@ fn start_state<'a>(
         .map(|row| row.value)
         .ok_or_else(|| conflict("Player must be connected"))?
         .epoch;
+    check_proof(tx, &external.account, external.staff.as_ref())?;
     available(tx, subject, &external.account)?;
     let pending = tx.get(PENDING, &subject)?;
     if pending
@@ -357,6 +466,7 @@ impl Mutation for Start {
             epoch,
             expires_at,
             verifier: verifier(&confirmation),
+            staff: external.staff.clone(),
         };
         tx.put(PENDING, &subject, &pending, Some(version))?;
         Ok(Challenge {
@@ -392,6 +502,7 @@ fn confirmation(
     }
     sessions::current(tx, subject, choice.epoch)?;
     if input.accept {
+        check_proof(tx, &row.value.account, row.value.staff.as_ref())?;
         available(tx, subject, &row.value.account)?;
     }
     Ok((subject, row))
@@ -435,9 +546,14 @@ impl Mutation for Confirm {
             Some(0),
         )?;
         let mut links = accounts(tx, subject)?;
+        let generation = LinkId::generate();
+        if let Some(id) = local_id(&account)? {
+            tx.put(STAFF_LINKS, &id, &(subject, generation), Some(0))?;
+            tx.delete(LINKED_SESSIONS, &subject, None)?;
+        }
         links.push(AccountLink {
             account,
-            generation: LinkId::generate(),
+            generation,
             linked_at: now,
         });
         tx.put(LINKS, &subject, &links, None)?;
@@ -483,6 +599,8 @@ impl Mutation for Unlink {
         tx: &mut WriteTx,
     ) -> Result<Outcome, ApiError> {
         let (subject, link) = binding(tx, ctx, &input)?;
+        remove_staff_link(tx, subject, &link)?;
+        tx.delete(LINKED_SESSIONS, &subject, None)?;
         let mut links = accounts(tx, subject)?;
         links.retain(|l| l.generation != link.generation);
         if links.is_empty() {

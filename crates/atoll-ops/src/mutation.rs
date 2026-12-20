@@ -56,6 +56,8 @@ pub trait Mutation: Operation {
     const HUMAN_CONFIRMATION: bool = false;
     /// Restrict committed event metadata to the acting principal.
     const PRIVATE_EVENTS: bool = false;
+    /// Restrict review summaries to the requester even for staff reviewers.
+    const PRIVATE_REVIEW: bool = Self::PRIVATE_EVENTS;
 
     /// Canonical wire action for the request fingerprint. Override to encode
     /// typed defaults or aliases together. Object keys are sorted centrally.
@@ -107,7 +109,7 @@ pub trait Mutation: Operation {
 }
 
 /// Redacted record of one committed change. Inputs and outputs are excluded.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct AuditEvent<'a> {
     /// Opaque authenticated subject.
     pub actor: &'a str,
@@ -133,6 +135,16 @@ pub struct AuditEvent<'a> {
     pub digest: &'a str,
     /// UTC time of the change.
     pub timestamp: Timestamp,
+}
+
+impl std::fmt::Debug for AuditEvent<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditEvent")
+            .field("kind", &self.kind)
+            .field("operation", &self.operation)
+            .field("risk", &self.risk)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Host-provided audit integration. A failure rolls back the entire change.
@@ -239,9 +251,48 @@ struct Receipt {
 const PLANS: Table<PlanId, Pending> = Table::new("ops.plans", 1);
 const RECEIPTS: Table<(String, String, OperationId), Receipt> = Table::new("ops.receipts", 1);
 
+pub(crate) fn erase_receipts(
+    tx: &mut WriteTx,
+    ids: &crate::privacy::Identities,
+) -> Result<(), ApiError> {
+    let mut affected = Vec::new();
+    tx.visit(RECEIPTS, |key, record| {
+        if ids.matches(&key.0) || ids.referenced(&record.value.output) {
+            affected.push(key);
+        }
+        Ok(())
+    })?;
+    for key in affected {
+        if ids.matches(&key.0) {
+            tx.delete(RECEIPTS, &key, None)?;
+        } else if let Some(mut row) = tx.get(RECEIPTS, &key)? {
+            // Another actor's account-management receipt must still prevent
+            // request ID reuse, but must no longer return the deleted ID.
+            row.value.request.clear();
+            row.value.output = Value::Null;
+            tx.put(RECEIPTS, &key, &row.value, Some(row.version))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn expire(tx: &mut WriteTx, id: PlanId) -> Result<(), ApiError> {
     tx.delete(PLANS, &id, None)?;
     Ok(())
+}
+
+pub(super) fn expired_plans(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+) -> Result<std::collections::BTreeSet<PlanId>, ApiError> {
+    let mut expired = std::collections::BTreeSet::new();
+    tx.visit(PLANS, |id, row| {
+        if row.value.expires_at <= now {
+            expired.insert(id);
+        }
+        Ok(())
+    })?;
+    Ok(expired)
 }
 
 pub(crate) fn digest(data: impl Serialize) -> Result<String, ApiError> {
@@ -465,16 +516,24 @@ impl WriteServices {
                 };
                 let output = encode(output)?;
                 self.audit.record(tx, &event)?;
-                tx.append(
-                    Applied::TOPIC,
-                    Applied {
-                        id: OperationId::generate(),
-                        operation: O::NAME.into(),
-                        scope: ctx.principal.scope.clone(),
-                        subject: O::PRIVATE_EVENTS.then(|| ctx.principal.id.clone()),
-                        request_id: ctx.request_id,
-                    },
-                )?;
+                // Privacy jobs already emit job.changed, which resolves the
+                // owner at delivery. Never copy a permanent player reference
+                // into a second event or broaden its audience to the scope.
+                if !matches!(
+                    O::NAME,
+                    crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
+                ) {
+                    tx.append(
+                        Applied::TOPIC,
+                        Applied {
+                            id: OperationId::generate(),
+                            operation: O::NAME.into(),
+                            scope: ctx.principal.scope.clone(),
+                            subject: O::PRIVATE_EVENTS.then(|| ctx.principal.id.clone()),
+                            request_id: ctx.request_id,
+                        },
+                    )?;
+                }
                 let receipt = Receipt {
                     request,
                     plan_id,

@@ -12,6 +12,8 @@ use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::ApiError;
 use serde_json::json;
 
+pub(crate) use crate::credentials::privacy::delegations as privacy;
+
 use crate::{
     Scope, Service, accounts::validate_scope, credentials::scope_key, global_staff, invalid,
     preview, roles,
@@ -23,6 +25,7 @@ const POLICY: Table<Option<Scope>, AgentRules> = Table::new("auth.agent_policy",
 pub(super) fn delegable(grant: &str) -> bool {
     !(grant.starts_with("auth.")
         || grant.starts_with("audit.")
+        || grant.starts_with("privacy.")
         || grant.starts_with("players.")
         || matches!(grant, "ops.production" | "plans.approve"))
 }
