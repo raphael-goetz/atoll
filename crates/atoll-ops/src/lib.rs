@@ -16,8 +16,8 @@ mod maps;
 mod mutation;
 mod packs;
 pub(crate) mod plans;
-mod sanctions;
 mod previews;
+mod sanctions;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
