@@ -1,54 +1,186 @@
-//! Versioned REST discovery and dispatch for the Atoll operation registry.
+//! Authenticated v1 HTTP and WebSocket adapters for the Atoll operation registry.
+//! Bind [Api::router] with socket connect info so login limits use the real peer.
 
-use std::sync::Arc;
+mod access;
+mod events;
+mod openapi;
+mod pages;
 
-use atoll_ops::{Call, Context, Registry};
-use atoll_types::{ApiError, ErrorCode};
+pub use openapi::document;
+
+use std::{sync::Arc, time::Duration};
+
+use atoll_auth::Authenticator;
+use atoll_ops::{
+    Call, Context, Mode, PrincipalKind, Registry, Risk,
+    auth::{Contract, Login, Logout},
+};
+use atoll_store::Store;
+use atoll_types::{
+    ApiError, CallRequest, CallResponse, CsrfToken, Cursor, ErrorCode, OperationId, Page,
+};
 use axum::{
     Extension, Json, Router,
     extract::{
-        Path, State,
-        rejection::{JsonRejection, PathRejection},
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
     },
-    http::StatusCode,
-    response::IntoResponse,
+    http::{
+        HeaderMap, StatusCode,
+        header::{HeaderValue, ORIGIN, SET_COOKIE},
+    },
+    middleware,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde_json::Value;
 
-/// Expose operations under `/v1/operations` without opening a listener.
-///
-/// Authentication middleware can supply a fresh [Context] in each request's
-/// extensions. Without one, the local demo grants only `system.read`.
-pub fn router(registry: impl Into<Arc<Registry>>) -> Router {
-    Router::new()
-        .route("/v1/operations", get(list))
-        .route("/v1/operations/{name}", post(call))
-        .method_not_allowed_fallback(wrong_method)
-        .fallback(unknown_route)
-        .with_state(registry.into())
+use pages::Pages;
+
+/// Management request and subscription budgets.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Maximum JSON request size in bytes.
+    pub body_bytes: usize,
+    /// Token bucket capacity and refill per minute, per subject.
+    pub requests_per_minute: u32,
+    /// Maximum active HTTP requests and live subscriptions per subject.
+    pub concurrent: usize,
+    /// Maximum descriptors or top-level list items per response.
+    pub page_size: usize,
+    /// Maximum outstanding deliveries per subscriber.
+    pub event_window: usize,
+    /// Deadline to free space once the acknowledgement window fills.
+    pub ack_timeout: Duration,
 }
 
-fn request_context(extension: Option<Extension<Context>>) -> Context {
-    extension.map_or_else(Context::local, |Extension(ctx)| ctx)
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            body_bytes: 256 * 1024,
+            requests_per_minute: 240,
+            concurrent: 16,
+            page_size: 100,
+            event_window: 32,
+            ack_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// A registry, authenticator and durable event source for one installation.
+pub struct Api {
+    registry: Arc<Registry>,
+    auth: Authenticator,
+    store: Store,
+    origin: Option<String>,
+    limits: Limits,
+    quotas: access::Quotas,
+    tickets: events::Tickets,
+}
+
+impl Api {
+    /// Share the same embedded store for credentials, mutations and subscriptions.
+    pub fn new(registry: impl Into<Arc<Registry>>, store: Store) -> Self {
+        Self {
+            registry: registry.into(),
+            auth: Authenticator::new(store.clone()),
+            store,
+            origin: None,
+            limits: Limits::default(),
+            quotas: access::Quotas::default(),
+            tickets: events::Tickets::default(),
+        }
+    }
+
+    /// Install a host-configured authenticator for this store, e.g. with a second factor.
+    pub fn with_authenticator(mut self, auth: Authenticator) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// Trust exactly this serialized browser origin. Browser POSTs fail closed by default.
+    pub fn with_origin(mut self, origin: String) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+
+    /// Override request and subscription budgets.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Expose the management routes without opening a listener.
+    pub fn router(self) -> Router {
+        let api = Arc::new(self);
+        Router::new()
+            .route("/v1/operations", get(list))
+            .route("/v1/operations/{name}", post(call))
+            .route("/v1/session/csrf", get(csrf_token))
+            .route("/v1/events/ticket", post(events::ticket))
+            .route("/v1/events", get(events::upgrade))
+            .route("/v1/openapi.json", get(openapi))
+            .method_not_allowed_fallback(wrong_method)
+            .fallback(unknown_route)
+            .layer(DefaultBodyLimit::max(api.limits.body_bytes))
+            .layer(middleware::from_fn_with_state(api.clone(), access::guard))
+            .with_state(api)
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discovery {
+    cursor: Option<Cursor>,
 }
 
 async fn list(
-    State(registry): State<Arc<Registry>>,
-    context: Option<Extension<Context>>,
-) -> Result<impl IntoResponse, Failure> {
-    let ctx = request_context(context);
-    registry
-        .export(&ctx.principal)
-        .map(Json)
-        .map_err(|error| failure(ctx.annotate(error)))
+    State(api): State<Arc<Api>>,
+    Extension(ctx): Extension<Context>,
+    query: Result<Query<Discovery>, QueryRejection>,
+) -> Result<Response, Failure> {
+    let trace = ctx.request_id;
+    let Query(query) =
+        query.map_err(|_| Failure::new(trace, invalid("Invalid discovery query")))?;
+    tokio::task::spawn_blocking(move || {
+        let mut items: Vec<_> = api.registry.descriptors(&ctx.principal).collect();
+        let pages = Pages::new(
+            &ctx.principal,
+            "",
+            &Value::Null,
+            query.cursor.as_ref(),
+            api.limits.page_size,
+        )?;
+        let (next_cursor, _) = pages.slice(&mut items)?;
+        Ok(Json(Page { items, next_cursor }).into_response())
+    })
+    .await
+    .unwrap_or_else(|_| Err(internal()))
+    .map_err(|e| Failure::new(trace, e))
 }
 
-type Failure = (StatusCode, Json<ApiError>);
+async fn openapi(
+    State(api): State<Arc<Api>>,
+    Extension(ctx): Extension<Context>,
+) -> Result<Json<Value>, Failure> {
+    let trace = ctx.request_id;
+    tokio::task::spawn_blocking(move || Json(document(api.registry.descriptors(&ctx.principal))))
+        .await
+        .map_err(|_| Failure::new(trace, internal()))
+}
 
+async fn csrf_token(
+    Extension(ctx): Extension<Context>,
+    headers: HeaderMap,
+) -> Result<Json<CsrfToken>, Failure> {
+    access::csrf(&headers)
+        .map(|csrf| Json(CsrfToken { csrf }))
+        .map_err(|e| Failure::new(ctx.request_id, e))
+}
 // Serde also accepts positional arrays (including `[]`) as a struct. Require
-// an object on the wire and let Call reject duplicate and unknown fields.
-struct OperationBody(Call);
+// an object on the wire and let CallRequest reject duplicate and unknown fields.
+struct OperationBody(CallRequest);
 
 impl<'de> Deserialize<'de> for OperationBody {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -62,7 +194,7 @@ impl<'de> Deserialize<'de> for OperationBody {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                Call::deserialize(MapAccessDeserializer::new(map)).map(OperationBody)
+                CallRequest::deserialize(MapAccessDeserializer::new(map)).map(OperationBody)
             }
         }
 
@@ -70,59 +202,196 @@ impl<'de> Deserialize<'de> for OperationBody {
     }
 }
 
-async fn unknown_route(context: Option<Extension<Context>>) -> Failure {
-    let error = ApiError::new(ErrorCode::NotFound, "Unknown API route");
-    failure(request_context(context).annotate(error))
+async fn unknown_route(Extension(trace): Extension<OperationId>) -> Failure {
+    Failure::new(
+        trace,
+        ApiError::new(ErrorCode::NotFound, "Unknown API route"),
+    )
 }
 
-async fn wrong_method(context: Option<Extension<Context>>) -> Failure {
-    let error = ApiError::new(ErrorCode::InvalidInput, "Method not allowed on this route");
-    (
+async fn wrong_method(Extension(trace): Extension<OperationId>) -> Failure {
+    Failure::invalid(
+        trace,
         StatusCode::METHOD_NOT_ALLOWED,
-        Json(request_context(context).annotate(error)),
+        "Method not allowed on this route",
     )
 }
 
 async fn call(
-    State(registry): State<Arc<Registry>>,
-    context: Option<Extension<Context>>,
+    State(api): State<Arc<Api>>,
+    Extension(mut ctx): Extension<Context>,
+    headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
     body: Result<Json<OperationBody>, JsonRejection>,
-) -> Result<impl IntoResponse, Failure> {
-    let ctx = request_context(context);
-    let invalid = |status, message| {
-        (
-            status,
-            Json(ctx.annotate(ApiError::new(ErrorCode::InvalidInput, message))),
-        )
-    };
-    let Path(name) = path.map_err(|e| invalid(e.status(), "Invalid operation name"))?;
-    // Axum's rejection text can include submitted values. Keep diagnostics safe.
-    let Json(OperationBody(call)) = body.map_err(|e| {
-        let message = match e.status() {
-            StatusCode::UNSUPPORTED_MEDIA_TYPE => "Use Content-Type application/json",
-            StatusCode::PAYLOAD_TOO_LARGE => "Reduce the request body size",
-            _ => "Send a JSON object with valid input, mode and optional plan_id",
-        };
-        invalid(e.status(), message)
-    })?;
-    registry
-        .dispatch(&ctx, &name, call)
+) -> Result<Response, Failure> {
+    let trace = ctx.request_id;
+    let Path(name) =
+        path.map_err(|e| Failure::invalid(trace, e.status(), "Invalid operation name"))?;
+    let Json(OperationBody(request)) = body.map_err(|e| Failure::json(trace, e))?;
+    if let Some(key) = request.idempotency_key {
+        if request.mode != Mode::Apply {
+            return Err(Failure::new(
+                trace,
+                invalid("Idempotency keys require apply"),
+            ));
+        }
+        ctx.request_id = key;
+    }
+    let trace = ctx.request_id;
+    invoke(&api, ctx, &name, &headers, request)
         .await
-        .map(Json)
-        .map_err(failure)
+        .map_err(|e| Failure::new(trace, e))
 }
 
-fn failure(error: ApiError) -> Failure {
-    let status = match error.code {
-        ErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
-        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
-        ErrorCode::Forbidden => StatusCode::FORBIDDEN,
-        ErrorCode::NotFound => StatusCode::NOT_FOUND,
-        ErrorCode::Conflict => StatusCode::CONFLICT,
-        ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+async fn invoke(
+    api: &Api,
+    mut ctx: Context,
+    name: &str,
+    headers: &HeaderMap,
+    request: CallRequest,
+) -> Result<Response, ApiError> {
+    if let Some(digest) = access::header(headers, "x-atoll-confirm-plan")? {
+        if ctx.principal.kind() != PrincipalKind::Staff || request.mode != Mode::Apply {
+            return Err(access::denied());
+        }
+        let plan = request
+            .plan_id
+            .ok_or_else(|| invalid("Confirmation requires a plan"))?;
+        let reviewer = ctx.principal.clone();
+        ctx = ctx.with_confirmation(plan, digest, &reviewer);
+    }
+    let op = api
+        .registry
+        .descriptor(name)
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
+    let mut pages = None;
+    let call = Call {
+        input: request.input,
+        mode: request.mode,
+        plan_id: request.plan_id,
     };
-    (status, Json(error))
+    let mut output = api
+        .registry
+        .dispatch_with_input(&ctx, name, call, |descriptor, input| {
+            if descriptor.risk == Risk::Read {
+                let query = Pages::new(
+                    &ctx.principal,
+                    name,
+                    input,
+                    request.cursor.as_ref(),
+                    api.limits.page_size,
+                )?;
+                query.prepare(descriptor, input)?;
+                pages = Some(query);
+            } else if request.cursor.is_some() {
+                return Err(invalid("Only reads accept a continuation"));
+            }
+            Ok(())
+        })
+        .await?;
+    let (next_cursor, result_ref) = if let Some(pages) = pages {
+        pages.finish(op, &mut output)?
+    } else {
+        (None, None)
+    };
+    let cookie = if request.mode == Mode::Apply && headers.contains_key(ORIGIN) {
+        let secure = if api
+            .origin
+            .as_deref()
+            .is_some_and(|o| o.starts_with("https://"))
+        {
+            "; Secure"
+        } else {
+            ""
+        };
+        let attributes = format!("Path=/v1; HttpOnly; SameSite=Strict{secure}");
+        if name == Login::NAME {
+            let token = output
+                .as_object_mut()
+                .and_then(|o| o.remove("token"))
+                .ok_or_else(internal)?;
+            Some(format!(
+                "atoll_session={}; {attributes}",
+                token.as_str().ok_or_else(internal)?
+            ))
+        } else if name == Logout::NAME {
+            Some(format!("atoll_session=; Max-Age=0; {attributes}"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut response = Json(CallResponse {
+        output,
+        trace_id: ctx.request_id,
+        summary: op.summary.into(),
+        next_cursor,
+        result_ref,
+    })
+    .into_response();
+    if let Some(cookie) = cookie {
+        let mut value = HeaderValue::from_str(&cookie).map_err(|_| internal())?;
+        value.set_sensitive(true);
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    trace_header(&mut response, ctx.request_id);
+    Ok(response)
+}
+
+fn trace_header(response: &mut Response, id: OperationId) {
+    if let Ok(value) = HeaderValue::from_str(&id.to_string()) {
+        response.headers_mut().insert("x-trace-id", value);
+    }
+}
+
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidInput, message)
+}
+
+fn internal() -> ApiError {
+    ApiError::new(ErrorCode::Internal, "API request could not be completed")
+}
+
+struct Failure(StatusCode, ApiError);
+
+impl Failure {
+    fn new(trace: OperationId, error: ApiError) -> Self {
+        let status = match error.code {
+            ErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
+            ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+            ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+            ErrorCode::NotFound => StatusCode::NOT_FOUND,
+            ErrorCode::Conflict => StatusCode::CONFLICT,
+            ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(status, error.with_trace(trace))
+    }
+
+    fn invalid(trace: OperationId, status: StatusCode, message: &'static str) -> Self {
+        Self(status, invalid(message).with_trace(trace))
+    }
+
+    fn json(trace: OperationId, error: JsonRejection) -> Self {
+        // Axum rejection text can include submitted values.
+        let message = match error.status() {
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "Use Content-Type application/json",
+            StatusCode::PAYLOAD_TOO_LARGE => "Reduce the request body size",
+            _ => "Send a JSON object matching the request schema",
+        };
+        Self::invalid(trace, error.status(), message)
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let trace = self.1.trace_id();
+        let mut response = (self.0, Json(self.1)).into_response();
+        if let Some(trace) = trace {
+            trace_header(&mut response, trace);
+        }
+        response
+    }
 }

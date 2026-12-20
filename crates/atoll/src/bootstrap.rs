@@ -14,30 +14,17 @@ use serde_json::{Value, json};
 
 use crate::invalid;
 
-pub(super) fn command() -> Command {
-    Command::new("bootstrap")
-        .about("Create the first owner once, while the control process is stopped")
-        .after_help("Enter the password at the hidden prompt or pipe one line on stdin.")
-        .arg(arg!(--handle <HANDLE> "Owner login handle").default_value("owner"))
-        .arg(arg!(--"display-name" <NAME> "Owner display name (defaults to the handle)"))
-        .arg(
-            arg!(--"data-dir" <PATH> "Control data directory (defaults to ~/.atoll/control)")
-                .value_parser(value_parser!(PathBuf)),
-        )
+pub(super) fn data_dir() -> clap::Arg {
+    arg!(--"data-dir" <PATH> "Control data directory (defaults to ~/.atoll/control)")
+        .value_parser(value_parser!(PathBuf))
 }
 
-pub(super) fn run(args: &ArgMatches) -> Result<Value, ApiError> {
-    let handle = args
-        .get_one::<String>("handle")
-        .ok_or_else(|| invalid("Missing owner handle"))?;
-    let display = args.get_one::<String>("display-name").unwrap_or(handle);
+pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
     let data = args
         .get_one::<PathBuf>("data-dir")
         .cloned()
         .or_else(|| std::env::home_dir().map(|home| home.join(".atoll/control")))
         .ok_or_else(|| invalid("Specify the control directory with --data-dir"))?;
-    let password = read_password()?;
-
     // Restrict newly created directories without changing existing permissions.
     #[cfg(unix)]
     {
@@ -48,7 +35,25 @@ pub(super) fn run(args: &ArgMatches) -> Result<Value, ApiError> {
             .create(&data)
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot create data directory"))?;
     }
-    let auth = Authenticator::new(Store::open(data)?);
+    Ok(Store::open(data)?)
+}
+
+pub(super) fn command() -> Command {
+    Command::new("bootstrap")
+        .about("Create the first owner once, while the control process is stopped")
+        .after_help("Enter the password at the hidden prompt or pipe one line on stdin.")
+        .arg(arg!(--handle <HANDLE> "Owner login handle").default_value("owner"))
+        .arg(arg!(--"display-name" <NAME> "Owner display name (defaults to the handle)"))
+        .arg(data_dir())
+}
+
+pub(super) fn run(args: &ArgMatches) -> Result<Value, ApiError> {
+    let handle = args
+        .get_one::<String>("handle")
+        .ok_or_else(|| invalid("Missing owner handle"))?;
+    let display = args.get_one::<String>("display-name").unwrap_or(handle);
+    let password = read_password()?;
+    let auth = Authenticator::new(open_store(args)?);
     let id = auth.bootstrap(handle, display, &password)?;
     Ok(json!({ "account_id": id }))
 }

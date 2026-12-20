@@ -1,0 +1,214 @@
+//! A ticket records the authenticated subscription, never the bearer secret.
+//! Each socket independently follows the store and acknowledges a bounded window.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use atoll_ops::{Applied, Context, Principal, PrincipalKind};
+use atoll_store::{EventStream, Storage};
+use atoll_types::{
+    ApiError, EventAck, EventEnvelope, EventFrame, EventSubscription, EventTicket, OperationId,
+};
+use axum::{
+    Extension, Json,
+    extract::{
+        State,
+        rejection::JsonRejection,
+        ws::{Message, WebSocket, WebSocketUpgrade, rejection::WebSocketUpgradeRejection},
+    },
+    http::HeaderMap,
+    response::Response,
+};
+use tokio::time::{interval, timeout};
+
+use crate::{
+    Api, Failure,
+    access::{denied, header, limited, origin, unauthorized},
+    internal, invalid,
+};
+
+#[derive(Default)]
+pub(super) struct Tickets(Mutex<HashMap<String, Ticket>>);
+
+struct Ticket {
+    expires: Instant,
+    principal: Principal,
+    capability: &'static str,
+    subscription: EventSubscription,
+}
+
+impl Ticket {
+    async fn check(&self) -> Result<(), ApiError> {
+        let principal = self.principal.clone();
+        let capability = self.capability;
+        let allowed = tokio::task::spawn_blocking(move || principal.allows(capability))
+            .await
+            .map_err(|_| internal())?;
+        if allowed { Ok(()) } else { Err(denied()) }
+    }
+}
+
+pub(super) async fn ticket(
+    State(api): State<Arc<Api>>,
+    Extension(ctx): Extension<Context>,
+    body: Result<Json<EventSubscription>, JsonRejection>,
+) -> Result<Json<EventTicket>, Failure> {
+    let trace = ctx.request_id;
+    let Json(subscription) = body.map_err(|e| Failure::json(trace, e))?;
+    let op = api
+        .registry
+        .descriptor(&subscription.operation)
+        .filter(|op| op.supports_plan)
+        .ok_or_else(|| Failure::new(trace, denied()))?;
+    let grant = Ticket {
+        principal: ctx.principal,
+        subscription,
+        capability: op.capability,
+        expires: Instant::now() + Duration::from_secs(15),
+    };
+    grant.check().await.map_err(|e| Failure::new(trace, e))?;
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(|_| Failure::new(trace, internal()))?;
+    let ticket = hex::encode(random);
+    let mut tickets = api
+        .tickets
+        .0
+        .lock()
+        .map_err(|_| Failure::new(trace, internal()))?;
+    tickets.retain(|_, t| t.expires > Instant::now());
+    if tickets.len() >= 4096
+        || tickets
+            .values()
+            .filter(|t| t.principal.id == grant.principal.id)
+            .count()
+            >= api.limits.concurrent
+    {
+        return Err(Failure::new(trace, limited()));
+    }
+    tickets.insert(ticket.clone(), grant);
+    Ok(Json(EventTicket { ticket }))
+}
+
+fn redeem(api: &Api, headers: &HeaderMap) -> Result<Ticket, ApiError> {
+    // Browsers cannot set Authorization on upgrades. Only the public protocol
+    // is echoed by axum. No credential appears in URLs, logs or close reasons.
+    let protocols = header(headers, "sec-websocket-protocol")?.ok_or_else(unauthorized)?;
+    let mut protocols = protocols.split(',').map(str::trim);
+    if protocols.next() != Some("atoll.v1") {
+        return Err(unauthorized());
+    }
+    let value = protocols
+        .next()
+        .and_then(|s| s.strip_prefix("ticket."))
+        .ok_or_else(unauthorized)?;
+    if protocols.next().is_some() {
+        return Err(unauthorized());
+    }
+    let ticket = api
+        .tickets
+        .0
+        .lock()
+        .map_err(|_| internal())?
+        .remove(value)
+        .filter(|t| t.expires > Instant::now())
+        .ok_or_else(unauthorized)?;
+    origin(
+        api,
+        headers,
+        ticket.principal.kind() == PrincipalKind::Staff,
+    )?;
+    Ok(ticket)
+}
+
+pub(super) async fn upgrade(
+    State(api): State<Arc<Api>>,
+    Extension(trace): Extension<OperationId>,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, Failure> {
+    let fail = |e| Failure::new(trace, e);
+    let ticket = redeem(&api, &headers).map_err(fail)?;
+    let ws = upgrade.map_err(|_| fail(invalid("Expected a WebSocket upgrade")))?;
+    let permit = api.quotas.enter(&ticket.principal.id, &api).map_err(fail)?;
+    ticket.check().await.map_err(fail)?;
+    Ok(ws
+        .protocols(["atoll.v1"])
+        .max_message_size(1024)
+        .max_frame_size(1024)
+        .on_upgrade(move |mut socket| async move {
+            let _permit = permit;
+            if let Err(error) = stream(&api, &ticket, &mut socket).await {
+                let _ = send(&mut socket, EventFrame::Error(error.with_trace(trace))).await;
+            }
+            let _ = timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
+        }))
+}
+
+async fn send(socket: &mut WebSocket, frame: EventFrame) -> Result<(), ApiError> {
+    let frame = serde_json::to_string(&frame).map_err(|_| internal())?;
+    timeout(
+        Duration::from_secs(2),
+        socket.send(Message::Text(frame.into())),
+    )
+    .await
+    .map_err(|_| internal())?
+    .map_err(|_| internal())
+}
+
+async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<(), ApiError> {
+    let mut after = ticket.subscription.after;
+    let mut stream = api.store.subscribe_from(after);
+    let mut pending = VecDeque::new();
+    let mut recheck = interval(Duration::from_millis(250));
+    let mut full_since = None;
+    loop {
+        let full = pending.len() >= api.limits.event_window.max(1);
+        let deadline =
+            *full_since.get_or_insert_with(tokio::time::Instant::now) + api.limits.ack_timeout;
+        if !full {
+            full_since = None;
+        }
+        tokio::select! {
+            _ = recheck.tick() => ticket.check().await?,
+            _ = tokio::time::sleep_until(deadline), if full => {
+                send(socket, EventFrame::Reset {after}).await?;
+                return Ok(());
+            }
+            incoming = socket.recv() => {
+                let text = match incoming {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    Some(Ok(Message::Binary(_))) => return Err(invalid("Expected a JSON acknowledgement")),
+                    _ => return Ok(()),
+                };
+                let ack: EventAck = serde_json::from_str(text.as_str()).map_err(|_| invalid("Invalid acknowledgement"))?;
+                if pending.pop_front() != Some(ack.cursor) {
+                    return Err(invalid("Acknowledge delivered cursors in order"));
+                }
+                after = ack.cursor;
+                full_since = None;
+            }
+            next = stream.recv(), if !full => {
+                let Some(event) = next? else { return Ok(()) };
+                if event.topic != Applied::TOPIC { continue; }
+                // Legacy records (including direct credential exchanges) lack
+                // a verifiable scope and must never be replayed to a subscriber.
+                let Ok(change) = serde_json::from_value::<Applied>(event.payload) else { continue };
+                if change.operation != ticket.subscription.operation
+                    || change.scope != ticket.principal.scope
+                    || change.subject.is_some_and(|id| id != ticket.principal.id)
+                {
+                    continue;
+                }
+                ticket.check().await?;
+                send(socket, EventFrame::Event(EventEnvelope {
+                    id: change.id, cursor: event.seq, operation: change.operation, topic: event.topic,
+                })).await?;
+                pending.push_back(event.seq);
+            }
+        }
+    }
+}

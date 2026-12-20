@@ -3,6 +3,9 @@
 [licenses]
 include-dev = true
 unused-allowed-license = "allow"
+# Reqwest's platform verifier includes this CA data in the all-targets graph.
+# The workspace also permits this data license. Keep it scoped to this package.
+exceptions = [{ crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] }]
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
