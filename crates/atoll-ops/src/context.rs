@@ -5,17 +5,65 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_types::{ApiError, ErrorCode, OperationId};
+use atoll_store::WriteTx;
+use atoll_types::{ApiError, ErrorCode, OperationId, TokenId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::{Plan, PlanId};
+
+/// Credential audience, assigned by the trusted host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrincipalKind {
+    /// Unauthenticated login exchange only.
+    Anonymous,
+    /// Local process without a staff credential.
+    Local,
+    /// Interactive staff session.
+    Staff,
+    /// Personal API credential.
+    Api,
+    /// Enrolled node.
+    Node,
+    /// Enrolled game server.
+    Server,
+    /// Delegated MCP client.
+    Agent,
+}
+
+/// Recheck the live credential and grants, using the supplied transaction
+/// during apply. Implementations must also bind the original subject and scope.
+pub trait Authority: Send + Sync + 'static {
+    /// Reject changed, expired or revoked authority.
+    fn check(
+        &self,
+        principal: &Principal,
+        capability: &str,
+        tx: Option<&WriteTx>,
+    ) -> Result<(), ApiError>;
+}
+
 /// An authenticated, opaque subject and its effective grants in one scope.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Principal {
     /// Stable, non-personal subject identifier supplied by the authenticator.
     pub id: String,
     /// Network, project or environment to which these grants apply.
     pub scope: String,
     capabilities: BTreeSet<String>,
+    kind: PrincipalKind,
+    credential: Option<TokenId>,
+    authority: Option<Arc<dyn Authority>>,
+}
+
+impl std::fmt::Debug for Principal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Principal")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Principal {
@@ -28,15 +76,70 @@ impl Principal {
             id: id.into(),
             scope: "local".into(),
             capabilities: capabilities.into_iter().map(Into::into).collect(),
+            kind: PrincipalKind::Local,
+            credential: None,
+            authority: None,
         }
+    }
+
+    /// Only the login exchange is available before authentication.
+    pub fn anonymous() -> Self {
+        Self {
+            kind: PrincipalKind::Anonymous,
+            ..Self::new("anonymous", ["auth.login"])
+        }
+    }
+
+    /// Attach the trusted authenticator's proof to a scoped identity.
+    pub fn authenticated(
+        mut self,
+        kind: PrincipalKind,
+        credential: TokenId,
+        authority: impl Authority,
+    ) -> Self {
+        self.kind = kind;
+        self.credential = Some(credential);
+        self.authority = Some(Arc::new(authority));
+        self
+    }
+
+    /// How this caller authenticated.
+    pub fn kind(&self) -> PrincipalKind {
+        self.kind
+    }
+
+    /// Non-secret credential reference for logout and attribution.
+    pub fn credential(&self) -> Option<TokenId> {
+        self.credential
     }
 
     /// Check an exact capability. There are no implicit administrator grants.
     pub fn allows(&self, capability: &str) -> bool {
-        !self.id.trim().is_empty()
-            && !self.scope.trim().is_empty()
-            && self.capabilities.contains(capability)
+        self.authorize(capability, None).is_ok()
     }
+
+    pub(crate) fn authorize(&self, capability: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+        if self.id.trim().is_empty()
+            || self.scope.trim().is_empty()
+            || !self.capabilities.contains(capability)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Operation not permitted",
+            ));
+        }
+        if let Some(authority) = &self.authority {
+            authority.check(self, capability, tx)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Approval {
+    pub(crate) reviewer: Principal,
+    pub(crate) plan_id: PlanId,
+    pub(crate) digest: String,
 }
 
 type Services = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
@@ -51,6 +154,7 @@ pub struct Context {
     /// Monotonic time budget shared with the operation.
     pub deadline: Instant,
     services: Arc<Services>,
+    pub(crate) approval: Option<Approval>,
     pub(crate) operation_count: usize,
 }
 
@@ -62,8 +166,21 @@ impl Context {
             request_id: OperationId::generate(),
             deadline: Instant::now() + Duration::from_secs(30),
             services: Arc::default(),
+            approval: None,
             operation_count: 0,
         }
+    }
+
+    /// Attach an explicit staff confirmation from a trusted interactive
+    /// surface. Never construct this from a reviewer ID in the request body.
+    /// The registry rechecks both parties in the commit transaction.
+    pub fn with_approval(mut self, plan: &Plan, reviewer: &Principal) -> Self {
+        self.approval = Some(Approval {
+            reviewer: reviewer.clone(),
+            plan_id: plan.plan_id,
+            digest: plan.digest.clone(),
+        });
+        self
     }
 
     /// A read-only local demo identity, until authenticated profiles are available.

@@ -5,6 +5,8 @@
 //!
 #![doc = include_str!("../../../docs/architecture/operations.md")]
 
+pub mod audit;
+pub mod auth;
 mod context;
 mod mutation;
 mod system;
@@ -16,7 +18,7 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-pub use context::{Context, Principal};
+pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{AuditEvent, AuditSink, Impact, Mutation, Plan, PlanId, Preview, WriteServices};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
@@ -48,7 +50,7 @@ pub enum Mode {
 }
 
 /// Shared wire request. Omitting the mode can never commit a mutation.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Call {
     /// Operation-specific JSON, defaulting to an empty object.
@@ -57,6 +59,15 @@ pub struct Call {
     pub mode: Mode,
     /// Required for applying mutations.
     pub plan_id: Option<PlanId>,
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("mode", &self.mode)
+            .field("plan_id", &self.plan_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Call {
@@ -295,21 +306,33 @@ impl Registry {
                 .entries
                 .get(name)
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
-            if !ctx.principal.allows(entry.descriptor.capability) {
-                return Err(ApiError::new(
-                    ErrorCode::Forbidden,
-                    "Operation not permitted",
-                ));
-            }
+            ctx.principal.authorize(entry.descriptor.capability, None)?;
             ctx.check_deadline()?;
             let mut request = ctx.clone();
-            request.operation_count = self.entries.len();
+            if name == "system.info" {
+                request.operation_count = self.descriptors(&ctx.principal).count();
+            }
             let handler = (entry.handler)(&entry.descriptor, request, call)?;
             tokio::time::timeout_at(ctx.deadline.into(), handler)
                 .await
                 .map_err(|_| context::timeout())?
         }
         .await;
+        // Successful changes are audited inside apply. Denials and privileged
+        // reads need their own transaction, even if a mutation rolled back.
+        if let Some(entry) = self.entries.get(name)
+            && let Ok(services) = ctx.service::<WriteServices>()
+            && (entry.descriptor.risk == Risk::Read || result.is_err())
+        {
+            services
+                .audit_access(
+                    ctx,
+                    &entry.descriptor,
+                    result.as_ref().err().map(|e| e.code),
+                )
+                .await
+                .map_err(|error| ctx.annotate(error))?;
+        }
         result.map_err(|error| ctx.annotate(error))
     }
 }

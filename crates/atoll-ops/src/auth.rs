@@ -1,0 +1,448 @@
+//! Identity operation contracts. The host supplies the implementing service
+//! through the request context. Passwords and one-time secrets have no Debug impl.
+
+use std::{collections::BTreeSet, marker::PhantomData};
+
+use atoll_store::{ReadTransaction, WriteTx};
+use atoll_types::{AccountId, ApiError, ErrorCode, GroupId, NetworkId, Page, Timestamp, TokenId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
+    Risk,
+    audit::{AuditQuery, AuditRow},
+};
+
+/// Exact resource boundary. An omitted assignment scope grants installation-wide access.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Scope {
+    /// A single network.
+    Network(NetworkId),
+    /// A single group.
+    Group(GroupId),
+    /// A single content namespace.
+    Namespace(String),
+}
+
+/// Named, immutable set of exact capabilities.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    /// Unique role name.
+    pub name: String,
+    /// Dotted operation grants.
+    pub capabilities: BTreeSet<String>,
+}
+
+/// Grant a named role at one boundary.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    /// Built-in or custom role.
+    pub role: String,
+    /// Omit for an installation-wide assignment.
+    pub scope: Option<Scope>,
+}
+
+/// Staff sign-in state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    /// Staff may authenticate.
+    Active,
+    /// All credentials are invalid.
+    Disabled,
+}
+
+/// Staff directory entry. Excludes all credential material.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct Account {
+    /// Stable identity.
+    pub id: AccountId,
+    /// Canonical login name.
+    pub handle: String,
+    /// Staff-facing name.
+    pub display_name: String,
+    /// Whether credentials are usable.
+    pub state: AccountState,
+    /// First creation time.
+    pub created_at: Timestamp,
+    /// Last successful login.
+    pub last_login: Option<Timestamp>,
+    /// Current role grants.
+    pub assignments: Vec<Assignment>,
+}
+
+/// Password exchange. The source is always supplied by the transport.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Login {
+    /// Staff handle.
+    pub handle: String,
+    /// Login secret.
+    pub password: String,
+    /// Optional proof for the installation's second-factor policy.
+    pub second_factor: Option<String>,
+}
+
+/// Staff account setup.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateAccount {
+    /// Unique login name.
+    pub handle: String,
+    /// Name shown in staff tools.
+    pub display_name: String,
+    /// Initial secret.
+    pub password: String,
+}
+
+/// Select the account to disable.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DisableAccount {
+    /// Staff identity.
+    pub account_id: AccountId,
+}
+
+/// Change one role assignment.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignRole {
+    /// Staff identity.
+    pub account_id: AccountId,
+    /// Role to grant or remove.
+    pub role: String,
+    /// Exact boundary of this grant.
+    pub scope: Option<Scope>,
+    /// Remove the matching assignment instead of adding it.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// Permitted machine credential audiences. Sessions are issued only by login.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenKind {
+    /// Personal API client.
+    Api,
+    /// Node process.
+    Node,
+    /// Game server process.
+    Server,
+    /// Delegated MCP client.
+    Agent,
+}
+
+/// Exact delegation request. No implicit capabilities are added.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateToken {
+    /// Required credential audience.
+    pub kind: TokenKind,
+    /// Operator-facing description.
+    pub label: String,
+    /// Requested subset of the issuer's current grants.
+    pub capabilities: BTreeSet<String>,
+    /// Exact scope. Omit for installation-wide use.
+    pub scope: Option<Scope>,
+    /// Explicit expiry.
+    pub expires_at: Timestamp,
+}
+
+/// Safe inventory entry without the secret or its hash.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct TokenInfo {
+    /// Credential reference.
+    pub id: TokenId,
+    /// Staff member who delegated access.
+    pub issuer: AccountId,
+    /// Intended audience.
+    pub kind: TokenKind,
+    /// Operator-facing description.
+    pub label: String,
+    /// Maximum delegated grants, further limited by live policy.
+    pub capabilities: BTreeSet<String>,
+    /// Resource restriction.
+    pub scope: Option<Scope>,
+    /// Time of issue.
+    pub created_at: Timestamp,
+    /// Expiry instant.
+    pub expires_at: Timestamp,
+    /// Last successful authentication.
+    pub last_used: Option<Timestamp>,
+    /// Explicit revocation time.
+    pub revoked_at: Option<Timestamp>,
+}
+
+/// Credential returned exactly once.
+#[derive(Serialize, JsonSchema)]
+pub struct Issued {
+    /// Non-secret reference for auditing and revocation.
+    pub id: TokenId,
+    /// Staff subject.
+    pub account_id: AccountId,
+    /// Bearer secret. Never log or cache in a receipt.
+    pub token: String,
+    /// Current lifetime boundary.
+    pub expires_at: Timestamp,
+}
+
+/// Revoke a personal or service token.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RevokeToken {
+    /// Non-secret credential reference.
+    pub token_id: TokenId,
+}
+
+macro_rules! empty {
+    ($($name:ident),*) => {$(
+        #[doc = concat!("No arguments for ", stringify!($name), ".")]
+        #[derive(Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {}
+    )*};
+}
+empty!(Logout, ListAccounts, ListRoles, ListTokens);
+
+/// Input and output contract of a registered identity operation.
+pub trait Contract: DeserializeOwned + JsonSchema + Send + 'static {
+    /// Wire result.
+    type Output: Serialize + JsonSchema + Send + 'static;
+    /// Stable name.
+    const NAME: &'static str;
+    /// Description for discovery.
+    const SUMMARY: &'static str;
+    /// Required grant.
+    const CAPABILITY: &'static str;
+    /// Highest possible effect.
+    const RISK: Risk;
+    /// Contains a password.
+    const SENSITIVE: bool = false;
+    /// Returns a non-replayable secret.
+    const ONE_TIME: bool = false;
+    /// Changes permissions and requires a staff confirmation.
+    const CONFIRM: bool = false;
+}
+
+macro_rules! contract {
+    ($input:ty, $output:ty, $name:literal, $cap:literal, $risk:ident, $summary:literal $(, $flag:ident)*) => {
+        impl Contract for $input {
+            type Output = $output;
+            const NAME: &'static str = $name;
+            const CAPABILITY: &'static str = $cap;
+            const RISK: Risk = Risk::$risk;
+            const SUMMARY: &'static str = $summary;
+            $(const $flag: bool = true;)*
+        }
+    };
+}
+
+contract!(
+    Login,
+    Issued,
+    "auth.login",
+    "auth.login",
+    Write,
+    "Verify staff credentials and issue a session once",
+    SENSITIVE,
+    ONE_TIME
+);
+contract!(
+    Logout,
+    TokenId,
+    "auth.logout",
+    "auth.logout",
+    Write,
+    "Revoke the current staff session"
+);
+contract!(
+    CreateAccount,
+    AccountId,
+    "account.create",
+    "auth.admin",
+    Write,
+    "Create a staff account without any assigned roles",
+    SENSITIVE,
+    CONFIRM
+);
+contract!(
+    ListAccounts,
+    Vec<Account>,
+    "account.list",
+    "auth.admin",
+    Read,
+    "Inspect staff accounts and role assignments"
+);
+contract!(
+    DisableAccount,
+    AccountId,
+    "account.disable",
+    "auth.admin",
+    Destructive,
+    "Disable a staff account and invalidate its credentials"
+);
+contract!(
+    ListRoles,
+    Vec<Role>,
+    "role.list",
+    "auth.admin",
+    Read,
+    "Inspect built-in and custom roles"
+);
+contract!(
+    Role,
+    String,
+    "role.create",
+    "auth.admin",
+    Write,
+    "Define an immutable custom role",
+    CONFIRM
+);
+contract!(
+    AssignRole,
+    AccountId,
+    "role.assign",
+    "auth.admin",
+    Write,
+    "Grant or remove one role in the specified scope",
+    CONFIRM
+);
+contract!(
+    CreateToken,
+    Issued,
+    "token.create",
+    "auth.tokens",
+    Write,
+    "Issue a scoped credential once",
+    ONE_TIME,
+    CONFIRM
+);
+contract!(
+    ListTokens,
+    Vec<TokenInfo>,
+    "token.list",
+    "auth.tokens",
+    Read,
+    "List your delegated credentials without their secrets"
+);
+contract!(
+    RevokeToken,
+    TokenId,
+    "token.revoke",
+    "auth.tokens",
+    Write,
+    "Revoke one of your credentials immediately",
+    CONFIRM
+);
+contract!(
+    AuditQuery,
+    Page<AuditRow>,
+    "audit.query",
+    "audit.read",
+    Read,
+    "Inspect a filtered page of redacted audit events"
+);
+
+/// Domain implementation of a privileged read.
+pub trait Query<I: Contract>: Send + Sync + 'static {
+    /// Read authorized data on a blocking worker.
+    fn query(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError>;
+}
+
+/// Domain implementation of a management mutation.
+pub trait Change<I: Contract>: Send + Sync + 'static {
+    /// Perform expensive work on apply before taking the write lock.
+    fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
+        Ok(ctx.clone())
+    }
+    /// Inspect live policy and revisions on the supplied snapshot.
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &I,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError>;
+    /// Stage the verified change only in this transaction.
+    fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError>;
+    /// Opaque identifier to retain in the audit history.
+    fn target(output: &I::Output) -> String;
+}
+
+struct Handler<S, I>(PhantomData<fn() -> (S, I)>);
+
+impl<S: 'static, I: Contract> Operation for Handler<S, I> {
+    type Input = I;
+    type Output = I::Output;
+    const NAME: &'static str = I::NAME;
+    const SUMMARY: &'static str = I::SUMMARY;
+    const DESCRIPTION: &'static str = I::SUMMARY;
+    const CAPABILITY: &'static str = I::CAPABILITY;
+    const RISK: Risk = I::RISK;
+    const IDEMPOTENT: bool = matches!(I::RISK, Risk::Read);
+}
+
+impl<S: Query<I>, I: Contract> ReadOperation for Handler<S, I> {
+    async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
+        let ctx = ctx.clone();
+        tokio::task::spawn_blocking(move || ctx.service::<S>()?.query(&ctx, input))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Identity worker stopped"))?
+    }
+}
+
+impl<S: Change<I>, I: Contract> Mutation for Handler<S, I> {
+    const SENSITIVE_INPUT: bool = I::SENSITIVE;
+    const ONE_TIME_OUTPUT: bool = I::ONE_TIME;
+    const HUMAN_CONFIRMATION: bool = I::CONFIRM;
+    fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
+        ctx.service::<S>()?.prepare(ctx, input)
+    }
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &I,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        ctx.service::<S>()?.preview(ctx, input, state)
+    }
+    fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
+        ctx.service::<S>()?.apply(ctx, input, tx)
+    }
+    fn audit_target(output: &I::Output, _: &Impact) -> String {
+        S::target(output)
+    }
+}
+
+/// Install the typed operations against the host's identity implementation.
+pub fn register<S>(registry: &mut Registry) -> Result<(), RegistrationError>
+where
+    S: Query<ListAccounts>
+        + Query<ListRoles>
+        + Query<ListTokens>
+        + Query<AuditQuery>
+        + Change<Login>
+        + Change<Logout>
+        + Change<CreateAccount>
+        + Change<DisableAccount>
+        + Change<AssignRole>
+        + Change<Role>
+        + Change<CreateToken>
+        + Change<RevokeToken>,
+{
+    registry.register_read(Handler::<S, ListAccounts>(PhantomData))?;
+    registry.register_read(Handler::<S, ListRoles>(PhantomData))?;
+    registry.register_read(Handler::<S, ListTokens>(PhantomData))?;
+    registry.register_read(Handler::<S, AuditQuery>(PhantomData))?;
+    registry.register_mutation(Handler::<S, Login>(PhantomData))?;
+    registry.register_mutation(Handler::<S, Logout>(PhantomData))?;
+    registry.register_mutation(Handler::<S, CreateAccount>(PhantomData))?;
+    registry.register_mutation(Handler::<S, DisableAccount>(PhantomData))?;
+    registry.register_mutation(Handler::<S, AssignRole>(PhantomData))?;
+    registry.register_mutation(Handler::<S, Role>(PhantomData))?;
+    registry.register_mutation(Handler::<S, CreateToken>(PhantomData))?;
+    registry.register_mutation(Handler::<S, RevokeToken>(PhantomData))
+}
