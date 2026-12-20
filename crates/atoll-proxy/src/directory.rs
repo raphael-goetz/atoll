@@ -27,6 +27,16 @@ pub struct Backend {
     pub endpoint: SocketAddr,
     /// Eligible for new connections in this generation.
     pub ready: bool,
+    /// Accept automatic fallback and placement from limbo. Defaults to true
+    /// for the standalone lobby configuration.
+    #[serde(default = "default_lobby")]
+    pub lobby: bool,
+    /// Keep existing sessions, refuse all new assignments.
+    #[serde(default)]
+    pub draining: bool,
+    /// Java protocol number, defaulting to the workspace pin.
+    #[serde(default = "default_protocol")]
+    pub protocol: i32,
     /// Maximum simultaneous connections.
     pub capacity: u32,
     /// Connections already in use outside this proxy, including spectators.
@@ -46,6 +56,13 @@ pub struct Backend {
     pub release: Option<String>,
 }
 
+fn default_lobby() -> bool {
+    true
+}
+fn default_protocol() -> i32 {
+    atoll_wire::PROTOCOL_VERSION
+}
+
 impl Backend {
     /// A ready, empty static destination.
     pub fn ready(replica: &str, generation: u64, endpoint: SocketAddr, capacity: u32) -> Self {
@@ -54,6 +71,9 @@ impl Backend {
             generation,
             endpoint,
             ready: true,
+            lobby: true,
+            draining: false,
+            protocol: atoll_wire::PROTOCOL_VERSION,
             capacity,
             connections: Some(0),
             participant_limit: None,
@@ -67,6 +87,12 @@ impl Backend {
 
     pub(crate) fn available(&self, assigned: u32) -> bool {
         self.ready
+            && !self.draining
+            && self.protocol == atoll_wire::PROTOCOL_VERSION
+            && !self
+                .phase
+                .as_deref()
+                .is_some_and(|phase| phase.eq_ignore_ascii_case("draining"))
             && self
                 .connections
                 .is_some_and(|count| assigned < self.capacity.saturating_sub(count))

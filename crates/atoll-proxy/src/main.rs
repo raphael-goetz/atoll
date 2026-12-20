@@ -26,6 +26,7 @@ struct Args {
 #[derive(Deserialize)]
 struct FileConfig {
     proxy: ProxyConfig,
+    #[serde(default)]
     backends: Vec<Backend>,
 }
 

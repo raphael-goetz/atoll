@@ -21,6 +21,7 @@ atoll-proxy.workspace = true
 blake3.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+sysinfo.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

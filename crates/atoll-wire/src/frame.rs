@@ -288,6 +288,13 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
         Ok(())
     }
 
+    /// Release compressor and scratch space before a long idle period. The
+    /// negotiated threshold and the continuous stream cipher are unchanged.
+    pub fn release_buffers(&mut self) {
+        self.encoder = None;
+        self.scratch = Vec::new();
+    }
+
     /// Flush outstanding bytes and close the write side.
     pub async fn shutdown(&mut self) -> Result<(), WireError> {
         Ok(self.stream.shutdown().await?)
