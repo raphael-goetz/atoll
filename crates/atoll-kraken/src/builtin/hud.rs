@@ -1,18 +1,12 @@
 use std::collections::BTreeMap;
 
-use atoll_content::{AssetHash, ContentId, ContentSet, Font, Hud, Key, SCHEMA_VERSION};
+use atoll_content::{AssetHash, ContentId, ContentSet, Font, Hud, Key};
 use atoll_store::Storage;
-use schemars::schema_for;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{BLOCK, ITEM, content};
-use crate::{Dependency, Kraken, Result, RevisionMetadata, Schema, schema::field_error};
-
-/// A [Font] with named glyphs. The pack build assigns their characters.
-pub const FONT: &str = "atoll.font";
-/// A [Hud] that refers to fonts by permanent ID and glyphs by local name.
-pub const HUD: &str = "atoll.hud";
+use super::{BLOCK, FONT, HUD, ITEM, content};
+use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 pub(super) fn font_dependencies(id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
     let font = Font::deserialize(payload)
@@ -29,11 +23,7 @@ pub(super) fn hud_dependencies(id: ContentId, payload: &Value) -> Result<Vec<Dep
 impl<S: Storage> Kraken<S> {
     /// Install the two pack-dependent schemas atomically. Safe to repeat on startup.
     pub fn register_huds(&self) -> Result<()> {
-        let mut font = Schema::new(FONT, SCHEMA_VERSION, schema_for!(Font).into());
-        font.editor.label = "Bitmap font".into();
-        let mut hud = Schema::new(HUD, SCHEMA_VERSION, schema_for!(Hud).into());
-        hud.editor.label = "HUD".into();
-        self.install_schemas(&[font, hud], true)
+        self.install_schemas(&[super::font_schema(), super::hud_schema()], true)
     }
 
     /// Resolve fonts, HUDs, blocks, items and their dependencies together from

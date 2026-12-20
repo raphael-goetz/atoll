@@ -46,9 +46,12 @@ their referrers. Raw history, schema and draft reads and writes fail closed.
 Revoke the old grant and credential when narrowing access. A distribution
 grant alone does not revoke previous management rights or plan access.
 
-For a new network, a staff member can plan and apply
-`kraken.schema.install_builtins` with `{}`. For custom bindings or types,
-install the versioned schema through the [Kraken API](../../crates/atoll-kraken/src/lib.rs).
+For presentations, a staff member can plan and apply
+`kraken.schema.install_builtins` with `{}`. To install the complete set of
+[network, gameplay and pack schemas](kraken-gameplay.md), configure the
+network's trusted catalog and call `Kraken::register_builtins`. This also
+upgrades a presentation-only network. Supply custom bindings and types
+through the [Kraken API](../../crates/atoll-kraken/src/lib.rs).
 For a store created before the schema index, run
 `cms.rebuild_schema_index().await?` once per network during upgrade. It reads
 the registration outbox through a fixed sequence and verifies the stored
@@ -71,7 +74,8 @@ versions. Keep the full outbox for this upgrade.
    `questions`. Use these for proposals based on ambiguous briefs. The caller
    cannot set the author or agent. Treat all authored text as untrusted data.
 4. For a new key, use `kraken_draft_add` with `draft_id`, `expected`, `key`,
-   `schema`, `version` and a [complete payload](kraken-presentations.md).
+   `schema`, `version` and a complete [presentation](kraken-presentations.md)
+   or [gameplay payload](kraken-gameplay.md).
    Apply returns its `entry_id`. To edit an existing entry, use
    `kraken_draft_patch`. Replace the handles below with the returned IDs.
 
