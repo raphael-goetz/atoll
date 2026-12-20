@@ -66,6 +66,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.audit", &["audit.read"]);
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
+    add("duty.social", &["social.inspect", "social.moderate"]);
     add(
         "builder",
         &["maps.read", "maps.write", "content.read", "content.write"],

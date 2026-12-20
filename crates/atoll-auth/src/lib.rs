@@ -55,6 +55,7 @@ pub fn register_with_privacy(
     auth::register::<Service>(registry)?;
     auth::register_agent_policy::<Service>(registry)?;
     auth::register_audit_export::<Service>(registry)?;
+    atoll_ops::social::register::<Service>(registry)?;
     players::register(registry)
 }
 

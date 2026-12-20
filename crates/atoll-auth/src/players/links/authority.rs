@@ -1,4 +1,4 @@
-//! A linked session grants only self-service privacy operations. A game
+//! A linked session grants self-service privacy and social operations. A game
 //! session, an opaque reference or a caller-supplied scope is insufficient.
 
 use atoll_ops::{Authority, Context, Principal, PrincipalKind, jobs::JobOwner};
@@ -11,7 +11,13 @@ use super::{
 };
 use crate::players::PROFILES;
 
-const GRANTS: [&str; 3] = ["privacy.export", "privacy.erase", "jobs.read"];
+const GRANTS: [&str; 5] = [
+    "privacy.export",
+    "privacy.erase",
+    "jobs.read",
+    "social.read",
+    "social.write",
+];
 
 struct Proof {
     store: Store,

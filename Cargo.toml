@@ -39,6 +39,7 @@ atoll-control = { path = "crates/atoll-control" }
 atoll-node = { path = "crates/atoll-node" }
 atoll-kraken = { path = "crates/atoll-kraken" }
 atoll-moderation = { path = "crates/atoll-moderation" }
+atoll-social = { path = "crates/atoll-social" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }
