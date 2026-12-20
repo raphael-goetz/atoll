@@ -46,6 +46,7 @@ See the [end-to-end test and idle memory measurement](docs/development/ci.md#one
 ## Start here
 
 - [Roadmap](docs/ROADMAP.md) lists the steps, dependencies and acceptance checks.
+- [Status](docs/STATUS.md) records what is done, what is under construction and what comes next.
 - [Vision](docs/vision.md) explains who Atoll serves and how we will measure cost.
 - [Architecture](docs/architecture/) and the [crate map](docs/architecture/crate-map.md) identify where each feature belongs.
 - [Architecture decisions](docs/adr/README.md) record the reasons behind the design.
