@@ -60,6 +60,12 @@ impl Default for Compiler {
 }
 
 impl Compiler {
+    pub(crate) fn registered(&self, schema: &str, version: u32) -> bool {
+        self.definitions
+            .get(schema)
+            .is_some_and(|versions| versions.contains_key(&version))
+    }
+
     /// Require the exact target profile and compiler version.
     pub fn new(target: impl Into<String>, compiler: impl Into<String>) -> Self {
         Self {
@@ -199,6 +205,8 @@ impl Compiler {
         let value = (definition.decode)(row).map_err(|mut error| {
             if error.details == Value::Null {
                 error.details = json!({"id": row.id, "path": "/payload"});
+            } else if error.details.is_object() && error.details["id"].is_null() {
+                error.details["id"] = json!(row.id);
             }
             error
         })?;

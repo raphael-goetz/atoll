@@ -93,7 +93,7 @@ pub struct Prepared {
 
 // A successful collection invalidates every unpublished proof, including
 // proofs built concurrently with the mark phase. Also binds proofs to one DB.
-const EPOCH: Table<(), OperationId> = Table::new("world.collection_epoch", 1);
+pub(crate) const EPOCH: Table<(), OperationId> = Table::new("world.collection_epoch", 1);
 
 impl Prepared {
     /// Immutable manifest address.
@@ -255,11 +255,26 @@ impl MapStore {
             }
             Ok(())
         })?;
-        Ok(Prepared {
+        Ok(self.prepared(revision, epoch))
+    }
+
+    // Called after checking every object, either in one pass or across the
+    // private batches of a pinned upload. Publication still checks the epoch.
+    pub(crate) fn prepared(&self, revision: BlobId, epoch: OperationId) -> Prepared {
+        Prepared {
             id: revision,
             epoch,
             blobs: self.store.blobs().clone(),
-        })
+        }
+    }
+
+    pub(crate) fn upload_objects(&self, revision: BlobId) -> Result<Vec<BlobId>> {
+        let mut objects = HashSet::new();
+        self.traverse(vec![revision], |id, _| {
+            objects.insert(id);
+            Ok(())
+        })?;
+        Ok(objects.into_iter().collect())
     }
 
     // History is a DAG. Visit each manifest and expand each shared index once,

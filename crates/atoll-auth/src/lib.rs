@@ -7,6 +7,7 @@
 //! Use [Authenticator::anonymous] only for login, with a trusted source key.
 
 mod accounts;
+mod agent;
 mod audit;
 mod credentials;
 mod limiter;
@@ -29,10 +30,12 @@ use serde_json::Value;
 pub use atoll_ops::auth::{
     Account, AccountState, Assignment, Issued, Role, Scope, TokenInfo, TokenKind,
 };
+pub use credentials::looks_like_agent_token;
 
-/// The standard operation catalog plus all identity operations.
+/// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
     let mut registry = Registry::standard()?;
+    atoll_ops::control::register(&mut registry)?;
     register(&mut registry)?;
     Ok(registry)
 }
@@ -40,6 +43,7 @@ pub fn registry() -> Result<Registry, RegistrationError> {
 /// Install the identity operations into an existing control-plane registry.
 pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     auth::register::<Service>(registry)?;
+    auth::register_agent_policy::<Service>(registry)?;
     players::register(registry)
 }
 
@@ -89,6 +93,7 @@ impl Authenticator {
     pub fn context(&self, principal: Principal) -> Context {
         Context::new(principal)
             .with_service(Service(self.clone()))
+            .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::ReviewerAuthority>)
             .with_service(WriteServices::new(self.store.clone(), AuditLog))
     }
 

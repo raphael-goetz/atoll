@@ -326,9 +326,11 @@ dependencies = [
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "url",
 ]
 
@@ -342,6 +344,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-auth",
  "atoll-client",
+ "atoll-mcp",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -352,6 +355,7 @@ dependencies = [
  "hex",
  "jsonschema",
  "reqwest 0.13.5",
+ "rmcp",
  "schemars",
  "serde",
  "serde_json",
@@ -420,6 +424,17 @@ dependencies = [
 [[package]]
 name = "atoll-control"
 version = "0.0.0"
+dependencies = [
+ "atoll-kraken",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "atoll-game-host"
@@ -433,11 +448,13 @@ version = "0.0.0"
 name = "atoll-kraken"
 version = "0.0.0"
 dependencies = [
+ "atoll-content",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",
  "futures-util",
  "jsonschema",
+ "schemars",
  "serde",
  "serde_json",
  "sysinfo",
@@ -461,12 +478,21 @@ name = "atoll-mcp"
 version = "0.0.0"
 dependencies = [
  "atoll-ops",
+ "atoll-store",
  "atoll-types",
+ "blake3",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "reqwest 0.13.5",
  "rmcp",
  "schemars",
+ "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -509,6 +535,8 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-control",
+ "atoll-kraken",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -547,6 +575,28 @@ dependencies = [
 [[package]]
 name = "atoll-proxy"
 version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "atoll-observe",
+ "atoll-wire",
+ "clap",
+ "hmac 0.13.0",
+ "md5",
+ "num-bigint",
+ "rand 0.10.5",
+ "reqwest 0.13.5",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "atoll-pumpkin"
@@ -612,9 +662,13 @@ version = "0.0.0"
 name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
+ "atoll-observe",
+ "atoll-proxy",
  "atoll-pumpkin",
  "atoll-wire",
  "blake3",
+ "getrandom 0.4.4",
+ "hex",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -649,15 +703,24 @@ dependencies = [
 name = "atoll-wire"
 version = "0.0.0"
 dependencies = [
+ "aes 0.9.4",
+ "cfb8",
+ "data-encoding",
  "flate2",
+ "hex",
+ "hkdf",
+ "hmac 0.13.0",
  "pumpkin-data",
  "pumpkin-protocol",
  "pumpkin-util",
+ "rand 0.10.5",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -1876,7 +1939,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
+ "wasm-streams 0.4.2",
  "web-sys",
  "xxhash-rust",
 ]
@@ -2091,7 +2154,7 @@ dependencies = [
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
+ "wasm-streams 0.4.2",
  "web-sys",
 ]
 
@@ -4807,7 +4870,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
+ "wasm-streams 0.4.2",
  "web-sys",
  "webpki-roots",
 ]
@@ -4842,12 +4905,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams 0.5.0",
  "web-sys",
 ]
 
@@ -4921,21 +4986,31 @@ version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0bd0df65c02a8f9ea22a93879a9dffb1636f1ec5fb248b932067c1f2d7e7e50"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap",
  "jiff",
  "libc",
  "pastey",
  "percent-encoding",
  "pin-project-lite",
+ "rand 0.10.5",
+ "reqwest 0.13.5",
  "schemars",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
@@ -5769,6 +5844,19 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]
@@ -6633,6 +6721,19 @@ name = "wasm-streams"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
 dependencies = [
  "futures-util",
  "js-sys",

@@ -14,6 +14,13 @@ command_capacity = 256
 # Reject new joins immediately on shutdown. Allow this long for players to leave.
 drain_grace_seconds = 0
 
+# For a proxy backend, use a separate port, keep the listener private, and
+# uncomment all three lines. The proxy owns authentication regardless of
+# online_mode. "localhost" trusts IPv4 loopback only.
+# [server.forwarding]
+# secret_file = "data/forwarding.secret"
+# trusted_proxies = ["localhost"]
+
 [server.storage]
 # Use "read-only" or "copy-on-write" with an immutable source directory.
 mode = "writable"

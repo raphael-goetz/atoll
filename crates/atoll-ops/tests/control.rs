@@ -1,0 +1,650 @@
+//! Exercise the same plan, commit, authorization and recovery path as a remote node.
+#![cfg(test)]
+
+use atoll_kraken::{DraftEdit, Kraken, Schema};
+use atoll_ops::{
+    AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
+    Registry, WriteServices, control,
+};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{
+    AccountId, ApiError, ErrorCode, NetworkId, NodeId, OperationId, ReleaseId, Timestamp, TokenId,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const AUDIT: Table<OperationId, String> = Table::new("test.control_audit", 1);
+
+struct Audit;
+
+impl AuditSink for Audit {
+    fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+        tx.put(
+            AUDIT,
+            &event.request_id,
+            &event.operation.to_owned(),
+            Some(0),
+        )?;
+        Ok(())
+    }
+}
+
+struct TestAuthority;
+
+impl Authority for TestAuthority {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+struct Host {
+    registry: Registry,
+    store: Store,
+}
+
+impl Host {
+    fn open(dir: &TempDir) -> Self {
+        let mut registry = Registry::standard().unwrap();
+        control::register(&mut registry).unwrap();
+        Self {
+            registry,
+            store: Store::open(dir.path()).unwrap(),
+        }
+    }
+
+    fn client(&self, principal: Principal) -> Client<'_> {
+        Client {
+            registry: &self.registry,
+            ctx: Context::new(principal)
+                .with_service(WriteServices::new(self.store.clone(), Audit)),
+        }
+    }
+
+    fn operator(&self) -> Client<'_> {
+        let principal = Principal::new(
+            "operator",
+            [
+                "network.read",
+                "network.write",
+                "network.scale",
+                "ops.production",
+            ],
+        )
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
+        self.client(principal)
+    }
+}
+
+struct Client<'a> {
+    registry: &'a Registry,
+    ctx: Context,
+}
+
+impl Client<'_> {
+    async fn preview(&self, name: &str, input: Value) -> Result<Value, ApiError> {
+        self.registry
+            .dispatch(
+                &self.ctx.fresh(),
+                name,
+                Call {
+                    input,
+                    ..Call::default()
+                },
+            )
+            .await
+    }
+
+    async fn read(&self, name: &str, input: Value) -> Value {
+        self.preview(name, input).await.unwrap()
+    }
+
+    async fn denied(&self, name: &str, input: Value) {
+        let error = self.preview(name, input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{name}");
+    }
+
+    async fn plan(&self, name: &str, input: &Value) -> Plan {
+        let call = Call {
+            input: input.clone(),
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        serde_json::from_value(
+            self.registry
+                .dispatch(&self.ctx.fresh(), name, call)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    async fn apply(&self, name: &str, input: Value, plan: &Plan) -> Result<Value, ApiError> {
+        let ctx = self.ctx.fresh().with_approval(plan, &self.ctx.principal);
+        self.registry
+            .dispatch(&ctx, name, apply_call(input, plan))
+            .await
+    }
+
+    async fn change(&self, name: &str, input: Value) -> Value {
+        let plan = self.plan(name, &input).await;
+        self.apply(name, input, &plan).await.unwrap()
+    }
+}
+
+fn apply_call(input: Value, plan: &Plan) -> Call {
+    Call {
+        input,
+        mode: Mode::Apply,
+        plan_id: Some(plan.plan_id),
+    }
+}
+
+struct FakeNode {
+    network: NetworkId,
+    id: NodeId,
+    credential: TokenId,
+}
+
+impl FakeNode {
+    async fn register(host: &Host, network: NetworkId, name: &str) -> Self {
+        let credential = TokenId::generate();
+        let node = host
+            .operator()
+            .change(
+                "node.register",
+                json!({
+                    "network_id":network, "name":name, "credential_id":credential,
+                    "capacity":{"cpu_millis":1000,"memory_mib":1024},
+                    "ports":[{"first":27000,"last":27009}], "monthly_cost_cents":900
+                }),
+            )
+            .await;
+        Self {
+            network,
+            id: serde_json::from_value(node["id"].clone()).unwrap(),
+            credential,
+        }
+    }
+
+    fn client<'a>(&self, host: &'a Host) -> Client<'a> {
+        let mut principal =
+            Principal::new("issuer", [control::NODE_ASSIGNMENTS, control::NODE_REPORT])
+                .authenticated(PrincipalKind::Node, self.credential, TestAuthority);
+        principal.scope = format!("network:{}", self.network);
+        host.client(principal)
+    }
+
+    fn reference(&self) -> Value {
+        json!({"network_id":self.network,"node_id":self.id})
+    }
+
+    async fn poll(&self, host: &Host) -> Value {
+        self.client(host)
+            .read(control::NODE_ASSIGNMENTS, self.reference())
+            .await
+    }
+
+    fn observation(&self, assignment: &Value, phase: &str) -> Value {
+        json!({
+            "network_id":self.network,"node_id":self.id,"instance_id":assignment["id"],
+            "generation":assignment["generation"],"phase":phase,"reason":"node_acknowledged"
+        })
+    }
+
+    async fn report(&self, host: &Host, assignment: &Value, phase: &str) {
+        self.client(host)
+            .change(control::NODE_REPORT, self.observation(assignment, phase))
+            .await;
+    }
+}
+
+fn release(store: &Store, network: NetworkId) -> ReleaseId {
+    let cms = Kraken::new(store.clone(), network);
+    let author = AccountId::generate();
+    cms.register_schema(Schema::new("message", 1, json!({"type":"string"})))
+        .unwrap();
+    let message = cms
+        .create(
+            "hub:welcome".parse().unwrap(),
+            "message",
+            1,
+            json!("Welcome"),
+        )
+        .unwrap();
+    let draft = cms.create_draft("dev", "First release", author).unwrap();
+    let draft = cms
+        .save_draft(
+            draft.id,
+            draft.edit_version,
+            &[DraftEdit::Pin(message.reference())],
+        )
+        .unwrap();
+    let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+    cms.publish(draft.id, candidate.digest, author)
+        .unwrap()
+        .release
+}
+
+struct Fixture {
+    network: NetworkId,
+    node: FakeNode,
+    template: Value,
+    group: Value,
+}
+
+impl Fixture {
+    async fn create(host: &Host) -> Self {
+        let op = host.operator();
+        let created = op
+            .change(
+                "network.create",
+                json!({
+                    "name":"test","budget":{"cpu_millis":8000,"memory_mib":8192}
+                }),
+            )
+            .await;
+        let network = serde_json::from_value(created["id"].clone()).unwrap();
+        op.change(
+            "environment.create",
+            json!({"network_id":network,"name":"dev"}),
+        )
+        .await;
+        let node = FakeNode::register(host, network, "local").await;
+        let template = op
+            .change(
+                "template.create",
+                json!({"network_id":network,"name":"hub"}),
+            )
+            .await;
+        let template = json!({
+            "network_id":network,"template_id":template["id"],
+            "manifest":{
+                "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
+                "configuration":host.store.blobs().put(b"config").unwrap(),
+                "content_release":release(&host.store, network),
+                "protocol":779,"distro":"lobby","capacity":{"players":20},
+                "resources":{
+                    "steady":{"cpu_millis":200,"memory_mib":256},
+                    "startup":{"cpu_millis":300,"memory_mib":512}
+                }
+            }
+        });
+        assert_eq!(
+            op.change("template.publish", template.clone()).await["revision"],
+            1
+        );
+        let group = op.change("group.create", json!({
+            "network_id":network,"name":"hub","environment":"dev","kind":"lobby",
+            "template_id":template["template_id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+        })).await;
+        Self {
+            network,
+            node,
+            template,
+            group: json!({"network_id":network,"group_id":group["id"]}),
+        }
+    }
+
+    fn scale(&self, replicas: u32) -> Value {
+        let mut input = self.group.clone();
+        input["replicas"] = json!(replicas);
+        input
+    }
+}
+
+#[tokio::test]
+async fn restart_keeps_unacknowledged_work_and_scaling_reuses_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let initial = f.node.poll(&host).await;
+    assert_eq!(initial["assignments"].as_array().unwrap().len(), 1);
+    drop(host);
+
+    let host = Host::open(&dir);
+    let op = host.operator();
+    assert_eq!(f.node.poll(&host).await, initial);
+    let mut resume = f.node.reference();
+    resume["after"] = initial["generation"].clone();
+    let node = f.node.client(&host);
+    let current = node.read(control::NODE_ASSIGNMENTS, resume.clone()).await;
+    assert_eq!(current["unchanged"], true);
+    assert_eq!(current["assignments"], json!([]));
+    let mut up = f.scale(2);
+    let plan = op.plan("group.scale", &up).await;
+    assert_eq!(op.read("group.scale", up.clone()).await, json!(plan.impact));
+    assert!(!plan.impact.recovery.is_empty());
+    // Clients can send the typed default explicitly when applying a plan.
+    up["expires_at"] = Value::Null;
+    assert_eq!(plan.impact.changes["actions"].as_array().unwrap().len(), 1);
+    // Both reservations use the same fixed-price host.
+    assert_eq!(plan.impact.changes["incremental_monthly_cents"], 0);
+    assert_eq!(plan.impact.changes["before"]["capacity"]["players"], 20);
+    assert_eq!(plan.impact.changes["after"]["capacity"]["players"], 40);
+    assert_eq!(plan.impact.changes["after"]["ready_capacity"]["players"], 0);
+    assert_eq!(f.node.poll(&host).await, initial);
+
+    // Replaying the same receipt cannot consume the last startup slot twice.
+    let ctx = op.ctx.fresh();
+    let apply = || {
+        host.registry
+            .dispatch(&ctx, "group.scale", apply_call(up.clone(), &plan))
+    };
+    let (a, b) = tokio::join!(apply(), apply());
+    assert_eq!(a.unwrap(), b.unwrap());
+    let audit = host
+        .store
+        .read(|tx| tx.get(AUDIT, &ctx.request_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(audit.value, "group.scale");
+    let full = f.node.poll(&host).await;
+    let reservations = full["assignments"].as_array().unwrap();
+    assert_eq!(reservations.len(), 2);
+    assert_ne!(reservations[0]["port"], reservations[1]["port"]);
+    let start = &plan.impact.changes["actions"][0];
+    assert_eq!(start["action"], "start");
+    assert!(
+        reservations
+            .iter()
+            .any(|a| a["id"] == start["id"] && a["port"] == start["port"])
+    );
+    assert_eq!(node.read(control::NODE_ASSIGNMENTS, resume).await, full);
+    for _ in 0..2 {
+        let plan = op.plan("group.reconcile", &f.group).await;
+        assert_eq!(plan.impact.changes["actions"], json!([]));
+        op.apply("group.reconcile", f.group.clone(), &plan)
+            .await
+            .unwrap();
+    }
+    assert_eq!(f.node.poll(&host).await, full);
+    let blocked = op.plan("group.scale", &f.scale(3)).await;
+    assert!(
+        blocked.impact.changes["blocked"]
+            .to_string()
+            .contains("memory")
+    );
+    assert!(blocked.impact.cost.is_some());
+    assert_eq!(
+        op.apply("group.scale", f.scale(3), &blocked)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(f.node.poll(&host).await, full);
+    op.change("group.scale", f.scale(1)).await;
+    let down = f.node.poll(&host).await;
+    let cancelled = down["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["intent"] == "stop")
+        .unwrap();
+    f.node.report(&host, cancelled, "stopped").await;
+    assert_eq!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn completed_node_reports_do_not_exhaust_the_issuers_pending_plan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let poll = f.node.poll(&host).await;
+    let assignment = &poll["assignments"][0];
+    for phase in ["preparing", "starting", "ready"] {
+        f.node.report(&host, assignment, phase).await;
+    }
+    // The limit is 256 outstanding proposals per issuer, across all nodes.
+    for _ in 0..128 {
+        f.node.report(&host, assignment, "allocated").await;
+        f.node.report(&host, assignment, "ready").await;
+    }
+}
+
+#[tokio::test]
+async fn two_plans_cannot_reserve_the_same_startup_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let create = json!({
+        "network_id":f.network,"name":"other","environment":"dev","kind":"lobby",
+        "template_id":f.template["template_id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+    });
+    let scale = op.plan("group.scale", &f.scale(2)).await;
+    let new = op.plan("group.create", &create).await;
+    let (one, two) = tokio::join!(
+        op.apply("group.scale", f.scale(2), &scale),
+        op.apply("group.create", create, &new)
+    );
+    let error = match (one, two) {
+        (Ok(_), Err(error)) | (Err(error), Ok(_)) => error,
+        _ => panic!("expected exactly one reservation"),
+    };
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn moving_out_and_back_preserves_identity_and_fences_old_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let remote = FakeNode::register(&host, f.network, "remote").await;
+    let mut revision = f.template.clone();
+    revision["manifest"]["configuration"] = json!(host.store.blobs().put(b"new").unwrap());
+    assert_eq!(op.change("template.publish", revision).await["revision"], 2);
+
+    for (source, destination) in [(&f.node, &remote), (&remote, &f.node)] {
+        let assignment = &source.poll(&host).await["assignments"][0];
+        let mut target = f.group.clone();
+        target["instance_id"] = assignment["id"].clone();
+        target["generation"] = assignment["generation"].clone();
+        let skipped = source.observation(assignment, "ready");
+        let invalid = source
+            .client(&host)
+            .preview(control::NODE_REPORT, skipped)
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::Conflict);
+        for phase in ["preparing", "starting", "ready"] {
+            if phase == "ready" {
+                let mut mismatch = source.observation(assignment, phase);
+                mismatch["capacity"] = json!({"players":21});
+                let error = source
+                    .client(&host)
+                    .preview(control::NODE_REPORT, mismatch)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidInput);
+            }
+            source.report(&host, assignment, phase).await;
+        }
+        let mut cordon = source.reference();
+        cordon["cordoned"] = json!(true);
+        op.change("node.cordon", cordon).await;
+        for (command, intent, phase) in [
+            ("instance.drain", "drain", "draining"),
+            ("instance.stop", "stop", "saving"),
+        ] {
+            let before = source.poll(&host).await;
+            let plan = op.plan(command, &target).await;
+            assert!(!plan.impact.recovery.is_empty());
+            assert_eq!(plan.impact.changes["actions"].as_array().unwrap().len(), 1);
+            if command == "instance.stop" {
+                assert!(plan.impact.approvals.iter().any(|a| a == "ops.production"));
+                let unconfirmed = apply_call(target.clone(), &plan);
+                let error = host
+                    .registry
+                    .dispatch(&op.ctx.fresh(), command, unconfirmed)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, ErrorCode::Forbidden);
+            }
+            assert_eq!(source.poll(&host).await, before);
+            op.apply(command, target.clone(), &plan).await.unwrap();
+            assert_eq!(source.poll(&host).await["assignments"][0]["intent"], intent);
+            source.report(&host, assignment, phase).await;
+        }
+        source.report(&host, assignment, "stopped").await;
+        let instances = op.read("instance.list", f.group.clone()).await;
+        let history = instances[0]["transitions"].as_array().unwrap();
+        let phases: Vec<_> = history
+            .iter()
+            .map(|t| t["phase"].as_str().unwrap())
+            .collect();
+        assert!(phases.ends_with(&[
+            "pending",
+            "assigned",
+            "preparing",
+            "starting",
+            "ready",
+            "draining",
+            "saving",
+            "stopped"
+        ]));
+        for transition in history {
+            assert!(!transition["reason"].as_str().unwrap().is_empty());
+            serde_json::from_value::<Timestamp>(transition["at"].clone()).unwrap();
+        }
+        let mut uncordon = destination.reference();
+        uncordon["cordoned"] = json!(false);
+        op.change("node.cordon", uncordon).await;
+        op.change("group.reconcile", f.group.clone()).await;
+        let moved = &destination.poll(&host).await["assignments"][0];
+        assert_eq!(moved["node_id"], json!(destination.id));
+        assert_eq!(moved["id"], assignment["id"]);
+        assert_eq!(
+            moved["generation"],
+            assignment["generation"].as_u64().unwrap() + 1
+        );
+        assert_eq!(moved["manifest"], assignment["manifest"]);
+        assert_eq!(
+            moved["manifest"]["content_release"],
+            f.template["manifest"]["content_release"]
+        );
+        let stale = destination.observation(assignment, "failed");
+        assert_eq!(
+            destination
+                .client(&host)
+                .preview(control::NODE_REPORT, stale)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        source
+            .client(&host)
+            .denied(control::NODE_ASSIGNMENTS, destination.reference())
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn ready_buffer_counts_allocations_and_only_accepts_temporary_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let first = &f.node.poll(&host).await["assignments"][0];
+    f.node.report(&host, first, "failed").await;
+    let failed = op.read("instance.list", f.group.clone()).await;
+    assert_eq!(failed[0]["phase"], "failed");
+    f.node.report(&host, first, "failed").await;
+    assert_eq!(op.read("instance.list", f.group).await, failed);
+
+    let policy = json!({"ready_buffer":{"ready":1,"max":2}});
+    let group = op
+        .change(
+            "group.create",
+            json!({
+                "network_id":f.network, "name":"warm", "environment":"dev", "kind":"lobby",
+                "template_id":f.template["template_id"], "revision":1, "policy":policy
+            }),
+        )
+        .await;
+    let target = json!({"network_id":f.network,"group_id":group["id"]});
+    let warm = &f.node.poll(&host).await["assignments"][0];
+    for phase in ["preparing", "starting", "ready", "allocated"] {
+        f.node.report(&host, warm, phase).await;
+    }
+    op.change("group.reconcile", target.clone()).await;
+    let full = f.node.poll(&host).await;
+    let active = full["assignments"].as_array().unwrap();
+    assert_eq!(active.len(), 2);
+    let next = active.iter().find(|a| a["id"] != warm["id"]).unwrap();
+    let client = f.node.client(&host);
+    let release = f.node.observation(warm, "ready");
+    let boot = f.node.observation(next, "preparing");
+    let release_plan = client.plan(control::NODE_REPORT, &release).await;
+    let boot_plan = client.plan(control::NODE_REPORT, &boot).await;
+    client
+        .apply(control::NODE_REPORT, release, &release_plan)
+        .await
+        .unwrap();
+    client
+        .apply(control::NODE_REPORT, boot, &boot_plan)
+        .await
+        .unwrap();
+
+    let mut scale = target.clone();
+    scale["replicas"] = json!(1);
+    let err = op.preview("group.scale", scale.clone()).await.unwrap_err();
+    assert_eq!(err.field_paths(), ["expires_at"]);
+    let end = Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(600))
+        .unwrap();
+    scale["expires_at"] = json!(end);
+    op.change("group.scale", scale).await;
+    let current = op.read("group.get", target).await;
+    assert_eq!(current["policy"], policy);
+    assert_eq!(current["manual"], json!({"replicas":1,"expires_at":end}));
+}
+
+#[tokio::test]
+async fn grants_scope_and_validation_errors_are_checked_before_scheduling() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let viewer = host.client(Principal::new("reader", ["network.read"]));
+    viewer.denied("group.scale", f.scale(0)).await;
+    let mut outside = Principal::new("operator", ["network.read", "network.scale"]);
+    outside.scope = format!("network:{}", NetworkId::generate());
+    for (name, input) in [
+        ("group.scale", f.scale(0)),
+        ("instance.list", f.group.clone()),
+    ] {
+        host.client(outside.clone()).denied(name, input).await;
+    }
+    let before = f.node.poll(&host).await;
+    for (field, invalid) in [
+        ("distro", json!("unknown")),
+        ("protocol", json!(1)),
+        ("pack", json!(atoll_store::BlobId::digest(b"absent"))),
+    ] {
+        let mut publication = f.template.clone();
+        publication["manifest"][field] = invalid;
+        let error = host
+            .operator()
+            .preview("template.publish", publication)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.field_paths().iter().any(|path| path.ends_with(field)));
+    }
+    assert_eq!(f.node.poll(&host).await, before);
+}

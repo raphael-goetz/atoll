@@ -3,17 +3,19 @@
 
 use std::marker::PhantomData;
 
-use atoll_store::{ReadTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{
     Generator, MapEdit, MapId, MapMetadata, MapRecord, MapStore, PreparedEdit, UploadId, WorldError,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
     Risk, WriteServices, encode,
+    jobs::{JobOperation, JobRef, Step},
 };
 
 fn maps(ctx: &Context) -> Result<MapStore, ApiError> {
@@ -23,7 +25,7 @@ fn maps(ctx: &Context) -> Result<MapStore, ApiError> {
 // Never echo input-derived archive or filesystem paths in a wire diagnostic.
 fn diagnostic(error: WorldError) -> ApiError {
     if let WorldError::Invalid { path, reason } = &error
-        && matches!(path.as_str(), "name" | "category")
+        && matches!(path.as_str(), "name" | "category" | "upload")
     {
         let mut error = ApiError::new(ErrorCode::InvalidInput, *reason);
         error.details = serde_json::json!({ "path": path });
@@ -32,14 +34,14 @@ fn diagnostic(error: WorldError) -> ApiError {
     error.into()
 }
 
-trait Edit: DeserializeOwned + JsonSchema + Clone + Into<MapEdit> + Send + 'static {
+trait Edit: DeserializeOwned + Serialize + JsonSchema + Clone + Into<MapEdit> + Send + 'static {
     const NAME: &'static str;
     const SUMMARY: &'static str;
 }
 
 macro_rules! edit {
     ($variant:ident, $name:literal, $summary:literal, { $($field:ident: $ty:ty),+ }) => {
-        #[derive(Clone, Deserialize, JsonSchema)]
+        #[derive(Clone, Deserialize, Serialize, JsonSchema)]
         #[serde(deny_unknown_fields)]
         struct $variant {
             $($field: $ty),+
@@ -61,7 +63,7 @@ macro_rules! edit {
 edit!(Create, "map.create", "Create a void or flat map with a main branch", {
     name: String, category: Option<String>, generator: Generator
 });
-edit!(Import, "map.import", "Import a verified Anvil upload and consume its scoped handle", {
+edit!(Import, "map.import", "Queue verification and import of a scoped Anvil upload", {
     name: String, category: Option<String>, upload: UploadId
 });
 edit!(CloneMap, "map.clone", "Copy a branch into a new independent map", {
@@ -90,11 +92,31 @@ impl<I: Edit> Operation for Change<I> {
     const IDEMPOTENT: bool = false;
 }
 
-// A committed import has already consumed its upload. Keep preparation errors
-// until apply so a retry can first return the registry's authorized receipt.
+fn preview_edit(
+    ctx: &Context,
+    edit: MapEdit,
+    tx: &impl ReadTransaction,
+) -> Result<Preview, ApiError> {
+    let observed = edit.observe(tx, &ctx.principal.scope).map_err(diagnostic)?;
+    Ok(Preview {
+        observed: encode(&observed)?,
+        impact: Impact {
+            changes: encode(edit)?,
+            resources: observed.map.into_iter().map(|id| id.to_string()).collect(),
+            ..Impact::default()
+        },
+    })
+}
+
+// A retry may see a changed source. Defer preparation errors so the registry
+// can first return an authorized receipt for an already committed edit.
 struct Staging(Result<PreparedEdit, ApiError>);
 
 impl<I: Edit> Mutation for Change<I> {
+    fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
+        encode(input)
+    }
+
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         let edit: MapEdit = input.clone().into();
         let staged = edit
@@ -109,16 +131,7 @@ impl<I: Edit> Mutation for Change<I> {
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let edit: MapEdit = input.clone().into();
-        let observed = edit.observe(tx, &ctx.principal.scope).map_err(diagnostic)?;
-        Ok(Preview {
-            observed: encode(&observed)?,
-            impact: Impact {
-                changes: encode(edit)?,
-                resources: observed.map.into_iter().map(|id| id.to_string()).collect(),
-                ..Impact::default()
-            },
-        })
+        preview_edit(ctx, input.clone().into(), tx)
     }
 
     fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<MapRecord, ApiError> {
@@ -133,6 +146,70 @@ impl<I: Edit> Mutation for Change<I> {
     fn audit_target(output: &MapRecord, _: &Impact) -> String {
         output.id.to_string()
     }
+}
+
+struct ImportJob;
+
+impl Operation for ImportJob {
+    type Input = Import;
+    type Output = JobRef;
+    const NAME: &'static str = Import::NAME;
+    // Version 1 returned a MapRecord synchronously. Its plans and receipts
+    // cannot be reused as job admissions.
+    const VERSION: u32 = 2;
+    const SUMMARY: &'static str = Import::SUMMARY;
+    const DESCRIPTION: &'static str =
+        "Poll job.get for the published revision. The upload is consumed only on success.";
+    const CAPABILITY: &'static str = "maps.write";
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = false;
+}
+
+impl JobOperation for ImportJob {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &Import,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        preview_edit(ctx, input.clone().into(), tx)
+    }
+
+    fn step(&self, ctx: &Context, input: &Import, checkpoint: Value) -> Result<Step, ApiError> {
+        let previous = serde_json::from_value(checkpoint).map_err(|_| invalid_checkpoint())?;
+        let (check, percent) =
+            maps(ctx)?.check_upload(&ctx.principal.scope, input.upload, previous)?;
+        let checkpoint = encode(check)?;
+        if percent == 100 {
+            Ok(Step::Ready(checkpoint))
+        } else {
+            Ok(Step::Progress {
+                percent,
+                checkpoint,
+            })
+        }
+    }
+
+    fn publish(
+        &self,
+        ctx: &Context,
+        input: &Import,
+        ready: Value,
+        tx: &mut WriteTx,
+    ) -> Result<Option<BlobId>, ApiError> {
+        let check = serde_json::from_value(ready).map_err(|_| invalid_checkpoint())?;
+        let map = MapEdit::from(input.clone()).commit_upload(
+            &maps(ctx)?,
+            tx,
+            &ctx.principal.scope,
+            check,
+        )?;
+        Ok(Some(map.revision("main")?))
+    }
+}
+
+fn invalid_checkpoint() -> ApiError {
+    ApiError::new(ErrorCode::Internal, "Invalid map import checkpoint")
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -210,7 +287,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(ListMaps)?;
     registry.register_read(ReadMetadata)?;
     registry.register_mutation(Change::<Create>(PhantomData))?;
-    registry.register_mutation(Change::<Import>(PhantomData))?;
+    registry.register_job(ImportJob)?;
     registry.register_mutation(Change::<CloneMap>(PhantomData))?;
     registry.register_mutation(Change::<Rename>(PhantomData))?;
     registry.register_mutation(Change::<Archive>(PhantomData))?;

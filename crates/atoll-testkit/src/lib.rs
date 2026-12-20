@@ -1,6 +1,8 @@
-//! Headless Java clients for testing an offline Atoll server.
+//! Headless Java clients for testing Atoll servers and proxies.
 //!
 //! [`Bot::connect`] waits for play login and the first confirmed position.
+//! [`Bot::connect_encrypted`] also performs the online key exchange with a
+//! test session service. Neither path contacts an external account service.
 //! While a bot is idle it keeps reading the socket and answering the server.
 //! [`Bot::wait_for`] consumes events in order, including events queued during
 //! login. Offline chat may include the server's formatting and player name.
@@ -47,7 +49,7 @@ use uuid::Uuid;
 
 pub use atoll_wire::PROTOCOL_VERSION;
 
-/// Offline identity and connection settings.
+/// Player identity and connection settings.
 #[derive(Clone, Debug)]
 pub struct BotOptions {
     /// Player name sent at login.
@@ -159,6 +161,7 @@ pub enum BotEvent {
 #[must_use = "dropping the bot closes its connection"]
 pub struct Bot {
     uuid: Uuid,
+    compression: Option<usize>,
     entity_id: i32,
     position: watch::Receiver<[f64; 3]>,
     actions: mpsc::Sender<Action>,
@@ -169,9 +172,36 @@ pub struct Bot {
 impl Bot {
     /// Connect to an offline Java listener and enter play.
     pub async fn connect(addr: SocketAddr, options: BotOptions) -> Result<Self, BotError> {
-        timeout(options.connect_timeout, session::connect(addr, &options))
-            .await
-            .map_err(|_| BotError::Timeout(options.connect_timeout))?
+        Self::connect_inner(addr, options, None::<fn(&str)>).await
+    }
+
+    /// Require the pinned encrypted login and enter play. The callback registers
+    /// the session digest with an in-process verifier before the client sends
+    /// its key response. This simulates the client's session join without credentials.
+    pub async fn connect_encrypted(
+        addr: SocketAddr,
+        options: BotOptions,
+        join: impl FnOnce(&str),
+    ) -> Result<Self, BotError> {
+        Self::connect_inner(addr, options, Some(join)).await
+    }
+
+    async fn connect_inner(
+        addr: SocketAddr,
+        options: BotOptions,
+        join: Option<impl FnOnce(&str)>,
+    ) -> Result<Self, BotError> {
+        timeout(
+            options.connect_timeout,
+            session::connect(addr, &options, join),
+        )
+        .await
+        .map_err(|_| BotError::Timeout(options.connect_timeout))?
+    }
+
+    /// Negotiated compression threshold in bytes, or `None` if disabled.
+    pub fn compression_threshold(&self) -> Option<usize> {
+        self.compression
     }
 
     /// The server-assigned profile ID.

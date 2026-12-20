@@ -1,0 +1,155 @@
+# Control plane v0
+
+The installation catalog from `atoll_auth::registry()` includes the contracts
+in [atoll-ops](../atoll-ops/src/control.rs). The authenticated API, remote CLI
+and [MCP profiles](../../docs/architecture/ai.md) dispatch the same calls.
+See the [API guide](../../docs/api/README.md) for authentication and scope headers.
+
+## Operations
+
+| Grant | Operations | Boundary |
+| --- | --- | --- |
+| `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
+| `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
+| `network.scale` | `group.scale`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
+| `node.assignments` | `node.assignments` | Enrolled credential and exact network |
+| `node.report` | `node.report` | Enrolled credential, exact network and assigned lifetime |
+
+## Review and apply
+
+All writes use the registry's dry-run, plan and apply modes. Review the
+impact, then apply with the original input and plan ID. Keep the same
+idempotency key for retries. Each receipt confirms a committed change to
+desired state or an observation. For scale, drain and stop, track the actual
+process through `instance.list`. The node acts on persisted assignments.
+The registry's [job queue](../../docs/architecture/operations.md#queue-long-running-work)
+is for long-running work performed by a control host worker.
+
+Explicit stops and changes to groups in protected environments require staff
+confirmation with `ops.production`. The names `prod` and `production` are always
+protected. Mark any other live environment with `production: true` when creating it.
+
+An agent's grants are limited by the issuer's current roles, the delegation
+and the installation and scope policies. Only enrolled nodes can poll or report.
+For a protected agent request, a staff reviewer in the same scope inspects
+`plan.get` and confirms the plan ID and digest through `plan.approve`. The
+reviewer needs `plans.read`, `plans.approve`, `ops.production` and the original
+operation grant. The agent can then apply the confirmed plan. See the
+[review workflow](../../docs/architecture/ai.md#authority-and-review).
+
+Use ordered batches for independent changes. A placement plan binds the
+network's desired and observed revisions. If an earlier step changes these
+revisions, inspect the committed receipts and replan against the new state.
+
+## Bring up a desired group
+
+1. Create a network with a unique name and a `budget` in `cpu_millis` and
+   `memory_mib`. One CPU is 1000 units. Optional `headroom` uses the same
+   units. Include the returned `network_id` (the network's `id`) in subsequent
+   calls. Create its deployment environment by name. This registers a deployment
+   target independently of Kraken's publication heads.
+2. Issue a network-scoped Node credential through `token.create` with the two
+   node grants. Register its non-secret `credential_id`, a unique host name,
+   `capacity`, optional `headroom` and inclusive `ports` intervals with
+   `first` and `last`. Optionally include `monthly_cost_cents` in euro cents.
+   A cordon blocks new placements. Existing assignments continue to run.
+3. Create a named template. Stage the executable, configuration and optional
+   artifacts in the control store's blob service. Publish with `template_id`
+   and a `manifest` containing the BLAKE3 pins `runtime_digest` and
+   `configuration`, Java `protocol` 779, `distro`, `resources` and `capacity`.
+   Every revision is retained. Include [control's retained blobs](src/repository.rs)
+   and each network's Kraken roots in any GC job. Staging and artifact transfer
+   are host responsibilities.
+4. Use the template ID and one-based revision to create the group. For example,
+   the following input assumes the network, environment and template exist.
+   Replace the synthetic IDs with the IDs from the preceding calls.
+
+```json
+{
+  "network_id": "net_01J00000000000000000000000",
+  "name": "hub",
+  "environment": "dev",
+  "kind": "lobby",
+  "template_id": "tpl_01J00000000000000000000000",
+  "revision": 1,
+  "policy": {"fixed": {"replicas": 1}}
+}
+```
+
+[Manifest validation](src/manifest.rs) checks the selected profile, world
+policy, required capabilities and artifacts. The initial profiles are proxy,
+limbo, lobby, game (also minigame), arena, build, survival and dev. The default
+world policy is `read_only`. Build and survival require `writable`. Game and
+arena also support `copy_on_write`. A `content_release` names an immutable
+Kraken release in this network with a matching distro or the default target.
+Explicit `game`, `pack` and `map` digests must match any corresponding named
+release outputs. The published `capacity` defines the limits for `players`,
+`matches`, `exclusive_rounds` and named `custom` counters. Both group and runtime
+assertions must match these limits.
+
+## Reconciliation and cost
+
+Each group has one externally tagged [policy](src/model.rs). Set
+`{"fixed":{"replicas":2}}` or `{"ready_buffer":{"ready":1,"max":4}}`.
+The latter targets allocated processes plus the free buffer, capped at
+`max`. The v0 bound is 4096 replicas per group. `group.scale` takes
+`network_id`, `group_id` and `replicas`. Supplying a future UTC `expires_at`
+temporarily overrides the policy. Without an expiry it changes a fixed policy
+and clears its override. Ready-buffer overrides always require an expiry.
+
+Group creation and scaling reconcile in the same commit. Call
+`group.reconcile` with the network and group IDs after demand changes, a
+confirmed exit or override expiry. A host should schedule this call at expiry
+and after observations that change demand. V0 supplies the deterministic
+decision and operation. It runs no background scheduler or child supervisor.
+
+[Placement](src/planner.rs) considers every group's nonterminal reservations.
+It scans eligible hosts in stable ID order, assigning the first free port.
+Each profile reserves the full `resources.startup` peak through starting,
+then `resources.steady` through exit. Both node and network budgets include
+headroom. Draining and saving hold their port and resources. A stale report
+can neither free resources nor add routable capacity.
+
+The plan's `impact.changes` includes the target, generation-specific actions,
+before and after capacity, blocked steps and incremental monthly cents.
+Only free ready instances contribute ready capacity. A blocked request shows
+the feasible prefix for diagnosis and fails apply atomically. Fixed host
+charges stay constant when processes start or stop. Affected hosts with no
+price produce an unknown estimate. V0 never purchases or terminates a host.
+
+## Contract for the node agent
+
+Use [Poll, Assignments and Work](src/queries.rs) and [Report](src/commands.rs)
+as the Rust wire types. Authenticate as the node on both operations.
+
+1. Poll with `network_id`, `node_id` and optionally `after`. On startup, omit
+   the cursor to receive a complete snapshot. A matching cursor returns
+   `unchanged: true`. Otherwise replace the local snapshot, including when
+   the assignment list is empty. Persist the returned snapshot generation
+   only after processing all assignments.
+2. Key each child by instance ID and process generation. For `run`, adopt
+   an existing matching process or reserve the assigned port, verify the
+   pinned manifest and start once. Never infer a new lifetime from a new
+   poll cursor. The cursor also advances on other changes in this network.
+3. Plan and apply a report with `network_id`, `node_id`, `instance_id`,
+   process `generation`, `phase` and a short `reason` code (1–48 lowercase
+   ASCII letters, digits, hyphens or underscores). On conflict, refresh the
+   snapshot and replan against the current instruction. The controller records
+   the time. Repeating the same observation adds no duplicate transition.
+4. The controller records pending and assigned. Report preparing, starting,
+   then ready. Ready and allocated can alternate. On drain, close admissions,
+   finish work and report draining. On stop, cancel an unfinished start or
+   shut down the process. Report saving for checkpoints and stopped only
+   after exit. Failed means launch failed or abnormal exit was confirmed.
+   Terminal generations disappear from polls and remain in `instance.list`.
+5. To move a replica, cordon its source, drain and confirm exit, then reconcile
+   its group. A replacement reuses a retired logical replica with a higher
+   generation. The network, group and published manifest remain unchanged.
+   Explicit shutdown leaves the group's policy intact. Scale down to reduce
+   the desired count permanently.
+
+The [fake-node acceptance tests](../atoll-ops/tests/control.rs) exercise
+restart, concurrent plans, node isolation and migration through the registry.
+The [delegation test](../atoll-auth/tests/control.rs) covers staff review of
+production scale, drain and stop plans and withdrawal of the agent's project grant.
+The [pure tests](tests/reconcile.rs) cover startup, headroom and override timing.

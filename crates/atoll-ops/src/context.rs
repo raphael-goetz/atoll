@@ -35,6 +35,16 @@ pub enum PrincipalKind {
 /// Recheck the live credential and grants, using the supplied transaction
 /// during apply. Implementations must also bind the original subject and scope.
 pub trait Authority: Send + Sync + 'static {
+    /// Opaque rotation marker, never the secret or its verifier.
+    fn generation(&self) -> Option<String> {
+        None
+    }
+
+    /// Revision of the policy ceiling applied to this credential.
+    fn policy_revision(&self) -> String {
+        String::new()
+    }
+
     /// Reject changed, expired or revoked authority.
     fn check(
         &self,
@@ -112,6 +122,19 @@ impl Principal {
         self.credential
     }
 
+    /// Non-secret generation label for binding durable work to a credential.
+    pub fn generation(&self) -> Option<String> {
+        self.authority.as_ref().and_then(|a| a.generation())
+    }
+
+    /// Policy version associated with this authenticated request.
+    pub fn policy_revision(&self) -> String {
+        self.authority
+            .as_ref()
+            .map(|a| a.policy_revision())
+            .unwrap_or_default()
+    }
+
     /// Check an exact capability. There are no implicit administrator grants.
     pub fn allows(&self, capability: &str) -> bool {
         self.authorize(capability, None).is_ok()
@@ -154,6 +177,7 @@ pub struct Context {
     pub deadline: Instant,
     services: Arc<Services>,
     pub(crate) approval: Option<Approval>,
+    pub(crate) committing: Option<(PlanId, String)>,
     pub(crate) operation_count: usize,
 }
 
@@ -166,6 +190,7 @@ impl Context {
             deadline: Instant::now() + Duration::from_secs(30),
             services: Arc::default(),
             approval: None,
+            committing: None,
             operation_count: 0,
         }
     }
@@ -204,6 +229,13 @@ impl Context {
             services: self.services.clone(),
             ..Self::new(self.principal.clone())
         }
+    }
+
+    /// Verified plan identity available only inside the mutation commit.
+    pub fn committing_plan(&self) -> Option<(PlanId, &str)> {
+        self.committing
+            .as_ref()
+            .map(|(id, digest)| (*id, digest.as_str()))
     }
 
     /// Attach or replace a service keyed by its concrete Rust type.

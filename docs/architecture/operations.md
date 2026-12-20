@@ -48,7 +48,9 @@ fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
 
 Call `register(&mut registry)?` in `Registry::standard` alongside `system.info`.
 The control host uses `atoll_auth::registry()` to add the identity contracts
-and their domain handlers. See
+and [control-plane operations](../../crates/atoll-control/README.md).
+The control handlers in `atoll-ops` translate the principal's exact scope and
+delegate scheduling and lifecycle decisions to `atoll-control`. See
 [crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
 for bootstrap, credential exchange and scoped request construction.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The
@@ -59,11 +61,11 @@ Rebuild and compare the following calls with the same principal.
 | --- | --- |
 | CLI | `atoll system version --labeled` or `atoll ops call system.version --input '{"labeled":true}'` |
 | REST | `POST /v1/operations/system.version` with `{"input":{"labeled":true}}` on the host's `atoll_api::Api::router` |
-| MCP | Start `atoll mcp` and call `system_version` with `{"labeled":true}` |
+| MCP | Start `atoll mcp --profile build` with an [authenticated profile](ai.md) and call `system_version` with `{"labeled":true}` |
 
 Use `atoll ops describe system.version` to check both schemas. For nested inputs,
 `--input @file.json` reads a file and `--input -` reads stdin. MCP wraps inputs
-that would collide with `mode` or `plan_id` under `input`.
+that would collide with `mode`, `plan_id` or `cursor` under `input`.
 
 ## Changes that require a plan
 
@@ -91,10 +93,53 @@ shared client contract.
 
 For an example with large immutable inputs, see the
 [map operations and upload flow](../../crates/atoll-world/README.md).
-The import operation accepts an opaque upload ID in the caller's scope.
-The host verifies the uploaded world before the catalog transaction. Apply
-rechecks the scoped upload, source revision and collection fence, then
-consumes the upload with the new branch, audit, receipt and outbox record.
+The host validates the world and pins its immutable objects under a scoped
+upload ID. Applying a `map.import` plan queues a durable job and returns a
+`JobRef`. The worker verifies batches of objects outside the write transaction.
+Publication rechecks the initiating credential, scoped upload, source revision
+and collection fence. It consumes the upload in the same transaction as the
+new branch, job completion, audit and outbox record. Cancellation leaves the
+upload available for another plan.
+
+The registry sorts JSON object keys recursively for fingerprints. Override
+`Mutation::normalized_input` to serialize typed defaults and aliases
+consistently. Include every field that could affect execution. Keep secret
+material out of impact summaries. Mark secret inputs with `SENSITIVE_INPUT`
+and non-replayable credentials with `ONE_TIME_OUTPUT`. Neither is available
+through MCP or the public plan index.
+
+Use `HUMAN_CONFIRMATION` for protected operations beyond the built-in risk
+and capability checks. A staff session can confirm another credential's
+pending proposal with `plan.approve`. The host supplies `ReviewerAuthority`
+to verify the recorded staff session again in the apply transaction.
+See [agent review and ordered batches](ai.md#authority-and-review).
+
+The map catalog exposes reversible edits. `map.archive` retains all branch
+heads and can be undone. Deletion and shared blob collection are outside the
+registry. Any future destructive or production map operation must use the
+corresponding risk classification for staff confirmation and `ops.production`.
+
+## Queue long-running work
+
+Implement `Operation<Output = JobRef>` and `atoll_ops::jobs::JobOperation`.
+Use `Registry::register_job` instead of registering a synchronous mutation.
+
+1. Make the input round-trip through Serde. Keep secrets out of the input
+   and private checkpoint. Describe the final effects in `preview`, including
+   revisions, evidence and artifact pins in `observed`.
+2. Run one bounded, replayable computation in `step`. Return
+   `Step::Progress { percent, checkpoint }` to resume on another lease or
+   `Step::Ready(value)` to request publication. A worker can lose its lease
+   mid-step, so never publish or charge from this method.
+3. Use only the supplied transaction in `publish`. The worker fences stale
+   leases, rechecks authority and the preview, and commits the terminal row,
+   audit and outbox atomically. Stage external effects through the outbox.
+
+The API host and standalone MCP process run `Registry::run_jobs` with
+`Authenticator::job_context` to restore the exact initiating credential
+without extending its lifetime. A custom host must install its domain
+services on the restored context too. See the [resumable test operation](../../crates/atoll-ops/src/jobs/tests.rs)
+and [job API](../api/README.md).
 
 ## HTTP and browser clients
 

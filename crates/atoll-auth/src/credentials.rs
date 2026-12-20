@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 use atoll_ops::{
     Authority, Context, Preview, Principal, PrincipalKind,
     auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken},
+    control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp, TokenId};
@@ -16,7 +17,7 @@ use subtle::ConstantTimeEq;
 use crate::{
     AccountState, Authenticator, Issued, Scope, Service, Source, TokenInfo, TokenKind,
     accounts::{ACCOUNTS, HANDLES, PASSWORDS, account, validate_scope},
-    denied, forbidden, global_staff, invalid, password, preview, record_exchange, roles,
+    agent, denied, forbidden, global_staff, invalid, password, preview, record_exchange, roles,
 };
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -55,6 +56,14 @@ fn audience(kind: TokenKind) -> PrincipalKind {
     }
 }
 
+fn node_grant(grant: &str) -> bool {
+    matches!(grant, NODE_ASSIGNMENTS | NODE_REPORT)
+}
+
+fn scoped_node(kind: TokenKind, scope: Option<&Scope>) -> bool {
+    kind == TokenKind::Node && matches!(scope, Some(Scope::Network(_)))
+}
+
 fn prefix(kind: PrincipalKind) -> Result<&'static str, ApiError> {
     match kind {
         PrincipalKind::Staff => Ok("atl_session_"),
@@ -66,13 +75,35 @@ fn prefix(kind: PrincipalKind) -> Result<&'static str, ApiError> {
     }
 }
 
-fn scope_key(scope: Option<&Scope>) -> String {
+pub(super) fn scope_key(scope: Option<&Scope>) -> String {
     match scope {
         None => "local".into(),
         Some(Scope::Network(id)) => format!("network:{id}"),
         Some(Scope::Group(id)) => format!("group:{id}"),
         Some(Scope::Namespace(name)) => format!("namespace:{name}"),
     }
+}
+
+// Durable work stores the canonical, already-authorized principal boundary.
+// Never fall back to the installation scope on missing or malformed data.
+fn parse_scope(key: &str) -> Result<Option<Scope>, ApiError> {
+    let scope = match key.split_once(':') {
+        None if key == "local" => None,
+        Some(("network", id)) => Some(Scope::Network(id.parse().map_err(|_| denied())?)),
+        Some(("group", id)) => Some(Scope::Group(id.parse().map_err(|_| denied())?)),
+        Some(("namespace", name)) => Some(Scope::Namespace(name.into())),
+        _ => return Err(denied()),
+    };
+    validate_scope(scope.as_ref())?;
+    if scope_key(scope.as_ref()) != key {
+        return Err(denied());
+    }
+    Ok(scope)
+}
+
+fn generation(verifier: &[u8; 32]) -> String {
+    let bytes = blake3::derive_key("atoll credential generation v1", verifier);
+    blake3::Hash::from_bytes(bytes).to_hex().to_string()
 }
 
 fn expiry(now: Timestamp, duration: Duration) -> Result<Timestamp, ApiError> {
@@ -119,7 +150,8 @@ impl Credential {
         tx: &impl ReadTransaction,
         scope: Option<&Scope>,
         now: Timestamp,
-    ) -> Result<BTreeSet<String>, ApiError> {
+        mcp: bool,
+    ) -> Result<(BTreeSet<String>, String), ApiError> {
         if self.revoked_at.is_some() || self.expires_at <= now {
             return Err(denied());
         }
@@ -132,11 +164,28 @@ impl Credential {
         if self.delegation.is_some() || !matches!(scope, Some(Scope::Network(_))) {
             grants.retain(|grant| !grant.starts_with("players."));
         }
+        // Staff may delegate these grants but only an explicitly scoped node
+        // credential can discover or exercise them. Check the stored boundary
+        // even when a caller supplies a network scope on the current request.
+        if !self
+            .delegation
+            .as_ref()
+            .is_some_and(|d| scoped_node(d.kind, d.scope.as_ref()))
+        {
+            grants.retain(|grant| !node_grant(grant));
+        }
+        let mut policy_revision = String::new();
         if let Some(delegation) = &self.delegation {
-            if delegation.scope.is_some() && delegation.scope.as_ref() != scope {
+            // A local agent token cannot be presented as a scoped remote one.
+            if (delegation.kind == TokenKind::Agent || delegation.scope.is_some())
+                && delegation.scope.as_ref() != scope
+            {
                 return Err(forbidden());
             }
-            grants.retain(|grant| delegation.capabilities.contains(grant));
+            grants.retain(|g| agent::delegable(g) && delegation.capabilities.contains(g));
+            if mcp || delegation.kind == TokenKind::Agent {
+                policy_revision = agent::restrict(tx, scope, &mut grants)?;
+            }
         } else {
             grants.insert("auth.logout".into());
             if scope.is_some() {
@@ -145,7 +194,28 @@ impl Credential {
                 });
             }
         }
-        Ok(grants)
+        Ok((grants, policy_revision))
+    }
+
+    fn principal(
+        &self,
+        store: &Store,
+        tx: &impl ReadTransaction,
+        scope: Option<Scope>,
+        now: Timestamp,
+        mcp: bool,
+    ) -> Result<Principal, ApiError> {
+        let (grants, policy_revision) = self.grants(tx, scope.as_ref(), now, mcp)?;
+        let mut principal = Principal::new(self.issuer.to_string(), grants);
+        principal.scope = scope_key(scope.as_ref());
+        let proof = Proof {
+            store: store.clone(),
+            id: self.id,
+            generation: self.verifier,
+            scope,
+            policy_revision,
+        };
+        Ok(principal.authenticated(self.kind(), self.id, proof))
     }
 
     fn touch(&mut self, now: Timestamp) -> Result<(), ApiError> {
@@ -180,6 +250,7 @@ struct Proof {
     id: TokenId,
     generation: [u8; 32],
     scope: Option<Scope>,
+    policy_revision: String,
 }
 
 impl Proof {
@@ -197,10 +268,13 @@ impl Proof {
         {
             return Err(denied());
         }
-        if !row
-            .grants(tx, self.scope.as_ref(), Timestamp::now())?
-            .contains(capability)
-        {
+        let (grants, revision) = row.grants(
+            tx,
+            self.scope.as_ref(),
+            Timestamp::now(),
+            !self.policy_revision.is_empty(),
+        )?;
+        if self.policy_revision != revision || !grants.contains(capability) {
             return Err(forbidden());
         }
         Ok(())
@@ -208,6 +282,14 @@ impl Proof {
 }
 
 impl Authority for Proof {
+    fn generation(&self) -> Option<String> {
+        Some(generation(&self.generation))
+    }
+
+    fn policy_revision(&self) -> String {
+        self.policy_revision.clone()
+    }
+
     fn check(
         &self,
         principal: &Principal,
@@ -223,15 +305,52 @@ impl Authority for Proof {
     }
 }
 
+impl atoll_ops::ReviewerAuthority for Authenticator {
+    fn verify(
+        &self,
+        tx: &WriteTx,
+        reviewer: &str,
+        credential: TokenId,
+        expected_generation: &str,
+        scope: &str,
+        capability: &str,
+    ) -> Result<(), ApiError> {
+        let session = tx.get(CREDENTIALS, &credential)?.ok_or_else(denied)?.value;
+        if session.kind() != PrincipalKind::Staff
+            || session.issuer.to_string() != reviewer
+            || generation(&session.verifier) != expected_generation
+        {
+            return Err(denied());
+        }
+        let scope = parse_scope(scope)?;
+        let (grants, _) = session.grants(tx, scope.as_ref(), Timestamp::now(), false)?;
+        if !grants.contains(capability) {
+            return Err(forbidden());
+        }
+        Ok(())
+    }
+}
+
+fn validate_format(secret: &str, kind: PrincipalKind) -> Result<(), ApiError> {
+    let suffix = secret.strip_prefix(prefix(kind)?).ok_or_else(denied)?;
+    if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+/// Check the intended audience and shape before forwarding an environment
+/// value to an MCP host. Only the host can authenticate the credential.
+pub fn looks_like_agent_token(secret: &str) -> bool {
+    validate_format(secret, PrincipalKind::Agent).is_ok()
+}
+
 fn resolve(
     tx: &impl ReadTransaction,
     secret: &str,
     kind: PrincipalKind,
 ) -> Result<atoll_store::Record<Credential>, ApiError> {
-    let suffix = secret.strip_prefix(prefix(kind)?).ok_or_else(denied)?;
-    if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(denied());
-    }
+    validate_format(secret, kind)?;
     let id = tx.get(BY_HASH, &lookup(secret))?.ok_or_else(denied)?.value;
     let row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?;
     if !bool::from(row.value.verifier.ct_eq(&verifier(secret))) || row.value.kind() != kind {
@@ -249,26 +368,74 @@ impl Authenticator {
         kind: PrincipalKind,
         scope: Option<Scope>,
     ) -> Result<Principal, ApiError> {
+        self.authenticate_for(credential, kind, scope, false)
+    }
+
+    fn authenticate_for(
+        &self,
+        credential: &str,
+        kind: PrincipalKind,
+        scope: Option<Scope>,
+        mcp: bool,
+    ) -> Result<Principal, ApiError> {
         validate_scope(scope.as_ref())?;
         self.store
             .write(|tx| {
                 let mut row = resolve(tx, credential, kind)?;
                 let now = Timestamp::now();
-                let grants = row.value.grants(tx, scope.as_ref(), now)?;
+                let principal = row.value.principal(&self.store, tx, scope, now, mcp)?;
                 row.value.touch(now)?;
                 let c = row.value;
                 tx.put(CREDENTIALS, &c.id, &c, Some(row.version))?;
-                let proof = Proof {
-                    store: self.store.clone(),
-                    id: c.id,
-                    generation: c.verifier,
-                    scope,
-                };
-                let mut principal = Principal::new(c.issuer.to_string(), grants);
-                principal.scope = scope_key(proof.scope.as_ref());
-                Ok(principal.authenticated(kind, c.id, proof))
+                Ok(principal)
             })
             .map_err(|e| self.failure("auth.authenticate", OperationId::generate(), e.into()))
+    }
+
+    /// Resolve a local MCP profile. Apply project policy even when the profile
+    /// supplies a personal API credential, and never accept a staff session.
+    pub fn authenticate_mcp(
+        &self,
+        credential: &str,
+        kind: PrincipalKind,
+        scope: Scope,
+    ) -> Result<Principal, ApiError> {
+        if !matches!(kind, PrincipalKind::Agent | PrincipalKind::Api) {
+            return Err(denied());
+        }
+        self.authenticate_for(credential, kind, Some(scope), true)
+    }
+
+    /// Authenticate the agent audience at the exact scope of a remote MCP request.
+    /// Installation-wide credentials are never valid for this entry point.
+    pub fn authenticate_agent(
+        &self,
+        credential: &str,
+        scope: Scope,
+    ) -> Result<Principal, ApiError> {
+        self.authenticate_mcp(credential, PrincipalKind::Agent, scope)
+    }
+
+    /// Restore the original credential for trusted, persisted job work without
+    /// extending its lifetime. Never supply an owner from transport input.
+    pub fn job_context(&self, owner: &atoll_ops::jobs::JobOwner) -> Result<Context, ApiError> {
+        let credential = owner.credential.ok_or_else(denied)?;
+        let scope = parse_scope(&owner.scope)?;
+        let principal = self.store.read(|tx| {
+            let row = tx.get(CREDENTIALS, &credential)?.ok_or_else(denied)?.value;
+            let principal = row.principal(
+                &self.store,
+                tx,
+                scope,
+                Timestamp::now(),
+                !owner.policy_revision.is_empty(),
+            )?;
+            if atoll_ops::jobs::JobOwner::from(&principal) != *owner {
+                return Err(denied().into());
+            }
+            Ok(principal)
+        })?;
+        Ok(self.context(principal))
     }
 
     /// Replace a session secret atomically. Old bearer values and principals
@@ -279,7 +446,7 @@ impl Authenticator {
             .write(|tx| {
                 let mut row = resolve(tx, credential, PrincipalKind::Staff)?;
                 let now = Timestamp::now();
-                row.value.grants(tx, None, now)?;
+                row.value.grants(tx, None, now, false)?;
                 row.value.touch(now)?;
                 tx.delete(BY_HASH, &lookup(credential), None)?;
                 let issued = row.value.issue(tx, row.version)?;
@@ -486,20 +653,23 @@ impl Change<CreateToken> for Service {
             ));
         }
         let row = account(state, issuer)?;
-        let grants = roles::grants(state, &row.value.assignments, input.scope.as_ref())?;
+        let mut grants = roles::grants(state, &row.value.assignments, input.scope.as_ref())?;
+        let policy = if input.kind == TokenKind::Agent {
+            Some(agent::restrict(state, input.scope.as_ref(), &mut grants)?)
+        } else {
+            None
+        };
         if !input.capabilities.is_subset(&grants)
             || input.capabilities.iter().any(|grant| {
-                grant.starts_with("auth.")
-                    || grant.starts_with("audit.")
-                    || grant.starts_with("players.")
-                    || grant == "ops.production"
+                !agent::delegable(grant)
+                    || (node_grant(grant) && !scoped_node(input.kind, input.scope.as_ref()))
             })
         {
             return Err(forbidden());
         }
         Ok(preview(
             issuer,
-            row.version,
+            json!({"issuer":row.version, "agent_policy":policy}),
             json!({
                 "kind":input.kind, "label":input.label, "scope":input.scope,
                 "capabilities":input.capabilities, "expires_at":input.expires_at,
@@ -642,7 +812,7 @@ mod tests {
             .unwrap()
             .read(|tx| {
                 assert_eq!(
-                    credential.grants(tx, None, end).unwrap_err().code,
+                    credential.grants(tx, None, end, false).unwrap_err().code,
                     ErrorCode::Unauthorized
                 );
                 Ok(())

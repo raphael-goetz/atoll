@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{BlobId, ReadTransaction, Record, Storage, Table, WriteTransaction, WriteTx};
+use atoll_types::OperationId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,17 @@ const MAPS: Table<(String, MapId), MapRecord> = Table::new("world.maps", 1);
 const BY_SCOPE: Table<str, BTreeSet<MapId>> = Table::new("world.by_scope", 1);
 const SCOPES: Table<(), BTreeSet<String>> = Table::new("world.scopes", 1);
 const UPLOADS: Table<str, BTreeMap<UploadId, BlobId>> = Table::new("world.uploads", 1);
+// Only the trusted worker sees these batch IDs. The job checkpoint stays
+// constant-sized even when the upload contains hundreds of thousands of blobs.
+const CHECKS: Table<UploadId, Vec<OperationId>> = Table::new("world.upload_checks", 1);
+const BATCHES: Table<OperationId, Vec<BlobId>> = Table::new("world.upload_batches", 1);
+
+/// Private worker checkpoint. Never accept this value from a caller.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct UploadCheck {
+    epoch: OperationId,
+    completed: OperationId,
+}
 
 fn index_scope(tx: &mut WriteTx, scope: &str) -> Result<()> {
     let mut scopes = tx
@@ -146,8 +158,19 @@ impl MapStore {
     /// opaque handle and consumes it atomically with the new catalog entry.
     pub fn stage_upload(&self, scope: &str, prepared: &Prepared) -> Result<UploadId> {
         let id = UploadId::generate();
+        let objects = self.upload_objects(prepared.id())?;
+        // A job can checkpoint at each integer percentage below 100. Keep
+        // small uploads in one step and spread large ones over at most 100.
+        let batch_size = objects.len().div_ceil(100).max(64);
         self.store.write(|tx| {
             prepared.check(tx)?;
+            let mut batches = Vec::new();
+            for batch in objects.chunks(batch_size) {
+                let part = OperationId::generate();
+                tx.put(BATCHES, &part, &batch.to_vec(), Some(0))?;
+                batches.push(part);
+            }
+            tx.put(CHECKS, &id, &batches, Some(0))?;
             index_scope(tx, scope)?;
             let mut uploads = tx
                 .get(UPLOADS, scope)?
@@ -158,6 +181,52 @@ impl MapStore {
             Ok(())
         })?;
         Ok(id)
+    }
+
+    /// Recheck one batch of an already validated upload outside the writer
+    /// lock. Replay with the same private checkpoint is side-effect free.
+    /// A percentage of 100 means the check can be submitted for publication.
+    pub fn check_upload(
+        &self,
+        scope: &str,
+        upload: UploadId,
+        previous: Option<UploadCheck>,
+    ) -> Result<(UploadCheck, u8)> {
+        let (cursor, percent, objects) = self.store.read(|tx| {
+            if !tx
+                .get(UPLOADS, scope)?
+                .is_some_and(|row| row.value.contains_key(&upload))
+            {
+                return Err(WorldError::NotFound.into());
+            }
+            let epoch = tx
+                .get(crate::snapshot::EPOCH, &())?
+                .ok_or(WorldError::Conflict)?
+                .value;
+            let batches = tx.get(CHECKS, &upload)?.ok_or(WorldError::Conflict)?.value;
+            let index = match previous {
+                None => 0,
+                Some(cursor) if cursor.epoch == epoch => {
+                    batches
+                        .iter()
+                        .position(|&id| id == cursor.completed)
+                        .ok_or(WorldError::Conflict)?
+                        + 1
+                }
+                Some(_) => return Err(WorldError::Conflict.into()),
+            };
+            let completed = *batches.get(index).ok_or(WorldError::Conflict)?;
+            let objects = tx
+                .get(BATCHES, &completed)?
+                .ok_or(WorldError::Conflict)?
+                .value;
+            let percent = ((index + 1) * 100 / batches.len()) as u8;
+            Ok((UploadCheck { epoch, completed }, percent, objects))
+        })?;
+        for object in objects {
+            self.store.blobs().verify(object)?;
+        }
+        Ok((cursor, percent))
     }
 
     /// Drop an abandoned upload's GC pin.
@@ -266,6 +335,12 @@ impl MapStore {
 fn remove_upload(tx: &mut WriteTx, scope: &str, id: UploadId) -> Result<()> {
     let mut row = tx.get(UPLOADS, scope)?.ok_or(WorldError::NotFound)?;
     row.value.remove(&id).ok_or(WorldError::NotFound)?;
+    if let Some(batches) = tx.get(CHECKS, &id)? {
+        for part in batches.value {
+            tx.delete(BATCHES, &part, None)?;
+        }
+        tx.delete(CHECKS, &id, None)?;
+    }
     tx.put(UPLOADS, scope, &row.value, Some(row.version))?;
     Ok(())
 }
@@ -351,6 +426,34 @@ pub struct PreparedEdit {
 }
 
 impl MapEdit {
+    /// Publish an import after the worker finishes the last check for this
+    /// exact upload. The catalog change and removal of the pin and checklist
+    /// participate in the caller's fenced job publication transaction.
+    pub fn commit_upload(
+        self,
+        maps: &MapStore,
+        tx: &mut WriteTx,
+        scope: &str,
+        check: UploadCheck,
+    ) -> Result<MapRecord> {
+        let Self::Import { upload, .. } = &self else {
+            return Err(WorldError::Conflict);
+        };
+        let observed = self.observe(tx, scope)?;
+        let revision = observed.source.ok_or(WorldError::Conflict)?;
+        let batches = tx.get(CHECKS, upload)?.ok_or(WorldError::Conflict)?;
+        if batches.value.last() != Some(&check.completed) {
+            return Err(WorldError::Conflict);
+        }
+        PreparedEdit {
+            edit: self,
+            scope: scope.to_owned(),
+            observed,
+            snapshot: Some(maps.prepared(revision, check.epoch)),
+        }
+        .commit(maps, tx)
+    }
+
     /// Validate arguments and capture all catalog dependencies without writing.
     pub fn observe(&self, tx: &impl ReadTransaction, scope: &str) -> Result<MapObservation> {
         match self {
@@ -383,6 +486,12 @@ impl MapEdit {
             Self::Import { upload, .. } => {
                 let row = tx.get(UPLOADS, scope)?.ok_or(WorldError::NotFound)?;
                 observed.source = Some(*row.value.get(upload).ok_or(WorldError::NotFound)?);
+                if tx.get(CHECKS, upload)?.is_none() {
+                    return Err(crate::invalid(
+                        "upload",
+                        "Restage this upload before importing it",
+                    ));
+                }
                 return Ok(observed);
             }
             Self::CloneMap { map, branch, .. } | Self::Branch { map, branch, .. } => {
@@ -479,6 +588,115 @@ mod tests {
     use super::*;
     use atoll_store::Store;
     use std::time::Duration;
+
+    #[test]
+    fn legacy_uploads_require_restaging_before_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let revision = maps.stage_new(Generator::Flat).unwrap().id();
+        let upload = UploadId::generate();
+        store
+            .write(|tx| {
+                tx.put(UPLOADS, "a", &BTreeMap::from([(upload, revision)]), Some(0))?;
+                Ok(())
+            })
+            .unwrap();
+        let edit = MapEdit::Import {
+            upload,
+            name: "Arena".into(),
+            category: None,
+        };
+        let result = store.read(|tx| Ok(edit.observe(tx, "a"))).unwrap();
+        assert!(matches!(result, Err(WorldError::Invalid { path, .. }) if path == "upload"));
+        maps.discard_upload("a", upload).unwrap();
+    }
+
+    #[test]
+    fn upload_batches_resume_after_restart_and_reject_incomplete_or_stale_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (upload, first) = {
+            let store = Store::open(dir.path()).unwrap();
+            let maps = MapStore::new(store.clone());
+            let mut manifest = maps
+                .manifest(maps.stage_new(Generator::Flat).unwrap().id())
+                .unwrap();
+            for i in 0..70u8 {
+                let blob = store.blobs().put(&[10, 0, 0, 1, 0, 1, b'x', i, 0]).unwrap();
+                manifest.files.insert(format!("data/{i}.dat"), blob);
+            }
+            let staged = maps.finish(manifest).unwrap();
+            let upload = maps.stage_upload("a", &staged).unwrap();
+            let (first, percent) = maps.check_upload("a", upload, None).unwrap();
+            assert!((1..100).contains(&percent));
+            assert!(matches!(
+                maps.check_upload("b", upload, None),
+                Err(WorldError::NotFound)
+            ));
+            (upload, serde_json::to_value(first).unwrap())
+        };
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let first = serde_json::from_value(first).unwrap();
+        let publish = |check| {
+            let edit = MapEdit::Import {
+                upload,
+                name: "Arena".into(),
+                category: None,
+            };
+            store.write(|tx| Ok(edit.commit_upload(&maps, tx, "a", check)?))
+        };
+        assert!(publish(first).is_err());
+        let (last, percent) = maps.check_upload("a", upload, Some(first)).unwrap();
+        assert_eq!(percent, 100);
+        maps.collect(Duration::ZERO, |_, _| Ok(())).unwrap();
+        assert!(matches!(
+            maps.check_upload("a", upload, Some(first)),
+            Err(WorldError::Conflict)
+        ));
+        assert!(publish(last).is_err());
+        assert!(maps.list("a", true).unwrap().is_empty());
+
+        let (first, _) = maps.check_upload("a", upload, None).unwrap();
+        let (last, _) = maps.check_upload("a", upload, Some(first)).unwrap();
+        let batches = store
+            .read(|tx| tx.get(CHECKS, &upload))
+            .unwrap()
+            .unwrap()
+            .value;
+        publish(last).unwrap();
+        assert_eq!(maps.list("a", true).unwrap().len(), 1);
+        store
+            .read(|tx| {
+                assert!(tx.get(CHECKS, &upload)?.is_none());
+                for part in batches {
+                    assert!(tx.get(BATCHES, &part)?.is_none());
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_damaged_dependency_cannot_be_published_from_a_pinned_upload() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let staged = maps.stage_new(Generator::Flat).unwrap();
+        let upload = maps.stage_upload("a", &staged).unwrap();
+        let id = maps.manifest(staged.id()).unwrap().metadata.to_string();
+        std::fs::write(
+            temp.path().join("blobs").join(&id[..2]).join(&id[2..]),
+            b"damaged",
+        )
+        .unwrap();
+        assert!(matches!(
+            maps.check_upload("a", upload, None),
+            Err(WorldError::Blob(_))
+        ));
+        maps.discard_upload("a", upload).unwrap();
+        assert!(store.read(|tx| tx.get(CHECKS, &upload)).unwrap().is_none());
+    }
 
     #[test]
     fn upload_pins_are_scoped_and_an_archived_head_retains_its_history() {

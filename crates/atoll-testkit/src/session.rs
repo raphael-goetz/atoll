@@ -1,11 +1,11 @@
 use std::{collections::HashMap, net::SocketAddr};
 
 use atoll_wire::{
-    ConfigPacket, LoginPacket, PlayPacket, WireError, decode_config, decode_login, decode_play,
-    read_frame, serverbound, write_frame,
+    ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
+    decode_login, decode_play, edge, exchange, serverbound,
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
+    io::BufReader,
     net::{
         TcpStream,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
@@ -16,17 +16,42 @@ use uuid::Uuid;
 
 use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
 
-type Reader = BufReader<OwnedReadHalf>;
+type Reader = FrameReader<BufReader<OwnedReadHalf>>;
+type Writer = FrameWriter<OwnedWriteHalf>;
 
-struct Writer {
-    stream: OwnedWriteHalf,
-    compression: Option<usize>,
-}
-
-impl Writer {
-    async fn send(&mut self, packet: Vec<u8>) -> Result<(), WireError> {
-        write_frame(&mut self.stream, packet, self.compression).await
+async fn encrypt(
+    reader: &mut Reader,
+    writer: &mut Writer,
+    username: &str,
+    join: impl FnOnce(&str),
+) -> Result<(), BotError> {
+    let request = reader.read().await?;
+    if let LoginPacket::Disconnect(reason) = decode_login(&request)? {
+        return Err(BotError::Disconnected(reason));
     }
+    let (salt, server_key) = edge::decode_encryption_request(&request)?;
+    let response = exchange::client_response(username, salt, server_key)?;
+    let keys = response.keys;
+    join(&keys.server_hash);
+    writer
+        .write(edge::encryption_response(
+            &response.public_key,
+            response.signature,
+        )?)
+        .await?;
+
+    let options = reader.read().await?;
+    if options != edge::apply_encryption()? {
+        return Err(match decode_login(&options)? {
+            LoginPacket::Disconnect(reason) => BotError::Disconnected(reason),
+            _ => WireError::Invalid("expected encryption options").into(),
+        });
+    }
+    // Both peers change stream ciphers after the plaintext acknowledgement.
+    writer.write(edge::options_applied()?).await?;
+    reader.set_encryption(&keys.inbound_key, &keys.inbound_iv)?;
+    writer.set_encryption(&keys.outbound_key, &keys.outbound_iv)?;
+    Ok(())
 }
 
 async fn login(
@@ -34,25 +59,33 @@ async fn login(
     options: &BotOptions,
     reader: &mut Reader,
     writer: &mut Writer,
-) -> Result<Uuid, BotError> {
+    join: Option<impl FnOnce(&str)>,
+) -> Result<(Uuid, Option<usize>), BotError> {
     let host = addr.ip().to_string();
     writer
-        .send(serverbound::login_handshake(
+        .write(serverbound::login_handshake(
             &host,
             addr.port(),
             options.protocol,
         )?)
         .await?;
     writer
-        .send(serverbound::login_start(&options.name, Uuid::nil())?)
+        .write(serverbound::login_start(&options.name, Uuid::nil())?)
         .await?;
+    if let Some(join) = join {
+        encrypt(reader, writer, &options.name, join).await?;
+    }
 
     // On protocol 779 the threshold is announced in advance. Even the login
     // acknowledgement is framed without compression.
     let mut threshold = None;
     loop {
-        match decode_login(&read_frame(reader, None).await?)? {
-            LoginPacket::SetCompression(size) => threshold = Some(size),
+        match decode_login(&reader.read().await?)? {
+            LoginPacket::SetCompression(size) => {
+                if threshold.replace(size).is_some() {
+                    return Err(WireError::Invalid("duplicate compression announcement").into());
+                }
+            }
             LoginPacket::EncryptionRequest => return Err(BotError::EncryptionRequired),
             LoginPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             LoginPacket::Success { uuid, compression } => {
@@ -64,43 +97,47 @@ async fn login(
                 if compression != threshold.is_some() {
                     return Err(WireError::Invalid("inconsistent compression negotiation").into());
                 }
-                writer.send(serverbound::login_acknowledged()?).await?;
-                writer.compression = threshold;
-                return Ok(uuid);
+                writer.write(serverbound::login_acknowledged()?).await?;
+                if let Some(size) = threshold {
+                    reader.set_compression(size);
+                    writer.set_compression(size);
+                }
+                return Ok((uuid, threshold));
             }
         }
     }
 }
 
 async fn configure(reader: &mut Reader, writer: &mut Writer) -> Result<(), BotError> {
-    writer.send(serverbound::client_information()?).await?;
+    writer.write(serverbound::client_information()?).await?;
     loop {
-        let frame = read_frame(reader, writer.compression).await?;
+        let frame = reader.read().await?;
         let response = match decode_config(&frame)? {
             ConfigPacket::KnownPacks => serverbound::known_packs()?,
             ConfigPacket::KeepAlive(id) => serverbound::config_keep_alive(id)?,
             ConfigPacket::Ping(id) => serverbound::config_pong(id)?,
             ConfigPacket::RegistryData | ConfigPacket::Other => continue,
             ConfigPacket::Finish => {
-                writer.send(serverbound::finish_configuration()?).await?;
+                writer.write(serverbound::finish_configuration()?).await?;
                 return Ok(());
             }
             ConfigPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
         };
-        writer.send(response).await?;
+        writer.write(response).await?;
     }
 }
 
-pub(super) async fn connect(addr: SocketAddr, options: &BotOptions) -> Result<Bot, BotError> {
+pub(super) async fn connect(
+    addr: SocketAddr,
+    options: &BotOptions,
+    join: Option<impl FnOnce(&str)>,
+) -> Result<Bot, BotError> {
     let stream = TcpStream::connect(addr).await.map_err(WireError::from)?;
     stream.set_nodelay(true).map_err(WireError::from)?;
     let (read, stream) = stream.into_split();
-    let mut reader = BufReader::new(read);
-    let mut writer = Writer {
-        stream,
-        compression: None,
-    };
-    let uuid = login(addr, options, &mut reader, &mut writer).await?;
+    let mut reader = Reader::new(BufReader::new(read));
+    let mut writer = Writer::new(stream);
+    let (uuid, compression) = login(addr, options, &mut reader, &mut writer, join).await?;
     configure(&mut reader, &mut writer).await?;
 
     let (updates, events) = broadcast::channel(512);
@@ -108,7 +145,7 @@ pub(super) async fn connect(addr: SocketAddr, options: &BotOptions) -> Result<Bo
     let mut play = Play::new(writer, updates, location);
     let mut login_id = None;
     let entity_id = loop {
-        let frame = read_frame(&mut reader, play.writer.compression).await?;
+        let frame = reader.read().await?;
         match decode_play(&frame)? {
             PlayPacket::Login { entity_id } => login_id = Some(entity_id),
             packet => play.receive(packet).await?,
@@ -134,6 +171,7 @@ pub(super) async fn connect(addr: SocketAddr, options: &BotOptions) -> Result<Bo
     });
     Ok(Bot {
         uuid,
+        compression,
         entity_id,
         position,
         actions,
@@ -192,16 +230,16 @@ impl Play {
         mut requests: mpsc::Receiver<Action>,
     ) -> Result<(), BotError> {
         loop {
-            // read_frame is not cancellation-safe. Keep the same future alive
+            // Frame reads are not cancellation-safe. Keep the same future alive
             // across writes, even when only part of its length prefix has arrived.
-            let frame = read_frame(&mut reader, self.writer.compression);
+            let frame = reader.read();
             tokio::pin!(frame);
             let bytes = loop {
                 tokio::select! {
                     packet = &mut frame => break packet?,
                     request = requests.recv() => {
                         let Some(action) = request else {
-                            self.writer.stream.shutdown().await.map_err(WireError::from)?;
+                            self.writer.shutdown().await?;
                             return Ok(());
                         };
                         self.act(action).await?;
@@ -221,7 +259,7 @@ impl Play {
             let _ = action.sent.send(Err(BotError::MovementInterrupted));
             return Ok(());
         }
-        self.writer.send(action.packet).await?;
+        self.writer.write(action.packet).await?;
         match action.change {
             Change::None => (),
             Change::Move { to, .. } => {
@@ -236,11 +274,11 @@ impl Play {
 
     async fn receive(&mut self, packet: PlayPacket) -> Result<(), BotError> {
         match packet {
-            PlayPacket::KeepAlive(id) => self.writer.send(serverbound::keep_alive(id)?).await?,
-            PlayPacket::Ping(id) => self.writer.send(serverbound::pong(id)?).await?,
+            PlayPacket::KeepAlive(id) => self.writer.write(serverbound::keep_alive(id)?).await?,
+            PlayPacket::Ping(id) => self.writer.write(serverbound::pong(id)?).await?,
             PlayPacket::ChunkBatchFinished => {
                 self.writer
-                    .send(serverbound::chunk_batch_received()?)
+                    .write(serverbound::chunk_batch_received()?)
                     .await?;
                 self.emit(BotEvent::ChunkBatchFinished);
             }
@@ -248,7 +286,7 @@ impl Play {
                 let (position, yaw, pitch) =
                     sync.resolve(*self.location.borrow(), self.yaw, self.pitch);
                 self.writer
-                    .send(serverbound::confirm_teleport(
+                    .write(serverbound::confirm_teleport(
                         sync.teleport_id,
                         position,
                         yaw,
@@ -256,7 +294,7 @@ impl Play {
                     )?)
                     .await?;
                 if !self.loaded {
-                    self.writer.send(serverbound::player_loaded()?).await?;
+                    self.writer.write(serverbound::player_loaded()?).await?;
                     self.loaded = true;
                 }
                 self.location.send_replace(position);
@@ -319,6 +357,7 @@ impl Play {
 mod tests {
     use std::{net::Ipv4Addr, time::Duration};
 
+    use atoll_wire::read_frame;
     use tokio::{net::TcpListener, time::timeout};
 
     use super::*;
@@ -329,10 +368,8 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let mut peer = TcpStream::connect(listener.local_addr()?).await?;
         let (client, _) = listener.accept().await?;
-        let writer = Writer {
-            stream: client.into_split().1,
-            compression: Some(256),
-        };
+        let mut writer = Writer::new(client.into_split().1);
+        writer.set_compression(256);
         let (updates, _events) = broadcast::channel(1);
         let (location, _) = watch::channel([4.0, 64.0, 0.0]);
         let mut play = Play::new(writer, updates, location);

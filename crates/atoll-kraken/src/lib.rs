@@ -6,6 +6,8 @@
 //! Supply authenticated account IDs, restrict draft edits to their author,
 //! and authorize access to all three payloads before exposing edit conflicts.
 //! Authoring heads are independent of every published environment.
+//! See [builtin] for localized messages and presentation schemas, validation,
+//! preview and the consumer's matching runtime compiler.
 //!
 //! ```
 //! use atoll_kraken::{DraftEdit, Kraken, ReviewDecision, Schema};
@@ -106,6 +108,7 @@
 //! Each publication commits one `kraken.release.published` event carrying
 //! network, environment, release, generation and manifest digest.
 
+pub mod builtin;
 mod canonical;
 #[cfg(feature = "client")]
 pub mod client;
@@ -164,16 +167,27 @@ impl<S: Storage> Kraken<S> {
     /// Check a self-contained schema and reserve its version permanently.
     /// A duplicate version is a conflict, even before its first use.
     pub fn register_schema(&self, schema: Schema) -> Result<()> {
-        schema.check()?;
-        let key = (self.network, schema.id.clone(), schema.version);
+        self.install_schemas(&[schema], false)
+    }
+
+    fn install_schemas(&self, schemas: &[Schema], allow_identical: bool) -> Result<()> {
+        for schema in schemas {
+            schema.check()?;
+        }
         self.store.write(|tx| {
-            tx.put(SCHEMAS, &key, &schema, Some(0))?;
-            tx.append(
-                "kraken.schema.registered",
-                json!({
-                    "network": self.network, "schema": schema.id, "schema_version": schema.version,
-                }),
-            )?;
+            for schema in schemas {
+                let key = (self.network, schema.id.clone(), schema.version);
+                if allow_identical && tx.get(SCHEMAS, &key)?.is_some_and(|r| r.value == *schema) {
+                    continue;
+                }
+                tx.put(SCHEMAS, &key, schema, Some(0))?;
+                tx.append(
+                    "kraken.schema.registered",
+                    json!({
+                        "network": self.network, "schema": schema.id, "schema_version": schema.version,
+                    }),
+                )?;
+            }
             Ok(())
         })?;
         Ok(())

@@ -22,10 +22,16 @@ blocking workers, outside the simulation loop.
    pins select vanilla. A level without a game name gets an explicit
    `data-<version>` label. Matching a runtime still requires exact pins.
 4. `verify` reads the object graph and checks digests before publication.
-   `stage_upload(scope, &prepared)` retains an upload under an opaque ID.
-   `map.import` consumes it in the same transaction as the catalog entry,
-   audit, receipt and outbox event. Abandon an upload with `discard_upload`.
-   Failed intake can leave unreferenced blobs, never a partial catalog entry.
+   `stage_upload(scope, &prepared)` pins the upload under an opaque ID and
+   indexes its object addresses for batched verification. Applying a
+   `map.import` version 2 plan returns a durable job ID. Retrying the same request
+   returns the same ID. Poll `job.get` with `jobs.read` and `maps.write`.
+   A committed job's `result_ref` identifies the main branch revision.
+   The worker consumes the upload and its index in the transaction that
+   creates the map, completes the job and writes the audit and outbox records.
+   Failure or cancellation leaves the upload available for another plan.
+   Abandon an upload with `discard_upload`. Discard and restage any pending
+   version 1 upload that predates the verification index.
 5. `MapStore::chunk` resolves a single slot with Euclidean coordinates.
    `Chunk` distinguishes absence, stored air, present data, corruption and
    unsupported formats. Consumers can inspect states, properties, biome
@@ -34,8 +40,11 @@ blocking workers, outside the simulation loop.
 
 The shared operations in `crates/atoll-ops/src/maps.rs` use the authenticated
 scope, grants and transactional audit services. All writes support dry-run,
-plan and apply. The plan includes the observed source revision or upload and
-the catalog version where applicable.
+plan and apply. The plan digest includes the typed input, observed source
+revision or upload and the catalog version where applicable. Delegated
+workers must still have the initiating credential and project policy at
+publication. A collection between verification batches invalidates the
+checkpoint. Start a new import plan against the retained upload in that case.
 
 | Operation | Capability | Inputs |
 | --- | --- | --- |

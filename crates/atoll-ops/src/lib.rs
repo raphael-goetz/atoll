@@ -8,8 +8,11 @@
 pub mod audit;
 pub mod auth;
 mod context;
+pub mod control;
+pub mod jobs;
 mod maps;
 mod mutation;
+pub(crate) mod plans;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
@@ -21,6 +24,7 @@ use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, WriteServices};
+pub use plans::ReviewerAuthority;
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
 pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
@@ -133,6 +137,7 @@ type Handler =
 struct Entry {
     descriptor: Descriptor,
     handler: Handler,
+    mcp_allowed: bool,
 }
 
 /// A deterministic catalog with one async dispatcher per operation.
@@ -141,6 +146,7 @@ struct Entry {
 pub struct Registry {
     entries: BTreeMap<&'static str, Entry>,
     tools: BTreeMap<String, &'static str>,
+    workers: BTreeMap<&'static str, jobs::Worker>,
 }
 
 impl Registry {
@@ -155,7 +161,9 @@ impl Registry {
         registry.register_read(system::SystemInfo {
             started: Instant::now(),
         })?;
+        jobs::register(&mut registry)?;
         maps::register(&mut registry)?;
+        plans::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -164,7 +172,7 @@ impl Registry {
         &mut self,
         operation: O,
     ) -> Result<(), RegistrationError> {
-        self.insert(operation, false, |op, ctx, _, input| {
+        self.insert(operation, false, true, |op, ctx, _, input| {
             Box::pin(async move { encode(op.execute(&ctx, input).await?) })
         })
     }
@@ -174,7 +182,8 @@ impl Registry {
         &mut self,
         operation: O,
     ) -> Result<(), RegistrationError> {
-        self.insert(operation, true, |op, ctx, call, input| {
+        let mcp_allowed = !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve";
+        self.insert(operation, true, mcp_allowed, |op, ctx, call, input| {
             Box::pin(async move {
                 tokio::task::spawn_blocking(move || mutation::run(op.as_ref(), &ctx, call, input))
                     .await
@@ -187,6 +196,7 @@ impl Registry {
         &mut self,
         operation: O,
         mutation: bool,
+        mcp_allowed: bool,
         run: impl Fn(Arc<O>, Context, Call, O::Input) -> HandlerFuture + Send + Sync + 'static,
     ) -> Result<(), RegistrationError> {
         let name = O::NAME;
@@ -217,6 +227,7 @@ impl Registry {
             Entry {
                 descriptor,
                 handler,
+                mcp_allowed,
             },
         );
         Ok(())
@@ -232,6 +243,14 @@ impl Registry {
     /// Check its grant before exposing any metadata.
     pub fn descriptor(&self, name: &str) -> Option<&Descriptor> {
         self.entries.get(name).map(|e| &e.descriptor)
+    }
+
+    /// Exclude credential exchange and trusted approval controls from model
+    /// context. The caller must additionally pass the live capability check.
+    pub fn mcp_allowed(&self, name: &str) -> bool {
+        self.entries
+            .get(name)
+            .is_some_and(|entry| entry.mcp_allowed)
     }
 
     /// Discover only operations visible to the caller, in stable name order.

@@ -27,12 +27,23 @@ pub struct Status {
     pub motd: String,
     /// Maximum player count advertised in the server list.
     pub max_players: u32,
+    /// Currently connected players.
+    pub online_players: u32,
 }
 
 /// Encode an unframed handshake selecting the status state on the pinned protocol.
 pub fn status_handshake(host: &str, port: u16) -> Result<Vec<u8>, WireError> {
+    status_handshake_with_protocol(host, port, PROTOCOL_VERSION)
+}
+
+/// Select status, including from clients that cannot join this protocol.
+pub fn status_handshake_with_protocol(
+    host: &str,
+    port: u16,
+    protocol: i32,
+) -> Result<Vec<u8>, WireError> {
     encode(&SHandShake {
-        protocol_version: VarInt(PROTOCOL_VERSION),
+        protocol_version: VarInt(protocol),
         server_address: host.into(),
         server_port: port,
         next_state: ConnectionState::Status,
@@ -60,6 +71,8 @@ pub fn decode_status_response(packet: &[u8]) -> Result<Status, WireError> {
     #[derive(Deserialize)]
     struct Players {
         max: u32,
+        #[serde(default)]
+        online: u32,
     }
 
     let response = decode::<CStatusResponse>(packet)?;
@@ -69,6 +82,7 @@ pub fn decode_status_response(packet: &[u8]) -> Result<Status, WireError> {
         version: status.version.name,
         motd: status.description.get_text(),
         max_players: status.players.max,
+        online_players: status.players.online,
     })
 }
 
@@ -122,6 +136,7 @@ mod tests {
                 version: GAME_VERSION.into(),
                 motd: "Atoll 🌊".into(),
                 max_players: 8,
+                online_players: 0,
             }
         );
         packet.push(0);

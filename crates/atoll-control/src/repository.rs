@@ -1,0 +1,237 @@
+//! A network is the placement serialization boundary. Status updates touch
+//! only the latest observations and the affected instance's transition journal.
+
+use std::collections::{BTreeMap, HashSet};
+
+use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp, TokenId};
+use schemars::JsonSchema;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use crate::{Desired, Network, Observed, Transition, conflict, forbidden, missing};
+
+pub(crate) const NETWORKS: Table<(), BTreeMap<NetworkId, Network>> =
+    Table::new("control.networks", 1);
+const DESIRED: Table<NetworkId, Desired> = Table::new("control.desired", 1);
+const OBSERVED: Table<NetworkId, Observed> = Table::new("control.observed", 1);
+pub(crate) const HISTORY: Table<(NetworkId, InstanceId), Vec<Transition>> =
+    Table::new("control.transitions", 1);
+
+/// All direct template pins, including prior revisions. Union with Kraken's
+/// retained releases and other domains' roots before collecting blobs.
+pub fn retained_blobs(tx: &impl ReadTransaction) -> Result<HashSet<BlobId>, ApiError> {
+    let mut roots = HashSet::new();
+    if let Some(networks) = tx.get(NETWORKS, &())? {
+        for id in networks.value.keys() {
+            let row = tx
+                .get(DESIRED, id)?
+                .ok_or_else(|| missing("Unknown network"))?;
+            for template in row.value.templates.values() {
+                for manifest in template.revisions.values() {
+                    roots.extend(manifest.retained_blobs());
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+
+/// Exact boundary derived from the authenticated principal, never request JSON.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Boundary {
+    /// Installation-wide management grant.
+    Installation,
+    /// Management of one network.
+    Network(NetworkId),
+    /// Management of an existing group only.
+    Group(GroupId),
+    /// Enrolled agent credential with a mandatory network restriction.
+    Node(NetworkId, TokenId),
+}
+
+impl Boundary {
+    pub(crate) fn network(self, id: NetworkId) -> Result<(), ApiError> {
+        if self == Self::Installation || self == Self::Network(id) {
+            Ok(())
+        } else {
+            Err(forbidden())
+        }
+    }
+
+    pub(crate) fn group(self, network: NetworkId, group: GroupId) -> Result<(), ApiError> {
+        if self == Self::Group(group) {
+            Ok(())
+        } else {
+            self.network(network)
+        }
+    }
+
+    pub(crate) fn agent(self, network: NetworkId) -> Result<TokenId, ApiError> {
+        match self {
+            Self::Node(id, token) if id == network => Ok(token),
+            _ => Err(forbidden()),
+        }
+    }
+}
+
+/// A scoped read, executed on the registry's blocking worker.
+pub trait Query: DeserializeOwned + JsonSchema + Send + 'static {
+    /// Typed operation result.
+    type Output: Serialize + JsonSchema + Send + 'static;
+
+    /// Read one consistent snapshot after checking the boundary.
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError>;
+}
+
+/// A command evaluated identically for dry-run, plan and transactional recheck.
+pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
+    /// Typed receipt.
+    type Output: Clone + Serialize + JsonSchema + Send + Sync + 'static;
+
+    /// Compute effects only. The caller must commit the rechecked decision
+    /// inside the same transaction as its audit record and receipt.
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Self::Output>, ApiError>;
+}
+
+/// A proposed change with internal writes kept out of the public preview.
+pub struct Prepared<T> {
+    /// Public, reviewable effects.
+    pub impact: Impact,
+    /// Private revision preconditions for the registry digest.
+    pub observed: Value,
+    output: T,
+    snapshot: Snapshot,
+}
+
+impl<T: Clone> Prepared<T> {
+    /// Stage only the exact effects rechecked by the registry on this writer.
+    pub fn commit(&self, tx: &mut WriteTx) -> Result<T, ApiError> {
+        let s = &self.snapshot;
+        if s.blocked {
+            return Err(conflict(
+                "Placement blocked. Review budget and node availability",
+            ));
+        }
+        let network = &s.desired.network;
+        if let Some(version) = s.index_version {
+            let mut index = tx
+                .get(NETWORKS, &())?
+                .map(|row| row.value)
+                .unwrap_or_default();
+            index.insert(network.id, network.clone());
+            tx.put(NETWORKS, &(), &index, Some(version))?;
+        }
+        if s.dirty {
+            tx.put(DESIRED, &network.id, &s.desired, Some(s.desired_version))?;
+        }
+        if !s.pending.is_empty() {
+            tx.put(OBSERVED, &network.id, &s.observed, Some(s.observed_version))?;
+            for (id, entries) in &s.pending {
+                let key = (network.id, *id);
+                let mut history = tx
+                    .get(HISTORY, &key)?
+                    .map(|row| row.value)
+                    .unwrap_or_default();
+                history.extend_from_slice(entries);
+                tx.put(HISTORY, &key, &history, None)?;
+            }
+        }
+        Ok(self.output.clone())
+    }
+}
+
+pub(crate) struct Snapshot {
+    pub desired: Desired,
+    pub observed: Observed,
+    pub dirty: bool,
+    pub blocked: bool,
+    desired_version: u64,
+    observed_version: u64,
+    index_version: Option<u64>,
+    pending: BTreeMap<InstanceId, Vec<Transition>>,
+}
+
+impl Snapshot {
+    pub(crate) fn create(network: Network, index_version: u64) -> Self {
+        Self {
+            desired: Desired::new(network),
+            observed: Observed::new(),
+            dirty: true,
+            blocked: false,
+            desired_version: 0,
+            observed_version: 0,
+            index_version: Some(index_version),
+            pending: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn load(tx: &impl ReadTransaction, id: NetworkId) -> Result<Self, ApiError> {
+        let row = tx
+            .get(DESIRED, &id)?
+            .ok_or_else(|| missing("Unknown network"))?;
+        let (observed_version, observed) = tx
+            .get(OBSERVED, &id)?
+            .map(|r| (r.version, r.value))
+            .unwrap_or_default();
+        Ok(Self {
+            desired: row.value,
+            observed,
+            dirty: false,
+            blocked: false,
+            desired_version: row.version,
+            observed_version,
+            index_version: None,
+            pending: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn for_node(
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+        network: NetworkId,
+        node: NodeId,
+    ) -> Result<Self, ApiError> {
+        let token = scope.agent(network)?;
+        let state = Self::load(tx, network)?;
+        if state
+            .desired
+            .nodes
+            .get(&node)
+            .is_none_or(|n| n.credential_id != token)
+        {
+            return Err(forbidden());
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn generation(&self) -> Result<u64, ApiError> {
+        self.desired_version
+            .checked_add(self.observed_version)
+            .ok_or_else(|| conflict("Assignment cursor exhausted"))
+    }
+
+    pub(crate) fn record(&mut self, id: InstanceId, transition: Transition) {
+        self.observed.insert(id, transition.clone());
+        self.pending.entry(id).or_default().push(transition);
+    }
+
+    pub(crate) fn prepare<T>(self, output: T, impact: Impact) -> Prepared<T> {
+        Prepared {
+            observed: json!({
+                "desired": self.desired_version,
+                "observed": self.observed_version,
+                "networks": self.index_version,
+            }),
+            impact,
+            output,
+            snapshot: self,
+        }
+    }
+}

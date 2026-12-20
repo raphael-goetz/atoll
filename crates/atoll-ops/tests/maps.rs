@@ -3,14 +3,17 @@
 
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
-    Registry, WriteServices, audit::AuditRow,
+    Registry, WriteServices,
+    audit::AuditRow,
+    jobs::{Job, JobId, JobRef, State},
 };
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, TokenId};
 use atoll_world::{MapId, MapStore, WorldError};
 use serde_json::{Value, json};
 
 const LOG: Table<OperationId, String> = Table::new("test.map_audit", 1);
+const PUBLICATIONS: Table<OperationId, String> = Table::new("test.map_publications", 1);
 
 struct Audit {
     fail: bool,
@@ -18,8 +21,23 @@ struct Audit {
 
 impl AuditSink for Audit {
     fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
-        assert!(event.target.parse::<MapId>().is_ok());
-        tx.put(LOG, &event.request_id, &event.target, Some(0))?;
+        // Admission and publication share the initiating request ID.
+        let log = match event.operation {
+            "map.import" | "job.publish" => {
+                assert!(event.target.parse::<JobId>().is_ok());
+                if event.operation == "job.publish" {
+                    PUBLICATIONS
+                } else {
+                    LOG
+                }
+            }
+            "job.cancel" => LOG,
+            _ => {
+                assert!(event.target.parse::<MapId>().is_ok());
+                LOG
+            }
+        };
+        tx.put(log, &event.request_id, &event.target, Some(0))?;
         if self.fail {
             return Err(ApiError::new(ErrorCode::Unavailable, "Audit failed"));
         }
@@ -43,8 +61,11 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let ctx = Context::new(Principal::new("builder", ["maps.read", "maps.write"]))
-            .with_service(WriteServices::new(store.clone(), Audit { fail: false }));
+        let ctx = Context::new(Principal::new(
+            "builder",
+            ["maps.read", "maps.write", "jobs.read", "jobs.cancel"],
+        ))
+        .with_service(WriteServices::new(store.clone(), Audit { fail: false }));
         Self {
             registry: Registry::standard().unwrap(),
             ctx,
@@ -102,6 +123,59 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .value
+    }
+
+    fn publication(&self, ctx: &Context) -> Option<String> {
+        self.store
+            .read(|tx| tx.get(PUBLICATIONS, &ctx.request_id))
+            .unwrap()
+            .map(|row| row.value)
+    }
+
+    fn upload(&self, files: u8) -> (Value, BlobId) {
+        let maps = MapStore::new(self.store.clone());
+        let source = tempfile::tempdir().unwrap();
+        std::fs::write(
+            source.path().join("level.dat"),
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
+        )
+        .unwrap();
+        let data = source.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        for i in 0..files {
+            std::fs::write(
+                data.join(format!("{i}.dat")),
+                [10, 0, 0, 1, 0, 1, b'x', i, 0],
+            )
+            .unwrap();
+        }
+        let staged = maps.stage_directory(source.path()).unwrap();
+        let upload = maps.stage_upload("local", &staged).unwrap();
+        (json!({"name":"Uploaded","upload":upload}), staged.id())
+    }
+
+    async fn job(&self, job: JobRef) -> Job {
+        let value = self
+            .dispatch(&self.ctx.fresh(), "job.get", json!(job))
+            .await
+            .unwrap();
+        serde_json::from_value(value).unwrap()
+    }
+
+    async fn finish(&self, worker: &Context, job: JobRef) -> Job {
+        // Each checkpoint must advance at least one percentage point.
+        for _ in 0..100 {
+            assert!(
+                self.registry
+                    .run_job_step(&self.store, |_| Ok(worker.fresh()))
+                    .unwrap()
+            );
+            let status = self.job(job).await;
+            if status.state != State::Running {
+                return status;
+            }
+        }
+        panic!("import did not reach a terminal state");
     }
 }
 
@@ -239,15 +313,7 @@ async fn scoped_lifecycle_preserves_clones_and_rejects_stale_plans() {
 async fn import_consumes_only_this_scopes_upload_with_audit_and_receipt() {
     let f = Fixture::new();
     let maps = MapStore::new(f.store.clone());
-    let source = tempfile::tempdir().unwrap();
-    std::fs::write(
-        source.path().join("level.dat"),
-        b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
-    )
-    .unwrap();
-    let staged = maps.stage_directory(source.path()).unwrap();
-    let upload = maps.stage_upload("local", &staged).unwrap();
-    let input = json!({"name":"Uploaded","upload":upload});
+    let (input, revision) = f.upload(70);
 
     let mut other = f.ctx.fresh();
     other.principal.scope = "elsewhere".into();
@@ -258,7 +324,7 @@ async fn import_consumes_only_this_scopes_upload_with_audit_and_receipt() {
             .code,
         ErrorCode::NotFound
     );
-    let call = f.plan("map.import", input.clone()).await;
+    let mut call = f.plan("map.import", input.clone()).await;
     let broken = f
         .ctx
         .fresh()
@@ -273,21 +339,72 @@ async fn import_consumes_only_this_scopes_upload_with_audit_and_receipt() {
     );
     assert!(maps.list("local", true).unwrap().is_empty());
     assert_eq!(f.store.read(|tx| tx.outbox_tail()).unwrap(), 0);
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "job.list", json!({}))
+            .await
+            .unwrap(),
+        json!([])
+    );
 
     let ctx = f.ctx.fresh();
-    let created = f
+    let receipt = f
         .registry
         .dispatch(&ctx, "map.import", call.clone())
         .await
         .unwrap();
-    assert_eq!(created["branches"]["main"], staged.id().to_string());
+    let job: JobRef = serde_json::from_value(receipt.clone()).unwrap();
+    assert_eq!(f.audit(&ctx), job.job_id.to_string());
+    assert_eq!(f.job(job).await.state, State::Queued);
+    assert_eq!(f.publication(&ctx), None);
+    assert!(maps.list("local", true).unwrap().is_empty());
+    assert_eq!(
+        f.dispatch(&other.fresh(), "job.get", receipt.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    call.input["category"] = Value::Null;
+    assert_eq!(
+        f.registry
+            .dispatch(&ctx, "map.import", call.clone())
+            .await
+            .unwrap(),
+        receipt
+    );
+    // A replacement worker needs only the persisted job and upload.
+    assert!(
+        Registry::standard()
+            .unwrap()
+            .run_job_step(&f.store, |_| Ok(f.ctx.fresh()))
+            .unwrap()
+    );
+    let active = f.job(job).await;
+    assert_eq!(active.state, State::Running);
+    assert!((1..100).contains(&active.progress));
+    assert!(maps.list("local", true).unwrap().is_empty());
+    let done = f.finish(&f.ctx, job).await;
+    assert_eq!(done.state, State::Committed);
+    assert_eq!(done.result_ref, Some(format!("blake3:{revision}")));
+    assert_eq!(f.publication(&ctx), Some(job.job_id.to_string()));
+    let created = f
+        .dispatch(&f.ctx.fresh(), "map.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(created.as_array().unwrap().len(), 1);
+    assert_eq!(created[0]["branches"]["main"], revision.to_string());
+    assert_eq!(created[0]["name"], "Uploaded");
+    let tail = f.store.read(|tx| tx.outbox_tail()).unwrap();
     assert_eq!(
         f.registry.dispatch(&ctx, "map.import", call).await.unwrap(),
-        created
+        receipt
     );
-    assert_eq!(f.audit(&ctx), created["id"].as_str().unwrap());
-    assert_eq!(f.store.read(|tx| tx.outbox_tail()).unwrap(), 1);
-    assert_eq!(maps.list("local", true).unwrap().len(), 1);
+    assert_eq!(f.store.read(|tx| tx.outbox_tail()).unwrap(), tail);
+    assert!(
+        !f.registry
+            .run_job_step(&f.store, |_| Ok(f.ctx.fresh()))
+            .unwrap()
+    );
     assert_eq!(
         f.dispatch(&f.ctx.fresh(), "map.import", input)
             .await
@@ -295,6 +412,52 @@ async fn import_consumes_only_this_scopes_upload_with_audit_and_receipt() {
             .code,
         ErrorCode::NotFound
     );
+}
+
+#[tokio::test]
+async fn cancellation_and_failed_publication_preserve_the_scoped_upload() {
+    let f = Fixture::new();
+    let (input, _) = f.upload(0);
+    let call = f.plan("map.import", input.clone()).await;
+    let ctx = f.ctx.fresh();
+    let receipt = f.registry.dispatch(&ctx, "map.import", call).await.unwrap();
+    let cancel = f.plan("job.cancel", receipt.clone()).await;
+    f.registry
+        .dispatch(&f.ctx.fresh(), "job.cancel", cancel)
+        .await
+        .unwrap();
+    let cancelled = f.job(serde_json::from_value(receipt).unwrap()).await;
+    assert_eq!(cancelled.state, State::Cancelled);
+    assert_eq!(f.publication(&ctx), None);
+    assert!(
+        !f.registry
+            .run_job_step(&f.store, |_| Ok(f.ctx.fresh()))
+            .unwrap()
+    );
+
+    let call = f.plan("map.import", input.clone()).await;
+    let ctx = f.ctx.fresh();
+    let receipt = f.registry.dispatch(&ctx, "map.import", call).await.unwrap();
+    let broken = f
+        .ctx
+        .fresh()
+        .with_service(WriteServices::new(f.store.clone(), Audit { fail: true }));
+    let failed = f
+        .finish(&broken, serde_json::from_value(receipt).unwrap())
+        .await;
+    assert_eq!(failed.state, State::Failed);
+    assert_eq!(failed.diagnostic.unwrap().code, ErrorCode::Unavailable);
+    assert_eq!(failed.result_ref, None);
+    assert_eq!(f.publication(&ctx), None);
+    assert!(
+        MapStore::new(f.store.clone())
+            .list("local", true)
+            .unwrap()
+            .is_empty()
+    );
+    f.dispatch(&f.ctx.fresh(), "map.import", input)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
