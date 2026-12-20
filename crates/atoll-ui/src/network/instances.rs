@@ -85,12 +85,16 @@ fn percentage(sample: Option<f64>) -> Option<f64> {
 }
 
 /// An instance's workload, measurements, uptime and actions. Supply a
-/// document-unique `id` independent of the snapshot's operation target.
+/// document-unique `id` independent of the snapshot's operation target. Use
+/// `compact` for player and tick readings without resource meters. Supply a
+/// `footer` to replace region and uptime with other reported metadata.
 #[component]
 pub fn InstanceCard(
     id: String,
     instance: InstanceSnapshot,
     on_action: EventHandler<InstanceAction>,
+    #[props(default)] compact: bool,
+    footer: Option<Element>,
 ) -> Element {
     let players = instance.players.map(count);
     let tps = instance
@@ -113,19 +117,19 @@ pub fn InstanceCard(
     rsx! {
         div { id: "{id}", class: "ui-instance-card", role: "group", aria_label: "{instance.name}",
             Card {
-                title: "{instance.name}", action: menu,
+                title: "{instance.name}", action: menu, compact,
                 tag: rsx! {
                     div { class: "ui-row",
                         Tag { label: instance.role.label(), tone: instance.role.tone() }
                         StatusPill { status: instance.status }
                     }
                 },
-                footer: rsx! {
+                footer: footer.unwrap_or_else(|| rsx! {
                     RegionBadge { region: instance.region }
                     span { class: "ui-instance-uptime",
                         "Uptime " code { {uptime.as_deref().unwrap_or("No sample")} }
                     }
-                },
+                }),
                 div { class: "ui-stack",
                     dl { class: "ui-instance-stats",
                         for (label, reading) in [("Players", players), ("TPS", tps)] {
@@ -138,9 +142,11 @@ pub fn InstanceCard(
                             }
                         }
                     }
-                    div { class: "ui-instance-meters",
-                        Meter { label: "Memory", value: percentage(instance.memory_percent), unit: "%" }
-                        Meter { label: "CPU", value: percentage(instance.cpu_percent), unit: "%" }
+                    if !compact {
+                        div { class: "ui-instance-meters",
+                            Meter { label: "Memory", value: percentage(instance.memory_percent), unit: "%" }
+                            Meter { label: "CPU", value: percentage(instance.cpu_percent), unit: "%" }
+                        }
                     }
                     if let Some(reason) = instance.actions_disabled {
                         p { class: "ui-instance-reason", "{reason}" }
@@ -327,8 +333,15 @@ pub(super) fn InstancesGallery() -> Element {
             id: "network-replicas", on_action: |_| {},
             instances: vec![
                 sample("reef-01", Game, "East", 112),
-                reef, shoal,
+                reef.clone(), shoal,
             ],
+        }
+        h3 { "Compact reporting" }
+        div { class: "ui-instance-cards",
+            InstanceCard {
+                id: "network-compact", compact: true, instance: reef, on_action: |_| {},
+                footer: rsx! { span { class: "ui-caption", "Last report 15:47 UTC" } },
+            }
         }
         h3 { "Instance actions" }
         div { class: "ui-instance-cards",
@@ -375,6 +388,23 @@ mod tests {
             assert!(html.contains(part), "missing {part}");
         }
         assert_eq!(html.matches("role=\"meter\"").count(), 2);
+    }
+
+    #[test]
+    fn compact_card_limits_its_readings_to_reported_metrics() {
+        let instance = sample("reef", InstanceRole::Game, "", 12_345);
+        let html = render(move || {
+            rsx! {
+                InstanceCard { id: "selected", instance, compact: true, on_action: |_| {},
+                    footer: rsx! { span { "Latest report" } } }
+            }
+        });
+        for cue in ["Latest report", "Players", "12,345", "TPS", "20.0"] {
+            assert!(html.contains(cue), "missing {cue}");
+        }
+        for cue in ["role=\"meter\"", "Uptime", "ui-region-badge"] {
+            assert!(!html.contains(cue), "unexpected {cue}");
+        }
     }
 
     #[test]

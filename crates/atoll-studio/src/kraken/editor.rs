@@ -12,7 +12,8 @@ use std::{
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, ControlSize, Select, Tabs, TextField, TextKind, Toggle,
+    Button, ButtonVariant, Card, Choice, CodeBlock, ControlSize, Fieldset, Glyph, Select, Status,
+    StatusPill, StructuredView, Tabs, Tag, TagTone, TextField, TextKind, Toggle,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -204,7 +205,7 @@ pub(super) fn Entry(schema: String, version: u32, id: String, draft: String) -> 
     match document() {
         None => rsx! { p { aria_busy:"true", "Loading entry and references…" } },
         Some(Err(error)) => rsx! {
-            p { class:"k-error", role:"alert", "{error.message}" }
+            p { class:"ui-field-error", role:"alert", "{error.message}" }
             Button { label:"Retry", on_press:move |_| document.restart() }
         },
         Some(Ok(doc)) => rsx! { Editor { doc } },
@@ -307,14 +308,14 @@ fn Conflicts(conflicts: Vec<Conflict>, on_choose: EventHandler<(String, bool)>) 
             h3 { "Resolve concurrent edits" }
             p { "Independent changes are combined. Choose a value for each remaining difference." }
             for conflict in conflicts {
-                div { class:"k-group k-stack", key:"{conflict.path}",
+                div { class:"k-stack", key:"{conflict.path}",
                     strong { if conflict.path.is_empty() { "Whole entry" } else { "{conflict.path}" } }
                     div { class:"k-grid",
                         for (name, value) in [("Base", &conflict.base),("Current",&conflict.current),("Proposed",&conflict.proposed)] {
-                            div { key:"{name}", strong { "{name}" } pre { {shown(value)} } }
+                            CodeBlock { key:"{name}", filename: name, code: shown(value), language: "JSON" }
                         }
                     }
-                    div { class:"k-row",
+                    div { class:"ui-row",
                         for (label, ours) in [("Keep current",false),("Use proposed",true)] {
                             Button { key:"{label}", label,
                                 on_press: {
@@ -514,23 +515,24 @@ fn History(
             for row in rows {
                 div { class:"k-stack",
                     strong { {format!("{} · Revision {}", text(&row["key"]),row["revision"])} }
-                    span { class:"k-muted", {format!("Schema version {} · {}",row["schema_version"],text(&row["digest"]))} }
+                    span { class:"ui-field-help", {format!("Schema version {} · {}",row["schema_version"],text(&row["digest"]))} }
                     if let Some(number) = row["revision"].as_u64() {
-                        div { class:"k-row",
+                        div { class:"ui-row",
                             Button { label:"Inspect revision {number}", size: ControlSize::Small,
                                 pressed:revision() == Some(number), on_press:move |_| revision.set(Some(number)) }
                         }
                         if revision() == Some(number) {
                             match selected() {
                                 Some(Ok(entry)) if entry["revision"] == number => rsx! {
-                                    pre { {serde_json::to_string_pretty(&entry["payload"]).unwrap_or_default()} }
+                                    StructuredView { key:"{number}", id:"kr-history-payload", label:"Revision {number}",
+                                        value:entry["payload"].clone(), initially_expanded:true }
                                     if number < head && entry["tombstone"] != true && cms.can("entry.restore") {
                                         p { "Copy these values into a draft using the current key and schema. Published history stays intact." }
                                         Button { label:"Restore revision {number} to draft", disabled: !enabled,
                                             on_press: move |_| on_restore.call((number,entry["payload"].clone())) }
                                     }
                                 },
-                                Some(Err(error)) => rsx! { p { class:"k-error", "{error.message}" } Button { label:"Retry revision", on_press: move |_| selected.restart() } },
+                                Some(Err(error)) => rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry revision", on_press: move |_| selected.restart() } },
                                 _ => rsx! { p { aria_busy:"true", "Loading revision…" } }
                             }
                         }
@@ -541,7 +543,7 @@ fn History(
         },
         Some(Ok(_)) => rsx! { p { "No retained revisions." } },
         Some(Err(error)) => {
-            rsx! { p { class:"k-error", "{error.message}" } Button { label:"Retry", on_press:move |_| rows.restart() } }
+            rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry", on_press:move |_| rows.restart() } }
         }
         None => rsx! { p { aria_busy:"true", "Loading history…" } },
     }
@@ -676,6 +678,7 @@ fn Editor(doc: Document) -> Element {
     let draft = saved.draft.clone();
     let id = saved.id.clone();
     let expected = saved.expected;
+    let issues = errors.len() + usize::from(key_issue.is_some());
     let form = Form {
         def: definition.clone(),
         body,
@@ -693,16 +696,28 @@ fn Editor(doc: Document) -> Element {
         p { "{schema} · Version {version}" }
         p { {super::environment_label(cms.env)} }
         if let Some(head) = saved.head { p { "Authoring revision {head}" } }
-        if !draft.is_empty() { p { class:"k-muted", "{draft}" } }
+        if !draft.is_empty() { code { "{draft}" } }
     };
     rsx! {
         div { class:"k-split",
-            details { class:"k-panel kr-compact-details",
+            details { class:"ui-band ui-disclosure kr-compact-details",
                 summary { "Release details · " {super::environment_label(cms.env)} }
                 div { class:"kr-stack", {details.clone()} }
             }
-            section { class:"k-panel k-stack",
-                h3 { "{title}" if staged { " · Draft {expected}" } }
+            Card {
+                title: if staged { format!("{title} · Draft {expected}") } else { title.to_owned() },
+                tag: rsx! { Tag { label: "Entry editor", tone: TagTone::Blue } },
+                footer: rsx! {
+                    span { role:"status", class:"ui-field-help",
+                        if pending() { "Saving…" }
+                        else if last_error.is_some() { "Could not save. Your edits are still here." }
+                        else if require_save() { "{notice}" }
+                        else if dirty { "Unsaved changes" }
+                        else if !notice.read().is_empty() { "{notice}" }
+                        else if staged { "Saved · Edit version {expected}" }
+                        else { "Editing the latest authoring revision" }
+                    }
+                },
                 if let Some(mut pending_merge) = comparison() {
                     Conflicts { conflicts:pending_merge.merge().conflicts, on_choose:move |(path,ours)| {
                         pending_merge.choices.insert(path,ours);
@@ -718,10 +733,11 @@ fn Editor(doc: Document) -> Element {
                         } else if tab() == "history" {
                             History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
                         } else {
-                            fieldset { id:"kr-entry-form", class:"k-stack k-group", disabled:!writable,
+                            fieldset { id:"kr-entry-form", class:"k-stack k-form-root", disabled:!writable,
+                                aria_label:"Entry fields",
                                 if new {
                                     TextField { id:"kr-key",label:"Entry key",required:true,autofocus:true,value:saved.key.clone(),placeholder:"hub:welcome",
-                                        error:key_issue,disabled:pending(),on_edit:move |key| {
+                                        error:key_issue.clone(),disabled:pending(),on_edit:move |key| {
                                             record.write().key=key;
                                             body.write().tick += 1;
                                             failure.set(None);
@@ -732,40 +748,40 @@ fn Editor(doc: Document) -> Element {
                         }
                     }
                 }
-                footer { role:"status", class:"k-muted",
-                    if pending() { "Saving…" }
-                    else if last_error.is_some() { "Could not save. Your edits are still here." }
-                    else if require_save() { "{notice}" }
-                    else if dirty { "Unsaved changes" }
-                    else if !notice.read().is_empty() { "{notice}" }
-                    else if staged { "Saved · Edit version {expected}" }
-                    else { "Editing the latest authoring revision" }
-                }
             }
-            aside { class:"k-panel k-stack", aria_label:"Release checks and actions",
-                div { class:"kr-stack kr-wide-details", h3 { "Release details" } {details} }
-                if !form.errors.is_empty() {
-                    strong { "{form.errors.len()} field issues" }
-                    for (path,problem) in form.errors.iter() { p { class:"k-error", key:"{path}", "{path} · {problem}" } }
-                } else {
-                    p { "Local field checks passed. Kraken checks the full entry on save." }
-                }
-                if saved.submitted && writable { p { "Saving reopens this submission and clears its approvals." } }
-                if let Some(error) = last_error.as_ref() { p { class:"k-error", role:"alert", {diagnostic(error)} } }
-                if writable {
-                    div { class:"k-row",
-                        Button { label:if last_error.is_some() { "Retry save" } else { "Save draft" },
-                            variant:if dirty { ButtonVariant::Primary } else { ButtonVariant::Neutral }, disabled:!ready,
-                            on_press:move |_|save.call(None) }
-                    }
-                } else {
-                    p { {saved.read_only.as_deref().unwrap_or("Read only. Editing requires cms.write.")} }
-                }
-                if !draft.is_empty() {
-                    div { class:"k-row",
-                        Button { label:"Compare and review", disabled:pending() || dirty || comparison.read().is_some(),
-                            variant:if dirty { ButtonVariant::Neutral } else { ButtonVariant::Primary },
-                            on_press: move |_| cms.go(View::Review{draft:record.read().draft.clone()}) }
+            aside { aria_label:"Release checks and actions",
+                Card { title:"Checks and actions", compact:true,
+                    div { class:"k-stack",
+                        div { class:"kr-stack kr-wide-details", h4 { "Release details" } {details} }
+                        if issues > 0 {
+                            StatusPill { status: Status::Blocked,
+                                label: if issues == 1 { "1 field issue".to_owned() } else { format!("{} field issues", atoll_ui::format_number(issues)) } }
+                            if let Some(problem) = key_issue {
+                                p { class:"ui-field-error", "Entry key · {problem}" }
+                            }
+                            for (path,problem) in form.errors.iter() { p { class:"ui-field-error", key:"{path}", "{path} · {problem}" } }
+                        } else {
+                            StatusPill { status: Status::Healthy, label:"Local field checks passed." }
+                            p { class:"ui-field-help", "Kraken checks the full entry on save." }
+                        }
+                        if saved.submitted && writable { p { "Saving reopens this submission and clears its approvals." } }
+                        if let Some(error) = last_error.as_ref() { p { class:"ui-field-error", role:"alert", {diagnostic(error)} } }
+                        if writable {
+                            div { class:"ui-row",
+                                Button { label:if last_error.is_some() { "Retry save" } else { "Save draft" }, icon: Glyph::Files,
+                                    variant:if dirty { ButtonVariant::Primary } else { ButtonVariant::Neutral }, disabled:!ready,
+                                    on_press:move |_|save.call(None) }
+                            }
+                        } else {
+                            p { {saved.read_only.as_deref().unwrap_or("Read only. Editing requires cms.write.")} }
+                        }
+                        if !draft.is_empty() {
+                            div { class:"ui-row",
+                                Button { label:"Compare and review", icon: Glyph::ArrowRight, disabled:pending() || dirty || comparison.read().is_some(),
+                                    variant:if dirty { ButtonVariant::Neutral } else { ButtonVariant::Primary },
+                                    on_press: move |_| cms.go(View::Review{draft:record.read().draft.clone()}) }
+                            }
+                        }
                     }
                 }
             }

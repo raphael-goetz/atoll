@@ -91,6 +91,8 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "Add field",
             "Schema definition",
             "Copy",
+            "class=\"ui-fieldset\"",
+            "id=\"kr-definition-tab-inspect\"",
         ],
     )
     .await;
@@ -104,7 +106,15 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &explorer,
-        &["atoll.message", "Create entry", "role=\"tree\""],
+        &[
+            "atoll.message",
+            "Create entry",
+            "role=\"tree\"",
+            "aria-label=\"Content workflow\"",
+            "aria-label=\"Explorer actions\"",
+            "class=\"ui-game-face\"",
+            "aria-label=\"Entries rows\"",
+        ],
     )
     .await;
     let entry = |id: String, draft: String| View::Entry {
@@ -116,7 +126,15 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(String::new(), String::new()), "dev"),
-        &["New entry", "Entry key", "Save draft", "Release details"],
+        &[
+            "New entry",
+            "Entry key",
+            "Entry key · Use a lowercase namespace",
+            "Save draft",
+            "Release details",
+            "aria-label=\"Entry fields\"",
+            "aria-label=\"Release checks and actions\"",
+        ],
     )
     .await;
 
@@ -143,7 +161,19 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["hub:arrival", "Welcome aboard", "Compare and review"],
     )
     .await;
-    open(&base, &explorer, &["Arrival", "hub:arrival", "Draft"]).await;
+    open(
+        &base,
+        &explorer,
+        &[
+            "Arrival",
+            "hub:arrival",
+            "Draft",
+            "scope=\"row\"",
+            "name=\"kr-entries-selection\"",
+            "hub:arrival · Arrival",
+        ],
+    )
+    .await;
     let queue = |draft: &str| View::Review {
         draft: draft.to_owned(),
     };
@@ -193,7 +223,13 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &board,
-        &["Review release", "Approved drafts", "Consumer delivery"],
+        &[
+            "Review release",
+            "Approved drafts",
+            "Consumer delivery",
+            "aria-label=\"Publication\"",
+            "aria-current=\"step\"",
+        ],
     )
     .await;
     let published = change(&staff, "kraken.release.publish", candidate).await;
@@ -235,6 +271,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "Before",
             "After",
             "Willkommen an Bord",
+            "class=\"ui-diff\"",
         ],
     )
     .await;
@@ -275,6 +312,8 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "Review promotion",
             "Unsupported binding",
             "edge-test",
+            "aria-label=\"Promotion\"",
+            "aria-label=\"Consumers at desired generation\"",
         ],
     )
     .await;

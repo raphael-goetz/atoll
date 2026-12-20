@@ -5,13 +5,15 @@ use dioxus::prelude::*;
 /// A non-modal, named dialog beside a disclosure button. The heading receives
 /// focus on open. Escape and Close return to the trigger. Tab and pointer
 /// interactions outside dismiss without moving focus back. An optional
-/// decorative `icon` precedes the visible trigger label.
+/// decorative `icon` precedes the visible trigger label. For a narrow toolbar,
+/// `compact_label` replaces the visible text while retaining the full name.
 #[component]
 pub fn Popover(
     id: String,
     label: String,
     title: String,
     icon: Option<Glyph>,
+    compact_label: Option<String>,
     #[props(default)] side: Side,
     #[props(default)] initial_open: bool,
     #[props(default)] disabled: bool,
@@ -41,12 +43,16 @@ pub fn Popover(
                 }
             },
             button {
-                id: trigger, r#type: "button", class: "ui-btn", "data-size": "md", "data-variant": "neutral",
+                id: trigger, r#type: "button", class: "ui-btn", "data-size": "md",
+                "data-variant": if compact_label.is_some() { "ghost" } else { "neutral" },
+                aria_label: compact_label.as_ref().map(|_| label.clone()),
                 aria_haspopup: "dialog", aria_expanded: "{open}", aria_controls: open.then(|| format!("{id}-panel")),
                 disabled, onclick: move |_| if !disabled { expanded.set(!open); },
                 if let Some(glyph) = icon { Icon { glyph } }
-                span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
-                Icon { glyph: if open { Glyph::ChevronUp } else { Glyph::ChevronDown } }
+                span { class: "ui-btn-text", title: "{label}", span { {compact_label.as_deref().unwrap_or(&label)} } }
+                if compact_label.is_none() {
+                    Icon { glyph: if open { Glyph::ChevronUp } else { Glyph::ChevronDown } }
+                }
             }
             if open {
                 PopoverBody { id: id.clone(), title, side, on_close: close, on_outside: move |_| expanded.set(false), children }

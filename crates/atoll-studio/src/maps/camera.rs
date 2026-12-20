@@ -4,7 +4,10 @@
 mod bookmarks;
 
 use atoll_mapview::camera::{Camera, Mode};
-use atoll_ui::{Button, ControlSize, TextField, TextKind};
+use atoll_ui::{
+    Button, ButtonVariant, ControlSize, Glyph, TextField, TextKind, Toolbar, ToolbarAction,
+    ToolbarPriority::{Primary, Secondary, Tertiary},
+};
 use dioxus::{
     html::{Modifiers, geometry::WheelDelta, input_data::MouseButton},
     prelude::*,
@@ -15,7 +18,7 @@ use bookmarks::Bookmarks;
 
 const CENTER: [f64; 2] = [0.5; 2];
 pub(super) type Zoom = ([f64; 2], f64);
-const MODES: [(Mode, &str); 3] = [
+pub(super) const MODES: [(Mode, &str); 3] = [
     (Mode::Orbit, "Orbit"),
     (Mode::TopDown, "Top-down"),
     (Mode::Fly, "Free flight"),
@@ -236,11 +239,44 @@ fn Canvas(
             {children}
             span { class: "map-reticle", aria_hidden: "true", "+" }
         }
-        p { class: "ui-caption map-camera-help", id: "map-camera-help",
+        p { class: "ui-pane-meta", id: "map-camera-help",
             "Click a block or press Enter to pick at the crosshair. Drag to turn, Shift-drag to pan and scroll over the focused map to zoom. "
             "Arrows pan, Shift + arrows turn, + or − zoom and Home fits the map. In free flight, use WASD to move and Q or E to descend or rise. Hold Shift to fly faster. Escape returns to Fit map."
         }
     }
+}
+
+#[component]
+fn CameraToolbar(
+    mut camera: Signal<Camera>,
+    aspect: Signal<f64>,
+    on_fit: EventHandler<()>,
+    on_pick: EventHandler<[f64; 2]>,
+) -> Element {
+    let active = camera().mode;
+    let mut actions = MODES
+        .into_iter()
+        .map(|(mode, label)| {
+            ToolbarAction::new(label, Secondary, move || camera.write().set_mode(mode))
+                .pressed(mode == active)
+        })
+        .collect::<Vec<_>>();
+    // Escape from the canvas always returns to an inline focus target.
+    actions.push(
+        ToolbarAction::new("Fit map", Primary, move || on_fit.call(()))
+            .id("map-fit")
+            .icon(Glyph::Map)
+            .variant(ButtonVariant::Primary),
+    );
+    for (label, factor) in [("Zoom in", 0.8), ("Zoom out", 1.25)] {
+        actions.push(ToolbarAction::new(label, Tertiary, move || {
+            camera.write().zoom(factor, CENTER, aspect());
+        }));
+    }
+    actions.push(ToolbarAction::new("Pick center", Tertiary, move || {
+        on_pick.call(CENTER);
+    }));
+    rsx! { Toolbar { label: "Camera controls", actions } }
 }
 
 #[component]
@@ -295,29 +331,18 @@ pub(super) fn Stage(
         "Focus"
     };
     rsx! {
-        div { class: "ui-row map-camera-bar", role: "group", aria_label: "Camera controls",
-            for (mode, label) in MODES {
-                Button { key: "{label}", label, size: ControlSize::Small, pressed: view.mode == mode,
-                    on_press: move |_| camera.write().set_mode(mode) }
-            }
-            Button { label: "Fit map", id: "map-fit", size: ControlSize::Small, on_press: on_fit }
-            for (label, factor) in [("Zoom in", 0.8), ("Zoom out", 1.25)] {
-                Button { key: "{label}", label, size: ControlSize::Small,
-                    on_press: move |_| camera.write().zoom(factor, CENTER, aspect()) }
-            }
-            Button { label: "Pick center", size: ControlSize::Small, on_press: move |_| on_pick.call(CENTER) }
-        }
+        CameraToolbar { camera, aspect, on_fit, on_pick }
         Canvas { camera, zoom, aspect, on_pick, on_ready, on_fit, {children} }
-        div { class: "ui-row ui-caption",
-            span { "{location} · X {x:.1} · Y {y:.1} · Z {z:.1}" }
+        div { class: "ui-row",
+            code { "{location} · X {x:.1} · Y {y:.1} · Z {z:.1}" }
             if view.mode != Mode::TopDown {
-                span { "Yaw {view.yaw:.1}° · Pitch {view.pitch:.1}°" }
+                code { "Yaw {view.yaw:.1}° · Pitch {view.pitch:.1}°" }
             }
             if let Some(y) = view.clip {
-                span { "Clipped above Y {y}" }
+                code { "Clipped above Y {y}" }
             }
         }
-        details { class: "map-camera-settings",
+        details { class: "ui-disclosure map-camera-settings",
             summary { "Camera steps, height clipping, bookmarks and sharing" }
             div { class: "ui-stack",
                 div { class: "ui-row", role: "group", aria_label: "Move camera one block or turn 15 degrees",
@@ -349,6 +374,7 @@ mod tests {
         let zoom = use_signal(|| None);
         let aspect = use_signal(|| 1.5);
         rsx! {
+            CameraToolbar { camera, aspect, on_fit: |_| {}, on_pick: |_| {} }
             Canvas { camera, zoom, aspect, on_pick: |_| {}, on_ready: |_| {}, on_fit: |_| {},
                 span { "Marker overlay" }
             }
@@ -360,6 +386,10 @@ mod tests {
     fn canvas_has_keyboard_guidance_and_an_escape_target() {
         let html = dioxus::ssr::render_element(rsx! { CanvasFixture {} });
         for expected in [
+            "role=\"toolbar\" aria-label=\"Camera controls\"",
+            "More for Camera controls",
+            "id=\"map-fit\"",
+            "aria-pressed=\"true\"",
             "3D map viewer",
             "map-camera-help",
             "Escape returns to Fit map",
@@ -368,6 +398,14 @@ mod tests {
         ] {
             assert!(html.contains(expected), "missing {expected}");
         }
+        let primary = html.split_once("data-priority=\"primary\"").unwrap().1;
+        assert!(
+            primary
+                .split_once("</button>")
+                .unwrap()
+                .0
+                .contains("id=\"map-fit\"")
+        );
     }
 
     #[test]

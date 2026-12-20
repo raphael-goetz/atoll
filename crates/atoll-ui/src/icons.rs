@@ -56,6 +56,8 @@ glyphs! {
     Play => "M6 4l14 8-14 8z",
     Copy => "M9 8h11v13H9zM5 16H4V3h11v1",
     Download => "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+    FullScreen => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
+    ExitFullScreen => "M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5",
     Terminal => "M4 6l6 6-6 6m9 0h7",
 }
 

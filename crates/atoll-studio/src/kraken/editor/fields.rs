@@ -3,7 +3,7 @@
 
 use super::*;
 use atoll_content::rich_text::{Kind, Template, Value as Binding};
-use atoll_ui::{ComboBox, ReadState};
+use atoll_ui::{ComboBox, ReadState, Toolbar, ToolbarAction, ToolbarPriority};
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq)]
@@ -363,7 +363,7 @@ fn preview(source: &str) -> Element {
         .collect();
     match template.render(&samples) {
         Ok(rendered) => super::super::review::rich(&rendered.component),
-        Err(error) => rsx! { p { class: "k-error", "{error}" } },
+        Err(error) => rsx! { p { class: "ui-field-error", "{error}" } },
     }
 }
 
@@ -376,18 +376,29 @@ fn RichText(
     required: bool,
     on_edit: EventHandler<String>,
 ) -> Element {
+    // These are template tags. Markdown shortcuts would change the stored value.
+    let actions = [
+        ("Bold", "bold", "bold", ToolbarPriority::Primary),
+        ("Italic", "italic", "italic", ToolbarPriority::Secondary),
+        ("Gold", "color:gold", "color", ToolbarPriority::Secondary),
+        (
+            "Help link",
+            "click:help",
+            "click",
+            ToolbarPriority::Secondary,
+        ),
+    ]
+    .into_iter()
+    .map(|(caption, open, close, priority)| {
+        let old = value.clone();
+        ToolbarAction::new(caption, priority, move || {
+            on_edit.call(format!("<{open}>{old}</{close}>"));
+        })
+    })
+    .collect();
     rsx! {
         div { class: "k-stack",
-            div { class: "k-row", role: "group", aria_label: "Format {label}",
-                for (caption, open, close) in [("Bold","bold","bold"), ("Italic","italic","italic"), ("Gold","color:gold","color"), ("Help link","click:help","click")] {
-                    Button { key: "{caption}", label: caption, size: ControlSize::Small,
-                        on_press: {
-                            let old = value.clone();
-                            move |_| on_edit.call(format!("<{open}>{old}</{close}>"))
-                        }
-                    }
-                }
-            }
+            Toolbar { label: "Format {label}", actions }
             TextField { id, label: label.clone(), value: value.clone(), required, error, kind: TextKind::Multiline,
                 hint: "Format the full value or edit tags directly. Sample bindings appear below.", on_edit }
             if !value.is_empty() { div { aria_label: "Formatted sample", {preview(&value)} } }
@@ -418,7 +429,7 @@ fn MapAdd(form: Form, path: String, id: String, node: Value) -> Element {
                 value: name(), placeholder: if locale { "de" } else { "name" },
                 error: duplicate.then(|| "That key already exists.".to_owned()),
                 on_edit: move |s| name.set(s) }
-            div { class: "k-row",
+            div { class: "ui-row",
                 Button { label: if locale { "Add translation" } else { "Add key" }, size: ControlSize::Small,
                     disabled: name().trim().is_empty() || duplicate, on_press: move |_| {
                         let value = seed(&form.def.schema["json_schema"], &node);
@@ -480,7 +491,7 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value) -> Element 
                         if present {
                             Node { form: form.clone(), node: schema.clone(), path: key.clone(), label: label.clone(), required }
                             if !required {
-                                div { class: "k-row",
+                                div { class: "ui-row",
                                     Button { label: "Remove {label}", variant: ButtonVariant::Quiet, size: ControlSize::Small,
                                         on_press: {
                                             let path = path.clone();
@@ -491,7 +502,7 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value) -> Element 
                                 }
                             }
                         } else {
-                            div { class: "k-row",
+                            div { class: "ui-row",
                                 Button { label: "Add {label}", size: ControlSize::Small,
                                     on_press: {
                                         let initial = seed(&form.def.schema["json_schema"],schema);
@@ -499,7 +510,7 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value) -> Element 
                                         move |_| body.write().set(&key,initial.clone())
                                     }
                                 }
-                                if let Some(error) = form.errors.get(&key) { span { class: "k-error", "{error}" } }
+                                if let Some(error) = form.errors.get(&key) { span { class: "ui-field-error", "{error}" } }
                             }
                         }
                     }
@@ -524,7 +535,7 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
         for (index, row) in items.iter().enumerate() {
             div { class: "k-stack", key: "{row_key(index,row)}",
                 Node { form: form.clone(), node: item(&node,index).clone(), path: "{path}/{index}", label: format!("Item {}",index+1), required: true }
-                div { class: "k-row",
+                div { class: "ui-row",
                     for (title, offset, disabled) in [("Move up",-1,index==0), ("Move down",1,index+1==items.len()), ("Remove",0,items.len() as u64 <= minimum)] {
                         Button { key: "{title}", label: title, disabled, size: ControlSize::Small,
                             on_press: {
@@ -542,7 +553,7 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
             }
         }
         if !full {
-            div { class: "k-row",
+            div { class: "ui-row",
                 Button { label: "Add item", size: ControlSize::Small,
                     on_press: move |_| {
                         let mut list = items.clone();
@@ -590,18 +601,16 @@ pub(super) fn Node(
     };
     if let Some(items) = value.as_array() {
         return rsx! {
-            fieldset { class: "k-stack k-group",
-                legend { "{label} · {items.len()}" }
-                if let Some(error) = error { span { class: "k-error", "{error}" } }
+            Fieldset { legend: "{label} · {items.len()}",
+                if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
                 ListFields { form: form.clone(), node: node.clone(), path, items: items.clone() }
             }
         };
     }
     if value.is_object() {
         return rsx! {
-            fieldset { class: "k-stack k-group",
-                legend { "{label}" }
-                if let Some(error) = error { span { class: "k-error", "{error}" } }
+            Fieldset { legend: label,
+                if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
                 ObjectFields { form: form.clone(), node: node.clone(), path, value }
             }
         };
@@ -674,9 +683,9 @@ pub(super) fn Node(
     }
     if kind(node) == "boolean" {
         return rsx! {
-            div { class: "k-row",
+            div { class: "ui-row",
                 Toggle { label, pressed: value == true, on_toggle: { let mut set = set; move |b| set(Value::Bool(b)) } }
-                if let Some(error) = error { span { class: "k-error", "{error}" } }
+                if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
             }
         };
     }

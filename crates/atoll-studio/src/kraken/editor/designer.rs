@@ -368,7 +368,7 @@ impl Issue {
                 if let Some(key) = &self.key { strong { "{key}" } }
                 if let Some(id) = &self.id { code { "{id}" } }
                 if !path.is_empty() { code { "{path}" } }
-                span { class:"k-error", "{self.message}" }
+                span { class:"ui-field-error", "{self.message}" }
                 if !keyword.is_empty() { span { "Rule · {keyword}" } }
                 if !schema_path.is_empty() && schema_path != path { code { "Schema · {schema_path}" } }
                 if let Some(version) = details["version"].as_u64() { span { "Version {version}" } }
@@ -432,7 +432,7 @@ fn Registration(
         if reserved(&family) {
             p { "This type is reserved for its built-in installer. You can check compatibility and inspect the definition here." }
         } else if allowed {
-            div { class: "k-row",
+            div { class: "ui-row",
                 Button { id: "kr-schema-register", label: "Register version {version}",
                     variant: if ready { ButtonVariant::Primary } else { ButtonVariant::Neutral },
                     disabled: !ready, on_press: on_register }
@@ -466,8 +466,7 @@ fn FieldRow(
         .chain(targets.iter().cloned())
         .collect::<Vec<_>>();
     rsx! {
-        fieldset { class: "k-stack k-group",
-            legend { "Field {index}" }
+        Fieldset { legend: "Field {index}",
             div { class: "k-grid",
                 TextField { id: "{id}-name", label: "Field name", value: field.name.clone(), required: true,
                     error, on_edit: {
@@ -503,7 +502,7 @@ fn FieldRow(
                     }
                 }
             }
-            div { class: "k-row",
+            div { class: "ui-row",
                 Toggle { label: "Required", pressed: field.required, size: ControlSize::Small,
                     on_toggle: {
                         let mut row = field.clone();
@@ -518,7 +517,7 @@ fn FieldRow(
                         }
                     }
                 }
-                Button { label: "Remove field {index}", variant: ButtonVariant::Quiet, size: ControlSize::Small,
+                Button { label: "Remove field {index}", icon: Glyph::Trash, variant: ButtonVariant::Quiet, size: ControlSize::Small,
                     on_press: move |_| on_remove.call(()) }
             }
             if field.kind == "object" {
@@ -555,8 +554,8 @@ fn Fields(
                 }
             }
         }
-        div { class: "k-row",
-            Button { label: if prefix.is_empty() { "Add field" } else { "Add nested field" },
+        div { class: "ui-row",
+            Button { label: if prefix.is_empty() { "Add field" } else { "Add nested field" }, icon: Glyph::Plus,
                 on_press: move |_| { let mut rows = fields.clone(); rows.push(Field::new()); on_edit.call(rows); } }
         }
     }
@@ -595,7 +594,7 @@ pub(in crate::kraken) fn Designer(schema: String, version: u32) -> Element {
     let (definition, families) = match result {
         Ok(data) => data,
         Err(error) => {
-            return rsx! { p { class: "k-error", role: "alert", "{error.message}" } Button { label: "Retry", on_press: move |_| load.restart() } };
+            return rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } Button { label: "Retry", on_press: move |_| load.restart() } };
         }
     };
     if version != 0 && definition["json_schema"]["type"] != "object" {
@@ -691,9 +690,9 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
     };
     rsx! {
         div { class: "k-split",
-            section { class: "k-panel k-stack",
-                h3 { "Schema designer · Version {version}" }
-                fieldset { class: "k-stack k-group", disabled: pending(),
+            Card { title: "Schema designer · Version {version}",
+                tag: rsx! { Tag { label: if current.previous == 0 { "New schema" } else { "New version" }, tone: TagTone::Blue } },
+                fieldset { class: "k-stack k-form-root", disabled: pending(), aria_label: "Schema fields",
                     div { class: "k-grid",
                         TextField { id: "kr-schema", label: "Schema ID", placeholder: "game.quest", required: true, error: id_error,
                             value: current.id.clone(), autofocus: current.previous == 0, read_only: current.previous > 0,
@@ -708,7 +707,7 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                         }
                     }
                     if let Some(version) = latest.filter(|v| *v != current.previous) {
-                        div { class:"k-row",
+                        div { class:"ui-row",
                             Button { label:"Open version {version}", on_press:move |_| {
                                 let view = View::Designer { schema:design.read().id.clone(), version };
                                 guard.open(view.route(Some(cms.network),cms.env));
@@ -719,35 +718,54 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                         on_edit: move |fields| design.write().fields = fields }
                 }
             }
-            aside { class: "k-panel k-stack",
-                h3 { "Compatibility" }
-                p { class: "k-muted", "Check existing entries before registering this immutable version across the network." }
-                if can_check {
-                    div { class: "k-row",
-                        Button { id: "kr-schema-check", label: "Check compatibility", disabled: !valid || pending() || !cms.connected(),
-                            variant: if ready { ButtonVariant::Neutral } else { ButtonVariant::Primary },
-                            on_press: { let mut check = check; move |_| check(false) } }
-                    }
-                }
-                if let Some(report) = &report {
-                    p { role: "status", "{report.checked} entries checked" }
-                    if report.issues.is_empty() {
-                        p { "No incompatible entries found." }
-                    } else {
-                        p { class: "k-error", role:"alert", "Registration blocked. Resolve all {report.issues.len()} compatibility issues." }
-                        for item in &report.issues {
-                            {item.render(&current)}
+            Card { title: "Compatibility", compact: true,
+                div { class: "k-stack",
+                    p { class: "ui-field-help", "Check existing entries before registering this immutable version across the network." }
+                    if can_check {
+                        div { class: "ui-row",
+                            Button { id: "kr-schema-check", label: "Check compatibility", disabled: !valid || pending() || !cms.connected(),
+                                variant: if ready { ButtonVariant::Neutral } else { ButtonVariant::Primary },
+                                on_press: { let mut check = check; move |_| check(false) } }
                         }
                     }
+                    if let Some(report) = &report {
+                        p { role: "status", "{report.checked} entries checked" }
+                        if report.issues.is_empty() {
+                            StatusPill { status: Status::Healthy, label: "No incompatible entries found." }
+                        } else {
+                            p { class: "ui-field-error", role:"alert", "Registration blocked. Resolve all {report.issues.len()} compatibility issues." }
+                            for item in &report.issues {
+                                {item.render(&current)}
+                            }
+                        }
+                    }
+                    if let Some(problem) = issue { div { role:"alert", {problem.render(&current)} } }
+                    if pending() { p { role: "status", "Contacting Kraken…" } }
+                    Registration { family:current.id.clone(), version, allowed:can_register,
+                        ready:ready && !pending() && cms.connected(),
+                        on_register:{ let mut check = check; move |_| check(true) }
+                    }
+                    SchemaDefinition { schema }
                 }
-                if let Some(problem) = issue { div { role:"alert", {problem.render(&current)} } }
-                if pending() { p { role: "status", "Contacting Kraken…" } }
-                Registration { family:current.id.clone(), version, allowed:can_register,
-                    ready:ready && !pending() && cms.connected(),
-                    on_register:{ let mut check = check; move |_| check(true) }
-                }
-                details {
-                    summary { "Schema definition" }
+            }
+            LeavePrompt { pending:pending(), can_save:ready && cms.connected(),
+                action:"Register version {version} and leave", on_save:{ let mut check = check; move |_| check(true) } }
+        }
+    }
+}
+
+#[component]
+fn SchemaDefinition(schema: Value) -> Element {
+    let mut tab = use_signal(|| "source".to_owned());
+    rsx! {
+        details { class: "ui-disclosure",
+            summary { "Schema definition" }
+            Tabs { id: "kr-definition", label: "Schema definition views", selected: tab(),
+                tabs: vec![Choice::new("source", "Source"), Choice::new("inspect", "Inspect")],
+                on_select: move |name| tab.set(name),
+                if tab() == "inspect" {
+                    StructuredView { id: "kr-schema-tree", label: "Schema definition", value: schema }
+                } else {
                     atoll_ui::CodePane {
                         id: "kr-schema-definition", name: "Definition", language: "JSON",
                         value: serde_json::to_string_pretty(&schema).unwrap_or_default(),
@@ -755,8 +773,6 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                     }
                 }
             }
-            LeavePrompt { pending:pending(), can_save:ready && cms.connected(),
-                action:"Register version {version} and leave", on_save:{ let mut check = check; move |_| check(true) } }
         }
     }
 }

@@ -35,26 +35,39 @@ impl Consumer {
             ("Active", self.active),
         ];
         rsx! {
-            article { key: "{self.consumer}", class: "ui-stack", aria_label: "{self.consumer}",
-                div { class: "k-row",
-                    strong { "{self.consumer}" }
+            article { key: "{self.consumer}", class: "kr-stack", aria_label: "{self.consumer}",
+                div { class: "ui-row k-heading",
+                    code { "{self.consumer}" }
                     StatusPill { status, label }
                 }
                 dl { class: "k-phases",
                     for (phase, generation) in phases {
-                        div { key: "{phase}",
-                            dt { "{phase}" }
-                            dd { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} }
+                        div { key: "{phase}", class: "ui-band",
+                            dt { class: "ui-caption", "{phase}" }
+                            dd { code { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} } }
                         }
                     }
                 }
                 if let Some(rejected) = self.rejected {
-                    p { class: if status == Status::Failed { "k-error" } else { "k-muted" },
+                    p { class: if status == Status::Failed { "ui-field-error" } else { "ui-field-help" },
                         "Last rejection · Generation {rejected} · "
                         {self.reason.as_deref().unwrap_or("Reason unavailable")}
                     }
                 }
             }
+        }
+    }
+}
+
+fn activation(rows: &[Consumer]) -> Element {
+    let active = rows
+        .iter()
+        .filter(|row| row.active == Some(row.desired))
+        .count();
+    rsx! {
+        if !rows.is_empty() {
+            Progress { label: "Consumers at desired generation", variant: ProgressVariant::Pixel,
+                value: active as f64, max: rows.len() as f64 }
         }
     }
 }
@@ -69,7 +82,7 @@ pub(crate) fn Consumers(environment: String) -> Element {
             Delivery { key: "{environment}", environment }
         } else {
             Card { title: "Consumer delivery",
-                p { class: "k-muted", "A CMS reviewer can inspect consumer assignments and rejection reasons." }
+                p { class: "ui-field-help", "A CMS reviewer can inspect consumer assignments and rejection reasons." }
             }
         }
     }
@@ -123,13 +136,14 @@ fn Delivery(environment: String) -> Element {
             },
             div { class: "k-stack",
                 if !error.read().is_empty() {
-                    p { role: "alert", class: "k-error", "Delivery updates paused. {error}" }
+                    p { role: "alert", class: "ui-field-error", "Delivery updates paused. {error}" }
                 }
                 if let Some((updated, rows)) = view.as_ref() {
-                    p { class: "k-muted", "{environment} · {rows.len()} consumers · Last updated {updated}" }
+                    p { class: "ui-field-help", "{environment} · {rows.len()} consumers · Last updated {updated}" }
                     if rows.is_empty() {
                         p { "No consumers have been assigned a release in this environment." }
                     }
+                    {activation(rows)}
                     for row in rows.iter().take(limit()) {
                         {row.row()}
                     }
@@ -177,5 +191,38 @@ mod tests {
         ] {
             assert!(html.contains(label), "{label}");
         }
+    }
+
+    #[test]
+    fn activation_counts_each_consumer_against_its_own_target() {
+        let html = dioxus::ssr::render_element(activation(&[
+            Consumer {
+                consumer: "edge-1".into(),
+                desired: 13,
+                active: Some(13),
+                downloaded: Some(13),
+                staged: Some(13),
+                rejected: None,
+                reason: None,
+            },
+            Consumer {
+                consumer: "edge-2".into(),
+                desired: 14,
+                active: Some(13),
+                downloaded: Some(14),
+                staged: Some(14),
+                rejected: None,
+                reason: None,
+            },
+        ]));
+        for token in [
+            "role=\"progressbar\"",
+            "aria-valuenow=\"1\"",
+            "aria-valuemax=\"2\"",
+            "50%",
+        ] {
+            assert!(html.contains(token), "{token}");
+        }
+        assert!(dioxus::ssr::render_element(activation(&[])).is_empty());
     }
 }

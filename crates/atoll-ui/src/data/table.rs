@@ -187,6 +187,8 @@ fn surviving_sibling<'a>(
 /// clamped to at least one. Supply a zero-based `page` to control navigation
 /// or omit it for local state. `on_page_change` receives requested page indices,
 /// including a return to the first page when the user changes the sort.
+/// Enable `shell_links` for internal routes handled by [`crate::ShellNavigation`].
+/// Modified clicks and links outside a shell keep their native behavior.
 #[component]
 pub fn DataTable(
     id: String,
@@ -205,7 +207,11 @@ pub fn DataTable(
     #[props(default = PAGE_SIZE)] page_size: usize,
     page: Option<usize>,
     on_page_change: Option<EventHandler<usize>>,
+    #[props(default)] shell_links: bool,
 ) -> Element {
+    let navigate = shell_links
+        .then(try_consume_context::<crate::ShellNavigation>)
+        .flatten();
     let mut sort = use_signal(|| initial_sort);
     let mut local_page = use_signal(|| 0usize);
     let mut focused_row = use_signal(|| None::<String>);
@@ -436,6 +442,10 @@ pub fn DataTable(
                                     }
                                     th { scope:"row",
                                         a { id: "{id}-link-{row.id}", href: "{row.href}",
+                                            onclick: {
+                                                let href = row.href.clone();
+                                                move |event| { crate::shell::follow(event, &href, navigate); }
+                                            },
                                             onkeydown: {
                                                 let id = id.clone();
                                                 let ids = ids.clone();

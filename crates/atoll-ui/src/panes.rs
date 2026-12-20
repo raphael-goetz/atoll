@@ -279,8 +279,9 @@ pub(crate) const CSS: &str = r#"
 .ui-pane-filters { background:var(--surface); padding-block:var(--space-3) }
 .ui-pane-foot { border-block-start:var(--stroke-hairline) solid var(--border); min-block-size:var(--size-md) }
 .ui-pane-bar > *, .ui-pane-foot > * { max-inline-size:100% }
-.ui-pane-header { display:grid; grid-template-columns:fit-content(32%) minmax(0,1fr) }
-.ui-pane-header[data-standalone=true] { grid-template-columns:minmax(0,1fr) 11rem }
+/* Heading, the square full-screen button, then any toolbar, in reading order. */
+.ui-pane-header { display:grid; grid-template-columns:fit-content(32%) auto minmax(0,1fr) }
+.ui-pane-header[data-standalone=true] { grid-template-columns:minmax(0,1fr) auto }
 .ui-pane-heading { row-gap:var(--space-1) }
 .ui-pane-header .ui-toolbar,.ui-pane-foot .ui-toolbar { justify-content:flex-end }
 .ui-pane .ui-toolbar .ui-pane-field { flex:1 1 10rem; max-inline-size:14rem; flex-wrap:nowrap }
@@ -390,9 +391,8 @@ pub(crate) const CSS: &str = r#"
 @container ui-pane (width < 768px) {
   .ui-pane-filters > .ui-field,.ui-pane-field:not(.ui-console-prompt) { flex:1 1 100% }
   .ui-pane-filters .ui-field-box,.ui-pane-field input { flex:1 1 8rem }
-  .ui-pane-header { grid-template-columns:minmax(0,1fr) }
-  .ui-pane-header[data-standalone=true] { grid-template-columns:minmax(0,1fr) min(48%,11rem) }
-  .ui-pane-header[data-standalone=false] .ui-toolbar { justify-content:flex-start }
+  .ui-pane-header { grid-template-columns:minmax(0,1fr) auto }
+  .ui-pane-header > .ui-toolbar { grid-column:1 / -1; justify-content:flex-start }
   .ui-log-line { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 var(--space-2); margin-block-end:var(--space-2) }
   .ui-log-line .ui-log-source,.ui-log-line .ui-log-message { grid-column:1/-1 }
   .ui-pane-body .ui-log-line .ui-log-message { white-space:pre-wrap; overflow-wrap:anywhere }
@@ -541,9 +541,41 @@ mod rendered {
         assert!(html.contains("role=\"toolbar\" aria-label=\"Console controls\""));
         assert!(html.contains("role=\"toolbar\" aria-label=\"Log controls\""));
         assert!(html.contains("Copy history") && html.contains("Copy page"));
-        assert_eq!(html.matches(">Full screen<").count(), 2);
+        assert_eq!(html.matches("aria-label=\"Full screen\"").count(), 2);
         assert!(html.contains("data-level=\"Completed\"") && html.contains("--chat-green"));
         assert!(!html.contains("Jump to latest") && !html.contains('§'));
+    }
+
+    // A text label in a narrow header truncates. The square button keeps its
+    // full name as the tooltip and accessible label at every pane width.
+    #[test]
+    fn full_screen_is_one_square_button_after_the_heading() {
+        let html = render(|| {
+            rsx! {
+                PaneFrame { title: "Catalog", label: "Operation catalog", p { "Body" } }
+                PaneFrame { title: "Inputs", commands: vec![ToolbarAction::new("Input schema", Primary, || {})],
+                    p { "Body" } }
+            }
+        });
+        let button = "aria-label=\"Full screen\"";
+        let panes: Vec<_> = html.split("<section").skip(1).collect();
+        assert_eq!(panes.len(), 2);
+        for pane in &panes {
+            let (before, _) = pane.split_once(button).unwrap();
+            let tag = before.rsplit_once("<button").unwrap().1;
+            assert!(tag.contains("data-square=\"true\""), "{tag}");
+        }
+        assert!(
+            panes[0].contains("data-standalone=\"true\"") && !panes[0].contains("role=\"toolbar\"")
+        );
+        assert!(panes[0].find("Catalog").unwrap() < panes[0].find(button).unwrap());
+        let inputs = panes[1].split_once(button).unwrap();
+        assert!(inputs.0.contains("Inputs") && inputs.1.contains("aria-label=\"Inputs actions\""));
+        assert!(!inputs.1.contains("Full screen") && !html.contains(">Full screen<"));
+        assert!(
+            !CSS.contains("11rem")
+                && CSS.contains(".ui-pane-header > .ui-toolbar { grid-column:1 / -1")
+        );
     }
 
     #[test]

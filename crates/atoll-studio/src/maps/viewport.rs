@@ -5,7 +5,9 @@ use atoll_mapview::{
     camera::{Camera, Mode},
     stream::fit,
 };
-use atoll_ui::{Choice, ControlSize, Select};
+use atoll_ui::{
+    Choice, ControlSize, Divider, PaneFrame, Progress, ProgressVariant, Select, Status, StatusPill,
+};
 
 use super::*;
 
@@ -138,6 +140,10 @@ pub(super) fn Viewer(
             .set(fit_map(&fit_page, &(view.dimension)(), (view.aspect)()))
     });
     let [loaded, wanted, failed, limited] = (view.progress)();
+    let has_terrain = page
+        .report
+        .as_ref()
+        .is_some_and(|report| report.tiles.iter().any(|tile| tile.id.dimension == dim));
     let current = (view.camera)();
     let save_target = selection.clone();
     let on_open_revision = move |revision| {
@@ -150,60 +156,82 @@ pub(super) fn Viewer(
     };
     rsx! {
         div { class:"map-workspace",
-            div { class:"ui-stack map-scene",
+            PaneFrame { title:"Terrain", label:"Terrain preview",
+                actions:rsx! {
+                    if has_terrain {
+                        if let Some((_, mode)) = camera::MODES.into_iter().find(|(mode, _)| *mode == current.mode) {
+                            Tag { label:mode, tone:TagTone::Blue }
+                        }
+                        span { class:"ui-pane-meta", "{format_number(loaded)} / {format_number(wanted)} tiles" }
+                    }
+                },
                 if let Some(report) = &page.report {
-                    if report.tiles.iter().any(|t| t.id.dimension == dim) {
-                        for data in [report.clone()] {
-                            Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
-                                view, on_fit, on_restore:restore,
-                                if labels() || view.block.read().is_some() {
-                                    markers::Overlay { metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
-                                        selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
+                    if has_terrain {
+                        div { class:"ui-stack map-scene",
+                            for data in [report.clone()] {
+                                Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
+                                    view, on_fit, on_restore:restore,
+                                    if labels() || view.block.read().is_some() {
+                                        markers::Overlay { metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
+                                            selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
+                                    }
                                 }
                             }
                         }
-                        div { class:"ui-row map-progress",
+                        div { class:"ui-pane-foot",
                             span { role:"status", "{(view.status)()}" }
-                            span { "{loaded} / {wanted} tiles" }
-                            if failed>0 {
-                                span { "{failed} failed" }
-                                Button { label:"Retry failed tiles", size:ControlSize::Small, on_press:move |_| view.retry.set(true) }
+                            if wanted > 0 && loaded < wanted {
+                                Progress { label:"Tiles loaded", value:loaded as f64, max:wanted as f64,
+                                    variant:ProgressVariant::Pixel }
                             }
-                            if limited>0 { span { "{limited} deferred at the geometry limit" } }
+                            if failed>0 {
+                                StatusPill { status:Status::Failed, label:"{format_number(failed)} failed" }
+                                Button { label:"Retry failed tiles", icon:Glyph::Retry, size:ControlSize::Small, on_press:move |_| view.retry.set(true) }
+                            }
+                            if limited>0 { span { "{format_number(limited)} deferred at the geometry limit" } }
                         }
                     } else {
-                        p { class:"map-placeholder", role:"status", "No saved terrain in this dimension. Generated worlds need saved chunks before they appear here." }
+                        div { class:"map-placeholder", role:"status",
+                            EmptyState { title:"No saved terrain in this dimension.", kind:EmptyKind::NoMatches,
+                                guidance:"Generated worlds need saved chunks before they appear here." }
+                        }
                     }
                 } else {
-                    p { class:"map-placeholder", "Render this revision to explore its terrain." }
+                    div { class:"map-placeholder",
+                        EmptyState { title:"No terrain preview", kind:EmptyKind::FirstUse, illustration:true,
+                            guidance:"Render this revision to explore its terrain." }
+                    }
                 }
             }
-            aside { class:"ui-stack map-inspector", aria_label:"Map inspector",
-                h3 { "Layers" }
-                Select { id:"map-dimension", label:"Dimension", value:dim.clone(),
-                    options:names.iter().map(|name| Choice::new(name,name)).collect::<Vec<_>>(),
-                    on_select:move |name:String| restore.call((initial(&switch_page,&name),name)) }
-                div { class:"ui-row",
-                    Button { label:"Terrain", size:ControlSize::Small, pressed:(view.terrain)(), on_press:move |_| {
-                        view.terrain.toggle(); view.block.set(None); view.pick.set(None);
-                    } }
-                    Button { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_press:move |_|labels.toggle() }
-                }
-                h3 { "Selected block" }
-                div { role:"status", aria_atomic:"true",
-                    if let Some([x,y,z]) = (view.block)() { code { "X {x} · Y {y} · Z {z}" } }
-                    else { p { "No exact block selected" } }
-                    if !view.notice.read().is_empty() { p { "{(view.notice)()}" } }
-                }
-                if let Some(metadata) = &page.metadata {
-                    markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
-                        selection, on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
-                        on_locate:move |(dimension,target)| {
-                            let mut camera = (view.camera)();
-                            camera.target = target;
-                            camera.distance = 40.;
-                            camera.clip = None;
-                            restore.call((camera,dimension));
+            PaneFrame { title:"Layers", label:"Map layers and annotations",
+                aside { class:"ui-stack map-inspector", aria_label:"Map inspector",
+                    Select { id:"map-dimension", label:"Dimension", value:dim.clone(),
+                        options:names.iter().map(|name| Choice::new(name,name)).collect::<Vec<_>>(),
+                        on_select:move |name:String| restore.call((initial(&switch_page,&name),name)) }
+                    div { class:"ui-row",
+                        Button { label:"Terrain", size:ControlSize::Small, pressed:(view.terrain)(), on_press:move |_| {
+                            view.terrain.toggle(); view.block.set(None); view.pick.set(None);
+                        } }
+                        Button { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_press:move |_|labels.toggle() }
+                    }
+                    Divider { decorative:true }
+                    h4 { "Selected block" }
+                    div { role:"status", aria_atomic:"true",
+                        if let Some([x,y,z]) = (view.block)() { code { "X {x} · Y {y} · Z {z}" } }
+                        else { p { class:"ui-pane-meta", "No exact block selected" } }
+                        if !view.notice.read().is_empty() { p { "{(view.notice)()}" } }
+                    }
+                    if let Some(metadata) = &page.metadata {
+                        Divider { decorative:true }
+                        markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
+                            selection, on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
+                            on_locate:move |(dimension,target)| {
+                                let mut camera = (view.camera)();
+                                camera.target = target;
+                                camera.distance = 40.;
+                                camera.clip = None;
+                                restore.call((camera,dimension));
+                            }
                         }
                     }
                 }

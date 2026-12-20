@@ -7,7 +7,8 @@ mod preview;
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Card, Choice, Select, Status, StatusPill, TextField, TextKind,
+    Badge, Button, ButtonVariant, Card, Choice, Glyph, Select, Status, StatusPill, Tag, TagTone,
+    TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -124,7 +125,7 @@ pub(super) fn Review(draft: String) -> Element {
         Some(Ok(rows)) => rows,
         Some(Err(error)) => {
             return rsx! {
-                p { role: "alert", class: "k-error", "{diagnostic(error)}" }
+                p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
                 Button { label: "Retry review queue", on_press: move |_| refresh() }
             };
         }
@@ -149,9 +150,9 @@ pub(super) fn Review(draft: String) -> Element {
     let selected = rows.iter().find(|row| row["draft_id"] == draft);
     rsx! {
         div { class: "k-stack",
-            div { class: "k-row",
+            div { class: "ui-row k-heading",
                 h2 { "Review · {env}" }
-                Button { label: "Refresh queue", on_press: move |_| refresh() }
+                Button { label: "Refresh queue", icon: Glyph::Retry, on_press: move |_| refresh() }
             }
             if draft.is_empty() {
                 Card { title: "Review queue",
@@ -161,12 +162,12 @@ pub(super) fn Review(draft: String) -> Element {
                             Link { to: View::Explorer.route(Some(cms.network),cms.env), "Open explorer" }
                         }
                         for row in rows.iter().filter(|row| row["status"].is_string()).take(limit()) {
-                            article { class: "k-row k-heading", key: "{text(row, \"draft_id\")}",
+                            article { class: "ui-row k-heading", key: "{text(row, \"draft_id\")}",
                                 Link { to: View::Review { draft: text(row,"draft_id").into() }
                                     .route(Some(cms.network), cms.env), {text(row, "name")} }
                                 if !row["agent"].is_null() { Badge { label: "Delegated" } }
-                                span { class: "k-muted", {format!("Edit {}", row["edit_version"])} }
-                                Badge { label: status(row) }
+                                span { class: "ui-field-help", {format!("Edit {}", row["edit_version"])} }
+                                {super::draft_tag(status(row))}
                             }
                         }
                         if choices.len() > limit() + 1 {
@@ -215,7 +216,7 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
         Some(Ok(review)) => review,
         Some(Err(error)) => {
             return rsx! {
-                p { role: "alert", class: "k-error", "{diagnostic(error)}" }
+                p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
                 Button { label: "Refresh review", on_press: on_refresh }
             };
         }
@@ -235,16 +236,16 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
     rsx! {
         div { class: "k-stack",
             if stale() {
-                p { role: "alert", class: "k-error", "This submission changed. Refresh the queue before reviewing it." }
+                p { role: "alert", class: "ui-field-error", "This submission changed. Refresh the queue before reviewing it." }
             }
             div { class: "k-split",
                 div { class: "k-stack",
                     Card { title: text(item, "name"),
+                        tag: rsx! { {super::draft_tag(status(item))} },
                         div { class: "kr-stack",
-                            div { class: "k-row",
-                                Badge { label: status(item) }
+                            div { class: "ui-row",
                                 span { "Edit {version}" }
-                                if delegated { Badge { label: "Delegated proposal · AI or API" } }
+                                if delegated { Tag { label: "Delegated proposal · AI or API", tone: TagTone::Pink } }
                             }
                             p { "Author · " code { {text(item, "author")} } }
                             if let Some(id) = item["source_release"].as_str() {
@@ -274,7 +275,7 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
             Consumers { environment }
             Card { title: "Discussion",
                 div { class: "kr-stack",
-                    if review.discussion.is_empty() { p { class: "k-muted", "No comments or decisions yet." } }
+                    if review.discussion.is_empty() { p { class: "ui-field-help", "No comments or decisions yet." } }
                     for row in &review.discussion { {comment(row, round)} }
                 }
             }
@@ -315,7 +316,7 @@ fn comment(row: &Value, round: &str) -> Element {
     let at = text(row, "at");
     rsx! {
         article { class: "kr-stack",
-            div { class: "k-row",
+            div { class: "ui-row",
                 Badge { label }
                 if row["candidate"] != round { Badge { label: "Earlier submission" } }
                 if !row["agent"].is_null() { Badge { label: "Delegated" } }
@@ -487,18 +488,18 @@ fn Decision(
                 else {
                     match checks.read().as_ref() {
                         Some(Ok(report)) => rsx! {
-                            div { class: "k-row",
+                            div { class: "ui-row",
                                 StatusPill { status: Status::Healthy, label: "Checks passed" }
                                 span { {format!("Generation {} · {} entries · {} artifacts · Settings v{}",
                                     report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
                             }
-                            details {
+                            details { class: "ui-disclosure",
                                 summary { "Verified snapshot" }
                                 code { {text(report, "digest")} }
                             }
                         },
                         Some(Err(e)) => rsx! {
-                            p { class: "k-error", role: "alert", "Checks failed · {diagnostic(e)}" }
+                            p { class: "ui-field-error", role: "alert", "Checks failed · {diagnostic(e)}" }
                             if let Some(entry) = e.details["id"].as_str() {
                                 Link { to: View::Entry { schema: String::new(), version: 0, draft: id.into(), id: entry.into() }
                                     .route(Some(cms.network), cms.env), "Inspect entry {entry}" }
@@ -507,7 +508,7 @@ fn Decision(
                         None => rsx! {},
                     }
                 }
-                div { class: "k-row",
+                div { class: "ui-row",
                     Button { label: "Run checks again", disabled: checking || busy, on_press: move |_| checks.restart() }
                     span { "{approvals} of {required} approvals" }
                     if item["exclude_author"] == true { Badge { label: "Independent reviewer required" } }
@@ -535,7 +536,7 @@ fn Decision(
                             hint: "A comment is required when requesting changes.",
                             error: too_long.then(|| "Limit comments to 2,048 bytes.".to_owned()) }
                     }
-                    div { class: "k-row",
+                    div { class: "ui-row",
                         if cms.can("review.comment") {
                             Button { label: "Add comment", disabled: unavailable || busy || note_invalid,
                                 on_press: move |_| act.call("review.comment") }
@@ -553,7 +554,7 @@ fn Decision(
                     }
                 }
                 if busy { p { role: "status", "Saving decision…" } }
-                if !error.read().is_empty() { p { class: "k-error", role: "alert", "{error}" } }
+                if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
                 if !receipt.read().is_empty() { p { role: "status", "{receipt}" } }
             }
         }

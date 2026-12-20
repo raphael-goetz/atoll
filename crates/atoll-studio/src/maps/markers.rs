@@ -8,7 +8,10 @@ use std::rc::Rc;
 
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
-use atoll_ui::{Button, ButtonVariant, ControlSize, Modal, ModalKind, TextField, TextKind};
+use atoll_ui::{
+    Button, ButtonVariant, ControlSize, Divider, Glyph, Modal, ModalKind, Tag, TagSize, TagTone,
+    TextField, TextKind,
+};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +24,14 @@ pub(super) use overlay::Overlay;
 
 pub(super) const OPERATION: &str = "map.metadata.update";
 const KINDS: [Kind; 3] = [Kind::Marker, Kind::Spawn, Kind::Region];
+
+fn tone(kind: Kind) -> TagTone {
+    match kind {
+        Kind::Marker => TagTone::Blue,
+        Kind::Spawn => TagTone::Green,
+        Kind::Region => TagTone::Amber,
+    }
+}
 
 fn coordinate(p: &Position) -> String {
     let [x, y, z] = p.xyz;
@@ -88,38 +99,45 @@ fn EntryList(
     let items = entries(&layers.read());
     rsx! {
         if items.is_empty() {
-            p { class: "ui-caption", "No markers, spawns or regions in this revision." }
+            p { class: "ui-pane-meta", "No markers, spawns or regions in this revision." }
         } else {
-            ul { class: "ui-stack", aria_label: "Map markers, spawns and regions",
+            ul { class: "ui-stack map-entries", aria_label: "Map markers, spawns and regions",
                 for (kind, id, summary, editable) in items {
-                    li { key: "{kind.label()}-{id}",
-                        strong { "{kind.label()} · {id}" }
-                        p { {summary} }
-                        if let Some(locate) = on_locate.filter(|_| editable) {
-                            Button { label: "Go to {kind.label()} {id}", size: ControlSize::Small,
-                                variant: ButtonVariant::Quiet,
-                                on_press: {
-                                    let id = id.clone();
-                                    move |_| {
-                                        if let Some(location) = layers.read().location(kind, &id) {
-                                            locate.call(location);
+                    li { key: "{kind.label()}-{id}", class: "ui-stack",
+                        Divider { decorative: true }
+                        div { class: "ui-row",
+                            Tag { label: kind.label(), size: TagSize::Small, tone: tone(kind) }
+                            code { "{id}" }
+                        }
+                        p { class: "ui-pane-meta", {summary} }
+                        if editable && (writable || on_locate.is_some()) {
+                            div { class: "ui-row",
+                                if let Some(locate) = on_locate {
+                                    Button { label: "Go to {kind.label()} {id}", size: ControlSize::Small,
+                                        icon: Glyph::Map, icon_only: true,
+                                        on_press: {
+                                            let id = id.clone();
+                                            move |_| {
+                                                if let Some(location) = layers.read().location(kind, &id) {
+                                                    locate.call(location);
+                                                }
+                                            }
                                         }
                                     }
-                                },
-                            }
-                        }
-                        if writable && editable {
-                            div { class: "ui-row",
-                                Button { label: "Edit {kind.label()} {id}", size: ControlSize::Small,
-                                    on_press: {
-                                        let id = id.clone();
-                                        move |_| {
-                                            if let Some(item) = layers.read().edit(kind, &id) { on_edit.call(item); }
-                                        }
-                                    },
                                 }
-                                Button { label: "Delete {kind.label()} {id}", size: ControlSize::Small,
-                                    variant: ButtonVariant::Quiet, on_press: move |_| on_delete.call((kind, id.clone())) }
+                                if writable {
+                                    Button { label: "Edit {kind.label()} {id}", size: ControlSize::Small,
+                                        on_press: {
+                                            let id = id.clone();
+                                            move |_| {
+                                                if let Some(item) = layers.read().edit(kind, &id) { on_edit.call(item); }
+                                            }
+                                        },
+                                    }
+                                    Button { label: "Delete {kind.label()} {id}", size: ControlSize::Small,
+                                        icon: Glyph::Trash, icon_only: true, variant: ButtonVariant::Ghost,
+                                        on_press: move |_| on_delete.call((kind, id.clone())) }
+                                }
                             }
                         }
                     }
@@ -259,7 +277,7 @@ fn changes(original: &Layers, staged: &Layers) -> Vec<String> {
 fn DraftExport(selection: Selection, metadata: Rc<Value>, layers: Signal<Layers>) -> Element {
     let document = serde_json::to_string_pretty(&input(&selection, &metadata, &layers.read()));
     rsx! {
-        details {
+        details { class: "ui-disclosure",
             summary { "Export JSON" }
             if let Ok(value) = document {
                 TextField {
@@ -435,10 +453,11 @@ pub(super) fn Inspector(
     };
     rsx! {
         section { class: "ui-stack", aria_labelledby: "map-marker-heading",
-            h3 { id: "map-marker-heading", "Markers, spawns and regions" }
-            p { role: "status", "{announcement}" }
+            h4 { id: "map-marker-heading", "Markers, spawns and regions" }
+            p { role: "status", class: if announcement.read().is_empty() { "ui-sr-only" } else { "ui-pane-meta" },
+                "{announcement}" }
             if !writable {
-                p { class: "ui-caption", "Read only. Editing requires write access to the current branch revision." }
+                p { class: "ui-pane-meta", "Read only. Editing requires write access to the current branch revision." }
             }
             if let Some(current) = newer() {
                 RevisionConflict { selection: selection.clone(), current, connected, pending: pending(), on_reload: reload }
@@ -452,7 +471,7 @@ pub(super) fn Inspector(
             } else if writable {
                 div { class: "ui-row",
                     for kind in KINDS {
-                        Button { key: "{kind.label()}", label: "Add {kind.label()}", disabled: locked, size: ControlSize::Small,
+                        Button { key: "{kind.label()}", label: "Add {kind.label()}", disabled: locked, size: ControlSize::Small, icon: Glyph::Plus,
                             on_press: {
                                 let dimension = dimension.clone();
                                 move |_| editing.set(Some(Draft::new(kind, dimension.clone(), picked)))

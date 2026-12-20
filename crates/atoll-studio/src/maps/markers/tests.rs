@@ -175,9 +175,11 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
     let html = dioxus::ssr::render_element(rsx! { ListFixture {} });
     for expected in [
         "Map markers, spawns and regions",
+        "ui-tag-blue",
+        "ui-tag-amber",
         "Edit marker flag",
-        "Go to marker flag",
-        "Delete region safe",
+        "aria-label=\"Go to marker flag\"",
+        "aria-label=\"Delete region safe\"",
         "minecraft:overworld",
         "Yaw (degrees)",
         "Pitch (degrees)",
@@ -185,6 +187,7 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         "map-entry-x",
         "map-entry-y",
         "map-entry-z",
+        "aria-describedby=\"map-exact-hint\"",
         "Stage spawn",
         "A surface preview cannot set a position",
         "Export JSON",
@@ -194,6 +197,33 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         assert!(html.contains(expected), "missing {expected}");
     }
     assert!(!html.contains("<script>"));
+}
+
+#[test]
+fn typed_positions_expose_a_labeled_confirmation_and_corner_fields() {
+    let mut dom = VirtualDom::new(|| {
+        let source = Rc::new(arena());
+        let layers = use_signal(|| source.layers.clone());
+        let mut initial = Draft::new(Kind::Region, WORLD.into(), None);
+        initial.manual_edit();
+        rsx! {
+            Editor { initial, source, dimension: WORLD, layers, on_stage: |_| {}, on_cancel: |_| {} }
+        }
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    for expected in [
+        "aria-label=\"Position\"",
+        "aria-label=\"Opposite corner\"",
+        "map-entry-x2",
+        "map-entry-y2",
+        "map-entry-z2",
+        "for=\"map-confirm-position\"",
+        "I checked the typed coordinates",
+        "aria-checked=\"false\"",
+    ] {
+        assert!(html.contains(expected), "missing {expected}");
+    }
 }
 
 #[test]

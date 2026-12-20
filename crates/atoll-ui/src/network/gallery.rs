@@ -61,6 +61,9 @@ pub fn NetworkGallery() -> Element {
             }
         }
         InstancesGallery {}
+        TopologyGraph { id: "network-inventory", title: "Server topology", period: "By workload",
+            instances_only: true, show_data: false, flows: vec![],
+            nodes: vec![node("pier", "Pier", Lobby, Healthy), node("plaza", "Plaza", Lobby, Starting)] }
         MetersGallery {}
         HistoryGallery {}
         h3 { "Snapshot states" }

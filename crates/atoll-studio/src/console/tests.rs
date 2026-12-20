@@ -105,6 +105,17 @@ fn switching_named_routes_remounts_the_editor_with_only_the_authorized_schema() 
         "op-name",
         "Dry run",
         "Plan change",
+        "aria-label=\"Operation catalog\"",
+        "role=\"radiogroup\"",
+        "id=\"operation-list-option-role.create\"",
+        "Console operations · 2",
+        "id=\"operation\"",
+        "role=\"separator\"",
+        "aria-controls=\"operation-work-primary\"",
+        "aria-label=\"Inputs for role.create actions\"",
+        "aria-controls=\"operation-schema\"",
+        "ui-tag-amber",
+        "type=\"submit\"",
     ] {
         assert!(html.contains(fragment), "missing {fragment}");
     }
@@ -115,6 +126,7 @@ fn switching_named_routes_remounts_the_editor_with_only_the_authorized_schema() 
     dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("Run query") && html.contains("No input required."));
+    assert!(html.contains("ui-tag-blue") && html.contains("ui-game-face"));
     assert!(!html.contains("op-name") && !html.contains("Plan change"));
 }
 
@@ -218,6 +230,8 @@ fn review_names_the_server_effect_and_keeps_confirmation_separate() {
         "system.read",
         "Human confirmation",
         "reviewed-digest",
+        "ui-key-value",
+        "aria-label=\"Code · Expected changes\"",
         "Apply role.create",
         "Cancel",
     ] {
@@ -278,5 +292,41 @@ fn no_account_creation_or_session_exchange_and_no_automatic_secret_disclosure() 
         rsx! { Output { run } }
     });
     assert!(html.contains("visible") && html.contains("Reveal credential"));
+    assert!(html.contains("aria-label=\"Operation result\"") && html.contains("Read only"));
+    assert!(html.contains("aria-controls=\"operation-credential\""));
     assert!(!html.contains("private-marker"));
+}
+
+#[test]
+fn offline_results_keep_the_last_sample_and_disable_the_page_command() {
+    let html = render(|| {
+        let run = use_signal(|| {
+            let mut run = Run::new(&json!({}));
+            let mut page = response(json!([{"status":"visible"}]));
+            page.next_cursor = Some(Cursor::new("cursor-marker"));
+            run.updated = "04:06 UTC".to_owned();
+            run.result = Some(ReadState::Ready(page));
+            run
+        });
+        rsx! { ResultPane { run, read: true, connected: false, submit: |_| {} } }
+    });
+    for fragment in [
+        "Stale",
+        "Last updated 04:06 UTC",
+        "visible",
+        "role=\"region\" aria-label=\"Operation result\"",
+        "aria-label=\"Result pages\"",
+        "Next page",
+    ] {
+        assert!(html.contains(fragment), "missing {fragment}");
+    }
+    let pages = html.split_once("aria-label=\"Result pages\"").unwrap().1;
+    assert!(
+        pages
+            .split_once("</button>")
+            .unwrap()
+            .0
+            .contains("disabled")
+    );
+    assert!(!html.contains("cursor-marker") && !html.contains("Query complete"));
 }

@@ -130,7 +130,17 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
     open(
         &client,
         "/maps",
-        &["Map library", "Bridge crossing", "Practice", "Open main"],
+        &[
+            "Map library",
+            "ui-reveal map-grid",
+            "ui-card-media",
+            "ui-pixelated",
+            "ui-tag-blue",
+            "Bridge crossing",
+            "Practice",
+            "Open main",
+            &route,
+        ],
     )
     .await;
     open(
@@ -139,6 +149,9 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         &[
             "No preview for this revision",
             "Render now",
+            "ui-game-frame",
+            "aria-label=\"Terrain preview\"",
+            "aria-label=\"Map inspector\"",
             "Bridge deck",
             "Add spawn",
         ],
@@ -188,6 +201,9 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         &[
             "map-canvas",
             "Camera controls",
+            "More for Camera controls",
+            "aria-label=\"Map layers and annotations\"",
+            "ui-pane-foot",
             "Clipped above Y 67",
             "Pick center",
             "Edit marker bridge",

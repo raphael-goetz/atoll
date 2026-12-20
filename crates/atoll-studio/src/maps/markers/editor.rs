@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use atoll_ui::{Button, ButtonVariant, Choice, Select, TextField, Toggle};
+use atoll_ui::{Button, ButtonVariant, Checkbox, Choice, Glyph, Select, TextField, Toggle};
 use dioxus::prelude::*;
 
 use super::model::{AXES, Draft, Issue, Kind, Layers, Metadata};
@@ -50,7 +50,7 @@ pub(super) fn Editor(
     };
     rsx! {
         section { id: "map-marker-editor", class: "ui-stack", aria_label: "Edit {label}",
-            h4 { if current.existing { "Edit {label}" } else { "New {label}" } }
+            h5 { if current.existing { "Edit {label}" } else { "New {label}" } }
             TextField {
                 id: "map-entry-id", label: "Stable ID", value: current.id,
                 read_only: current.existing, autofocus: true, error: error("id"),
@@ -71,7 +71,7 @@ pub(super) fn Editor(
                     d.manual_edit();
                 }
             }
-            p { class: "ui-caption",
+            p { class: "ui-field-help",
                 match kind {
                     Kind::Region => "Pick two opposite corners or type coordinates. Bounds include both blocks and round down.",
                     Kind::Marker => "Pick a block to mark its center or enter an exact point.",
@@ -79,12 +79,12 @@ pub(super) fn Editor(
                 }
             }
             if available.is_none() {
-                p { class: "ui-caption", id: "map-exact-hint",
+                p { class: "ui-field-help", id: "map-exact-hint",
                     "To use a selection, pick detailed terrain in this dimension. A surface preview cannot set a position."
                 }
             }
             for second in [false, true].into_iter().filter(|second| !*second || kind == Kind::Region) {
-                div { key: "{second}", role: "group", aria_label: if second { "Opposite corner" } else { "Position" },
+                div { key: "{second}", class:"ui-stack", role: "group", aria_label: if second { "Opposite corner" } else { "Position" },
                     div { class: "map-coordinates",
                         for (i, field) in AXES[usize::from(second)].into_iter().enumerate() {
                             TextField {
@@ -121,23 +121,23 @@ pub(super) fn Editor(
             } else if kind == Kind::Spawn {
                 Select { id: "map-entry-team", label: "Team", value: current.team, options: teams,
                     error: error("team"), on_select: move |v| draft.write().team = v }
-                TextField { id: "map-entry-yaw", label: "Yaw (degrees)", value: current.yaw,
-                    error: error("yaw"), on_edit: move |v| draft.write().yaw = v }
-                TextField { id: "map-entry-pitch", label: "Pitch (degrees)", value: current.pitch,
-                    error: error("pitch"), on_edit: move |v| draft.write().pitch = v }
+                div { class:"map-orientation",
+                    TextField { id: "map-entry-yaw", label: "Yaw (degrees)", value: current.yaw,
+                        error: error("yaw"), on_edit: move |v| draft.write().yaw = v }
+                    TextField { id: "map-entry-pitch", label: "Pitch (degrees)", value: current.pitch,
+                        error: error("pitch"), on_edit: move |v| draft.write().pitch = v }
+                }
             } else {
                 TextField { id: "map-entry-priority", label: "Priority", value: current.priority,
                     error: error("priority"), on_edit: move |v| draft.write().priority = v }
             }
             if current.manual {
-                Toggle { label: "I checked the typed coordinates", pressed: current.confirmed,
+                Checkbox { id:"map-confirm-position", label: "I checked the typed coordinates",
+                    checked: current.confirmed, error: error("confirm"),
                     on_toggle: move |v| { draft.write().confirmed = v; issue.set(None); } }
-                if let Some(msg) = error("confirm") {
-                    p { class: "ui-field-error", role: "alert", {msg} }
-                }
             }
             div { class: "ui-row",
-                Button { label: "Stage {label}", variant: ButtonVariant::Primary, on_press: save }
+                Button { label: "Stage {label}", icon: Glyph::Check, variant: ButtonVariant::Primary, on_press: save }
                 Button { label: "Cancel edit", on_press: on_cancel }
             }
         }

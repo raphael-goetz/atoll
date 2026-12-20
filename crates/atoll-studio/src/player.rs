@@ -6,7 +6,10 @@ use atoll_types::{
     ApiError, CallRequest, ErrorCode,
     players::{PlayerRef, Session},
 };
-use atoll_ui::{Button, Card, Glyph, ReadState, Skeleton, Status, StatusPill, TextField};
+use atoll_ui::{
+    Alert, AlertTone, Button, ButtonVariant, Card, Divider, Glyph, KeyValue, ReadState, Skeleton,
+    Status, StatusPill, Tag, TagTone, TextField,
+};
 use dioxus::prelude::*;
 use serde_json::json;
 
@@ -127,9 +130,10 @@ pub(super) fn PlayerLookup(
     let searching = active();
     let loading = searching && matches!(presence.read().session, ReadState::Loading);
     rsx! {
-        Card { title: "Player session",
+        Card { title: "Player session", tag: rsx! { Tag { label: "Presence", tone: TagTone::Blue } },
             div { class: "ui-stack",
-                form { class: "ui-row", method: "post", autocomplete: "off",
+                form { class: "ui-row studio-player-search", aria_label: "Player lookup",
+                    method: "post", autocomplete: "off",
                     onsubmit: move |event| {
                         event.prevent_default();
                         if !paused && !loading && !name.peek().trim().is_empty() {
@@ -138,7 +142,7 @@ pub(super) fn PlayerLookup(
                         }
                     },
                     TextField { label: "Current player name", id: "player-name", required: true,
-                        autocomplete: "off", value: name(), disabled: paused,
+                        autocomplete: "off", value: name(), disabled: paused, icon: Glyph::Players,
                         hint: "Checks the selected player every 15 seconds while live.",
                         on_edit: move |value| {
                             name.set(value);
@@ -146,16 +150,19 @@ pub(super) fn PlayerLookup(
                             presence.set(Presence::default());
                         } }
                     Button { label: if searching { "Refresh session" } else { "Look up player" },
-                        icon: Glyph::Search, submit: true, disabled: paused || loading || name.read().trim().is_empty(),
-                        on_press: |_| {} }
+                        icon: if searching { Glyph::Retry } else { Glyph::Search },
+                        variant: ButtonVariant::Primary, submit: true,
+                        disabled: paused || loading || name.read().trim().is_empty(),
+                        described_by: paused.then(|| "player-paused".to_owned()) }
                 }
-                if paused { p { class: "ui-caption", "Resume updates to check player sessions." } }
+                if paused { p { class: "ui-pane-meta", id: "player-paused", "Resume updates to check player sessions." } }
                 if searching {
                     if !paused {
                         for id in [attempt()] {
                             Poll { key: "{id}", client, name: name().trim().to_owned(), presence, on_expired }
                         }
                     }
+                    Divider { decorative: true }
                     Reading { presence: presence(), paused }
                 }
             }
@@ -167,8 +174,12 @@ pub(super) fn PlayerLookup(
 fn Reading(presence: Presence, paused: bool) -> Element {
     let stale = paused || matches!(presence.session, ReadState::Stale { .. });
     match presence.session {
-        ReadState::Loading => rsx! { div { aria_busy: "true", Skeleton {} } },
-        ReadState::Failed { message } => rsx! { p { role: "alert", "{message}" } },
+        ReadState::Loading => rsx! {
+            div { aria_busy: "true", Skeleton {} span { class: "ui-sr-only", "Checking player session" } }
+        },
+        ReadState::Failed { message } => rsx! {
+            Alert { title: "Session unavailable", tone: AlertTone::Danger, body: message }
+        },
         ReadState::Empty => rsx! {
             p { role: "status",
                 if presence.reference.is_some() { "No retained sessions for this player." }
@@ -183,12 +194,14 @@ fn Reading(presence: Presence, paused: bool) -> Element {
                         else if session.ended_at.is_some() { StatusPill { status: Status::Offline, label: "Session ended" } }
                         else { StatusPill { status: Status::Healthy, label: "Active session" } }
                     }
-                    span { class: "ui-caption", "Last updated {presence.updated}" }
+                    span { class: "ui-pane-meta", "Last updated {presence.updated}" }
                 }
-                if let Some(ended) = session.ended_at { p { "Session ended " time { "{ended}" } } }
-                p { "Last confirmed world " code { "{session.destination.world}" } " on "
-                    code { "{session.destination.backend}" } }
-                p { class: "ui-caption", "World confirmed " time { "{session.world_confirmed_at}" } }
+                KeyValue { items: vec![
+                    ("Last confirmed world".into(), session.destination.world),
+                    ("Backend".into(), session.destination.backend.to_string()),
+                    ("World confirmed".into(), session.world_confirmed_at.to_string()),
+                ] }
+                if let Some(ended) = session.ended_at { p { "Session ended " time { datetime: "{ended}", "{ended}" } } }
             }
         },
     }
@@ -228,11 +241,43 @@ mod tests {
     }
 
     #[test]
+    fn paused_lookup_explains_why_the_named_form_is_unavailable() {
+        let mut dom = VirtualDom::new(|| {
+            let client = use_signal(|| Client::new("http://localhost").unwrap());
+            rsx! { PlayerLookup { client, paused: true, on_expired: |_| {} } }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        for fragment in [
+            "ui-tag-blue",
+            "aria-label=\"Player lookup\"",
+            "for=\"player-name\"",
+            "autocomplete=\"off\"",
+            "Look up player",
+            "aria-describedby=\"player-paused\"",
+            "id=\"player-paused\"",
+            "Resume updates to check player sessions.",
+        ] {
+            assert!(html.contains(fragment), "missing {fragment}");
+        }
+        assert!(
+            html.split_once("<button")
+                .unwrap()
+                .1
+                .split_once('>')
+                .unwrap()
+                .0
+                .contains("disabled")
+        );
+    }
+
+    #[test]
     fn only_a_confirmed_running_session_is_shown_as_active() {
         assert!(render(sample(false), false).contains("Active session"));
         assert!(render(sample(true), false).contains("Session ended"));
         let html = render(sample(false), true);
         assert!(html.contains("Stale") && html.contains("spawn"));
+        assert!(html.contains("ui-key-value") && html.contains("World confirmed"));
         assert!(!html.contains("Active session"));
     }
 
@@ -243,7 +288,9 @@ mod tests {
         let html = render(presence.clone(), false);
         assert!(html.contains("Stale") && html.contains("spawn") && html.contains("03:04 UTC"));
         presence.failed(ErrorCode::Forbidden);
-        assert!(!render(presence, false).contains("spawn"));
+        let denied = render(presence, false);
+        assert!(!denied.contains("spawn"));
+        assert!(denied.contains("role=\"alert\"") && denied.contains("ui-alert"));
         let mut missing = Presence::default();
         missing.failed(ErrorCode::NotFound);
         assert!(render(missing, false).contains("No player found"));
