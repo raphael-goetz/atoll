@@ -12,7 +12,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser)]
 #[command(version, about = "Run an embedded Atoll game server")]
 struct Args {
-    /// TOML file containing the [server] table.
+    /// TOML file containing the `[server]` table.
     #[arg(long, default_value = "./atoll.toml")]
     config: PathBuf,
     /// Override the writable instance directory.

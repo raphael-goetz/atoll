@@ -383,6 +383,17 @@ dependencies = [
 [[package]]
 name = "atoll-model"
 version = "0.0.0"
+dependencies = [
+ "atoll-content",
+ "base64 0.22.1",
+ "blake3",
+ "png",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "atoll-moderation"
