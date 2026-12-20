@@ -171,3 +171,30 @@ fn runtime_schema_includes_selector_and_scale_contract() {
         assert!(props[field].is_object());
     }
 }
+
+#[test]
+fn studio_previews_baked_groups_with_their_runtime_selectors() {
+    use atoll_model::rig::{Affine, DisplayOptions, Motion, Rig};
+
+    let baked = bake(&model(), LEGACY).unwrap();
+    assert!(Rig::from_baked(&baked, |_| None).is_err());
+    let rig = Rig::from_baked(&baked, |id| {
+        let selector = match id {
+            "bone:leaf" => "preview:leaf",
+            "cube:z" => "preview:z",
+            _ => panic!("transform-only parent requested an item"),
+        };
+        selector.parse().ok()
+    })
+    .unwrap();
+    let pose = rig.pose(Affine::IDENTITY, Motion::Rest).unwrap();
+    assert_eq!(pose.worlds().len(), 3);
+    let displays = pose.displays(DisplayOptions::default()).unwrap();
+    let [leaf, child] = displays.items() else {
+        panic!()
+    };
+    assert_eq!(leaf.item_model.as_str(), "preview:leaf");
+    assert_eq!(child.item_model.as_str(), "preview:z");
+    assert_eq!(leaf.transform.scale, [1.; 3]);
+    assert_eq!(child.transform.scale, [2.; 3]);
+}
