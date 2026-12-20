@@ -10,6 +10,7 @@ pub mod auth;
 mod blocks;
 mod context;
 pub mod control;
+mod hud;
 mod items;
 pub mod jobs;
 mod kraken;
@@ -169,7 +170,7 @@ impl Registry {
     }
 
     /// Build the shared catalog used by the local installation.
-    /// Item and block reads use the published pack in the caller's scope.
+    /// Item, block, font and HUD reads use the published pack in the caller's scope.
     pub fn standard() -> Result<Self, RegistrationError> {
         let mut registry = Self::new();
         registry.register_read(system::SystemInfo {
@@ -180,6 +181,7 @@ impl Registry {
         packs::register(&mut registry)?;
         items::register(&mut registry)?;
         blocks::register(&mut registry)?;
+        hud::register(&mut registry)?;
         previews::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;

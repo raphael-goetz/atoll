@@ -280,6 +280,25 @@ An unpublished release, unknown ID or mismatched world returns `NotFound`.
 Invalid or incomplete selectors return `InvalidInput`. See the
 [block definition and write contract](../development/custom-blocks.md).
 
+## Inspect fonts and preview a HUD
+
+The [six read operations](../../crates/atoll-ops/src/hud.rs) require
+`content.read` and a published `release` in the authorized scope. They use
+the pinned Java build. Projected Kraken consumers cannot read the full registry.
+
+| Operation | Additional input and result |
+| --- | --- |
+| `font.list` | List active IDs, keys and glyph counts in permanent ID order. |
+| `font.get` | Pass the font `id` for named characters, advances and source references. |
+| `font.preview` | Pass the font `id` and local `glyph` name for a Java component and metrics. |
+| `hud.list` | List active IDs, keys, surfaces and canvas widths in permanent ID order. |
+| `hud.get` | Pass the HUD `id` for all layers, elements and translations. |
+| `hud.preview` | Pass the HUD `id`, `locale` and optional typed `values` for the Java component and positioned drawing runs. |
+
+Unknown or retired IDs and missing glyphs return `NotFound`. Invalid locales,
+bindings or ratios return `InvalidInput`. Previews neither send packets nor
+return PNG bytes. See the [authoring and layout contract](../development/fonts-and-hud.md).
+
 ## Follow a job
 
 Applying a [long-running operation](../../crates/atoll-ops/src/jobs/worker.rs)
