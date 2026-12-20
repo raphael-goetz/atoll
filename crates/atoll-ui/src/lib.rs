@@ -71,6 +71,8 @@ pub fn stylesheet() -> String {
         controls::slider::CSS,
         data::CSS,
         &display::stylesheet(),
+        data::TABLE_CSS,
+        data::CHART_CSS,
         panes::CSS,
     ]
     .join("\n")
