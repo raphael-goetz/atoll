@@ -35,7 +35,10 @@ impl Inventory {
                     instance_id: s.instance,
                     generation: s.generation,
                     live: s.pid.is_some(),
-                    ready: s.ready && w.assignment.intent == Intent::Run,
+                    ready: s.ready
+                        && w.assignment.intent == Intent::Run
+                        && s.runtime.as_ref().is_some_and(|r| r.phase.accepting()),
+                    runtime: s.runtime,
                     cpu_millis: s.cpu_millis,
                     rss_bytes: s.rss_bytes,
                     attempts: w.assignment.restarts + 1,

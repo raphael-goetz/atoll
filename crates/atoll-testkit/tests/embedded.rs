@@ -1,4 +1,4 @@
-//! Exercise real Java sessions against the embedded Atoll server, entirely on loopback.
+//! Exercise real Java sessions against embedded Atoll servers over loopback and duplex streams.
 
 use std::{error::Error, time::Duration};
 
@@ -48,15 +48,15 @@ async fn sibling_engines_isolate_players_paths_and_shutdown_failures() -> Result
         simulation_distance: 2,
         ..Default::default()
     };
-    let (a, b) = tokio::try_join!(
+    let (mut a, b) = tokio::try_join!(
         Engine::start(config(&first)),
         Engine::start(config(&second))
     )?;
     assert_ne!(a.local_addr().port(), b.local_addr().port());
     assert_eq!(std::env::current_dir()?, cwd);
-    let (left, right) = tokio::try_join!(
-        Bot::connect(a.local_addr(), BotOptions::named("West")),
-        Bot::connect(b.local_addr(), BotOptions::named("East")),
+    let (left, mut right) = tokio::try_join!(
+        Bot::connect_embedded(&a, BotOptions::named("West")),
+        Bot::connect_embedded(&b, BotOptions::named("East")),
     )?;
     for (server, directory, own, other) in
         [(&a, &first, &left, &right), (&b, &second, &right, &left)]
@@ -73,13 +73,28 @@ async fn sibling_engines_isolate_players_paths_and_shutdown_failures() -> Result
 
     // Make the first instance's final metadata save fail in its disposable world.
     std::fs::write(first.path().join("world/level.dat"), b"invalid")?;
+    a.request_stop();
+    a.request_stop();
     assert!(matches!(
-        timeout(Duration::from_secs(10), a.shutdown()).await?,
+        timeout(Duration::from_secs(10), a.wait()).await?,
         Err(EngineError::Shutdown(_))
     ));
+    assert!(a.connect_java().is_err());
     let before = b.metrics().tick_count;
-    let (after, ()) = timeout(WAIT, b.commands().try_enqueue(|_| ())?.wait()).await??;
+    let (after, ()) = timeout(
+        WAIT,
+        b.commands()
+            .try_enqueue(|ctx| ctx.broadcast("Still ticking"))?
+            .wait(),
+    )
+    .await??;
     assert!(after > before);
+    right
+        .wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(text) if text == "Still ticking"),
+            WAIT,
+        )
+        .await?;
     assert_eq!(b.online_players().len(), 1);
     timeout(Duration::from_secs(10), b.shutdown()).await??;
     for (directory, own, other) in [(&first, &left, &right), (&second, &right, &left)] {
@@ -150,6 +165,10 @@ async fn draining_refuses_joins_and_keeps_serving_current_players() -> Result {
             Err(other) => return Err(other.into()),
             Ok(_) => return Err("draining instance accepted a new login".into()),
         }
+        assert!(matches!(
+            Bot::connect_embedded(server, BotOptions::named("LateLocal")).await,
+            Err(BotError::Disconnected(reason)) if reason == "Server stopped"
+        ));
 
         // Existing sessions and the tick queue remain live during drain.
         commands
@@ -191,6 +210,157 @@ async fn draining_refuses_joins_and_keeps_serving_current_players() -> Result {
         )
         .await?;
         wait_for_roster(server, |players| players.is_empty()).await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_live_named_session_can_redeem_its_generation_once() -> Result {
+    use atoll_pumpkin::{ArrivalError, Redemption, ReservedSeat};
+    use atoll_types::{InstanceId, PlayerId, Timestamp, players::SessionEpoch};
+
+    scenario(async |server| {
+        let mut bot = Bot::connect(server.local_addr(), BotOptions::named("Arrival")).await?;
+        // The join announcement can precede the player-loaded acknowledgement.
+        // Require the subsequent list response, including the configured limit.
+        bot.command("/list").await?;
+        bot.wait_for(
+            |e| {
+                matches!(e, BotEvent::SystemMessage(text)
+                if text.contains("Arrival") && text.contains("20"))
+            },
+            WAIT,
+        )
+        .await?;
+        let player = PlayerId(bot.uuid());
+        let instance = InstanceId::generate();
+        let assignment = (instance, 2);
+        let epoch = SessionEpoch::generate();
+        let seat = ReservedSeat {
+            reservation: 1_u64,
+            instance,
+            generation: 2,
+            player,
+            epoch,
+            expires_at: Timestamp::now()
+                .checked_add(Duration::from_secs(30))
+                .ok_or("expiry")?,
+        };
+        let mut occupied = std::collections::BTreeSet::new();
+        let mut calls = 0;
+        let mut redeem = async |seat: &ReservedSeat<u64>| {
+            calls += 1;
+            Ok(if occupied.insert((seat.reservation, seat.player)) {
+                Redemption::Occupied
+            } else {
+                Redemption::AlreadyOccupied
+            })
+        };
+        for (destination, profile, session) in [
+            ((instance, 3), player, epoch),
+            ((InstanceId::generate(), 2), player, epoch),
+            (assignment, PlayerId(uuid::Uuid::nil()), epoch),
+            (assignment, player, SessionEpoch::generate()),
+        ] {
+            assert_eq!(
+                server
+                    .confirm_arrival(destination, profile, session, &seat, &mut redeem)
+                    .await,
+                Err(ArrivalError::Mismatch)
+            );
+        }
+        let expired = ReservedSeat {
+            expires_at: Timestamp::now(),
+            ..seat
+        };
+        assert_eq!(
+            server
+                .confirm_arrival(assignment, player, epoch, &expired, &mut redeem)
+                .await,
+            Err(ArrivalError::Expired)
+        );
+        for expected in [Redemption::Occupied, Redemption::AlreadyOccupied] {
+            assert_eq!(
+                server
+                    .confirm_arrival(assignment, player, epoch, &seat, &mut redeem)
+                    .await?,
+                expected
+            );
+        }
+        bot.disconnect().await?;
+        wait_for_roster(server, |players| players.is_empty()).await?;
+        assert_eq!(
+            server
+                .confirm_arrival(assignment, player, epoch, &seat, &mut redeem)
+                .await,
+            Err(ArrivalError::NotOnline)
+        );
+        assert_eq!((calls, occupied.len()), (2, 1));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_reader_reports_outbound_payload_without_stalling_ticks() -> Result {
+    use tokio::{
+        io::copy_bidirectional,
+        net::{TcpListener, TcpSocket},
+    };
+
+    scenario(async |server| {
+        // Relay only until login completes, then keep the backend socket open
+        // without draining it. Limit the receive window before the handshake.
+        let relay = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let login = tokio::spawn(Bot::connect(
+            relay.local_addr()?,
+            BotOptions::named("Paused"),
+        ));
+        let (mut client, _) = relay.accept().await?;
+        let socket = TcpSocket::new_v4()?;
+        socket.set_recv_buffer_size(16 * 1024)?;
+        let mut backend = socket.connect(server.local_addr()).await?;
+        let bot = tokio::select! {
+            result = login => result??,
+            result = copy_bidirectional(&mut client, &mut backend) => {
+                result?;
+                return Err("relay closed before play".into());
+            }
+        };
+        // Bounded, poorly compressible payloads fill even an autotuned send
+        // buffer. Stop as soon as the backlog persists across tick boundaries.
+        let mut bytes = [0; 8192];
+        blake3::Hasher::new().finalize_xof().fill(&mut bytes);
+        let text = hex::encode(bytes);
+        let commands = server.commands();
+        let mut observed = false;
+        for _ in 0..16 {
+            let message = text.clone();
+            let (submitted, ()) = commands
+                .try_enqueue(move |ctx| {
+                    for _ in 0..64 {
+                        ctx.broadcast(message.clone());
+                    }
+                })?
+                .wait()
+                .await?;
+            commands.try_enqueue(|_| ())?.wait().await?;
+            let sample = server.sample_runtime_metrics().await?;
+            assert!(sample.tick_count >= submitted);
+            assert_eq!((sample.players, sample.participants), (1, 1));
+            if sample.outbound_queue_bytes >= 64 * 1024 {
+                observed = true;
+                break;
+            }
+        }
+        drop((backend, client, bot));
+        wait_for_roster(server, |players| players.is_empty()).await?;
+        assert!(observed, "a stalled reader never registered a backlog");
+        assert_eq!(
+            server.sample_runtime_metrics().await?.outbound_queue_bytes,
+            0
+        );
+        Ok(())
     })
     .await
 }

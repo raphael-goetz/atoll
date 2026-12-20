@@ -51,6 +51,8 @@ The control host uses `atoll_auth::registry()` to add the identity contracts
 and [control-plane operations](../../crates/atoll-control/README.md).
 The control handlers in `atoll-ops` translate the principal's exact scope and
 delegate scheduling and lifecycle decisions to `atoll-control`. See
+[sanction decisions and enforcement](../../crates/atoll-moderation/README.md)
+for the network policy, human confirmation and edge integration, and
 [crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
 for bootstrap, credential exchange and scoped request construction.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The

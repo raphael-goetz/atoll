@@ -83,6 +83,9 @@ impl BotOptions {
 /// A connection, action or observation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum BotError {
+    /// The embedded engine declined the in-memory transport.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
     /// A frame could not be sent or decoded.
     #[error(transparent)]
     Wire(#[from] WireError),
@@ -179,7 +182,21 @@ pub struct Bot {
 impl Bot {
     /// Connect to an offline Java listener and enter play.
     pub async fn connect(addr: SocketAddr, options: BotOptions) -> Result<Self, BotError> {
-        Self::connect_inner(addr, options, None::<fn(&str)>).await
+        Self::connect_inner(addr, options, None::<fn(&str)>, None).await
+    }
+
+    /// Log in over a bounded duplex stream on an embedded offline engine.
+    pub async fn connect_embedded(
+        engine: &RunningEngine,
+        options: BotOptions,
+    ) -> Result<Self, BotError> {
+        Self::connect_inner(
+            engine.local_addr(),
+            options,
+            None::<fn(&str)>,
+            Some(engine.connect_java()?),
+        )
+        .await
     }
 
     /// Require the pinned encrypted login and enter play. The callback registers
@@ -190,17 +207,18 @@ impl Bot {
         options: BotOptions,
         join: impl FnOnce(&str),
     ) -> Result<Self, BotError> {
-        Self::connect_inner(addr, options, Some(join)).await
+        Self::connect_inner(addr, options, Some(join), None).await
     }
 
     async fn connect_inner(
         addr: SocketAddr,
         options: BotOptions,
         join: Option<impl FnOnce(&str)>,
+        embedded: Option<tokio::io::DuplexStream>,
     ) -> Result<Self, BotError> {
         timeout(
             options.connect_timeout,
-            session::connect(addr, &options, join),
+            session::connect(addr, &options, join, embedded),
         )
         .await
         .map_err(|_| BotError::Timeout(options.connect_timeout))?

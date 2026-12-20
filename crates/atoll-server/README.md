@@ -38,6 +38,52 @@ A server list ping needs no account or internet access.
 See [crates/atoll-server/src/main.rs](src/main.rs) and
 [crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
+## Managed launch
+
+The [node monitor](../atoll-node/README.md) supplies a one-use registration
+through an inherited pipe. Running the CLI directly needs no monitor or
+control service. A failed managed registration stops startup. The child
+reports preparing while it verifies the assigned limits, capabilities and
+content, opens the world and starts the ticker. It reports ready after two
+completed ticks, serving when players are connected, and ready again when
+empty. The monitor checks the assigned listener independently.
+
+The managed runtime samples the process and engine every 250 ms. Its
+[metrics](../atoll-observe/src/runtime.rs) count Java connections including
+spectators and count non-spectators separately as participants. The template's
+`capacity.players` and optional `capacity.custom.participants` set the
+respective routing limits. A reservation still needs confirmation by the
+admission authority. [RunningEngine::confirm_arrival](../atoll-pumpkin/src/arrival.rs)
+checks the named session, lifetime, expiry and Java load acknowledgement
+before handing redemption to that authority.
+
+For a pinned Kraken release, provision the SDK's verified offline cache at
+`data_dir/kraken-cache-v1` and include the following top-level table in the
+template configuration. Use the grant's projection fingerprint and the
+identity of an entry required by this runtime.
+
+```toml
+[content]
+consumer = "<consumer>"
+environment = "dev"
+projection = "<projection digest>"
+required_entry = "<content id>"
+schema = "atoll.message"
+```
+
+The [loader](src/content.rs) supports Kraken's default JSON compiler profile
+and built-in presentation schemas. It checks the release of the compiled
+entry against the template pin. An unavailable or incompatible release,
+unimplemented game component or required pack blocks readiness. Omit both
+the table and the release pin for a world without managed content.
+
+On drain the server closes admission before acknowledging the request.
+Current sessions can leave until the rendered grace period expires. The
+engine then disconnects remaining players and completes its coordinated
+shutdown. The node receives a saved checkpoint generation and digest, a
+discard acknowledgement or a failure. The [acceptance test](tests/runtime_link.rs)
+drives these stages through an enrolled node and a real Java bot.
+
 ## Behind the proxy
 
 Start from the [combined example](../atoll-proxy/atoll.example.toml) or
@@ -171,6 +217,13 @@ and [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/
 Each embedded engine owns its listeners, access lists, player cache, worker
 pools and tick queue. Engines can run concurrently in one process with distinct
 writable directories. Startup waits for the first complete tick.
+
+For in-process Java clients, `RunningEngine::connect_java()` opens a bounded
+duplex stream with the usual login and admission checks. Forwarding-only
+backends require a trusted TCP peer. Call `request_stop()` repeatedly if needed
+and await `wait()` to verify teardown. The [sibling test](../atoll-testkit/tests/embedded.rs)
+joins two engines with `Bot::connect_embedded` and checks a broadcast on one
+after the other fails its final save.
 
 Use `[server.workers]` to set positive thread counts for `simulation`, `compute`,
 `generation` and `chunk_io`. Each defaults to one. The dedicated ticker, chunk

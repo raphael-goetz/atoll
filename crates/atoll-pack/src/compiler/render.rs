@@ -459,9 +459,8 @@ impl<'a> Renderer<'a> {
             )?;
         }
         overlay::merge_where(&mut self.files, overlays, |name| !is_entry(name))?;
-        if self.files.len() > self.profile.max_files
-            || self.files.values().map(|v| v.len() as u64).sum::<u64>() > self.profile.max_bytes
-        {
+        self.size = self.files.values().map(|v| v.len() as u64).sum();
+        if self.files.len() > self.profile.max_files || self.size > self.profile.max_bytes {
             return Err(limit("/pack"));
         }
         Ok(())

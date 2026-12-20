@@ -30,7 +30,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ✅ |
 | 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ✅ |
 | 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ✅ |
-| 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
+| 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ✅ |
 | 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ✅ |
 | 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ✅ |
 | 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | 🔄 |
@@ -58,7 +58,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ✅ |
 | 32 | Asset pipeline | Content-addressed textures, models and sounds with bounded decoding and validation | 9 | ✅ |
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ✅ |
-| 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ⬜ |
+| 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | 🔄 |
 | 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | ⬜ |
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ⬜ |
@@ -131,7 +131,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
-| 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ⬜ |
+| 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | 🔄 |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | ⬜ |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ⬜ |

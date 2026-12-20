@@ -13,7 +13,9 @@ pub mod jobs;
 mod kraken;
 mod maps;
 mod mutation;
+mod packs;
 pub(crate) mod plans;
+mod sanctions;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
@@ -24,7 +26,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
-pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, WriteServices};
+pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices};
 pub use plans::ReviewerAuthority;
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
@@ -164,8 +166,10 @@ impl Registry {
         })?;
         jobs::register(&mut registry)?;
         maps::register(&mut registry)?;
+        packs::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;
+        sanctions::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -294,6 +298,7 @@ impl Registry {
         mut call: Call,
         resolve: impl FnOnce(&Descriptor, &mut Value) -> Result<(), ApiError>,
     ) -> Response {
+        let target = sanctions::audit_target(name, &call.input);
         let result = async {
             let entry = self
                 .entries
@@ -322,6 +327,7 @@ impl Registry {
                 .audit_access(
                     ctx,
                     &entry.descriptor,
+                    target,
                     result.as_ref().err().map(|e| e.code),
                 )
                 .await

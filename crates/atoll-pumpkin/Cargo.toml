@@ -9,15 +9,17 @@ publish.workspace = true
 
 [dependencies]
 atoll-observe.workspace = true
+atoll-types.workspace = true
 blake3.workspace = true
 pumpkin-config.workspace = true
 pumpkin-core.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 serde.workspace = true
+sysinfo.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
 

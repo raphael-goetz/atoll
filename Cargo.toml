@@ -38,6 +38,7 @@ atoll-ops = { path = "crates/atoll-ops" }
 atoll-control = { path = "crates/atoll-control" }
 atoll-node = { path = "crates/atoll-node" }
 atoll-kraken = { path = "crates/atoll-kraken" }
+atoll-moderation = { path = "crates/atoll-moderation" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }
@@ -88,6 +89,7 @@ web-sys = "0.3.107"
 
 # Studio, content and game components.
 atoll-content = { path = "crates/atoll-content" }
+atoll-pack = { path = "crates/atoll-pack" }
 atoll-world = { path = "crates/atoll-world" }
 lz4_flex = { version = "0.11.7", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh32", "xxh64"] }

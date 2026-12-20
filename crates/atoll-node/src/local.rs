@@ -19,9 +19,12 @@ use crate::{
 
 type Key = (InstanceId, u64);
 
-pub(super) enum Stopping {
-    Pending,
-    Exited(String),
+#[derive(Default)]
+pub(super) struct Stopping {
+    pub drained: bool,
+    pub saving: bool,
+    pub exit: Option<String>,
+    pub outcome: Option<atoll_control::RuntimeOutcome>,
 }
 
 pub(super) struct Processes {
@@ -151,8 +154,8 @@ impl Processes {
     pub(super) fn status(&self, work: &Work) -> Result<Option<Status>, Error> {
         let directory = self.directory(work);
         let a = &work.assignment;
-        let status = monitor::status(&directory)?;
-        if let Some(s) = &status {
+        let mut status = monitor::status(&directory)?;
+        if let Some(s) = &mut status {
             let launch: Launch =
                 serde_json::from_reader(File::open(directory.join("launch.json"))?)
                     .map_err(|_| Error::Assignment)?;
@@ -165,6 +168,19 @@ impl Processes {
                 || launch.steady != work.manifest.resources.steady
             {
                 return Err(Error::Assignment);
+            }
+            if let Some(required) = launch.requirements {
+                if required != (&work.manifest).into() {
+                    return Err(Error::Assignment);
+                }
+            } else {
+                // Retain ownership of pre-link children for orderly retirement.
+                // Their log-based readiness and unverified saves cannot resume.
+                s.ready = false;
+                s.runtime = None;
+                if s.exit.as_deref() == Some("graceful_stop") {
+                    s.exit = Some("unconfirmed_stop".into());
+                }
             }
         }
         Ok(status)
@@ -184,6 +200,7 @@ impl Processes {
             instance: a.id,
             generation: a.generation,
             port: a.port,
+            requirements: Some((&work.manifest).into()),
             executable,
             startup: work.manifest.resources.startup,
             steady: work.manifest.resources.steady,
@@ -276,19 +293,27 @@ impl Processes {
     pub(super) fn stop(&mut self, work: &Work) -> Result<Stopping, Error> {
         let key = (work.assignment.id, work.assignment.generation);
         let status = self.status(work)?;
-        if let Some(reason) = status.as_ref().and_then(|s| s.exit.clone()) {
-            self.active.remove(&key);
-            return Ok(Stopping::Exited(reason));
-        }
         if status.is_none() && !self.active.contains(&key) {
             return if matches!(work.phase, Phase::Assigned | Phase::Preparing) {
-                Ok(Stopping::Exited("cancelled".into()))
+                Ok(Stopping {
+                    exit: Some("cancelled".into()),
+                    ..Stopping::default()
+                })
             } else {
                 Err(Error::Assignment)
             };
         }
-        self.request_stop(key, status.is_some())?;
-        Ok(Stopping::Pending)
+        if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+            self.active.remove(&key);
+        } else {
+            self.request_stop(key, status.is_some())?;
+        }
+        Ok(status.map_or_else(Stopping::default, |s| Stopping {
+            drained: s.drained,
+            saving: s.saving,
+            exit: s.exit,
+            outcome: s.runtime.and_then(|r| r.outcome),
+        }))
     }
 
     pub(super) fn retiring(&self) -> bool {
