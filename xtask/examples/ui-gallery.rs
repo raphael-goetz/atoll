@@ -190,6 +190,7 @@ const FAMILIES: &[Family] = &[
         PanesGallery,
     ),
     Family("sections", "Page sections", Glyph::Map, SectionsGallery),
+    Family("motion", "Motion and media", Glyph::Play, MotionGallery),
     Family("icons", "Icon set", Glyph::Box, IconGallery),
 ];
 

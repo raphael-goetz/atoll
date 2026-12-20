@@ -1,5 +1,5 @@
 use super::{SectionAction, SectionHeader, SectionLevel, SectionLink, SectionTitle, SectionTone};
-use crate::{Glyph, Icon};
+use crate::{Glyph, Icon, Reveal};
 use dioxus::prelude::*;
 
 /// A two-column story. Sibling rows alternate on wide screens unless
@@ -15,10 +15,11 @@ pub fn FeatureRow(
     media_first: Option<bool>,
     #[props(default)] tone: SectionTone,
     #[props(default)] level: SectionLevel,
+    #[props(default = true)] reveal: bool,
 ) -> Element {
     rsx! {
         article { class: "ui-feature-row", "data-media-first": media_first.map(|first| first.to_string()),
-            div { class: "ui-feature-halves",
+            Reveal { class: "ui-feature-halves", enabled: reveal, stagger_ms: 50,
                 img { class: "ui-feature-image", src: image, alt, loading: "lazy", width: "640", height: "360" }
                 div { class: "ui-feature-body",
                     SectionHeader { title, lead: copy, eyebrow, tone, level }
@@ -31,8 +32,8 @@ pub fn FeatureRow(
 
 /// A responsive collection of [`Feature`] blocks or equally sized cards.
 #[component]
-pub fn FeatureGrid(children: Element) -> Element {
-    rsx! { div { class: "ui-feature-grid", {children} } }
+pub fn FeatureGrid(#[props(default = true)] reveal: bool, children: Element) -> Element {
+    rsx! { Reveal { class: "ui-feature-grid", enabled: reveal, stagger_ms: 50, {children} } }
 }
 
 /// A named capability with a decorative icon and a short explanation.
@@ -55,8 +56,8 @@ pub fn Feature(
 /// A three-column collection of [`BentoCard`] blocks. A narrow grid collapses
 /// to one column and preserves DOM order.
 #[component]
-pub fn BentoGrid(children: Element) -> Element {
-    rsx! { div { class: "ui-bento-grid", {children} } }
+pub fn BentoGrid(#[props(default = true)] reveal: bool, children: Element) -> Element {
+    rsx! { Reveal { class: "ui-bento-grid", enabled: reveal, stagger_ms: 50, {children} } }
 }
 
 /// A highlighted card. `wide` takes two tracks on desktop. Supply an optional
@@ -101,6 +102,7 @@ pub(super) const CSS: &str = r#"
   image-rendering:pixelated; background:var(--surface); border:var(--stroke-hairline) solid var(--card-edge);
 }
 .ui-feature-body { display:flex; flex-direction:column; align-items:flex-start; gap:var(--space-6) }
+.ui-feature-body > .ui-section-header { animation:none }
 .ui-feature-body > * { max-inline-size:100% }
 .ui-feature-body > .ui-btn { min-inline-size:min(100%,10rem) }
 @container ui-feature (width >= 44rem) {

@@ -113,12 +113,12 @@ fn Crew() -> Element {
                 Testimonial { avatar: avatar(2), name: "Dusk", role: "Server operator", quote: "I tried the new greeting in the lobby before opening the gate." }
             }
             Marquee { id: "sections-marks", label: "Island clubs", reverse: true,
-                LogoWall { label: "Builder clubs",
+                LogoWall { label: "Builder clubs", reveal: false,
                     span { Icon { glyph: Glyph::Sun, size: 24 } "Sunbeam" }
                     span { Icon { glyph: Glyph::Box, size: 24 } "Crate Club" }
                     span { Icon { glyph: Glyph::Moon, size: 24 } "Night Shift" }
                 }
-                LogoWall { label: "Player clubs",
+                LogoWall { label: "Player clubs", reveal: false,
                     span { Icon { glyph: Glyph::Shield, size: 24 } "Guardians" }
                     span { Icon { glyph: Glyph::Map, size: 24 } "Wayfinders" }
                 }
@@ -160,7 +160,7 @@ fn SectionStates() -> Element {
                     ("sections-down", "Downward notes", true, "ui-preview-focus"),
                 ] {
                     div { key: "{id}", class: state,
-                        Marquee { id, label, vertical: true, reverse,
+                        Marquee { id, label, vertical: true, reverse, reveal: false,
                             Testimonial { avatar: avatar(0), name: "Ember", role: "Host selection", quote: "I picked the machine with the map files." }
                             Testimonial { avatar: avatar(1), name: "Reed", role: "Lobby setup", quote: "We named the lobby after the first island." }
                             Testimonial { avatar: avatar(2), name: "Dusk", role: "Final review", quote: "I checked the server group and host before starting up." }
