@@ -1,0 +1,17 @@
+# Cargo outputs. Keep the workspace lockfile under version control.
+/target/
+**/*.rs.bk
+*.profraw
+
+# Local configuration and runtime data
+/.env
+/.env.*
+!/.env.example
+/atoll.toml
+/data/
+/logs/
+
+# Editor and OS files
+.DS_Store
+/.idea/
+/.vscode/
