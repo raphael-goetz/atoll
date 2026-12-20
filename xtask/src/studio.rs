@@ -183,7 +183,50 @@ fn asset(site: &Path, extension: &str, data: &[u8]) -> Result<String> {
     Ok(name)
 }
 
+// Gallery and specimen stylesheets use relative URLs. Studio's immutable
+// assets live at the origin root, so hash fonts before hashing the CSS.
+fn bundle_fonts(site: &Path, stylesheet: &str) -> Result<String> {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../design/fonts");
+    let mut licenses = BTreeSet::new();
+    let mut parts = stylesheet.split("url(\"fonts/");
+    let mut css = String::from(parts.next().unwrap_or_default());
+    let mut faces = 0;
+    for part in parts {
+        let (source, rest) = part.split_once("\")").context("unterminated font URL")?;
+        let path = Path::new(source);
+        ensure!(
+            source.ends_with(".woff2")
+                && path.components().all(|c| matches!(c, Component::Normal(_))),
+            "unexpected font path"
+        );
+        let data = fs::read(fonts.join(path)).with_context(|| format!("reading font {source}"))?;
+        let name = asset(site, "woff2", &data)?;
+        css.push_str(&format!("url(\"/{name}\")"));
+        css.push_str(rest);
+        licenses.insert(path.with_file_name("OFL.txt"));
+        faces += 1;
+    }
+    ensure!(
+        faces > 0 && faces == stylesheet.matches("@font-face").count(),
+        "each Studio font face needs a local WOFF2 source"
+    );
+    // Keep the copyright and license in both directory and embedded builds.
+    for path in licenses {
+        let license = fs::read_to_string(fonts.join(&path))
+            .with_context(|| format!("reading font license {}", path.display()))?;
+        ensure!(
+            !license.contains("*/"),
+            "invalid CSS comment in font license"
+        );
+        css.push_str("\n/*!\n");
+        css.push_str(&license);
+        css.push_str("\n*/\n");
+    }
+    Ok(css)
+}
+
 fn package(bindings: &Path, site: &Path, stylesheet: &str) -> Result<()> {
+    let stylesheet = bundle_fonts(site, stylesheet)?;
     let css = format!("{stylesheet}\n{}", style::STUDIO_CSS);
     let css = asset(site, "css", css.as_bytes())?;
     let wasm = asset(site, "wasm", &fs::read(bindings.join("studio_bg.wasm"))?)?;
@@ -268,6 +311,19 @@ mod tests {
     }
 
     #[test]
+    fn bundle_requires_local_font_sources() -> Result<()> {
+        let site = tempfile::tempdir()?;
+        for css in [
+            r#"@font-face { src: local("Example") }"#,
+            r#"@font-face { src: url("fonts/../example.woff2") }"#,
+            r#"@font-face { src: url("fonts/example.ttf") }"#,
+        ] {
+            assert!(bundle_fonts(site.path(), css).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn distribution_hashes_every_import_and_preserves_wasm_keys() -> Result<()> {
         let input = tempfile::tempdir()?;
         let site = tempfile::tempdir()?;
@@ -289,12 +345,13 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
         assert!(!html.contains("<style"));
         assert_eq!(html.matches("modulepreload").count(), 1);
         let mut count = 0;
+        let mut fonts = BTreeSet::new();
+        let mut stylesheet = String::new();
         for entry in fs::read_dir(site.path())? {
             let path = entry?.path();
             if path.ends_with("index.html") {
                 continue;
             }
-            count += 1;
             let data = fs::read(&path)?;
             let digest = blake3::hash(&data).to_hex();
             let name = path
@@ -302,6 +359,12 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
                 .and_then(|n| n.to_str())
                 .context("asset name")?;
             assert!(name.starts_with(&format!("studio-{digest}.")));
+            if name.ends_with(".woff2") {
+                assert!(data.starts_with(b"wOF2"));
+                fonts.insert(name.to_owned());
+                continue;
+            }
+            count += 1;
             assert!(html.contains(&format!("\"/{name}\"")));
             if data.starts_with(b"import ") {
                 let script = String::from_utf8(data)?;
@@ -315,12 +378,18 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
                 assert!(script.contains("\"./snippets/example/inline0.js\": import1"));
                 assert!(script.contains(&format!("studio-{}.wasm", blake3::hash(b"binary"))));
             } else if name.ends_with(".css") {
-                let css = String::from_utf8(data)?;
-                assert!(css.contains("prefers-reduced-motion"));
-                assert!(css.contains(style::STUDIO_CSS));
+                stylesheet = String::from_utf8(data)?;
+                assert!(stylesheet.contains("prefers-reduced-motion"));
+                assert!(stylesheet.contains(style::STUDIO_CSS));
             }
         }
         assert_eq!(count, 4);
+        assert_eq!(fonts.len(), 4);
+        assert!(!stylesheet.contains("url(\"fonts/"));
+        assert_eq!(stylesheet.matches("SIL OPEN FONT LICENSE").count(), 4);
+        for name in fonts {
+            assert!(stylesheet.contains(&format!("url(\"/{name}\")")));
+        }
         Ok(())
     }
 }

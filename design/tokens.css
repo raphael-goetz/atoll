@@ -1,5 +1,11 @@
 /* Atoll Studio · derived from tokens.json (DTCG 2025.10). Edit JSON first. */
 :root {
+  --overlay-hero: linear-gradient(to bottom, rgb(0 0 0 / 0.8) 0%, rgb(0 0 0 / 0) 100%);
+
+  --shadow-menu: none;
+  --shadow-dialog: var(--shadow-menu);
+  --shadow-pixel-text: 2px 2px 0 rgb(0 0 0 / 0.5);
+
   --chat-black: #000000;
   --chat-dark-blue: #0000AA;
   --chat-dark-green: #00AA00;
@@ -34,32 +40,34 @@
   --art-sea: #4260AC;
   --art-sand: #FFBC7A;
 
-  --font-display: "Space Grotesk", "Avenir Next", system-ui, sans-serif;
-  --font-ui: "Geist", system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", "Consolas", monospace;
+  --font-display: "Jersey 10", system-ui, sans-serif;
+  --font-pixel: "Tiny5", ui-monospace, monospace;
+  --font-body: "Noto Sans", system-ui, sans-serif;
+  --font-ui: var(--font-body);
+  --font-mono: "Noto Sans Mono", ui-monospace, monospace;
 
-  --type-display: 700 3rem/1.16666667 var(--font-display);
-  --tracking-display: -0.09375rem;
-  --type-metric: 600 2rem/1.25 var(--font-display);
-  --tracking-metric: -0.05rem;
-  --type-title: 700 1.75rem/1.28571429 var(--font-display);
-  --tracking-title: -0.04375rem;
-  --type-heading: 600 1.25rem/1.4 var(--font-display);
-  --tracking-heading: -0.025rem;
-  --type-subhead: 600 1rem/1.5 var(--font-ui);
-  --tracking-subhead: -0.0125rem;
-  --type-lead: 400 1rem/1.5 var(--font-ui);
+  --type-display: 400 4.5rem/0.77777778 var(--font-display);
+  --tracking-display: -0.02rem;
+  --type-metric: 400 2.25rem/0.88888889 var(--font-display);
+  --tracking-metric: 0rem;
+  --type-title: 400 3.75rem/0.8 var(--font-display);
+  --tracking-title: -0.02rem;
+  --type-heading: 400 3rem/0.83333333 var(--font-display);
+  --tracking-heading: -0.02rem;
+  --type-subhead: 400 1.875rem/0.8 var(--font-display);
+  --tracking-subhead: 0rem;
+  --type-lead: 400 1.25rem/1.6 var(--font-body);
   --tracking-lead: 0rem;
-  --type-body: 400 0.875rem/1.42857143 var(--font-ui);
+  --type-body: 400 1rem/1.5 var(--font-body);
   --tracking-body: 0rem;
-  --type-label: 600 0.875rem/1.42857143 var(--font-ui);
+  --type-label: 400 1rem/1.25 var(--font-pixel);
   --tracking-label: 0rem;
-  --type-code: 400 0.8125rem/1.53846154 var(--font-mono);
+  --type-code: 400 0.875rem/1.42857143 var(--font-mono);
   --tracking-code: 0rem;
-  --type-caption: 500 0.75rem/1.33333333 var(--font-ui);
+  --type-caption: 400 1rem/1.25 var(--font-pixel);
   --tracking-caption: 0rem;
-  --type-eyebrow: 600 0.75rem/1.33333333 var(--font-mono);
-  --tracking-eyebrow: 0.0625rem;
+  --type-eyebrow: 400 1rem/1 var(--font-pixel);
+  --tracking-eyebrow: 0rem;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -75,13 +83,14 @@
   --space-half: 2px;
   --space-1h: 6px;
 
-  --radius-sm: 4px;
-  --radius-control: 8px;
-  --radius-panel: 12px;
-  --radius-dialog: 16px;
+  --radius-sm: 0;
+  --radius-control: 0;
+  --radius-panel: 0;
+  --radius-dialog: 0;
   --radius-pill: 999px;
 
   --stroke-hairline: 1px;
+  --stroke-strong: 2px;
   --stroke-focus: 2px;
   --stroke-offset: 2px;
 
@@ -114,9 +123,9 @@
   --layer-dialog: 40;
   --layer-toast: 50;
 
-  --motion-fast: 120ms;
-  --motion-base: 180ms;
-  --motion-slow: 240ms;
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+  --motion-slow: 300ms;
   --motion-none: 0ms;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -130,129 +139,193 @@
 
 :root, [data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #111018;
-  --surface: #1B1A25;
-  --raised: #262435;
-  --selected: #372B50;
-  --text: #F6F5FC;
-  --muted: #B5B2C9;
-  --accent: #C5ACFF;
-  --action: #FFDB66;
-  --action-hover: #FFE590;
-  --action-pressed: #F2C34E;
-  --on-action: #241B08;
-  --border: #363347;
-  --edge: #827D9C;
-  --success: #70E2B1;
-  --success-soft: #17382F;
-  --warning: #FFC180;
-  --warning-soft: #402D21;
-  --danger: #FF99A8;
-  --danger-soft: #462431;
-  --info: #8FCBFF;
-  --info-soft: #1E334C;
-  --series-1: #B098FF;
-  --series-2: #56D6D1;
-  --series-3: #F7A4DC;
-  --series-4: #9CCAFD;
-  --series-5: #EFD080;
-  --series-6: #C0D87E;
+  --canvas: #000000;
+  --canvas-band: #101010;
+  --surface: #1C1C1C;
+  --card: #202020;
+  --raised: #262626;
+  --selected: #182D45;
+  --text: #FAFAFA;
+  --muted: #A1A1A1;
+  --accent: #82BAFF;
+  --action: #E5E5E5;
+  --action-hover: #FFFFFF;
+  --action-pressed: #C4C4C4;
+  --on-action: #171717;
+  --border: rgb(255 255 255 / 0.15);
+  --card-edge: rgb(255 255 255 / 0.1);
+  --card-edge-hover: rgb(255 255 255 / 0.6);
+  --edge: #818181;
+  --edge-strong: #D4D4D4;
+  --success: #46E2A3;
+  --success-soft: #073729;
+  --warning: #FFD230;
+  --warning-soft: #3D2D07;
+  --danger: #FF858C;
+  --danger-soft: #451A20;
+  --info: #85CAFF;
+  --info-soft: #102E46;
+  --series-1: #5094FF;
+  --series-2: #0CD796;
+  --series-3: #FFB900;
+  --series-4: #BD88FF;
+  --series-5: #FF627D;
+  --series-6: #28D7F2;
+  --scrim: rgb(0 0 0 / 0.8);
+  --tag-neutral: #373737;
+  --on-tag-neutral: #FAFAFA;
+  --tag-red: #FF3346;
+  --on-tag-red: #190206;
+  --tag-blue: #3385FF;
+  --on-tag-blue: #00122F;
+  --tag-yellow: #FFD230;
+  --on-tag-yellow: #351D00;
+  --tag-green: #00D98B;
+  --on-tag-green: #002716;
+  --tag-pink: #F52A89;
+  --on-tag-pink: #210013;
+  --tag-amber: #FFB900;
+  --on-tag-amber: #311600;
+  --game-accent: #1766CF;
+  --game-frame: rgb(23 102 207 / 0.4);
+  --game-face-edge: rgb(255 255 255 / 0.4);
+  --glow-footer: radial-gradient(ellipse at bottom, #471B0C 0%, #1B100B 50%, #0A0A0A 100%);
   --focus: var(--accent);
   --action-edge: var(--action);
-  --scrim: rgb(12 9 27 / 0.68);
   --rarity-common: var(--text);
   --rarity-uncommon: var(--success);
   --rarity-rare: var(--info);
   --rarity-epic: var(--accent);
   --rarity-legendary: var(--warning);
   --rarity-mythic: var(--danger);
-  --shadow-menu: 0px 8px 24px -4px rgb(12 9 27 / 0.42);
-  --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.6);
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --canvas: #F6F5FA;
+  --canvas: #FFFFFF;
+  --canvas-band: #F5F5F5;
   --surface: #FFFFFF;
-  --raised: #EFEDF6;
-  --selected: #E9E1FF;
-  --text: #1D1A2C;
-  --muted: #57536B;
-  --accent: #5E36AE;
-  --action: #FFDB66;
-  --action-hover: #FFE590;
-  --action-pressed: #F2C34E;
-  --on-action: #241B08;
-  --border: #DCD9E7;
-  --edge: #77728D;
-  --success: #086244;
-  --success-soft: #D9F6EB;
-  --warning: #87440D;
-  --warning-soft: #FFF0D7;
-  --danger: #AB2342;
-  --danger-soft: #FFE5EB;
-  --info: #195893;
-  --info-soft: #DFEFFF;
-  --series-1: #7451C2;
-  --series-2: #007A78;
-  --series-3: #AA427F;
-  --series-4: #236AAC;
-  --series-5: #976812;
-  --series-6: #52770F;
+  --card: #FAFAFA;
+  --raised: #EDEDED;
+  --selected: #DCEBFF;
+  --text: #0A0A0A;
+  --muted: #565656;
+  --accent: #054DA8;
+  --action: #171717;
+  --action-hover: #303030;
+  --action-pressed: #000000;
+  --on-action: #FAFAFA;
+  --border: rgb(0 0 0 / 0.15);
+  --card-edge: rgb(0 0 0 / 0.1);
+  --card-edge-hover: rgb(0 0 0 / 0.6);
+  --edge: #757575;
+  --edge-strong: #404040;
+  --success: #006344;
+  --success-soft: #D7F9EA;
+  --warning: #774500;
+  --warning-soft: #FFF1C2;
+  --danger: #AF152D;
+  --danger-soft: #FFE2E5;
+  --info: #00588C;
+  --info-soft: #DFF1FF;
+  --series-1: #175BC4;
+  --series-2: #007954;
+  --series-3: #965700;
+  --series-4: #8041BF;
+  --series-5: #C2274D;
+  --series-6: #007688;
+  --scrim: rgb(0 0 0 / 0.44);
+  --tag-neutral: #E5E5E5;
+  --on-tag-neutral: #171717;
+  --tag-red: #FF3346;
+  --on-tag-red: #190206;
+  --tag-blue: #3385FF;
+  --on-tag-blue: #00122F;
+  --tag-yellow: #FFD230;
+  --on-tag-yellow: #351D00;
+  --tag-green: #00D98B;
+  --on-tag-green: #002716;
+  --tag-pink: #F52A89;
+  --on-tag-pink: #210013;
+  --tag-amber: #FFB900;
+  --on-tag-amber: #311600;
+  --game-accent: #1766CF;
+  --game-frame: rgb(23 102 207 / 0.4);
+  --game-face-edge: rgb(255 255 255 / 0.4);
+  --glow-footer: radial-gradient(ellipse at bottom, #FFDCC4 0%, #FFF1E7 50%, #FAFAFA 100%);
   --focus: var(--accent);
-  --action-edge: var(--on-action);
-  --scrim: rgb(12 9 27 / 0.44);
+  --action-edge: var(--action);
   --rarity-common: var(--text);
   --rarity-uncommon: var(--success);
   --rarity-rare: var(--info);
   --rarity-epic: var(--accent);
   --rarity-legendary: var(--warning);
   --rarity-mythic: var(--danger);
-  --shadow-menu: 0px 8px 24px -4px rgb(12 9 27 / 0.16);
-  --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.24);
 }
 
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
+  [data-theme="system"],
+  :root:not([data-theme]):has(.ui-theme-picker[data-preference="system"]) {
     color-scheme: light;
-    --canvas: #F6F5FA;
+    --canvas: #FFFFFF;
+    --canvas-band: #F5F5F5;
     --surface: #FFFFFF;
-    --raised: #EFEDF6;
-    --selected: #E9E1FF;
-    --text: #1D1A2C;
-    --muted: #57536B;
-    --accent: #5E36AE;
-    --action: #FFDB66;
-    --action-hover: #FFE590;
-    --action-pressed: #F2C34E;
-    --on-action: #241B08;
-    --border: #DCD9E7;
-    --edge: #77728D;
-    --success: #086244;
-    --success-soft: #D9F6EB;
-    --warning: #87440D;
-    --warning-soft: #FFF0D7;
-    --danger: #AB2342;
-    --danger-soft: #FFE5EB;
-    --info: #195893;
-    --info-soft: #DFEFFF;
-    --series-1: #7451C2;
-    --series-2: #007A78;
-    --series-3: #AA427F;
-    --series-4: #236AAC;
-    --series-5: #976812;
-    --series-6: #52770F;
+    --card: #FAFAFA;
+    --raised: #EDEDED;
+    --selected: #DCEBFF;
+    --text: #0A0A0A;
+    --muted: #565656;
+    --accent: #054DA8;
+    --action: #171717;
+    --action-hover: #303030;
+    --action-pressed: #000000;
+    --on-action: #FAFAFA;
+    --border: rgb(0 0 0 / 0.15);
+    --card-edge: rgb(0 0 0 / 0.1);
+    --card-edge-hover: rgb(0 0 0 / 0.6);
+    --edge: #757575;
+    --edge-strong: #404040;
+    --success: #006344;
+    --success-soft: #D7F9EA;
+    --warning: #774500;
+    --warning-soft: #FFF1C2;
+    --danger: #AF152D;
+    --danger-soft: #FFE2E5;
+    --info: #00588C;
+    --info-soft: #DFF1FF;
+    --series-1: #175BC4;
+    --series-2: #007954;
+    --series-3: #965700;
+    --series-4: #8041BF;
+    --series-5: #C2274D;
+    --series-6: #007688;
+    --scrim: rgb(0 0 0 / 0.44);
+    --tag-neutral: #E5E5E5;
+    --on-tag-neutral: #171717;
+    --tag-red: #FF3346;
+    --on-tag-red: #190206;
+    --tag-blue: #3385FF;
+    --on-tag-blue: #00122F;
+    --tag-yellow: #FFD230;
+    --on-tag-yellow: #351D00;
+    --tag-green: #00D98B;
+    --on-tag-green: #002716;
+    --tag-pink: #F52A89;
+    --on-tag-pink: #210013;
+    --tag-amber: #FFB900;
+    --on-tag-amber: #311600;
+    --game-accent: #1766CF;
+    --game-frame: rgb(23 102 207 / 0.4);
+    --game-face-edge: rgb(255 255 255 / 0.4);
+    --glow-footer: radial-gradient(ellipse at bottom, #FFDCC4 0%, #FFF1E7 50%, #FAFAFA 100%);
     --focus: var(--accent);
-    --action-edge: var(--on-action);
-    --scrim: rgb(12 9 27 / 0.44);
+    --action-edge: var(--action);
     --rarity-common: var(--text);
     --rarity-uncommon: var(--success);
     --rarity-rare: var(--info);
     --rarity-epic: var(--accent);
     --rarity-legendary: var(--warning);
     --rarity-mythic: var(--danger);
-    --shadow-menu: 0px 8px 24px -4px rgb(12 9 27 / 0.16);
-    --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.24);
   }
 }
 
@@ -262,4 +335,36 @@
     --motion-base: var(--motion-none);
     --motion-slow: var(--motion-none);
   }
+}
+
+@font-face {
+  font-family: "Jersey 10";
+  src: url("fonts/jersey10/jersey10.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Tiny5";
+  src: url("fonts/tiny5/tiny5.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans";
+  src: url("fonts/notosans/notosans.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Mono";
+  src: url("fonts/notosansmono/notosansmono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }

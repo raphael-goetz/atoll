@@ -16,11 +16,11 @@ pub enum Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreference {
     /// Let the generated media query follow the operating system.
-    #[default]
     System,
     /// Always use the light palette.
     Light,
     /// Always use the dark palette.
+    #[default]
     Dark,
 }
 
@@ -34,12 +34,12 @@ impl ThemePreference {
         }
     }
 
-    /// Missing and unrecognized preferences follow the operating system.
+    /// Missing and unrecognized preferences use the dark palette.
     pub fn from_name(name: &str) -> Self {
         match name {
             "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
+            "system" => Self::System,
+            _ => Self::Dark,
         }
     }
 }
@@ -57,15 +57,15 @@ pub fn ThemePicker(
         ThemePreference::Dark => Glyph::Moon,
     };
     rsx! {
-        span { class: "ui-theme-picker",
+        span { class: "ui-theme-picker", "data-preference": preference.name(),
             Icon { glyph }
             select {
                 aria_label: "Theme", title: "Theme", value: preference.name(),
                 onchange: move |event| on_change.call(ThemePreference::from_name(&event.value())),
                 for (choice, label) in [
-                    (ThemePreference::System, "System"),
-                    (ThemePreference::Light, "Light"),
                     (ThemePreference::Dark, "Dark"),
+                    (ThemePreference::Light, "Light"),
+                    (ThemePreference::System, "System"),
                 ] {
                     option { value: choice.name(), selected: choice == preference, "{label}" }
                 }
@@ -163,39 +163,44 @@ pub fn UiRoot(#[props(default)] theme: Theme, children: Element) -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-:root, [data-theme="dark"] { --ui-brand: var(--action) }
-[data-theme="light"] { --ui-brand: var(--accent) }
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) { --ui-brand: var(--accent) }
-}
-.ui-theme-picker { position:relative; display:inline-flex; align-items:center; max-inline-size:100%; margin-inline-start:auto }
+.ui-theme-picker { position:relative; display:inline-flex; align-items:center; max-inline-size:100%; margin-inline-start:auto; color:var(--text) }
 .ui-theme-picker > svg { position:absolute; pointer-events:none; inset-inline-start:var(--space-2) }
 .ui-theme-picker > svg:last-child { inset-inline:auto var(--space-2) }
 .ui .ui-theme-picker select { appearance:none; min-block-size:max(var(--size-md),var(--ui-target));
-  padding-inline:calc(var(--space-4) + var(--icon-inline)); background:var(--surface);
-  border:1px solid transparent; border-radius:var(--radius-control);
-  font:var(--type-label); letter-spacing:var(--tracking-label) }
-.ui .ui-theme-picker select:hover { background:var(--raised) }
+  padding-inline:calc(var(--space-4) + var(--icon-inline)); background:var(--raised);
+  border:var(--stroke-hairline) solid var(--edge); border-radius:var(--radius-control);
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase }
+.ui .ui-theme-picker select:is(:hover,.ui-preview-hover *) { border-color:var(--edge-strong) }
+.ui .ui-theme-picker select:is(:active,.ui-preview-press *) { background:var(--selected) }
+.ui .ui-theme-picker select:is(:focus-visible,.ui-preview-focus *) {
+  outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
 body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui, .ui *, .ui *::before, .ui *::after { box-sizing: border-box }
 /* A grid or flex item must not inherit its minimum from a table, SVG or
    unbroken label. Zero specificity keeps explicit control target sizes. */
 :where(.ui, .ui *) { min-inline-size: 0 }
-.ui { max-inline-size: 100% }
-.ui { --ui-target: var(--size-sm); color: var(--text); background: var(--canvas);
-  font: var(--type-body); letter-spacing: var(--tracking-body); overflow-wrap: anywhere;
-  -webkit-font-smoothing: antialiased }
-.ui :where(h1,h2,h3,h4,p,figure,pre,dl,dd) { margin: 0 }
+.ui { --ui-target: var(--size-sm); max-inline-size:100%; color: var(--text); background: var(--canvas);
+  font: var(--type-body); letter-spacing: var(--tracking-body); overflow-wrap: anywhere }
+.ui-page { background:var(--canvas); color:var(--text) }
+.ui-band { background:var(--canvas-band); color:var(--text) }
+.ui :where(h1,h2,h3,h4,h5,h6,p,figure,pre,dl,dd) { margin: 0 }
+.ui :where(h1,h2,h3,h4,h5,h6),.ui-display { text-wrap:balance; font-synthesis:none }
+.ui .ui-display { font:var(--type-display); letter-spacing:var(--tracking-display) }
 .ui :where(h1) { font: var(--type-title); letter-spacing: var(--tracking-title) }
 .ui :where(h2) { font: var(--type-heading); letter-spacing: var(--tracking-heading) }
-.ui :where(h3,h4) { font: var(--type-subhead); letter-spacing: var(--tracking-subhead) }
-.ui :where(strong,summary,button) { font: var(--type-label); letter-spacing: var(--tracking-label) }
-.ui :where(code,pre) { font: var(--type-code); letter-spacing: var(--tracking-code) }
+.ui :where(h3) { font:var(--type-metric); letter-spacing:var(--tracking-metric) }
+.ui :where(h4) { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+.ui :where(h5) { font:400 1.5rem/0.875 var(--font-display) }
+.ui :where(h6) { font:400 1.25rem/1 var(--font-display) }
+.ui :where(strong,summary) { font-weight:600 }
+.ui :where(button,thead th) { font: var(--type-label); letter-spacing: var(--tracking-label); text-transform:uppercase }
+.ui :where(code,pre,samp,kbd,td[data-numeric=true]) { font: var(--type-code); letter-spacing: var(--tracking-code); text-transform:none }
 .ui :where(table,time,code,pre,output) { font-variant-numeric: tabular-nums }
 .ui :where(a) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center }
+.ui :where(a:hover) { text-decoration-thickness: var(--stroke-strong) }
 .ui :where(button,select,summary) { cursor: pointer }
 .ui :where(button) { background: transparent; padding: 0; border: 0; border-radius: var(--radius-control) }
-.ui :where(button,input,textarea,select) { color: inherit; color-scheme: inherit; max-inline-size: 100%; overflow-wrap: anywhere }
+.ui :where(button,input,textarea,select) { color: inherit; color-scheme: inherit; max-inline-size: 100%; overflow-wrap: anywhere; border-radius:var(--radius-control) }
 .ui :where(input,textarea,select) { font: var(--type-body); letter-spacing: var(--tracking-body) }
 .ui :where(input,textarea)::placeholder { color: var(--muted); opacity: 1 }
 .ui :where(a,button,summary,select,textarea,input:not([type=hidden]),[role=option]) {
@@ -208,17 +213,33 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui :where([hidden]) { display: none !important }
 .ui :focus-visible { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
 .ui :where([tabindex],a,button,input,textarea,select,summary) { scroll-margin-block: calc(var(--layout-bar) + var(--space-2)) var(--space-2) }
-.ui ::selection { background: var(--selected); color: var(--accent) }
+.ui::selection,.ui ::selection { background: var(--action); color: var(--on-action); text-shadow:none }
+@supports selector(::-webkit-scrollbar) {
+  :where(html:has(.ui),.ui,.ui *)::-webkit-scrollbar { width:10px; height:10px }
+  :where(html:has(.ui),.ui,.ui *)::-webkit-scrollbar-track { background:var(--canvas); border-radius:0 }
+  :where(html:has(.ui),.ui,.ui *)::-webkit-scrollbar-thumb { background:var(--edge); border-radius:0 }
+  :where(html:has(.ui),.ui,.ui *)::-webkit-scrollbar-thumb:hover { background:var(--edge-strong) }
+}
+@supports not selector(::-webkit-scrollbar) {
+  :where(html:has(.ui),.ui,.ui *) { scrollbar-color:var(--edge) var(--canvas) }
+}
 .ui-sr-only,.ui .ui-skip:not(:focus) { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; white-space: nowrap }
 .ui-stack { display: flex; flex-direction: column; gap: var(--space-4); min-inline-size: 0 }
 .ui-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-inline-size: 0 }
 .ui-row > *, .ui-stack > *, .ui-grid > * { max-inline-size: 100% }
-.ui-caption, .ui kbd { font: var(--type-caption); letter-spacing: var(--tracking-caption); color: var(--muted); font-variant-numeric: tabular-nums }
+.ui-caption { font: var(--type-caption); letter-spacing: var(--tracking-caption); color: var(--muted); font-variant-numeric: tabular-nums; text-transform:uppercase }
 .ui kbd { border: 1px solid var(--border); padding: var(--space-half) var(--space-1h); border-radius: var(--radius-sm); background: var(--raised); color: var(--text) }
 .ui-eyebrow { font: var(--type-eyebrow); letter-spacing: var(--tracking-eyebrow); color: var(--muted); text-transform: uppercase }
-.ui-mark { color: var(--ui-brand) }
-.ui-mark,.ui-icon { flex: none; vertical-align: middle }
+.ui-pixel-shadow { text-shadow:var(--shadow-pixel-text) }
+.ui-pixelated { image-rendering:pixelated }
+.ui-mark,.ui-wordmark,.ui-icon { flex: none; vertical-align: middle }
 .ui-icon[data-directional=true]:dir(rtl) { transform: scaleX(-1) }
+@media (width < 768px) {
+  .ui .ui-display { font:var(--type-title); letter-spacing:var(--tracking-title) }
+  .ui :where(h1) { font:var(--type-heading); letter-spacing:var(--tracking-heading) }
+  .ui :where(h2) { font:var(--type-metric); letter-spacing:var(--tracking-metric) }
+  .ui :where(h3) { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+}
 @media (pointer: coarse) {
   .ui { --ui-target: var(--size-lg) }
   .ui :where(a,button,summary,select,textarea,input:not([type=hidden]),[role=option]) {
@@ -226,8 +247,11 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui, .ui *, .ui *::before, .ui *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important }
+  html:has(.ui) { scroll-behavior:auto !important }
+  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*) { animation:none !important }
 }
 @media (forced-colors: active) {
+  .ui-pixel-shadow { text-shadow:none }
   .ui :focus-visible { outline-color: Highlight !important }
   .ui :is([aria-selected=true],[aria-current=page],[aria-pressed=true]) { border: 2px solid Highlight !important }
   .ui :is(button,input,textarea,select) { border-color: ButtonText !important }
@@ -246,13 +270,39 @@ mod tests {
     }
 
     #[test]
+    fn root_defaults_to_dark_and_toggle_names_the_next_theme() {
+        let render = |app: fn() -> Element| {
+            let mut dom = VirtualDom::new(app);
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let dark = render(|| {
+            rsx! {
+                UiRoot { ThemeToggle { theme:Theme::Dark, on_change: |_| {} } }
+            }
+        });
+        assert!(dark.contains(r#"<div class="ui" data-theme="dark">"#));
+        assert_eq!(dark.matches("<style>").count(), 1);
+        assert!(dark.contains("Light mode"));
+        let light = render(|| {
+            rsx! {
+                UiRoot { theme:Theme::Light, ThemeToggle { theme:Theme::Light, on_change: |_| {} } }
+            }
+        });
+        assert!(light.contains(r#"<div class="ui" data-theme="light">"#));
+        assert!(light.contains("Dark mode"));
+        for html in [&dark, &light] {
+            assert!(html.contains("<button "));
+            assert!(html.contains(r#"type="button""#));
+            assert!(html.contains(r#"aria-hidden="true""#));
+        }
+    }
+
+    #[test]
     fn picker_retains_the_preference_even_when_the_desktop_palette_changes() {
-        assert_eq!(ThemePreference::default(), ThemePreference::System);
-        assert_eq!(ThemePreference::from_name(""), ThemePreference::System);
-        assert_eq!(
-            ThemePreference::from_name("invalid"),
-            ThemePreference::System
-        );
+        assert_eq!(ThemePreference::default(), ThemePreference::Dark);
+        assert_eq!(ThemePreference::from_name(""), ThemePreference::Dark);
+        assert_eq!(ThemePreference::from_name("invalid"), ThemePreference::Dark);
         for preference in [
             ThemePreference::System,
             ThemePreference::Light,
@@ -261,6 +311,7 @@ mod tests {
             assert_eq!(ThemePreference::from_name(preference.name()), preference);
             let html = dioxus::ssr::render_element(rsx! { PickerFixture { preference } });
             assert!(html.contains("aria-label=\"Theme\""));
+            assert!(html.contains(&format!("data-preference=\"{}\"", preference.name())));
             assert_eq!(html.matches("<option").count(), 3);
             assert_eq!(html.matches("selected=true").count(), 1);
             assert!(html.contains(&format!("value=\"{}\" selected=true", preference.name())));

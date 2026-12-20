@@ -51,7 +51,10 @@ pub fn ConnectionStatus(connection: Connection) -> Element {
     }
 }
 
-/// Generated tokens and shared component rules. No network or font service required.
+/// Generated tokens, local font faces and shared component rules.
+///
+/// Serve `design/fonts/` as `fonts/` next to this sheet (or next to the
+/// document when using [`UiRoot`]). Studio rewrites these URLs at build time.
 pub fn stylesheet() -> String {
     [
         include_str!("../../../design/tokens.css"),
@@ -65,4 +68,50 @@ pub fn stylesheet() -> String {
         panes::CSS,
     ]
     .join("\n")
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::{fs, path::Path};
+
+    #[test]
+    fn stylesheet_uses_only_bundled_font_faces() -> std::io::Result<()> {
+        let sheet = super::stylesheet();
+        let design = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design");
+        let mut bytes = 0;
+        let mut families = Vec::new();
+        for rule in sheet.split("@font-face {").skip(1) {
+            let face = rule.split_once('}').unwrap().0;
+            assert!(face.contains("font-display: swap;"));
+            assert_eq!(face.matches("url(").count(), 1);
+            let url = face
+                .split_once("url(\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0;
+            assert!(url.starts_with("fonts/") && url.ends_with(".woff2"));
+            let path = design.join(url);
+            let font = fs::read(&path)?;
+            assert!(font.starts_with(b"wOF2"));
+            bytes += font.len();
+            let license = fs::read_to_string(path.with_file_name("OFL.txt"))?;
+            assert!(license.contains("SIL OPEN FONT LICENSE"));
+            families.push(
+                face.split_once("font-family: \"")
+                    .unwrap()
+                    .1
+                    .split_once('"')
+                    .unwrap()
+                    .0,
+            );
+        }
+        assert_eq!(
+            families,
+            ["Jersey 10", "Tiny5", "Noto Sans", "Noto Sans Mono"]
+        );
+        assert!(bytes < 600_000, "{bytes} bytes of web fonts");
+        Ok(())
+    }
 }

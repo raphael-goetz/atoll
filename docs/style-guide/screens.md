@@ -2,7 +2,7 @@
 
 Use these as implementation layouts for Atoll Studio. Driftwood, its activity and all records below are fictional fixtures. Brackets indicate controls, `>` marks the selection and `v` opens a list. A box represents a region, so a line in a wireframe does not require a visible border. The first example includes the shell. Subsequent examples show the workspace only, except for setup.
 
-The [visual foundations](README.md) and [component specifications](components.md) govern every screen. Read dimensions from [design/tokens.json](../../design/tokens.json). These are proposed Atoll workflows. The wrapping header takes its cue from `o7studios/shop-admin/components/page-header.tsx` and the time-series crosshair from `hoprift/components/src/charts/charts.css`. See the [reference notes](o7-reference.md) for the visual research.
+The [visual foundations](README.md) and [component index](components.md) govern every screen. Read dimensions from [design/tokens.json](../../design/tokens.json). These are proposed Atoll workflows. See the [design sources](design-sources.md) for the visual rationale.
 
 ## Shared layout and behavior
 
