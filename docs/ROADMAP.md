@@ -43,7 +43,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ✅ |
 | 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ✅ |
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ✅ |
-| 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ⬜ |
+| 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ✅ |
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ⬜ |
 | 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ⬜ |
 | 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ⬜ |
