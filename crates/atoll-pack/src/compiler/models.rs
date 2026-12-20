@@ -31,25 +31,19 @@ impl Renderer<'_> {
 
     pub(super) fn model(
         &mut self,
-        source: &AssetRef,
+        mut model: Value,
         bindings: &BTreeMap<String, AssetRef>,
         resource: &str,
         path: &str,
         item: bool,
-        allow_stub: bool,
     ) -> Result<(), Diagnostic> {
         let pointer = format!("{path}/model");
-        let bytes = self.read(source, &pointer, DiagnosticCode::UnresolvedModel)?;
-        let (kind, mut model) = self.parse_model(&bytes, &pointer)?;
+        let (kind, _) = assets::model::validate(&model).map_err(|e| invalid(&pointer, e))?;
         if kind == AssetKind::Blockbench {
-            if !allow_stub {
-                return Err(unresolved(
-                    &pointer,
-                    "This definition requires a baked Java model",
-                ));
-            }
-            // Step 42 replaces the single neutral root with baked bone geometry.
-            model = json!({"parent":"minecraft:block/stone"});
+            return Err(unresolved(
+                &pointer,
+                "This definition requires a baked Java model",
+            ));
         }
         let purpose = if item {
             TexturePurpose::Item

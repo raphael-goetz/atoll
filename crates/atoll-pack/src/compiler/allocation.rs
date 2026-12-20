@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use atoll_content::{
     AllocationManifest, ContentId, ContentSet, Definition, EquipmentSlot, Key, Severity,
 };
+use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -17,10 +18,67 @@ pub struct Allocations {
     pub target: Target,
     /// Active and retired block appearances.
     pub blocks: AllocationManifest,
-    /// Direct item_model selectors, including furniture and rig roots.
+    /// Direct item_model selectors, including pre-baked Java models.
     pub item_models: BTreeMap<ContentId, Key>,
+    /// Active and retired display selectors by content ID and stable part ID.
+    #[serde(default)]
+    pub part_models: BTreeMap<ContentId, BTreeMap<String, Key>>,
     /// Private-use characters by font ID and local glyph name.
     pub glyphs: BTreeMap<ContentId, BTreeMap<String, char>>,
+}
+
+/// One namespace for retained reservations, ordinary items and baked parts.
+pub(super) struct Plan {
+    pub(super) allocations: Allocations,
+    keys: BTreeSet<Key>,
+}
+
+impl Plan {
+    pub(super) fn item(&mut self, id: ContentId, key: &Key, path: &str) -> Result<Key, Diagnostic> {
+        if let Some(key) = self.allocations.item_models.get(&id) {
+            return Ok(key.clone());
+        }
+        let selector = if key.namespace() == "minecraft" {
+            format!("atoll:item/{id}")
+                .to_ascii_lowercase()
+                .parse()
+                .map_err(archive_key_error)?
+        } else {
+            key.clone()
+        };
+        if !self.keys.insert(selector.clone()) {
+            return Err(conflict(path, "Model selector is reserved for another ID"));
+        }
+        self.allocations.item_models.insert(id, selector.clone());
+        Ok(selector)
+    }
+
+    pub(super) fn part(
+        &mut self,
+        id: ContentId,
+        part: &str,
+        path: &str,
+    ) -> Result<Key, Diagnostic> {
+        let parts = self.allocations.part_models.entry(id).or_default();
+        if let Some(key) = parts.get(part) {
+            return Ok(key.clone());
+        }
+        // UUIDs in editor files need not be safe resource paths. Hash identity
+        // independently of geometry, editable names, sibling order and pose.
+        let digest = BlobId::digest(part.as_bytes());
+        let key: Key = format!("atoll:rig/{id}/{digest}")
+            .to_ascii_lowercase()
+            .parse()
+            .map_err(archive_key_error)?;
+        if !self.keys.insert(key.clone()) {
+            return Err(conflict(
+                path,
+                "Display selector is reserved for another ID",
+            ));
+        }
+        parts.insert(part.into(), key.clone());
+        Ok(key)
+    }
 }
 
 fn conflict(path: impl Into<String>, message: &str) -> Diagnostic {
@@ -31,11 +89,12 @@ pub(super) fn plan(
     content: &ContentSet,
     options: &CompileOptions<'_>,
     profile: &TargetProfile,
-) -> Result<Allocations, CompileError> {
+) -> Result<Plan, CompileError> {
     let mut result = options.previous.cloned().unwrap_or_else(|| Allocations {
         target: options.target,
         blocks: AllocationManifest::default(),
         item_models: BTreeMap::new(),
+        part_models: BTreeMap::new(),
         glyphs: BTreeMap::new(),
     });
     if result.target != options.target {
@@ -84,6 +143,18 @@ pub(super) fn plan(
             .into());
         }
     }
+    for (id, parts) in &result.part_models {
+        for (part, key) in parts {
+            if part.trim().is_empty() || key.namespace() == "minecraft" || !keys.insert(key.clone())
+            {
+                return Err(conflict(
+                    format!("/previous/part_models/{id}/{}", escape(part)),
+                    "Invalid or duplicate display selector",
+                )
+                .into());
+            }
+        }
+    }
     let [start, end] = profile.glyph_range;
     for (id, glyphs) in &result.glyphs {
         let mut used = BTreeSet::new();
@@ -100,50 +171,28 @@ pub(super) fn plan(
     let mut entries: Vec<_> = content.entries.iter().enumerate().collect();
     entries.sort_by_key(|(_, entry)| entry.id);
     for (index, entry) in entries {
-        match &entry.definition {
-            Definition::Item(_) | Definition::Rig(_) | Definition::Furniture(_) => {
-                if result.item_models.contains_key(&entry.id) {
-                    continue;
-                }
-                // Do not replace a vanilla material's item definition.
-                let key = if entry.key.namespace() == "minecraft" {
-                    format!("atoll:item/{}", entry.id)
-                        .to_ascii_lowercase()
-                        .parse()
-                        .map_err(archive_key_error)?
-                } else {
-                    entry.key.clone()
-                };
-                if !keys.insert(key.clone()) {
-                    return Err(conflict(
-                        format!("/entries/{index}/key"),
-                        "Model selector is reserved for another ID",
-                    )
-                    .into());
-                }
-                result.item_models.insert(entry.id, key);
-            }
-            Definition::Font(font) => {
-                let glyphs = result.glyphs.entry(entry.id).or_default();
-                let used: BTreeSet<_> = glyphs.values().copied().collect();
-                let mut free = (start..=end).filter(|ch| !used.contains(ch));
-                for name in font.glyphs.keys() {
-                    if !glyphs.contains_key(name) {
-                        let ch = free.next().ok_or_else(|| {
-                            Diagnostic::error(
-                                DiagnosticCode::GlyphExhausted,
-                                format!("/entries/{index}/definition/data/glyphs/{}", escape(name)),
-                                "No free private-use characters in this font",
-                            )
-                        })?;
-                        glyphs.insert(name.clone(), ch);
-                    }
+        if let Definition::Font(font) = &entry.definition {
+            let glyphs = result.glyphs.entry(entry.id).or_default();
+            let used: BTreeSet<_> = glyphs.values().copied().collect();
+            let mut free = (start..=end).filter(|ch| !used.contains(ch));
+            for name in font.glyphs.keys() {
+                if !glyphs.contains_key(name) {
+                    let ch = free.next().ok_or_else(|| {
+                        Diagnostic::error(
+                            DiagnosticCode::GlyphExhausted,
+                            format!("/entries/{index}/definition/data/glyphs/{}", escape(name)),
+                            "No free private-use characters in this font",
+                        )
+                    })?;
+                    glyphs.insert(name.clone(), ch);
                 }
             }
-            _ => {}
         }
     }
-    Ok(result)
+    Ok(Plan {
+        allocations: result,
+        keys,
+    })
 }
 
 fn archive_key_error(_: atoll_content::ParseKeyError) -> Diagnostic {

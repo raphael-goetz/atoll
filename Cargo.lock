@@ -438,8 +438,10 @@ name = "atoll-pack"
 version = "0.0.0"
 dependencies = [
  "atoll-content",
+ "atoll-model",
  "atoll-store",
  "atoll-types",
+ "base64 0.22.1",
  "flate2",
  "hex",
  "png",

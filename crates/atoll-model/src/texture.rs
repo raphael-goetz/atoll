@@ -29,6 +29,12 @@ pub struct Texture {
     pub id: String,
     /// Authored display name.
     pub name: String,
+    /// Optional Java resource namespace for external assets.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub namespace: String,
+    /// Optional Java texture directory, relative to the namespace.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
     /// UV coordinate grid, independent of the actual pixel dimensions.
     pub uv_resolution: Resolution,
     /// Decoded PNG dimensions or, for external files, the editor's size hint.
@@ -44,6 +50,10 @@ struct Input<'a> {
     uuid: Option<String>,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    namespace: String,
+    #[serde(default)]
+    folder: String,
     width: Option<NonZeroU32>,
     height: Option<NonZeroU32>,
     uv_width: Option<NonZeroU32>,
@@ -100,6 +110,8 @@ pub(crate) fn parse(
             uuid: input.uuid,
             id,
             name: input.name,
+            namespace: input.namespace,
+            folder: input.folder,
             uv_resolution: Resolution {
                 width: input.uv_width.map_or(resolution.width, NonZeroU32::get),
                 height: input.uv_height.map_or(resolution.height, NonZeroU32::get),

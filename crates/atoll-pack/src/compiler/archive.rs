@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{ContentId, ContentSet, Definition, SCHEMA_VERSION};
+use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -28,7 +29,7 @@ impl Artifact {
 }
 
 /// Server-side build record. Hashes of the ZIP live outside the ZIP.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PackManifest {
     /// Selected profile, capabilities and budgets.
     pub target: TargetProfile,
@@ -42,6 +43,9 @@ pub struct PackManifest {
     pub content_revisions: BTreeMap<ContentId, BlobId>,
     /// Retain this table for the next release.
     pub allocations: Allocations,
+    /// Baked Blockbench display graphs, keyed by rig or furniture content ID.
+    /// Each value uses the shared `atoll_model::RuntimeRig` JSON Schema.
+    pub rigs: BTreeMap<ContentId, RuntimeRig>,
     /// Digest of the canonical allocation table.
     pub allocation_revision: BlobId,
     /// Sorted archive paths, with hashes of their uncompressed bytes.
@@ -55,7 +59,7 @@ pub struct PackManifest {
 }
 
 /// Complete, unpublished artifacts for a single target.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct CompiledPack {
     /// Resource pack ready for storage.
     pub zip: Vec<u8>,
@@ -72,6 +76,7 @@ struct Registry {
     content: ContentSet,
     target: TargetProfile,
     allocations: Allocations,
+    rigs: BTreeMap<ContentId, RuntimeRig>,
     compiler_version: String,
     schema_version: u32,
 }
@@ -112,6 +117,7 @@ pub(super) fn package(
     files: Files,
     target: TargetProfile,
     allocations: Allocations,
+    rigs: BTreeMap<ContentId, RuntimeRig>,
     warnings: Vec<Diagnostic>,
 ) -> Result<CompiledPack, Diagnostic> {
     let mut snapshot = content.clone();
@@ -129,6 +135,7 @@ pub(super) fn package(
         content: snapshot,
         target,
         allocations,
+        rigs,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
         schema_version: SCHEMA_VERSION,
     };
@@ -154,6 +161,7 @@ pub(super) fn package(
         source_revision,
         content_revisions,
         allocations: data.allocations,
+        rigs: data.rigs,
         allocation_revision,
         files: members,
         pack: Artifact::new(&zip),
@@ -185,7 +193,8 @@ impl PackManifest {
         {
             return Err(integrity("/allocations"));
         }
-        if data.target != self.target
+        if data.rigs != self.rigs
+            || data.target != self.target
             || data.compiler_version != self.compiler_version
             || data.schema_version != self.schema_version
             || data.target.target != data.allocations.target
