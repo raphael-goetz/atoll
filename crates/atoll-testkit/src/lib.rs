@@ -119,6 +119,8 @@ pub enum BotEvent {
     },
     /// A system message or overlay.
     SystemMessage(String),
+    /// The client finished receiving and acknowledged a batch of terrain.
+    ChunkBatchFinished,
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.

@@ -242,6 +242,7 @@ impl Play {
                 self.writer
                     .send(serverbound::chunk_batch_received()?)
                     .await?;
+                self.emit(BotEvent::ChunkBatchFinished);
             }
             PlayPacket::PositionSync(sync) => {
                 let (position, yaw, pitch) =

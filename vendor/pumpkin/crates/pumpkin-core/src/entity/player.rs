@@ -1637,6 +1637,10 @@ impl Player {
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
+            server
+                .player_data_storage
+                .failed
+                .store(true, Ordering::Release);
             tracing::error!("Failed to save player on disconnect: {error}");
         }
     }

@@ -108,7 +108,17 @@ mod tests {
             .ok_or("terrain chunk failed to load")?;
             level.get_entity_chunk(pos).await.mark_dirty(true);
             world.save().await?;
+            if !enabled {
+                assert!(matches!(
+                    engine.checkpoint().await,
+                    Err(crate::EngineError::Checkpoint(_))
+                ));
+            }
             engine.shutdown().await?;
+            assert_eq!(
+                directory.path().join("world/.atoll/CURRENT").is_file(),
+                enabled
+            );
 
             for path in [
                 &level.level_folder.region_folder,

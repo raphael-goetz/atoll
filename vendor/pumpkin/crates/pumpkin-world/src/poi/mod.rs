@@ -371,6 +371,7 @@ impl PoiRegion {
         for data in &sector_data {
             file.write_all(data)?;
         }
+        file.sync_all()?;
 
         self.dirty = false;
         self.dirty_chunks.clear();
@@ -522,6 +523,7 @@ fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
 
 /// Region-based POI storage using MCA format
 pub struct PoiStorage {
+    base: Option<PathBuf>,
     /// Path to the poi folder
     folder: PathBuf,
     /// Loaded regions, keyed by (`region_x`, `region_z`)
@@ -532,9 +534,16 @@ impl PoiStorage {
     #[must_use]
     pub fn new(poi_folder: PathBuf) -> Self {
         Self {
+            base: None,
             folder: poi_folder,
             regions: FxHashMap::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_base(mut self, base: Option<PathBuf>) -> Self {
+        self.base = base;
+        self
     }
 
     const fn region_coords(pos: &BlockPos) -> (i32, i32) {
@@ -548,7 +557,12 @@ impl PoiStorage {
     }
 
     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
-        let path = self.region_path(rx, rz);
+        let mut path = self.region_path(rx, rz);
+        if let Some(base) = &self.base
+            && !path.exists()
+        {
+            path = base.join(format!("r.{rx}.{rz}.mca"));
+        }
         self.regions.entry((rx, rz)).or_insert_with(|| {
             PoiRegion::load(&path).unwrap_or_else(|e| {
                 if path.exists() {
@@ -974,7 +988,14 @@ impl PoiStorage {
         for ((rx, rz), region) in &mut self.regions {
             if region.is_dirty() {
                 let path = self.folder.join(format!("r.{rx}.{rz}.mca"));
-                region.save(&path)?;
+                if self.base.is_some() && region.sections.values().all(FxHashMap::is_empty) {
+                    // An empty overlay region masks a deleted base region on reload.
+                    std::fs::File::create(path)?.sync_all()?;
+                    region.dirty = false;
+                    region.dirty_chunks.clear();
+                } else {
+                    region.save(&path)?;
+                }
                 saved += 1;
             }
         }
