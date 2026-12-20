@@ -62,6 +62,8 @@ pub fn stylesheet() -> String {
         shell::CSS,
         controls::CSS,
         data::CSS,
+        data::TABLE_CSS,
+        data::CHART_CSS,
         panes::CSS,
     ]
     .join("\n")
