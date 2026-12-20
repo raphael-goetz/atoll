@@ -36,6 +36,8 @@ pub struct EngineConfig {
     pub motd: String,
     /// Authenticate logins with Mojang. Leave enabled outside trusted local tests.
     pub online_mode: bool,
+    /// Allow Pumpkin's April 1 chat randomization. Disable for repeatable scenarios.
+    pub april_fools: bool,
     /// Generator to use on first boot.
     pub world: WorldKind,
     /// Maximum chunk view radius.
@@ -55,6 +57,7 @@ impl Default for EngineConfig {
             max_players: 20,
             motd: "Atoll".into(),
             online_mode: true,
+            april_fools: true,
             world: WorldKind::Void,
             view_distance: 6,
             simulation_distance: 4,
@@ -92,6 +95,7 @@ impl EngineConfig {
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
+        advanced.fun.april_fools = self.april_fools;
         let network = &mut advanced.networking;
         // The adapter supplies the Java socket, so skip Pumpkin's second bind.
         network.java.enabled = false;
@@ -124,6 +128,7 @@ mod tests {
         let config = EngineConfig {
             data_dir: "instance".into(),
             online_mode: false,
+            april_fools: false,
             view_distance: 8,
             simulation_distance: 3,
             ..Default::default()
@@ -140,6 +145,7 @@ mod tests {
         assert!(!network.bedrock.enabled);
         assert!(!network.bedrock.online_mode);
         assert!(!advanced.update_checker.enabled);
+        assert!(!advanced.fun.april_fools);
         assert!(!advanced.plugins.enabled);
         Ok(())
     }

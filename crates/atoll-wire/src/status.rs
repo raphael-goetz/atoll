@@ -1,8 +1,7 @@
 use std::net::SocketAddr;
 
-use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, ServerPacket, VarInt,
+    ConnectionState, VarInt,
     java::{
         client::status::{CPingResponse, CStatusResponse},
         server::{
@@ -15,7 +14,7 @@ use pumpkin_util::text::TextComponent;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 
-use crate::{PROTOCOL_VERSION, WireError, read_frame, read_varint, write_frame};
+use crate::{PROTOCOL_VERSION, WireError, decode, encode, read_frame, write_frame};
 
 /// Server list details returned by the pinned Java server.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,25 +27,6 @@ pub struct Status {
     pub motd: String,
     /// Maximum player count advertised in the server list.
     pub max_players: u32,
-}
-
-fn encode(packet: &impl ClientPacket) -> Result<Vec<u8>, WireError> {
-    let mut bytes = Vec::new();
-    packet
-        .write_packet(&CURRENT_MC_VERSION, &mut bytes)
-        .map_err(WireError::codec)?;
-    Ok(bytes)
-}
-
-fn decode<'a, P: ServerPacket<'a>>(mut packet: &'a [u8]) -> Result<P, WireError> {
-    if read_varint(&mut packet)? != P::to_id(CURRENT_MC_VERSION) {
-        return Err(WireError::Invalid("unexpected status packet ID"));
-    }
-    let result = P::read(&mut packet, &CURRENT_MC_VERSION).map_err(WireError::codec)?;
-    if !packet.is_empty() {
-        return Err(WireError::Invalid("trailing status packet data"));
-    }
-    Ok(result)
 }
 
 /// Encode an unframed handshake selecting the status state on the pinned protocol.

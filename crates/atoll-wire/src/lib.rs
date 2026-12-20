@@ -3,15 +3,23 @@
 //! Packets here include the VarInt packet ID and payload. [`write_frame`] and
 //! [`read_frame`] add or remove the length prefix and optional compression.
 //! [`ping`] performs a complete server list ping over TCP.
+//! Use [`serverbound`] for client actions and [`decode_login`], [`decode_config`]
+//! and [`decode_play`] to read packets in the corresponding connection state.
 
 use std::{fmt::Display, io};
 
-use pumpkin_protocol::VarInt;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 
 mod frame;
+mod join;
+mod play;
+pub mod serverbound;
 mod status;
 
 pub use frame::{read_frame, write_frame};
+pub use join::{ConfigPacket, LoginPacket, decode_config, decode_login};
+pub use play::{PlayPacket, PositionSync, decode_play};
 pub use status::{Status, decode_status_response, ping, status_handshake, status_request};
 
 /// Protocol advertised by the pinned Pumpkin release.
@@ -41,6 +49,25 @@ impl WireError {
     fn codec(error: impl Display) -> Self {
         Self::Codec(error.to_string())
     }
+}
+
+fn encode(packet: &impl ClientPacket) -> Result<Vec<u8>, WireError> {
+    let mut bytes = Vec::new();
+    packet
+        .write_packet(&CURRENT_MC_VERSION, &mut bytes)
+        .map_err(WireError::codec)?;
+    Ok(bytes)
+}
+
+fn decode<'a, P: ServerPacket<'a>>(mut packet: &'a [u8]) -> Result<P, WireError> {
+    if read_varint(&mut packet)? != P::to_id(CURRENT_MC_VERSION) {
+        return Err(WireError::Invalid("unexpected packet ID"));
+    }
+    let result = P::read(&mut packet, &CURRENT_MC_VERSION).map_err(WireError::codec)?;
+    if !packet.is_empty() {
+        return Err(WireError::Invalid("trailing packet data"));
+    }
+    Ok(result)
 }
 
 /// Write one signed Java VarInt to a byte sink.

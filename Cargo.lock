@@ -336,6 +336,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -383,6 +384,14 @@ version = "0.0.0"
 [[package]]
 name = "atoll-testkit"
 version = "0.0.0"
+dependencies = [
+ "atoll-pumpkin",
+ "atoll-wire",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "atoll-types"
@@ -413,6 +422,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -1,3 +1,318 @@
-//! Headless bot clients, a virtual clock and a scenario runner for integration and load tests.
+//! Headless Java clients for testing an offline Atoll server.
 //!
-//! Roadmap steps 11, 20, 30, 50 and 99.
+//! [`Bot::connect`] waits for play login and the first confirmed position.
+//! While a bot is idle it keeps reading the socket and answering the server.
+//! [`Bot::wait_for`] consumes events in order, including events queued during
+//! login. Offline chat may include the server's formatting and player name.
+//!
+//! ```no_run
+//! use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
+//! use std::time::Duration;
+//!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! run_scenario(async |server| {
+//!     let addr = server.local_addr();
+//!     let mut walker = Bot::connect(addr, BotOptions::named("Walker")).await?;
+//!     let mut viewer = Bot::connect(addr, BotOptions::named("Viewer")).await?;
+//!     walker.chat("hello atoll").await?;
+//!     viewer.wait_for(
+//!         |e| matches!(e, BotEvent::Chat { text, .. } if text.contains("hello atoll")),
+//!         Duration::from_secs(3),
+//!     ).await?;
+//!     let [x, y, z] = walker.position();
+//!     walker.move_to(x + 10.0, y, z).await?;
+//!     walker.disconnect().await?;
+//!     viewer.disconnect().await?;
+//!     Ok(())
+//! }).await
+//! # }
+//! ```
+
+mod session;
+
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+use atoll_pumpkin::{Engine, EngineConfig, EngineError, RunningEngine, WorldKind};
+use atoll_wire::{WireError, serverbound};
+use session::{Action, Change};
+use tokio::{
+    sync::{Mutex, broadcast, mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+pub use atoll_wire::PROTOCOL_VERSION;
+
+/// Offline identity and connection settings.
+#[derive(Clone, Debug)]
+pub struct BotOptions {
+    /// Player name sent at login.
+    pub name: String,
+    /// Handshake protocol. Override the pin to test a server's version rejection.
+    pub protocol: i32,
+    /// Deadline covering TCP connect through initial position confirmation.
+    pub connect_timeout: Duration,
+}
+
+impl Default for BotOptions {
+    fn default() -> Self {
+        Self {
+            name: "AtollBot".into(),
+            protocol: PROTOCOL_VERSION,
+            connect_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+impl BotOptions {
+    /// Use the pinned protocol with a custom player name.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A connection, action or observation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum BotError {
+    /// A frame could not be sent or decoded.
+    #[error(transparent)]
+    Wire(#[from] WireError),
+    /// The server ended the session or rejected the login.
+    #[error("disconnected: {0}")]
+    Disconnected(String),
+    /// The server requested encryption during offline login.
+    #[error("this bot requires an offline server without encryption")]
+    EncryptionRequired,
+    /// The connection or event wait exceeded its deadline.
+    #[error("bot timed out after {0:?}")]
+    Timeout(Duration),
+    /// The socket task stopped before an action could be written.
+    #[error("bot connection closed")]
+    Closed,
+    /// A position correction invalidated an in-progress walk.
+    #[error("server changed position during movement")]
+    MovementInterrupted,
+    /// The observer lagged behind the event buffer or the stream ended.
+    #[error("bot event stream: {0}")]
+    Events(#[from] broadcast::error::RecvError),
+    /// The background socket task failed to join.
+    #[error("bot task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+/// Client observations in wire order. Positions are absolute X, Y, Z in blocks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotEvent {
+    /// Chat received from the server.
+    Chat {
+        /// Profile ID if provided. Unsigned, decorated chat can omit it.
+        sender: Option<Uuid>,
+        /// The message as plain text.
+        text: String,
+    },
+    /// A system message or overlay.
+    SystemMessage(String),
+    /// Initial spawn or a server-initiated position correction.
+    PositionSync {
+        /// Position after applying relative coordinates.
+        position: [f64; 3],
+        /// Horizontal view angle in degrees.
+        yaw: f32,
+        /// Vertical view angle in degrees.
+        pitch: f32,
+    },
+    /// Another player entered view.
+    EntitySpawned {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Player profile ID.
+        uuid: Uuid,
+        /// Spawn coordinates.
+        position: [f64; 3],
+    },
+    /// A tracked player moved.
+    EntityMoved {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Player profile ID.
+        uuid: Uuid,
+        /// Position after applying the movement.
+        position: [f64; 3],
+    },
+    /// The server disconnected the bot or the transport failed.
+    Disconnect {
+        /// Server-supplied plain text or a transport diagnostic.
+        reason: String,
+    },
+}
+
+/// A connected player with a background task servicing the Java connection.
+#[must_use = "dropping the bot closes its connection"]
+pub struct Bot {
+    uuid: Uuid,
+    entity_id: i32,
+    position: watch::Receiver<[f64; 3]>,
+    actions: mpsc::Sender<Action>,
+    events: broadcast::Receiver<BotEvent>,
+    task: JoinHandle<Result<(), BotError>>,
+}
+
+impl Bot {
+    /// Connect to an offline Java listener and enter play.
+    pub async fn connect(addr: SocketAddr, options: BotOptions) -> Result<Self, BotError> {
+        timeout(options.connect_timeout, session::connect(addr, &options))
+            .await
+            .map_err(|_| BotError::Timeout(options.connect_timeout))?
+    }
+
+    /// The server-assigned profile ID.
+    pub fn uuid(&self) -> Uuid {
+        self.uuid
+    }
+
+    /// The world-local ID received in the play login packet.
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+
+    /// Most recent local move or server correction. Use the engine for authoritative checks.
+    pub fn position(&self) -> [f64; 3] {
+        *self.position.borrow()
+    }
+
+    /// Read the buffered event stream directly. A slow reader receives a lag error.
+    pub fn events(&mut self) -> &mut broadcast::Receiver<BotEvent> {
+        &mut self.events
+    }
+
+    /// Consume events through the first match, using a single deadline for the whole wait.
+    /// An unmatched disconnect returns its reason immediately.
+    pub async fn wait_for(
+        &mut self,
+        mut predicate: impl FnMut(&BotEvent) -> bool,
+        limit: Duration,
+    ) -> Result<BotEvent, BotError> {
+        timeout(limit, async {
+            loop {
+                let event = self.events.recv().await?;
+                if predicate(&event) {
+                    return Ok(event);
+                }
+                if let BotEvent::Disconnect { reason } = event {
+                    return Err(BotError::Disconnected(reason));
+                }
+            }
+        })
+        .await
+        .map_err(|_| BotError::Timeout(limit))?
+    }
+
+    async fn send(&self, packet: Vec<u8>, change: Change) -> Result<(), BotError> {
+        let (sent, written) = oneshot::channel();
+        self.actions
+            .send(Action {
+                packet,
+                change,
+                sent,
+            })
+            .await
+            .map_err(|_| BotError::Closed)?;
+        written.await.map_err(|_| BotError::Closed)?
+    }
+
+    /// Send an unsigned chat message.
+    pub async fn chat(&self, text: &str) -> Result<(), BotError> {
+        self.send(serverbound::chat(text)?, Change::None).await
+    }
+
+    /// Send an unsigned command, with or without its initial slash.
+    pub async fn command(&self, text: &str) -> Result<(), BotError> {
+        self.send(serverbound::command(text)?, Change::None).await
+    }
+
+    /// Turn to the given yaw and pitch in degrees.
+    pub async fn look(&mut self, yaw: f32, pitch: f32) -> Result<(), BotError> {
+        self.send(
+            serverbound::look(yaw, pitch, true)?,
+            Change::Look(yaw, pitch),
+        )
+        .await
+    }
+
+    /// Walk a straight line in steps of at most a quarter block per 50 ms tick.
+    /// This sends ground movement and does not pathfind around obstacles.
+    /// A server correction that changes the path interrupts the walk.
+    pub async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<(), BotError> {
+        let start = self.position();
+        let target = [x, y, z];
+        let delta: [f64; 3] = std::array::from_fn(|i| target[i] - start[i]);
+        let distance = delta[0].hypot(delta[1]).hypot(delta[2]);
+        if !distance.is_finite() || x.abs() > 3.0e7 || y.abs() > 2.0e7 || z.abs() > 3.0e7 {
+            return Err(WireError::Invalid("movement target out of bounds").into());
+        }
+        let steps = (distance * 4.0).ceil() as u32;
+        let mut previous = start;
+        for step in 1..=steps {
+            sleep(Duration::from_millis(50)).await;
+            let position = if step == steps {
+                target
+            } else {
+                let fraction = f64::from(step) / f64::from(steps);
+                std::array::from_fn(|i| start[i] + delta[i] * fraction)
+            };
+            self.send(
+                serverbound::move_player(position, true)?,
+                Change::Move {
+                    from: previous,
+                    to: position,
+                },
+            )
+            .await?;
+            previous = position;
+        }
+        Ok(())
+    }
+
+    /// Finish queued writes, close the TCP connection and join the socket task.
+    pub async fn disconnect(self) -> Result<(), BotError> {
+        drop(self.actions);
+        self.task.await?
+    }
+}
+
+/// Run a test against the same embedded engine as `atoll-server` in a fresh
+/// offline void world on an ephemeral IPv4 loopback port.
+///
+/// The engine uses the process working directory. Scenarios run one at a time
+/// and await shutdown before removing their data, including on a returned error.
+/// Use absolute paths for other work in the process while a scenario is active.
+pub async fn run_scenario<T, E: From<EngineError>>(
+    test: impl AsyncFnOnce(&RunningEngine) -> Result<T, E>,
+) -> Result<T, E> {
+    static SERIAL: Mutex<()> = Mutex::const_new(());
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().map_err(EngineError::Io)?;
+    let server = Engine::start(EngineConfig {
+        data_dir: dir.path().to_owned(),
+        bind_address: Ipv4Addr::LOCALHOST.into(),
+        port: 0,
+        online_mode: false,
+        april_fools: false,
+        world: WorldKind::Void,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..EngineConfig::default()
+    })
+    .await?;
+    let result = test(&server).await;
+    server.shutdown().await?;
+    dir.close().map_err(EngineError::Io)?;
+    result
+}

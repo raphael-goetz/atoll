@@ -1,0 +1,250 @@
+//! Java client packets for offline login, configuration and play.
+//!
+//! Each writer returns the packet ID and payload for [`crate::write_frame`].
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pumpkin_protocol::{
+    ConnectionState, VarInt,
+    java::server::{
+        config,
+        handshake::SHandShake,
+        login::{SLoginAcknowledged, SLoginStart},
+        play,
+    },
+};
+use pumpkin_util::math::vector3::Vector3;
+use uuid::Uuid;
+
+use crate::{WireError, encode};
+
+/// Select login and advertise the requested Java protocol number.
+pub fn login_handshake(host: &str, port: u16, protocol: i32) -> Result<Vec<u8>, WireError> {
+    encode(&SHandShake {
+        protocol_version: VarInt(protocol),
+        server_address: host.into(),
+        server_port: port,
+        next_state: ConnectionState::Login,
+    })
+}
+
+/// Introduce the client. An offline server assigns its own UUID from the name.
+pub fn login_start(name: &str, uuid: Uuid) -> Result<Vec<u8>, WireError> {
+    if name.is_empty() || name.len() > 16 || name.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(WireError::Invalid("invalid player name"));
+    }
+    encode(&SLoginStart {
+        name: name.into(),
+        uuid,
+    })
+}
+
+/// Acknowledge login success. On the pinned protocol compression starts *after* this frame.
+pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
+    encode(&SLoginAcknowledged)
+}
+
+/// Request a four-chunk view radius, full chat and server listing.
+pub fn client_information() -> Result<Vec<u8>, WireError> {
+    encode(&config::SClientInformationConfig {
+        locale: "en_us",
+        view_distance: 4,
+        chat_mode: VarInt(0),
+        chat_colors: true,
+        skin_parts: 0x7f,
+        main_hand: VarInt(1),
+        text_filtering: false,
+        server_listing: true,
+    })
+}
+
+/// Report no cached packs so that the server sends complete registries.
+pub fn known_packs() -> Result<Vec<u8>, WireError> {
+    encode(&config::SKnownPacks {
+        known_packs: Vec::new(),
+    })
+}
+
+/// Acknowledge the end of configuration and transition to play.
+pub fn finish_configuration() -> Result<Vec<u8>, WireError> {
+    encode(&config::SAcknowledgeFinishConfig)
+}
+
+/// Echo a keep-alive during configuration.
+pub fn config_keep_alive(id: i64) -> Result<Vec<u8>, WireError> {
+    encode(&config::SKeepAlive { keep_alive_id: id })
+}
+
+/// Echo a ping during configuration.
+pub fn config_pong(id: i32) -> Result<Vec<u8>, WireError> {
+    encode(&config::SConfigPong { id })
+}
+
+/// Echo a keep-alive during play.
+pub fn keep_alive(id: i64) -> Result<Vec<u8>, WireError> {
+    encode(&play::SKeepAlive { keep_alive_id: id })
+}
+
+/// Echo a ping during play.
+pub fn pong(id: i32) -> Result<Vec<u8>, WireError> {
+    encode(&play::SPlayPong { id })
+}
+
+/// Acknowledge a chunk batch and keep Pumpkin's initial delivery rate.
+pub fn chunk_batch_received() -> Result<Vec<u8>, WireError> {
+    encode(&play::SChunkBatch {
+        chunks_per_tick: 9.0,
+    })
+}
+
+/// Confirm the teleport ID and the absolute pose accepted by the client.
+pub fn confirm_teleport(
+    id: i32,
+    position: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+) -> Result<Vec<u8>, WireError> {
+    validate_rotation(yaw, pitch)?;
+    encode(&play::SConfirmTeleport {
+        teleport_id: VarInt(id),
+        position: coordinates(position)?,
+        yaw,
+        pitch,
+    })
+}
+
+/// Tell the server the client has finished loading the world.
+pub fn player_loaded() -> Result<Vec<u8>, WireError> {
+    encode(&play::SPlayerLoaded)
+}
+
+/// Encode an unsigned offline message up to 256 Java UTF-16 code units.
+pub fn chat(text: &str) -> Result<Vec<u8>, WireError> {
+    if text.encode_utf16().nth(256).is_some()
+        || text.chars().any(|c| c == '§' || c < ' ' || c == '\u{7f}')
+    {
+        return Err(WireError::Invalid("invalid chat message"));
+    }
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(WireError::codec)?;
+    encode(&play::SChatMessage {
+        message: text,
+        timestamp: i64::try_from(elapsed.as_millis()).map_err(WireError::codec)?,
+        salt: 0,
+        signature: None,
+        message_count: VarInt(0),
+        acknowledged: &[0; 3],
+        checksum: 0,
+    })
+}
+
+/// Encode an unsigned command, stripping one optional leading slash.
+pub fn command(text: &str) -> Result<Vec<u8>, WireError> {
+    encode(&play::SChatCommand {
+        command: text.strip_prefix('/').unwrap_or(text),
+    })
+}
+
+/// Send an absolute player position with no horizontal collision.
+pub fn move_player(position: [f64; 3], on_ground: bool) -> Result<Vec<u8>, WireError> {
+    encode(&play::SPlayerPosition {
+        position: coordinates(position)?,
+        collision: u8::from(on_ground),
+    })
+}
+
+/// Send a player rotation in degrees with no horizontal collision.
+pub fn look(yaw: f32, pitch: f32, on_ground: bool) -> Result<Vec<u8>, WireError> {
+    validate_rotation(yaw, pitch)?;
+    encode(&play::SPlayerRotation {
+        yaw,
+        pitch,
+        ground: on_ground,
+        horizontal_collision: false,
+    })
+}
+
+fn coordinates([x, y, z]: [f64; 3]) -> Result<Vector3<f64>, WireError> {
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return Err(WireError::Invalid("non-finite player position"));
+    }
+    Ok(Vector3::new(x, y, z))
+}
+
+fn validate_rotation(yaw: f32, pitch: f32) -> Result<(), WireError> {
+    if !yaw.is_finite() || !(-90.0..=90.0).contains(&pitch) {
+        return Err(WireError::Invalid("invalid player rotation"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PROTOCOL_VERSION, decode};
+
+    #[test]
+    fn login_and_configuration_use_state_specific_packets() -> Result<(), WireError> {
+        let handshake =
+            decode::<SHandShake>(&login_handshake("localhost", 25565, PROTOCOL_VERSION)?)?;
+        assert_eq!(handshake.next_state, ConnectionState::Login);
+        assert_eq!(handshake.protocol_version.0, PROTOCOL_VERSION);
+        let uuid = Uuid::from_u128(42);
+        let profile = decode::<SLoginStart>(&login_start("Bot", uuid)?)?;
+        assert_eq!(profile.uuid, uuid);
+        assert_eq!(&*profile.name, "Bot");
+        decode::<SLoginAcknowledged>(&login_acknowledged()?)?;
+        assert!(
+            decode::<config::SKnownPacks>(&known_packs()?)?
+                .known_packs
+                .is_empty()
+        );
+        decode::<config::SAcknowledgeFinishConfig>(&finish_configuration()?)?;
+        let id = i64::MIN + 1;
+        assert_eq!(
+            decode::<config::SKeepAlive>(&config_keep_alive(id)?)?.keep_alive_id,
+            id
+        );
+        assert_eq!(
+            decode::<play::SKeepAlive>(&keep_alive(id)?)?.keep_alive_id,
+            id
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unsigned_chat_respects_java_length_and_commands_keep_nested_slashes() -> Result<(), WireError>
+    {
+        let text = "🌊".repeat(128);
+        let bytes = chat(&text)?;
+        let packet = decode::<play::SChatMessage>(&bytes)?;
+        assert_eq!(packet.message, text);
+        assert_eq!(packet.signature, None);
+        assert_eq!(packet.acknowledged, [0; 3]);
+        assert!(chat(&format!("{text}!")).is_err());
+        assert!(chat("two\nlines").is_err());
+        assert_eq!(command("list")?, command("/list")?);
+        assert_eq!(
+            decode::<play::SChatCommand>(&command("//wand")?)?.command,
+            "/wand"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn teleport_echoes_the_accepted_pose_and_moves_use_collision_flags() -> Result<(), WireError> {
+        let position = [-1.25, 64.0, 3.5];
+        let ack = decode::<play::SConfirmTeleport>(&confirm_teleport(300, position, 90.0, -30.0)?)?;
+        assert_eq!(ack.teleport_id.0, 300);
+        assert_eq!([ack.position.x, ack.position.y, ack.position.z], position);
+        assert_eq!((ack.yaw, ack.pitch), (90.0, -30.0));
+        let movement = decode::<play::SPlayerPosition>(&move_player(position, true)?)?;
+        assert_eq!(movement.position, ack.position);
+        assert_eq!(movement.collision, 1);
+        assert!(move_player([f64::NAN; 3], false).is_err());
+        assert!(look(f32::INFINITY, 0.0, false).is_err());
+        assert!(look(0.0, 91.0, false).is_err());
+        Ok(())
+    }
+}
