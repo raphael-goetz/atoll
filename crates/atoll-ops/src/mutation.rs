@@ -12,7 +12,7 @@ use crate::{
     Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
     Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
-    encode,
+    encode, plans,
 };
 
 /// Scope-bearing outbox record. Only committed changes carrying an explicit
@@ -56,6 +56,18 @@ pub trait Mutation: Operation {
     const HUMAN_CONFIRMATION: bool = false;
     /// Restrict committed event metadata to the acting principal.
     const PRIVATE_EVENTS: bool = false;
+
+    /// Canonical wire action for the request fingerprint. Override to encode
+    /// typed defaults or aliases together. Object keys are sorted centrally.
+    fn normalized_input(_: &Self::Input, wire: &Value) -> Result<Value, ApiError> {
+        Ok(wire.clone())
+    }
+
+    /// Additional grants protecting related objects in a review or receipt.
+    /// Rechecked on later reads even if the primary grant is still valid.
+    fn related_grants(_: &Self::Input, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(Vec::new())
+    }
 
     /// Stage expensive work outside the exclusive transaction on apply.
     /// Verify any staged preconditions again inside the transaction.
@@ -136,8 +148,8 @@ pub trait AuditSink: Send + Sync + 'static {
 
 /// Install once with [Context::with_service] on a write-capable host.
 pub struct WriteServices {
-    store: Store,
-    audit: Arc<dyn AuditSink>,
+    pub(crate) store: Store,
+    pub(crate) audit: Arc<dyn AuditSink>,
     /// Lifetime of newly issued plans. Defaults to five minutes.
     pub plan_ttl: Duration,
 }
@@ -206,8 +218,8 @@ impl WriteServices {
     }
 }
 
-// Store only fingerprints for pending plans. Previews may contain sensitive
-// state and must always be recomputed under the caller's current authority.
+// Public review summaries are kept separately. Sensitive actions persist only
+// fingerprints. All preconditions are recomputed under current authority.
 #[derive(Serialize, Deserialize)]
 struct Pending {
     request: String,
@@ -220,12 +232,19 @@ struct Receipt {
     request: String,
     plan_id: PlanId,
     output: Value,
+    #[serde(default)]
+    related_grants: Vec<String>,
 }
 
 const PLANS: Table<PlanId, Pending> = Table::new("ops.plans", 1);
 const RECEIPTS: Table<(String, String, OperationId), Receipt> = Table::new("ops.receipts", 1);
 
-fn digest(data: impl Serialize) -> Result<String, ApiError> {
+pub(super) fn expire(tx: &mut WriteTx, id: PlanId) -> Result<(), ApiError> {
+    tx.delete(PLANS, &id, None)?;
+    Ok(())
+}
+
+pub(crate) fn digest(data: impl Serialize) -> Result<String, ApiError> {
     fingerprint(data, false)
 }
 
@@ -253,7 +272,7 @@ fn fingerprint(data: impl Serialize, sensitive: bool) -> Result<String, ApiError
     Ok(hash.to_hex().to_string())
 }
 
-fn inspect<O: Mutation>(
+pub(crate) fn inspect<O: Mutation>(
     op: &O,
     ctx: &Context,
     input: &O::Input,
@@ -263,7 +282,10 @@ fn inspect<O: Mutation>(
     if matches!(O::RISK, Risk::Destructive | Risk::Production) {
         preview.impact.approvals.push("ops.production".into());
     } else if O::HUMAN_CONFIRMATION
-        || matches!(O::CAPABILITY, "moderation.sanction" | "support.respond")
+        || matches!(
+            O::CAPABILITY,
+            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
+        )
     {
         preview.impact.approvals.push("Human confirmation".into());
     }
@@ -304,7 +326,10 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
             &ctx.principal.scope,
             ctx.principal.kind(),
             ctx.principal.credential(),
-            &call.input,
+            ctx.principal.generation(),
+            ctx.principal.policy_revision(),
+            O::HUMAN_CONFIRMATION,
+            O::normalized_input(&input, &call.input)?,
         ),
         O::SENSITIVE_INPUT,
     )?;
@@ -335,7 +360,14 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
     };
     services.store.write(|tx| {
         ctx.check_deadline()?;
+        ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
         tx.put(PLANS, &plan.plan_id, &pending, Some(0))?;
+        // A staff review contains a copy of the underlying proposal. Resolve
+        // that proposal under its own grant instead of indexing the copy.
+        if !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve" {
+            let grants = O::related_grants(&input, tx)?;
+            plans::remember::<O>(ctx, tx, &plan, grants)?;
+        }
         Ok(())
     })?;
     encode(plan)
@@ -361,6 +393,9 @@ impl WriteServices {
                 ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
                 if let Some(receipt) = tx.get(RECEIPTS, &key)? {
                     if receipt.value.request == request && receipt.value.plan_id == plan_id {
+                        for grant in &receipt.value.related_grants {
+                            ctx.principal.authorize(grant, Some(tx))?;
+                        }
                         if O::ONE_TIME_OUTPUT {
                             return Err(ApiError::new(
                                 ErrorCode::Conflict,
@@ -387,17 +422,39 @@ impl WriteServices {
                 {
                     return Err(conflict().into());
                 }
-                let approved_by =
-                    check_approval::<O>(ctx, tx, plan_id, &pending.digest, &preview.impact)?;
+                plans::check_order(tx, plan_id)?;
+                let related_grants = O::related_grants(&input, tx)?;
+                for grant in &related_grants {
+                    ctx.principal.authorize(grant, Some(tx))?;
+                }
+                let approved_by = if ctx.approval.is_some() {
+                    let reviewer =
+                        check_approval::<O>(ctx, tx, plan_id, &pending.digest, &preview.impact)?;
+                    if reviewer.is_some() {
+                        plans::record_direct(ctx, tx, &pending.digest, pending.expires_at)?;
+                    }
+                    reviewer.map(str::to_owned)
+                } else {
+                    plans::verify_consent(
+                        ctx,
+                        tx,
+                        plan_id,
+                        &pending.digest,
+                        O::CAPABILITY,
+                        &preview.impact,
+                    )?
+                };
 
                 ctx.check_deadline()?;
-                let output = op.apply(ctx, input, tx)?;
+                let mut committing = ctx.clone();
+                committing.committing = Some((plan_id, pending.digest.clone()));
+                let output = op.apply(&committing, input, tx)?;
                 let event = AuditEvent {
                     actor: &ctx.principal.id,
                     kind: ctx.principal.kind(),
                     delegation: ctx.principal.credential().map(|id| id.to_string()),
                     target: O::audit_target(&output, &preview.impact),
-                    approved_by,
+                    approved_by: approved_by.as_deref(),
                     scope: &ctx.principal.scope,
                     request_id: ctx.request_id,
                     operation: O::NAME,
@@ -421,6 +478,7 @@ impl WriteServices {
                 let receipt = Receipt {
                     request,
                     plan_id,
+                    related_grants,
                     output: if O::ONE_TIME_OUTPUT {
                         Value::Null
                     } else {
@@ -428,6 +486,7 @@ impl WriteServices {
                     },
                 };
                 tx.put(RECEIPTS, &key, &receipt, Some(0))?;
+                plans::completed(tx, plan_id, ctx.request_id)?;
                 tx.delete(PLANS, &plan_id, None)?;
 
                 // Dropping the async join handle does not stop a blocking worker.

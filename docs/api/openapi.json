@@ -1148,6 +1148,402 @@
         "title": "Array_of_Account",
         "type": "array"
       },
+      "agent.policy.get.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/agent.policy.get.Input/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/agent.policy.get.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Inspect the installation's or a single scope's agent capability ceiling.",
+        "properties": {
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/agent.policy.get.Input/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit for the installation-wide ceiling."
+          }
+        },
+        "title": "GetAgentPolicy",
+        "type": "object"
+      },
+      "agent.policy.get.Output": {
+        "$defs": {
+          "AgentRules": {
+            "description": "An exact allowlist can only narrow the grants available to an agent.",
+            "oneOf": [
+              {
+                "const": "inherit",
+                "description": "Keep the enclosing policy and built-in restrictions.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Deny all grants outside this set. An empty set disables agent access.",
+                "properties": {
+                  "allow": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "allow"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/agent.policy.get.Output/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/agent.policy.get.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the agent capability ceiling at one boundary.",
+        "properties": {
+          "rules": {
+            "$ref": "#/components/schemas/agent.policy.get.Output/$defs/AgentRules",
+            "description": "Explicit rule. Omitting this field never resets a policy."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/agent.policy.get.Output/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit to restrict every agent in this installation."
+          }
+        },
+        "required": [
+          "scope",
+          "rules"
+        ],
+        "title": "AgentPolicy",
+        "type": "object"
+      },
+      "agent.policy.set.Input": {
+        "$defs": {
+          "AgentRules": {
+            "description": "An exact allowlist can only narrow the grants available to an agent.",
+            "oneOf": [
+              {
+                "const": "inherit",
+                "description": "Keep the enclosing policy and built-in restrictions.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Deny all grants outside this set. An empty set disables agent access.",
+                "properties": {
+                  "allow": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "allow"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/agent.policy.set.Input/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/agent.policy.set.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the agent capability ceiling at one boundary.",
+        "properties": {
+          "rules": {
+            "$ref": "#/components/schemas/agent.policy.set.Input/$defs/AgentRules",
+            "description": "Explicit rule. Omitting this field never resets a policy."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/agent.policy.set.Input/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit to restrict every agent in this installation."
+          }
+        },
+        "required": [
+          "rules"
+        ],
+        "title": "AgentPolicy",
+        "type": "object"
+      },
+      "agent.policy.set.Output": {
+        "$defs": {
+          "AgentRules": {
+            "description": "An exact allowlist can only narrow the grants available to an agent.",
+            "oneOf": [
+              {
+                "const": "inherit",
+                "description": "Keep the enclosing policy and built-in restrictions.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Deny all grants outside this set. An empty set disables agent access.",
+                "properties": {
+                  "allow": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "allow"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/agent.policy.set.Output/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/agent.policy.set.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the agent capability ceiling at one boundary.",
+        "properties": {
+          "rules": {
+            "$ref": "#/components/schemas/agent.policy.set.Output/$defs/AgentRules",
+            "description": "Explicit rule. Omitting this field never resets a policy."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/agent.policy.set.Output/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit to restrict every agent in this installation."
+          }
+        },
+        "required": [
+          "scope",
+          "rules"
+        ],
+        "title": "AgentPolicy",
+        "type": "object"
+      },
       "audit.query.Input": {
         "$defs": {
           "Cursor": {
@@ -1725,6 +2121,1141 @@
         "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "title": "TokenId",
         "type": "string"
+      },
+      "batch.get.Input": {
+        "$defs": {
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "$ref": "#/components/schemas/batch.get.Input/$defs/PlanId"
+          }
+        },
+        "required": [
+          "batch_id"
+        ],
+        "title": "BatchRef",
+        "type": "object"
+      },
+      "batch.get.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Step": {
+            "properties": {
+              "depends_on": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/batch.get.Output/$defs/PlanId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "digest": {
+                "type": "string"
+              },
+              "expires_at": {
+                "$ref": "#/components/schemas/batch.get.Output/$defs/Timestamp"
+              },
+              "operation": {
+                "type": "string"
+              },
+              "plan_id": {
+                "$ref": "#/components/schemas/batch.get.Output/$defs/PlanId"
+              },
+              "receipt": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/batch.get.Output/$defs/OperationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recovery": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan_id",
+              "digest",
+              "operation",
+              "depends_on",
+              "expires_at",
+              "recovery",
+              "receipt"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "batch_id": {
+            "$ref": "#/components/schemas/batch.get.Output/$defs/PlanId"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/batch.get.Output/$defs/Step"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "batch_id",
+          "steps"
+        ],
+        "title": "Batch",
+        "type": "object"
+      },
+      "job.cancel.Input": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/job.cancel.Input/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "job.cancel.Output": {
+        "$defs": {
+          "ApiError": {
+            "description": "Shared failure response for every operation surface.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/job.cancel.Output/$defs/ErrorCode",
+                "description": "Stable category for programmatic handling."
+              },
+              "details": {
+                "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+                "properties": {
+                  "field_paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "guidance": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "trace_id": {
+                    "$ref": "#/components/schemas/job.cancel.Output/$defs/OperationId"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "A human-readable explanation safe to disclose to the caller.",
+                "type": "string"
+              },
+              "retryable": {
+                "description": "Whether retrying the same request may succeed.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "Lifecycle of an accepted request.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waiting for an available worker.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "In progress, possibly waiting for a lost lease to expire.",
+                "type": "string"
+              },
+              {
+                "const": "committed",
+                "description": "Published once in the same transaction as the terminal record.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Cancelled before publication. No staged work remains.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Check the redacted diagnostic and plan again if appropriate.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Readable job summary. The worker's lease, input and checkpoint are private.",
+        "properties": {
+          "cancellation_after_commit": {
+            "description": "A late cancellation was recorded. Undo requires a separate reviewed change.",
+            "type": "boolean"
+          },
+          "diagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/job.cancel.Output/$defs/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Safe failure information, without worker data or arbitrary error text."
+          },
+          "job_id": {
+            "$ref": "#/components/schemas/job.cancel.Output/$defs/JobId",
+            "description": "Reference issued at admission."
+          },
+          "operation": {
+            "description": "Dotted operation name.",
+            "type": "string"
+          },
+          "progress": {
+            "description": "Completed work in percent. Only committed work reaches 100.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result_ref": {
+            "description": "BLAKE3 address of a published result, if present. Access is checked separately.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/job.cancel.Output/$defs/State",
+            "description": "Current execution state."
+          },
+          "submitted_at": {
+            "$ref": "#/components/schemas/job.cancel.Output/$defs/Timestamp",
+            "description": "Time of admission."
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/job.cancel.Output/$defs/Timestamp",
+            "description": "Most recent state change."
+          }
+        },
+        "required": [
+          "job_id",
+          "operation",
+          "state",
+          "progress",
+          "submitted_at",
+          "updated_at",
+          "cancellation_after_commit",
+          "result_ref",
+          "diagnostic"
+        ],
+        "title": "Job",
+        "type": "object"
+      },
+      "job.get.Input": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/job.get.Input/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "job.get.Output": {
+        "$defs": {
+          "ApiError": {
+            "description": "Shared failure response for every operation surface.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/job.get.Output/$defs/ErrorCode",
+                "description": "Stable category for programmatic handling."
+              },
+              "details": {
+                "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+                "properties": {
+                  "field_paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "guidance": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "trace_id": {
+                    "$ref": "#/components/schemas/job.get.Output/$defs/OperationId"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "A human-readable explanation safe to disclose to the caller.",
+                "type": "string"
+              },
+              "retryable": {
+                "description": "Whether retrying the same request may succeed.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "Lifecycle of an accepted request.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waiting for an available worker.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "In progress, possibly waiting for a lost lease to expire.",
+                "type": "string"
+              },
+              {
+                "const": "committed",
+                "description": "Published once in the same transaction as the terminal record.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Cancelled before publication. No staged work remains.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Check the redacted diagnostic and plan again if appropriate.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Readable job summary. The worker's lease, input and checkpoint are private.",
+        "properties": {
+          "cancellation_after_commit": {
+            "description": "A late cancellation was recorded. Undo requires a separate reviewed change.",
+            "type": "boolean"
+          },
+          "diagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/job.get.Output/$defs/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Safe failure information, without worker data or arbitrary error text."
+          },
+          "job_id": {
+            "$ref": "#/components/schemas/job.get.Output/$defs/JobId",
+            "description": "Reference issued at admission."
+          },
+          "operation": {
+            "description": "Dotted operation name.",
+            "type": "string"
+          },
+          "progress": {
+            "description": "Completed work in percent. Only committed work reaches 100.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result_ref": {
+            "description": "BLAKE3 address of a published result, if present. Access is checked separately.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/job.get.Output/$defs/State",
+            "description": "Current execution state."
+          },
+          "submitted_at": {
+            "$ref": "#/components/schemas/job.get.Output/$defs/Timestamp",
+            "description": "Time of admission."
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/job.get.Output/$defs/Timestamp",
+            "description": "Most recent state change."
+          }
+        },
+        "required": [
+          "job_id",
+          "operation",
+          "state",
+          "progress",
+          "submitted_at",
+          "updated_at",
+          "cancellation_after_commit",
+          "result_ref",
+          "diagnostic"
+        ],
+        "title": "Job",
+        "type": "object"
+      },
+      "job.list.Input": {
+        "additionalProperties": false,
+        "title": "ListInput",
+        "type": "object"
+      },
+      "job.list.Output": {
+        "$defs": {
+          "ApiError": {
+            "description": "Shared failure response for every operation surface.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/job.list.Output/$defs/ErrorCode",
+                "description": "Stable category for programmatic handling."
+              },
+              "details": {
+                "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+                "properties": {
+                  "field_paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "guidance": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "trace_id": {
+                    "$ref": "#/components/schemas/job.list.Output/$defs/OperationId"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "A human-readable explanation safe to disclose to the caller.",
+                "type": "string"
+              },
+              "retryable": {
+                "description": "Whether retrying the same request may succeed.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "Job": {
+            "description": "Readable job summary. The worker's lease, input and checkpoint are private.",
+            "properties": {
+              "cancellation_after_commit": {
+                "description": "A late cancellation was recorded. Undo requires a separate reviewed change.",
+                "type": "boolean"
+              },
+              "diagnostic": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/job.list.Output/$defs/ApiError"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Safe failure information, without worker data or arbitrary error text."
+              },
+              "job_id": {
+                "$ref": "#/components/schemas/job.list.Output/$defs/JobId",
+                "description": "Reference issued at admission."
+              },
+              "operation": {
+                "description": "Dotted operation name.",
+                "type": "string"
+              },
+              "progress": {
+                "description": "Completed work in percent. Only committed work reaches 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "result_ref": {
+                "description": "BLAKE3 address of a published result, if present. Access is checked separately.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/components/schemas/job.list.Output/$defs/State",
+                "description": "Current execution state."
+              },
+              "submitted_at": {
+                "$ref": "#/components/schemas/job.list.Output/$defs/Timestamp",
+                "description": "Time of admission."
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/job.list.Output/$defs/Timestamp",
+                "description": "Most recent state change."
+              }
+            },
+            "required": [
+              "job_id",
+              "operation",
+              "state",
+              "progress",
+              "submitted_at",
+              "updated_at",
+              "cancellation_after_commit",
+              "result_ref",
+              "diagnostic"
+            ],
+            "type": "object"
+          },
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "Lifecycle of an accepted request.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waiting for an available worker.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "In progress, possibly waiting for a lost lease to expire.",
+                "type": "string"
+              },
+              {
+                "const": "committed",
+                "description": "Published once in the same transaction as the terminal record.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Cancelled before publication. No staged work remains.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Check the redacted diagnostic and plan again if appropriate.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/job.list.Output/$defs/Job"
+        },
+        "title": "Array_of_Job",
+        "type": "array"
+      },
+      "plan.approve.Input": {
+        "$defs": {
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "plan_id": {
+            "$ref": "#/components/schemas/plan.approve.Input/$defs/PlanId"
+          }
+        },
+        "required": [
+          "plan_id",
+          "digest"
+        ],
+        "title": "Confirm",
+        "type": "object"
+      },
+      "plan.approve.Output": {
+        "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "PlanId",
+        "type": "string"
+      },
+      "plan.batch.Input": {
+        "$defs": {
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "plans": {
+            "description": "Each listed plan depends on every preceding commit, in this order.",
+            "items": {
+              "$ref": "#/components/schemas/plan.batch.Input/$defs/PlanId"
+            },
+            "maxItems": 32,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "title": "Order",
+        "type": "object"
+      },
+      "plan.batch.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Step": {
+            "properties": {
+              "depends_on": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/plan.batch.Output/$defs/PlanId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "digest": {
+                "type": "string"
+              },
+              "expires_at": {
+                "$ref": "#/components/schemas/plan.batch.Output/$defs/Timestamp"
+              },
+              "operation": {
+                "type": "string"
+              },
+              "plan_id": {
+                "$ref": "#/components/schemas/plan.batch.Output/$defs/PlanId"
+              },
+              "receipt": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/plan.batch.Output/$defs/OperationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recovery": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan_id",
+              "digest",
+              "operation",
+              "depends_on",
+              "expires_at",
+              "recovery",
+              "receipt"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "batch_id": {
+            "$ref": "#/components/schemas/plan.batch.Output/$defs/PlanId"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/plan.batch.Output/$defs/Step"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "batch_id",
+          "steps"
+        ],
+        "title": "Batch",
+        "type": "object"
+      },
+      "plan.get.Input": {
+        "$defs": {
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "$ref": "#/components/schemas/plan.get.Input/$defs/PlanId"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "title": "PlanRef",
+        "type": "object"
+      },
+      "plan.get.Output": {
+        "$defs": {
+          "Decision": {
+            "enum": [
+              "not_required",
+              "pending",
+              "confirmed",
+              "stale"
+            ],
+            "type": "string"
+          },
+          "Impact": {
+            "description": "Reviewable effects of a change. Include only information the requester may see.",
+            "properties": {
+              "affected_players": {
+                "description": "Expected number of affected players, if known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "approvals": {
+                "description": "Required human decisions. Unknown approval policies fail closed.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "changes": {
+                "description": "Domain-specific field changes, including before and after values."
+              },
+              "cost": {
+                "description": "Estimated cost or resource consumption.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "migration": {
+                "description": "Migration requirements and expected disruption.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recovery": {
+                "description": "Recovery or rollback instructions.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "resources": {
+                "description": "Stable references to affected resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "warnings": {
+                "description": "Unresolved warnings to review.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "changes",
+              "resources",
+              "affected_players",
+              "warnings",
+              "cost",
+              "migration",
+              "approvals",
+              "recovery"
+            ],
+            "type": "object"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Risk": {
+            "description": "Consequence of executing an operation.",
+            "oneOf": [
+              {
+                "const": "read",
+                "description": "Does not change authoritative state.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "Changes state after planning.",
+                "type": "string"
+              },
+              {
+                "const": "destructive",
+                "description": "Removes data or causes difficult-to-reverse effects.",
+                "type": "string"
+              },
+              {
+                "const": "production",
+                "description": "Affects the live network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A reviewable plan. Apply with the same operation, identity, scope and input.",
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/plan.get.Output/$defs/Decision"
+          },
+          "digest": {
+            "description": "BLAKE3 digest of the request, preconditions, effects and expiry.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/plan.get.Output/$defs/Timestamp",
+            "description": "UTC instant after which the caller must plan again."
+          },
+          "impact": {
+            "$ref": "#/components/schemas/plan.get.Output/$defs/Impact",
+            "description": "Effects to review before applying."
+          },
+          "operation": {
+            "type": "string"
+          },
+          "plan_id": {
+            "$ref": "#/components/schemas/plan.get.Output/$defs/PlanId",
+            "description": "Opaque reference to pass back on apply."
+          },
+          "requester": {
+            "$ref": "#/components/schemas/plan.get.Output/$defs/PrincipalKind"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/plan.get.Output/$defs/Risk"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "digest",
+          "expires_at",
+          "impact",
+          "operation",
+          "scope",
+          "risk",
+          "requester",
+          "approval"
+        ],
+        "title": "View",
+        "type": "object"
       },
       "player.history.Input": {
         "$defs": {
@@ -3385,6 +4916,219 @@
         "x-version": 1
       }
     },
+    "/v1/operations/agent.policy.get": {
+      "post": {
+        "description": "Inspect the agent capability ceiling at one boundary",
+        "operationId": "agent.policy.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/agent.policy.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/agent.policy.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect the agent capability ceiling at one boundary",
+        "x-capability": "auth.agent_policy",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/agent.policy.set": {
+      "post": {
+        "description": "Replace the agent capability ceiling and invalidate affected plans",
+        "operationId": "agent.policy.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/agent.policy.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/agent.policy.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Replace the agent capability ceiling and invalidate affected plans",
+        "x-capability": "auth.agent_policy",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/audit.query": {
       "post": {
         "description": "Inspect a filtered page of redacted audit events",
@@ -3720,6 +5464,737 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/batch.get": {
+      "post": {
+        "description": "Steps without receipts are pending. A committed job step tracks admission only. Check job.get for external progress.",
+        "operationId": "batch.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/batch.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/batch.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect batch receipts and recovery instructions",
+        "x-capability": "plans.batch",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/job.cancel": {
+      "post": {
+        "description": "Discard staging before commit. Report late cancellation without reversing a publication.",
+        "operationId": "job.cancel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/job.cancel.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/job.cancel.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Cancel unfinished work",
+        "x-capability": "jobs.cancel",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/job.get": {
+      "post": {
+        "description": "Read authorized progress, publication and terminal diagnostics.",
+        "operationId": "job.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/job.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/job.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect one job",
+        "x-capability": "jobs.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/job.list": {
+      "post": {
+        "description": "Return visible active and recent terminal jobs, newest first.",
+        "operationId": "job.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/job.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/job.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List recent jobs",
+        "x-capability": "jobs.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/plan.approve": {
+      "post": {
+        "description": "Review the original target and effects interactively. Only the original requester can apply the confirmed plan.",
+        "operationId": "plan.approve",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/plan.approve.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/plan.approve.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Confirm an exact protected plan in a staff session",
+        "x-capability": "plans.approve",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/plan.batch": {
+      "post": {
+        "description": "Provide 2 to 32 pending plans in dependency order. Apply seals this sequence. Apply each child separately, with its own approval and atomic transaction.",
+        "operationId": "plan.batch",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/plan.batch.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/plan.batch.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Seal the order of independently committed plans",
+        "x-capability": "plans.batch",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/plan.get": {
+      "post": {
+        "description": "Return the exact public effects, target, risk, expiry and digest after rechecking the operation grant.",
+        "operationId": "plan.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/plan.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/plan.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read a pending plan and its approval status",
+        "x-capability": "plans.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

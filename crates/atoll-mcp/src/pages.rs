@@ -1,0 +1,319 @@
+//! Stateless handles work across Streamable HTTP requests. They authorize no
+//! data by themselves. Each read is repeated under live authority and a changed
+//! snapshot invalidates its offset. Never repeat a mutation to page its result.
+
+use std::{sync::LazyLock, time::Duration};
+
+use atoll_ops::{Descriptor, Principal, Risk};
+use atoll_types::{ApiError, ErrorCode, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub(super) const MAX_ITEMS: usize = 32;
+// Reserve room for MCP framing, the summary, trace, digest and handle.
+pub(super) const PAGE_BYTES: usize = 4800;
+pub(super) const TTL_SECONDS: u64 = 300;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Position {
+    // When the operation already supports paged reads, this is its own cursor.
+    domain: Option<String>,
+    offset: usize,
+    revision: Option<String>,
+}
+
+pub(super) struct Pager {
+    key: [u8; 32],
+    position: Position,
+}
+
+fn stale() -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        "Continuation expired or result changed. Restart the query",
+    )
+}
+
+fn unavailable() -> ApiError {
+    ApiError::new(ErrorCode::Unavailable, "Cannot prepare a result page")
+}
+
+fn encoded(value: &impl Serialize) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(value).map_err(|_| unavailable())
+}
+
+impl Pager {
+    pub(super) fn new(
+        principal: &Principal,
+        source: &str,
+        query: &Value,
+        cursor: Option<&str>,
+    ) -> Result<Self, ApiError> {
+        static SECRET: LazyLock<Result<[u8; 32], getrandom::Error>> = LazyLock::new(|| {
+            let mut key = [0; 32];
+            getrandom::fill(&mut key)?;
+            Ok(key)
+        });
+        let mut query = query.clone();
+        query.sort_all_objects();
+        let binding = encoded(&(
+            principal.credential(),
+            principal.generation(),
+            principal.policy_revision(),
+            principal.kind(),
+            &principal.id,
+            &principal.scope,
+            source,
+            &query,
+        ))?;
+        let key =
+            *blake3::keyed_hash(SECRET.as_ref().map_err(|_| unavailable())?, &binding).as_bytes();
+        let position = if let Some(cursor) = cursor {
+            let denied = || ApiError::new(ErrorCode::Forbidden, "Invalid continuation");
+            let (mac, body) = cursor.split_once('.').ok_or_else(denied)?;
+            let mac = blake3::Hash::from_hex(mac).map_err(|_| denied())?;
+            if mac != blake3::keyed_hash(&key, body.as_bytes()) {
+                return Err(denied());
+            }
+            let bytes = hex::decode(body).map_err(|_| denied())?;
+            let (expires, position): (Timestamp, Position) =
+                serde_json::from_slice(&bytes).map_err(|_| denied())?;
+            if expires <= Timestamp::now() {
+                return Err(stale());
+            }
+            position
+        } else {
+            Position::default()
+        };
+        Ok(Self { key, position })
+    }
+
+    fn sign(&self, position: Position, now: Timestamp) -> Result<String, ApiError> {
+        let expires = now
+            .checked_add(Duration::from_secs(TTL_SECONDS))
+            .ok_or_else(unavailable)?;
+        let body = hex::encode(encoded(&(expires, position))?);
+        Ok(format!(
+            "{}.{body}",
+            blake3::keyed_hash(&self.key, body.as_bytes())
+        ))
+    }
+
+    fn revision(&self, bytes: &[u8]) -> Result<String, ApiError> {
+        let revision = format!("blake3:{}", blake3::hash(bytes));
+        if self
+            .position
+            .revision
+            .as_ref()
+            .is_some_and(|expected| *expected != revision)
+        {
+            return Err(stale());
+        }
+        Ok(revision)
+    }
+
+    fn next(
+        &self,
+        end: usize,
+        total: usize,
+        revision: &str,
+        next_domain: Option<String>,
+    ) -> Result<Option<String>, ApiError> {
+        let next = if end < total {
+            Position {
+                domain: self.position.domain.clone(),
+                offset: end,
+                revision: Some(revision.into()),
+            }
+        } else if let Some(domain) = next_domain {
+            Position {
+                domain: Some(domain),
+                ..Default::default()
+            }
+        } else {
+            return Ok(None);
+        };
+        self.sign(next, Timestamp::now()).map(Some)
+    }
+
+    /// Bound MCP protocol discovery without ever splitting a single descriptor.
+    pub(super) fn catalog<T: Serialize>(
+        &self,
+        items: &mut Vec<T>,
+    ) -> Result<Option<String>, ApiError> {
+        let revision = self.revision(&encoded(items)?)?;
+        let start = self.position.offset;
+        let end = start + page_len(items.get(start..).ok_or_else(stale)?, PAGE_BYTES)?;
+        let next = self.next(end, items.len(), &revision, None)?;
+        items.truncate(end);
+        items.drain(..start);
+        Ok(next)
+    }
+
+    pub(super) fn prepare(&self, op: &Descriptor, input: &mut Value) -> Result<(), ApiError> {
+        if domain_page(op) {
+            if !input["cursor"].is_null() {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidInput,
+                    "Use the outer cursor argument",
+                ));
+            }
+            if let Some(cursor) = &self.position.domain {
+                let obj = input.as_object_mut().ok_or_else(|| {
+                    ApiError::new(ErrorCode::InvalidInput, "Expected an input object")
+                })?;
+                obj.insert("cursor".into(), json!(cursor));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(
+        &self,
+        mut output: Value,
+        domain: bool,
+        budget: usize,
+    ) -> Result<Value, ApiError> {
+        let next_domain = if domain {
+            output
+                .get_mut("next_cursor")
+                .map(Value::take)
+                .and_then(|v| v.as_str().map(String::from))
+        } else {
+            None
+        };
+        output.sort_all_objects();
+        let bytes = encoded(&output)?;
+        let revision = self.revision(&bytes)?;
+        let start = self.position.offset;
+        let items = if domain {
+            output["items"].as_array()
+        } else {
+            output.as_array()
+        };
+        if let Some(items) = items {
+            // A single oversize element needs a lossless byte continuation.
+            // Decide for the whole revision so offsets keep a single meaning.
+            let mut fits = true;
+            if bytes.len() > budget {
+                for item in items {
+                    if encoded(item)?.len() > budget {
+                        fits = false;
+                        break;
+                    }
+                }
+            }
+            if fits {
+                let end = start + page_len(items.get(start..).ok_or_else(stale)?, budget)?;
+                let next = self.next(end, items.len(), &revision, next_domain)?;
+                return Ok(json!({
+                    "items": &items[start..end], "next_cursor": next, "result_ref": revision,
+                }));
+            }
+        }
+        if bytes.len() <= budget {
+            return Ok(output);
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| unavailable())?;
+        // Escaping quotes and backslashes in a JSON string can double its size.
+        let end = text.floor_char_boundary((start + budget / 2).min(text.len()));
+        let chunk = text.get(start..end).ok_or_else(stale)?;
+        let next = self.next(end, bytes.len(), &revision, next_domain)?;
+        Ok(json!({
+            "json_chunk": chunk, "byte_offset": start, "next_cursor": next, "result_ref": revision,
+        }))
+    }
+}
+
+pub(super) fn mutation(output: Value) -> Result<Value, ApiError> {
+    let bytes = encoded(&output)?;
+    if bytes.len() <= PAGE_BYTES {
+        return Ok(output);
+    }
+    let mut result = json!({
+        "result_ref": format!("blake3:{}", blake3::hash(&bytes)), "bytes": bytes.len(),
+    });
+    if let Some(id) = output["plan_id"].as_str() {
+        result["plan_id"] = json!(id);
+        result["resource"] = json!(format!("atoll://v1/plans/{id}"));
+        result["digest"] = output["digest"].clone();
+        result["expires_at"] = output["expires_at"].clone();
+        result["requires_approval"] = json!(
+            output["impact"]["approvals"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        );
+    }
+    // Keep operation-issued references usable even if an apply receipt is
+    // larger than the response budget. Details need another authorized read.
+    for key in ["batch_id", "job_id"] {
+        if let Some(id) = output[key].as_str() {
+            result[key] = json!(id);
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn domain_page(op: &Descriptor) -> bool {
+    op.risk == Risk::Read
+        && op.input_schema["properties"].get("cursor").is_some()
+        && op.output_schema["properties"].get("next_cursor").is_some()
+        && op.output_schema["properties"].get("items").is_some()
+}
+
+fn page_len<T: Serialize>(items: &[T], budget: usize) -> Result<usize, ApiError> {
+    let mut bytes = 0;
+    for (index, item) in items.iter().take(MAX_ITEMS).enumerate() {
+        bytes += encoded(item)?.len() + 1;
+        if bytes > budget && index > 0 {
+            return Ok(index);
+        }
+    }
+    Ok(items.len().min(MAX_ITEMS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_expired_handles() {
+        let principal = Principal::new("reader", ["system.read"]);
+        let pager = Pager::new(&principal, "list", &Value::Null, None).unwrap();
+        let old = Timestamp::now()
+            .checked_sub(Duration::from_secs(TTL_SECONDS))
+            .unwrap();
+        let cursor = pager.sign(Position::default(), old).unwrap();
+        assert!(
+            matches!(Pager::new(&principal, "list", &Value::Null, Some(&cursor)),
+            Err(e) if e.code == ErrorCode::Conflict)
+        );
+    }
+
+    #[test]
+    fn oversized_unicode_reads_round_trip_and_changed_revisions_conflict() {
+        let principal = Principal::new("reader", ["system.read"]);
+        let query = json!({"view":"full"});
+        let original = json!({"diff":"⛵".repeat(12_000)});
+        let mut cursor = None;
+        let mut text = String::new();
+        loop {
+            let pager = Pager::new(&principal, "inspect", &query, cursor.as_deref()).unwrap();
+            if cursor.is_some() {
+                let changed = pager
+                    .read(json!({"diff":"changed"}), false, PAGE_BYTES)
+                    .unwrap_err();
+                assert_eq!(changed.code, ErrorCode::Conflict);
+                assert!(Pager::new(&principal, "inspect", &json!({}), cursor.as_deref()).is_err());
+            }
+            let page = pager.read(original.clone(), false, PAGE_BYTES).unwrap();
+            assert_eq!(page["byte_offset"], text.len());
+            text.push_str(page["json_chunk"].as_str().unwrap());
+            cursor = page["next_cursor"].as_str().map(String::from);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), original);
+    }
+}

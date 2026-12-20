@@ -2,13 +2,13 @@
 
 mod bootstrap;
 mod friendly;
+mod mcp;
 mod remote;
 mod serve;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anyhow::Context as _;
 use atoll_ops::{Call, Context, Mode, Registry};
@@ -30,17 +30,19 @@ async fn main() -> anyhow::Result<ExitCode> {
         }
         Err(error) => error.exit(),
     };
-    let result = if matches.subcommand_name() != Some("ops")
+    let result = if !matches!(matches.subcommand_name(), Some("ops" | "agent"))
         && ["server", "token", "scope"]
             .iter()
             .any(|s| matches.contains_id(s))
     {
-        Err(invalid("Remote options require an ops command"))
-    } else if matches.subcommand_name() == Some("mcp") {
-        atoll_mcp::serve_stdio(Arc::new(registry), ctx)
-            .await
-            .context("serving MCP over stdio")?;
-        return Ok(ExitCode::SUCCESS);
+        Err(invalid("Remote options require an ops or agent command"))
+    } else if let Some(args) = matches.subcommand_matches("mcp") {
+        match mcp::run(registry, args).await {
+            Ok(()) => return Ok(ExitCode::SUCCESS),
+            Err(error) => Err(error),
+        }
+    } else if matches.subcommand_name() == Some("agent") {
+        mcp::issue(&matches).await
     } else if let Some(args) = matches
         .subcommand_matches("api")
         .and_then(|api| api.subcommand_matches("serve"))
@@ -174,7 +176,8 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                 .subcommand(bootstrap::command()),
         )
         .subcommand(ops)
-        .subcommand(Command::new("mcp").about("Serve MCP over standard input and output"));
+        .subcommand(mcp::agent_command())
+        .subcommand(mcp::command());
     for descriptor in registry.descriptors(&ctx.principal) {
         cli = friendly::add(cli, descriptor);
     }
