@@ -59,9 +59,9 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 32 | Asset pipeline | Content-addressed textures, models and sounds with bounded decoding and validation | 9 | ✅ |
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ✅ |
 | 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | 🔄 |
-| 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | ⬜ |
+| 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | 🔄 |
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
-| 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ⬜ |
+| 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | 🔄 |
 | 38 | Furniture | Display plus interaction entities, collision, rotation, persistence | 35 | ⬜ |
 | 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | ⬜ |
 | 40 | Menus | Textured inventory menus, pagination, localization, bound to CMS data | 39 | ⬜ |
@@ -72,7 +72,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 41 | Blockbench import | `.bbmodel` to model IR with hierarchy, cubes, UVs, textures and animations; a reference model corpus imports; unsupported features are reported | 31 | ✅ |
 | 42 | Model baking | Bones become item models and atlases in the pack | 33, 41 | ✅ |
-| 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | ⬜ |
+| 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | 🔄 |
 | 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | ⬜ |
 | 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ⬜ |
 | 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 | ⬜ |
@@ -139,7 +139,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ⬜ |
 | 88 | Discord and webhooks | Notifications, account linking, redaction, retries | 67, 84 | ⬜ |
 | 89 | AI moderation assist | Optional toxicity triage and case summaries; never sanctions on its own | 84 | ⬜ |
-| 90 | Privacy and analytics | GDPR export and erasure registry, retention, dashboards for players, queues and support | 81 | ⬜ |
+| 90 | Privacy and analytics | GDPR export and erasure registry, retention, dashboards for players, queues and support | 81 | 🔄 |
 
 ## Phase 10: Game SDK, AI, release (M10 "v0.1")
 
