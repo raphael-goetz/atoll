@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_protocol::java::client::play::CMoveVehicle;
 
 impl JavaClient {
     pub fn handle_move_vehicle(
@@ -54,6 +55,23 @@ impl JavaClient {
         let pos = Vector3::new(packet.x, packet.y, packet.z);
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
+        let world = player.world();
+        if let Some(settings) = world.level.static_world {
+            if pos.y < f64::from(world.dimension.min_y) {
+                player.return_to_static_spawn(&world, settings);
+                return;
+            }
+            if !settings.inside_border(pos) {
+                self.try_send_packet(&CMoveVehicle::new(
+                    old_pos.x,
+                    old_pos.y,
+                    old_pos.z,
+                    vehicle_entity.yaw.load(),
+                    vehicle_entity.pitch.load(),
+                ));
+                return;
+            }
+        }
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.
@@ -65,7 +83,6 @@ impl JavaClient {
         vehicle_entity.emit_client_movement(vehicle.as_ref(), pos - old_pos);
         vehicle.check_fall_damage(vehicle.as_ref(), pos.y - old_y, packet.on_ground);
 
-        let world = player.world();
         self.update_vehicle_floating(server, &world, vehicle.as_ref());
 
         let vehicle_pos = pos.to_block_pos();

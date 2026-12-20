@@ -18,9 +18,12 @@ use atoll_control::{
     Assignment, Group, GroupRef, Instance, Intent, Phase, RUNTIME_LEASE, Shutdown,
 };
 use atoll_ops::Registry;
-use atoll_proxy::{Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot};
+use atoll_proxy::{
+    Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
+    sanctions::{EdgeConfig, local_authority},
+};
 use atoll_store::{EventStream, ReadTransaction, Storage, Subscription};
-use atoll_types::{ApiError, ErrorCode, GroupId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, Timestamp};
 use clap::{ArgMatches, Command, arg, value_parser};
 use serde_json::json;
 use tokio::{
@@ -130,9 +133,22 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     if !cfg!(feature = "embed-studio") && dir.is_none() {
         dir = Some(Path::new("target/studio"));
     }
-    let router = studio::router(service.router(), origin, dir)?
-        .into_make_service_with_connect_info::<SocketAddr>();
+    let router = studio::router(service.router(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
+    let (authority, token) = local_authority(store.clone(), seed.network_id, proxy_id);
+    let router = router
+        .merge(authority)
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let sanctions = EdgeConfig {
+        network: seed.network_id,
+        endpoint: origin,
+        token,
+        data_dir: seed.proxy_dir.clone(),
+        freshness: Duration::from_secs(10),
+        address_key: seed.address_key,
+        channels: Default::default(),
+    };
     let (publisher, directory) =
         DirectoryPublisher::new(Snapshot::new(0, vec![]).map_err(proxy_error)?);
     let proxy = Proxy::new(
@@ -178,7 +194,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let outcome = tokio::select! {
         result = signal => result,
         _ = &mut server => Err(unavailable("Management listener stopped")),
-        result = proxy.serve(java) => result.map_err(proxy_error),
+        // The proxy reconciles over the management listener before serving Java.
+        result = async { proxy.with_sanctions(sanctions).await?.serve(java).await } => result.map_err(proxy_error),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
     };
@@ -238,6 +255,8 @@ fn backend(instance: &Instance, started: Timestamp, now: Timestamp) -> Backend {
             .filter(|r| r.has_capacity())
             .map_or(0, |r| r.connection_limit.min(r.participant_limit)),
     );
+    backend.group = Some(a.group_id);
+    backend.instance = Some(a.id);
     backend.lease_until = instance
         .runtime_at
         .filter(|at| *at >= started)

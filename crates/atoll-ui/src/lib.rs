@@ -3,10 +3,17 @@
 //! Owners supply authorized data, route destinations and operation handlers.
 //! Prefer stable, document-unique IDs and keep drafts keyed by [`Scope`].
 
+mod comms;
 mod controls;
 mod data;
 mod display;
+mod editor;
+mod forms;
+mod game;
 mod icons;
+mod media;
+mod motion;
+mod network;
 mod overlay;
 mod palette;
 mod panes;
@@ -16,11 +23,18 @@ mod state;
 mod theme;
 mod toast;
 
+pub use comms::*;
 pub(crate) use controls::focus as focus_id;
 pub use controls::*;
 pub use data::*;
 pub use display::*;
+pub use editor::*;
+pub use forms::*;
+pub use game::*;
 pub use icons::*;
+pub use media::*;
+pub use motion::*;
+pub use network::*;
 pub use overlay::*;
 pub use palette::*;
 pub use panes::*;
@@ -70,14 +84,21 @@ pub fn stylesheet() -> String {
         controls::TREE_CSS,
         controls::checks::CSS,
         controls::slider::CSS,
+        &forms::stylesheet(),
         data::CSS,
         &display::stylesheet(),
         data::TABLE_CSS,
         data::CHART_CSS,
+        &network::stylesheet(),
         panes::CSS,
         panes::EDITOR_CSS,
         panes::SPLIT_CSS,
+        &editor::stylesheet(),
         &sections::stylesheet(),
+        &game::stylesheet(),
+        &comms::stylesheet(),
+        &motion::stylesheet(),
+        &media::stylesheet(),
     ]
     .join("\n")
 }

@@ -297,3 +297,181 @@ async fn missing_spawn_supplies_void_terrain_or_disconnects_without_waiting_for_
     }
     Ok(())
 }
+
+#[path = "support/lobby_light.rs"]
+mod lobby_light;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn lobby_serves_the_same_protected_lit_snapshot_to_two_clients() -> Result {
+    use atoll_pumpkin::{Distro, LobbyConfig};
+
+    let root = tempfile::tempdir()?;
+    let publisher = Engine::start(config(root.path().join("publisher"))).await?;
+    // A view radius of two includes seven rows of seven chunks on this pin.
+    for z in -3..=3 {
+        for x in -3..=3 {
+            publisher.load_chunk(x, z, true).await?;
+        }
+    }
+    let SaveOutcome::Saved { digest, .. } = publisher.drain(Duration::ZERO).await? else {
+        return Err("fixture not published".into());
+    };
+    let source = root
+        .path()
+        .join("publisher/world/.atoll/checkpoints")
+        .join(digest);
+    let before = hash_tree(&source)?;
+    let instance = root.path().join("hub");
+    let mut profile = Distro::Lobby.settings();
+    profile.storage.source = Some(source.clone());
+    let engine = Engine::start(EngineConfig {
+        data_dir: instance.clone(),
+        port: 0,
+        online_mode: false,
+        view_distance: 2,
+        lobby: Some(LobbyConfig {
+            spawn: [4, -60, 4],
+            border_diameter: 16,
+            time: 6000,
+        }),
+        ..profile
+    })
+    .await?;
+    let options = |name| BotOptions {
+        observe_chunks: true,
+        ..BotOptions::named(name)
+    };
+    let mut walker = Bot::connect(engine.local_addr(), options("Walker")).await?;
+    let spawn = [4.5, -60.0, 4.5];
+    assert_eq!(walker.position(), spawn);
+    let mut chunks = BTreeMap::new();
+    for _ in 0..49 {
+        let BotEvent::Chunk { position, packet } = walker
+            .wait_for(|e| matches!(e, BotEvent::Chunk { .. }), WAIT)
+            .await?
+        else {
+            return Err("missing terrain".into());
+        };
+        if chunks.is_empty() {
+            assert_eq!(position, [0, 0]);
+        }
+        assert!(chunks.insert(position, packet).is_none());
+    }
+    let center = &chunks[&[0, 0]];
+    for (pos, expected) in [([5, -60, 4], (15, 0)), ([5, -61, 4], (0, 0))] {
+        assert_eq!(lobby_light::light(center, pos)?, expected);
+        assert_eq!(engine.light_at(pos[0], pos[1], pos[2]).await?, expected);
+    }
+    walker.move_to(5.5, -60.0, 4.5).await?;
+    let ground = [6, -61, 4];
+    let above = [6, -60, 4];
+    let original = engine.loaded_block_state(ground).ok_or("no ground")?;
+    assert_ne!(original, 0);
+    assert_eq!(engine.loaded_block_state(above), Some(0));
+    walker.dig(ground, 1).await?;
+    walker
+        .wait_for(|e| matches!(e, BotEvent::BlockAck(2)), WAIT)
+        .await?;
+    walker.use_item_on(ground, 3).await?;
+    walker
+        .wait_for(|e| matches!(e, BotEvent::BlockAck(3)), WAIT)
+        .await?;
+    assert_eq!(engine.loaded_block_state(ground), Some(original));
+    assert_eq!(engine.loaded_block_state(above), Some(0));
+    assert!(
+        engine
+            .online_players()
+            .iter()
+            .any(|p| p.uuid == walker.uuid() && p.x == 5.5)
+    );
+
+    let initial = engine.chunk_cache_stats();
+    assert_eq!((initial.encodes, initial.entries), (49, 49));
+    assert!((1..=32 * 1024 * 1024).contains(&initial.bytes));
+    let mut visitor = Bot::connect(engine.local_addr(), options("Visitor")).await?;
+    assert_eq!(visitor.position(), spawn);
+    let mut order = Vec::new();
+    while !chunks.is_empty() {
+        let BotEvent::Chunk { position, packet } = visitor
+            .wait_for(|e| matches!(e, BotEvent::Chunk { .. }), WAIT)
+            .await?
+        else {
+            return Err("missing cached terrain".into());
+        };
+        assert_eq!(chunks.remove(&position).as_deref(), Some(packet.as_ref()));
+        order.push(position);
+    }
+    assert_eq!(
+        &order[..9],
+        &[
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [-1, 1],
+            [-1, 0],
+            [-1, -1],
+            [0, -1],
+            [1, -1]
+        ]
+    );
+    let cached = engine.chunk_cache_stats();
+    assert_eq!(cached.encodes, initial.encodes);
+    assert!(cached.hits >= initial.hits + 49);
+    assert_eq!(
+        engine.subsystem_work(),
+        atoll_pumpkin::SubsystemWork::default()
+    );
+    assert_eq!(engine.checkpoint().await?, SaveOutcome::Discarded);
+    assert!(!instance.exists());
+    walker.disconnect().await?;
+    visitor.disconnect().await?;
+    engine.shutdown().await?;
+    assert_eq!(hash_tree(&source)?, before);
+    assert!(!instance.exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lobby_returns_a_falling_bot_to_the_fixed_spawn_and_enforces_its_border() -> Result {
+    use atoll_pumpkin::{Distro, LobbyConfig};
+
+    let root = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: root.path().join("hub"),
+        port: 0,
+        online_mode: false,
+        lobby: Some(LobbyConfig {
+            spawn: [-5, -62, 7],
+            border_diameter: 4,
+            time: 2000,
+        }),
+        ..Distro::Lobby.settings()
+    })
+    .await?;
+    let mut bot = join(&engine).await?;
+    let spawn = [-4.5, -62.0, 7.5];
+    assert_eq!(bot.position(), spawn);
+    // Consume the initial sync if the first batch preceded it.
+    while bot.events().try_recv().is_ok() {}
+    bot.move_to(-3.5, -62.0, 7.5).await?;
+    bot.fall_by(1.0).await?;
+    sleep(Duration::from_millis(55)).await;
+    bot.fall_by(2.0).await?;
+    bot.wait_for(
+        |e| matches!(e, BotEvent::PositionSync { position, .. } if *position == spawn),
+        WAIT,
+    )
+    .await?;
+    assert_eq!(bot.position(), spawn);
+    bot.move_to(-2.5, -62.0, 7.5).await?;
+    bot.wait_for(
+        |e| matches!(e, BotEvent::PositionSync { position, .. } if position[0] < -2.5),
+        WAIT,
+    )
+    .await?;
+    assert!(engine.online_players().iter().all(|p| p.x < -2.5));
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

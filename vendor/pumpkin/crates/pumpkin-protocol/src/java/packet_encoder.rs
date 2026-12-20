@@ -46,6 +46,12 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         self.compression = Some(compression_info);
     }
 
+    /// Settings negotiated during login, needed to share pre-encryption frames.
+    #[must_use]
+    pub const fn compression(&self) -> Option<(CompressionThreshold, CompressionLevel)> {
+        self.compression
+    }
+
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
     pub fn set_encryption(
         &mut self,

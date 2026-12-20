@@ -119,6 +119,8 @@ pub struct EngineConfig {
     /// Profile that supplied defaults, or none for legacy standalone settings.
     #[serde(skip)]
     pub distro: Option<crate::Distro>,
+    /// Static overworld policy for the lobby profile.
+    pub lobby: Option<crate::LobbyConfig>,
     /// Monotonic configuration revision within this instance.
     pub revision: NonZeroU64,
     /// Required version of the compiled vanilla data registries.
@@ -163,6 +165,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             distro: None,
+            lobby: None,
             revision: NonZeroU64::MIN,
             registry_version: pumpkin_core::entity::player::DATA_VERSION,
             player_data: cfg!(feature = "world-write"),
@@ -243,7 +246,12 @@ impl EngineConfig {
         let mut advanced = AdvancedConfiguration::default();
         advanced.player_data.save_player_data = self.player_data;
         advanced.advancement.save_advancements = self.player_data;
-        if !self.capabilities.dynamic_light {
+        if self.lobby.is_some() {
+            advanced.advancement.enabled = false;
+            advanced.recipe.send_recipes = false;
+            advanced.pvp.enabled = false;
+        }
+        if !self.capabilities.dynamic_light && self.lobby.is_none() {
             advanced.world.lighting = pumpkin_config::lighting::LightingEngineConfig::Full;
         }
         advanced.fun.april_fools = self.april_fools;

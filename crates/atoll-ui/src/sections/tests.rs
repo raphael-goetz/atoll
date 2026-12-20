@@ -44,8 +44,42 @@ fn the_host_owns_main_and_the_page_has_one_title_and_a_named_footer_nav() {
     assert_eq!(html.matches("data-variant=\"secondary\"").count(), 1);
     assert!(html.contains("class=\"ui-media-band ui-hero\" data-theme=\"dark\""));
     assert!(html.contains("class=\"ui-media-band ui-cta-band\" data-theme=\"dark\""));
+    // Both media bands, the grid and the footer opt in without hiding any SSR content.
+    assert_eq!(html.matches("data-reveal=\"ready\"").count(), 4);
     assert_eq!(html.matches("alt=\"\"").count(), 2);
     assert!(!html.contains("<video"));
+}
+
+#[test]
+fn sections_can_skip_their_entrance_without_losing_layout_or_controls() {
+    let html = dioxus::ssr::render_element(rsx! {
+        Hero { id: "bay", media: HeroMedia::Image("bay.svg".into()),
+            title: "North bay", lead: "Find the light.", reveal: false }
+        FeatureRow { image: "pier.svg", alt: "The pier", title: "Pier", copy: "Walk east.", reveal: false }
+        FeatureGrid { reveal: false, span { "Islands" } }
+        BentoGrid { reveal: false, BentoCard { title: "Map", copy: "Open the map." } }
+        StatsBand { label: "Fleet", reveal: false,
+            stats: vec![SectionStat { label: "Ships".into(), value: "12".into() }] }
+        Marquee { id: "sails", label: "Sails", reveal: false, span { "Blue" } }
+        LogoWall { label: "Clubs", reveal: false, span { "Reef" } }
+        CtaBand { id: "join", title: "Visit", lead: "Sail over.", image: "sea.svg",
+            action: SectionLink::new("Visit", "#bay"), reveal: false }
+        Footer { brand: rsx! { "Island log" }, legal: "Project notices", columns: vec![], reveal: false }
+    });
+    assert_eq!(html.matches("data-reveal=\"off\"").count(), 9);
+    for cue in [
+        "North bay",
+        "ui-feature-halves",
+        "ui-feature-grid",
+        "ui-bento-grid",
+        "<dt>Ships</dt>",
+        "Pause motion",
+        "ui-logo-wall",
+        "href=\"#bay\"",
+        "Project notices",
+    ] {
+        assert!(html.contains(cue), "missing {cue}");
+    }
 }
 
 #[test]
@@ -148,7 +182,9 @@ fn rows_stack_image_first_and_bento_preserves_the_document_order() {
     assert_eq!(html.matches("class=\"ui-feature-row\"").count(), 2);
     assert_eq!(html.matches("data-media-first=").count(), 1);
     assert!(html.contains("data-media-first=\"true\""));
-    for row in html.split("class=\"ui-feature-halves\"").skip(1) {
+    assert_eq!(html.matches("data-reveal=\"ready\"").count(), 3);
+    assert_eq!(html.matches("ui-feature-halves").count(), 2);
+    for row in html.split("ui-feature-halves").skip(1) {
         assert!(row.find("ui-feature-image").unwrap() < row.find("ui-feature-body").unwrap());
     }
     assert!(html.contains("alt=\"The pier\"") && html.contains("alt=\"Blue sail\""));

@@ -1,4 +1,5 @@
 use super::{Container, SectionAction, SectionHeader, SectionLevel, SectionLink, SectionTone};
+use crate::Reveal;
 use dioxus::prelude::*;
 
 /// Decorative hero art. Keep all essential information in the visible text.
@@ -28,15 +29,18 @@ pub fn Hero(
     eyebrow: Option<String>,
     #[props(default)] tone: SectionTone,
     #[props(default = SectionLevel::H1)] level: SectionLevel,
+    #[props(default = true)] reveal: bool,
 ) -> Element {
     rsx! {
         section { id: "{id}", class: "ui-media-band ui-hero", "data-theme": "dark", aria_labelledby: "{id}-title",
             Container {
-                SectionHeader { id: "{id}-title", title, lead, centered: true, level, eyebrow, tone }
-                if primary.is_some() || secondary.is_some() {
-                    div { class: "ui-band-actions",
-                        if let Some(link) = primary { SectionAction { link } }
-                        if let Some(link) = secondary { SectionAction { link, secondary: true } }
+                Reveal { enabled: reveal, stagger_ms: 50,
+                    SectionHeader { id: "{id}-title", title, lead, centered: true, level, eyebrow, tone }
+                    if primary.is_some() || secondary.is_some() {
+                        div { class: "ui-band-actions",
+                            if let Some(link) = primary { SectionAction { link } }
+                            if let Some(link) = secondary { SectionAction { link, secondary: true } }
+                        }
                     }
                 }
             }
@@ -84,13 +88,16 @@ pub fn CtaBand(
     lead: String,
     action: SectionLink,
     #[props(default)] level: SectionLevel,
+    #[props(default = true)] reveal: bool,
 ) -> Element {
     rsx! {
         section { id: "{id}", class: "ui-media-band ui-cta-band", "data-theme": "dark", aria_labelledby: "{id}-title",
             img { class: "ui-band-image", src: image, alt: "", loading: "lazy" }
             Container {
-                SectionHeader { id: "{id}-title", title, lead, centered: true, level }
-                div { class: "ui-band-actions", SectionAction { link: action } }
+                Reveal { enabled: reveal, stagger_ms: 50,
+                    SectionHeader { id: "{id}-title", title, lead, centered: true, level }
+                    div { class: "ui-band-actions", SectionAction { link: action } }
+                }
             }
         }
     }
@@ -114,6 +121,8 @@ pub(super) const CSS: &str = r#"
   content:""; z-index:-1;
   background:var(--overlay-hero);
 }
+/* The surrounding reveal owns the entrance, including the opt-out. */
+:where(.ui-media-band) .ui-section-header { animation:none }
 .ui-media-band .ui-section-title { max-inline-size:38rem }
 .ui-media-band .ui-section-lead { color:var(--text) }
 .ui-hero .ui-section-title { font:var(--type-display); font-size:clamp(3rem, 8vw, 4.5rem); letter-spacing:var(--tracking-display) }

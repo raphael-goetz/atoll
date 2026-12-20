@@ -80,7 +80,7 @@ pub(crate) struct Storage {
     pub root: PathBuf,
     pub policy: StoragePolicy,
     pub writer: Option<Writer>,
-    _instance: File,
+    _instance: Option<File>,
     #[cfg(unix)]
     _source: Option<File>,
     scratch: Option<TempDir>,
@@ -134,6 +134,53 @@ impl StorageConfig {
             ));
         }
         Ok(())
+    }
+
+    /// No writer, scratch copy, instance lock file or generated metadata. Region
+    /// fallback uses a private, absent upper path. It must never mask base files.
+    pub(crate) fn open_static(
+        &self,
+        instance_root: &Path,
+        spawn: [i32; 3],
+    ) -> Result<Storage, EngineError> {
+        self.validate()?;
+        let root = resolve(instance_root)?.join(".atoll-static");
+        if root.try_exists()? || root.is_symlink() {
+            return Err(EngineError::InvalidConfig(
+                "unexpected static world overlay",
+            ));
+        }
+        validate_tree(&instance_root.join("data"), false)?;
+        let base = self.source.as_ref().map(fs::canonicalize).transpose()?;
+        #[cfg(unix)]
+        let lock = base
+            .as_deref()
+            .map(|path| instance::lock_world(path, true))
+            .transpose()?;
+        if let Some(source) = &base {
+            validate_tree(source, true)?;
+            if !source.join("level.dat").is_file() || source.join(".atoll-base").try_exists()? {
+                return Err(EngineError::InvalidConfig(
+                    "lobby requires a complete native map snapshot",
+                ));
+            }
+            check_format(source)?;
+            let present = crate::lighting::validate_snapshot(source, spawn)?;
+            if !present && self.missing_chunks == MissingChunkPolicy::Reject {
+                return Err(EngineError::InvalidConfig(
+                    "lobby spawn chunk is missing from the snapshot",
+                ));
+            }
+        }
+        Ok(Storage {
+            root,
+            policy: StoragePolicy::Managed { base },
+            writer: None,
+            _instance: None,
+            #[cfg(unix)]
+            _source: lock,
+            scratch: None,
+        })
     }
 
     pub(crate) fn open(&self, instance_root: &Path) -> Result<Storage, EngineError> {
@@ -235,7 +282,7 @@ impl StorageConfig {
             root,
             policy: StoragePolicy::Managed { base },
             writer,
-            _instance: instance,
+            _instance: Some(instance),
             #[cfg(unix)]
             _source: source_lock,
             scratch,

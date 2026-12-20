@@ -23,6 +23,22 @@ use pumpkin_world::level::{Level, SyncChunk};
 use crate::net::ClientPlatform;
 use crate::net::java::Enqueued;
 
+mod static_chunks;
+pub(crate) use static_chunks::{Compression, StaticChunks};
+
+/// Square spiral, starting to the east and winding towards increasing Z.
+/// The pending set clips the outer rings to the client's cylindrical view.
+fn spiral(view: NonZero<u8>) -> impl Iterator<Item = (i32, i32)> {
+    let outer = i32::from(view.get()) + 1;
+    std::iter::once((0, 0)).chain((1..=outer).flat_map(|r| {
+        (1 - r..=r)
+            .map(move |t| (r, t))
+            .chain((1 - r..=r).map(move |t| (-t, r)))
+            .chain((1 - r..=r).map(move |t| (-r, -t)))
+            .chain((1 - r..=r).map(move |t| (t, -r)))
+    }))
+}
+
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 const INITIAL_CHUNKS_PER_TICK: f32 = 9.0;
@@ -130,6 +146,7 @@ pub struct PreparedBatch {
 pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
+    pub(crate) frame: Option<Bytes>,
     pub chunk_ref: Weak<ChunkData>,
 }
 
@@ -414,6 +431,24 @@ impl ChunkSender {
         let quota_limit = self.send_quota.floor() as usize;
         let mut ready = Vec::with_capacity(quota_limit);
 
+        if level.static_world.is_some() {
+            for (dx, dz) in spiral(view_distance) {
+                let position = Vector2::new(center.x + dx, center.y + dz);
+                if self.pending_chunks.contains(&position)
+                    && let Some(chunk) = level.loaded_chunks.get(&position)
+                {
+                    ready.push(PreparedChunk {
+                        position,
+                        chunk: chunk.value().clone(),
+                    });
+                    if ready.len() == quota_limit {
+                        break;
+                    }
+                }
+            }
+            return ready;
+        }
+
         // If pending_chunks is small, sorting it directly avoids scanning offsets.
         if self.pending_chunks.len() <= 16 {
             let mut sorted: Vec<Vector2<i32>> = self.pending_chunks.iter().copied().collect();
@@ -552,6 +587,7 @@ impl ChunkSender {
                 Some(EncodedChunk {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
+                    frame: None,
                     chunk_ref: Arc::downgrade(chunk),
                 })
             })
@@ -606,6 +642,7 @@ impl ChunkSender {
                 let encoded = EncodedChunk {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
+                    frame: None,
                     chunk_ref: Arc::downgrade(chunk),
                 };
                 cache.insert(pos, encoded.clone());
@@ -665,8 +702,11 @@ impl ChunkSender {
             }
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => java_client
-                    .try_enqueue_packet_data_tracked(chunk.payload.clone(), batch_start.as_ref()),
+                ClientPlatform::Java(java_client) => java_client.try_enqueue_chunk(
+                    chunk.payload.clone(),
+                    chunk.frame.clone(),
+                    batch_start.as_ref(),
+                ),
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
@@ -794,6 +834,36 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_spiral_starts_at_center_and_visits_each_chunk_once() {
+        let view = NonZero::new(6).unwrap();
+        let offsets: Vec<_> = spiral(view).collect();
+        assert_eq!(
+            &offsets[..9],
+            &[
+                (0, 0),
+                (1, 0),
+                (1, 1),
+                (0, 1),
+                (-1, 1),
+                (-1, 0),
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+            ]
+        );
+        assert_eq!(offsets.len(), 15 * 15);
+        assert_eq!(
+            offsets.iter().collect::<FxHashSet<_>>().len(),
+            offsets.len()
+        );
+        assert!(
+            offsets
+                .windows(2)
+                .all(|pair| { (pair[0].0 - pair[1].0).abs() + (pair[0].1 - pair[1].1).abs() == 1 })
+        );
+    }
 
     #[test]
     fn bedrock_batch_moves_pending_chunks_to_sent() {

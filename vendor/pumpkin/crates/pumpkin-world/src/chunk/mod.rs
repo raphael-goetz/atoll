@@ -219,6 +219,9 @@ impl ChunkEntityData {
 /// A chunk can be:
 /// - Subchunks: 24 separate subchunks are stored.
 pub struct ChunkSections {
+    // Set before a static chunk becomes visible to readers. This is separate
+    // from the dirty flag and also covers writes that bypass World callbacks.
+    frozen: AtomicBool,
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
@@ -525,6 +528,10 @@ impl Default for ChunkHeightmaps {
 }
 
 impl ChunkSections {
+    pub(crate) fn freeze(&self) {
+        self.frozen.store(true, Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
@@ -566,6 +573,7 @@ impl ChunkSections {
         let biome_sections = vec![BiomePalette::default(); num_sections].into_boxed_slice();
 
         Self {
+            frozen: AtomicBool::new(false),
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -591,6 +599,7 @@ impl ChunkSections {
             Self::build_random_tick_sections_cache(&block_sections);
 
         Self {
+            frozen: AtomicBool::new(false),
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -749,6 +758,9 @@ impl ChunkSections {
         block_state_id: BlockStateId,
         condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        if self.frozen.load(Ordering::Relaxed) {
+            return None;
+        }
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
@@ -824,6 +836,9 @@ impl ChunkSections {
         relative_z: usize,
         biome_id: u8,
     ) {
+        if self.frozen.load(Ordering::Relaxed) {
+            return;
+        }
         debug_assert!(relative_x < BiomePalette::SIZE);
         debug_assert!(relative_z < BiomePalette::SIZE);
 
@@ -957,6 +972,9 @@ impl ChunkData {
         &self,
         updates: impl IntoIterator<Item = (usize, i32, usize, BlockStateId)>,
     ) -> Vec<(usize, i32, usize, BlockStateId)> {
+        if self.section.frozen.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
         let min_y = self.section.min_y;
         let mut results = Vec::new();
 

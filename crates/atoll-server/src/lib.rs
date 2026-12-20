@@ -275,8 +275,9 @@ mod tests {
             simulation_distance = 2
             [server.workers]
             compute = 2
-            [server.capabilities]
-            weather_cycle = true
+            [server.lobby]
+            spawn = [-17, 83, 9]
+            time = 17000
         "#,
             )?
             .server;
@@ -292,7 +293,10 @@ mod tests {
         assert_eq!(applied.storage, StorageMode::ReadOnly);
         assert_eq!(applied.missing_chunks, MissingChunkPolicy::Empty);
         assert_eq!(applied.capabilities, engine.capabilities());
-        assert!(applied.capabilities.weather_cycle);
+        assert!(!applied.capabilities.weather_cycle);
+        let lobby = applied.lobby.context("missing lobby policy")?;
+        assert_eq!(lobby.spawn, [-17, 83, 9]);
+        assert_eq!((lobby.time, lobby.border_diameter), (17_000, 512));
         assert!(!applied.capabilities.daylight_cycle);
         assert!(!applied.capabilities.mob_ai);
         assert!(!applied.player_data);
@@ -321,6 +325,13 @@ mod tests {
             "workers.generation = 1",
             "workers.compute = 0",
             "capabilities.redstone = true",
+            "capabilities.weather_cycle = true",
+            "capabilities.mob_ai = true",
+            "capabilities.commands = true",
+            "capabilities.dynamic_light = true",
+            "lobby.spawn = [1, 319, 1]",
+            "lobby.border_diameter = 1",
+            "lobby.time = 24000",
             "capabilities.native_plugins = true",
             "workers.unknown = true",
         ] {

@@ -11,7 +11,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 1 | Research and requirements | Research on Pumpkin, the CMS, routing, cloud cost, content, maps, moderation, AI and gameplay is distilled into `docs/requirements/` with numbered MUST/SHOULD/COULD items | — | ✅ |
-| 2 | Style guide and design tokens | `docs/style-guide/`, `design/tokens.json`, `design/tokens.css` and `design/specimen.html` exist, inspired by the o7studios design, with WCAG AA contrast listed | — | ✅ |
+| 2 | Style guide and design tokens | `docs/style-guide/`, `design/tokens.json`, `design/tokens.css` and `design/specimen.html` exist in a pixel game-studio style, with WCAG AA contrast listed | — | ✅ |
 | 3 | Vision, principles, glossary | `docs/vision.md` states mission, personas, non-goals and cost targets; `docs/glossary.md` defines every domain term | 1 | ✅ |
 | 4 | Architecture and ADRs | `docs/architecture/overview.md` covers topology, data flows and the crate map; ADRs record stack, Pumpkin strategy, storage, API, extension model and licensing | 1 | ✅ |
 | 5 | Workspace skeleton | Every crate in `docs/architecture/crate-map.md` exists and `cargo check --workspace` passes; toolchain, lints, disk-friendly profiles, `AGENTS.md`, `README.md` | 4 | ✅ |
@@ -43,7 +43,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ✅ |
 | 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ✅ |
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ✅ |
-| 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ⬜ |
+| 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ✅ |
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ⬜ |
 | 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ⬜ |
 | 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ⬜ |
@@ -131,7 +131,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
-| 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | 🔄 |
+| 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ✅ |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | 🔄 |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ⬜ |
@@ -153,5 +153,5 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 96 | Studio copilot | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades, optional container and Kubernetes/Agones drivers | 60 | ⬜ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ⬜ |
-| 99 | Acceptance and cost report | A HeldenInsel-scale demo network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
+| 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
 | 100 | v0.1 and org readiness | Licensing confirmed, governance, CONTRIBUTING, SECURITY, launch checklist | 99 | ⬜ |

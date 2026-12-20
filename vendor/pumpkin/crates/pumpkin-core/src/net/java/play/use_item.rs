@@ -67,6 +67,12 @@ impl JavaClient {
                 hand,
             )
         };
+        if player.world().level.static_world.is_some() {
+            // Air-use items (notably buckets) can also target terrain. Keep
+            // the host interaction without applying vanilla item side effects.
+            server.plugin_manager.fire_blocking(server, event);
+            return;
+        }
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());
         let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
             (use_item.yaw, use_item.pitch)

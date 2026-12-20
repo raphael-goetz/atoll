@@ -34,6 +34,8 @@ pub enum RestartReason {
 pub struct SettingsReport {
     /// Selected built-in, if any.
     pub distro: Option<Distro>,
+    /// Spawn, border and time for a static lobby.
+    pub lobby: Option<crate::LobbyConfig>,
     /// Built-in defaults version, independent of the operator's revision.
     pub profile_version: Option<u32>,
     /// Last successfully applied revision.
@@ -94,6 +96,7 @@ impl Applied {
         let c = &self.config;
         SettingsReport {
             distro: c.distro,
+            lobby: c.lobby,
             profile_version: c.distro.map(|_| Distro::VERSION),
             revision: c.revision,
             applied_tick: self.tick,
@@ -145,6 +148,7 @@ impl EngineConfig {
             reasons.push(RestartReason::Features);
         }
         if self.workers != new.workers
+            || self.lobby != new.lobby
             || self.view_distance != new.view_distance
             || self.command_capacity != new.command_capacity
             || self.max_players != new.max_players

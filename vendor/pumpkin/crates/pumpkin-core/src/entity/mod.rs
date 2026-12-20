@@ -5402,6 +5402,12 @@ impl Entity {
         damage_type: &DamageType,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        // Cover both normal hits and direct LivingEntity damage, including
+        // damage types which bypass creative-mode invulnerability.
+        if self.entity_type == &EntityType::PLAYER && self.world.load().level.static_world.is_some()
+        {
+            return true;
+        }
         let bypasses = damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY);
         let creative_cause = cause
             .and_then(EntityBase::get_player)

@@ -1,13 +1,18 @@
 //! Standalone launcher for the Java proxy.
 
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
-use anyhow::{Context, Result};
-use atoll_proxy::{Backend, MojangVerifier, Proxy, ProxyConfig, StaticDirectory};
+use anyhow::{Context, Result, ensure};
+use atoll_proxy::{
+    Backend, MojangVerifier, Proxy, ProxyConfig, StaticDirectory, sanctions::EdgeConfig,
+};
+use atoll_types::NetworkId;
 use clap::Parser;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -15,7 +20,7 @@ use tokio::net::TcpListener;
 #[derive(Parser)]
 #[command(version, about = "Run the Atoll Java proxy")]
 struct Args {
-    /// TOML containing [proxy] and [[backends]].
+    /// TOML containing [proxy], [[backends]] and optional [sanctions].
     #[arg(long, default_value = "./atoll.toml")]
     config: PathBuf,
     /// Create a new random forwarding key at the configured path and exit.
@@ -28,6 +33,67 @@ struct FileConfig {
     proxy: ProxyConfig,
     #[serde(default)]
     backends: Vec<Backend>,
+    sanctions: Option<Sanctions>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sanctions {
+    network: NetworkId,
+    endpoint: String,
+    data_dir: PathBuf,
+    freshness_ms: u64,
+    token_file: PathBuf,
+    address_key_file: PathBuf,
+    #[serde(default)]
+    channels: BTreeMap<String, String>,
+}
+
+impl Sanctions {
+    fn load(self, backends: &[Backend], forwarding: &str) -> Result<EdgeConfig> {
+        ensure!(
+            backends
+                .iter()
+                .all(|backend| backend.group.is_some() && backend.instance.is_some()),
+            "sanctions require group and instance IDs on every backend"
+        );
+        let token = credential(&self.token_file).context("reading sanctions server credential")?;
+        let key = credential(&self.address_key_file).context("reading sanctions address key")?;
+        ensure!(
+            token != key && token != forwarding.trim_end() && key != forwarding.trim_end(),
+            "use separate forwarding, sanctions and address credentials"
+        );
+        let mut address_key = [0; 32];
+        hex::decode_to_slice(key, &mut address_key)
+            .map_err(|_| anyhow::anyhow!("sanctions address key must contain 64 hex digits"))?;
+        Ok(EdgeConfig {
+            network: self.network,
+            endpoint: self.endpoint,
+            token,
+            data_dir: self.data_dir,
+            freshness: Duration::from_millis(self.freshness_ms),
+            address_key,
+            channels: self.channels,
+        })
+    }
+}
+
+fn credential(path: &Path) -> Result<String> {
+    let mut value = String::new();
+    std::fs::File::open(path)?
+        .take(4099)
+        .read_to_string(&mut value)?;
+    if value.ends_with('\n') {
+        value.pop();
+        if value.ends_with('\r') {
+            value.pop();
+        }
+    }
+    ensure!(
+        (1..=4096).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()),
+        "expected one nonempty credential line"
+    );
+    Ok(value)
 }
 
 fn generate(path: &Path) -> Result<()> {
@@ -72,15 +138,32 @@ async fn main() -> Result<()> {
         .take(4099)
         .read_to_string(&mut secret)
         .context("reading forwarding key")?;
+    let sanctions = config
+        .sanctions
+        .map(|settings| settings.load(&config.backends, &secret))
+        .transpose()?;
     let directory = StaticDirectory::new(config.backends)?;
     let address = config.proxy.listen;
-    let proxy = Proxy::new(
+    let mut proxy = Proxy::new(
         config.proxy,
         secret,
         Arc::new(directory),
         Arc::new(MojangVerifier::new()?),
     )
     .await?;
+    if let Some(settings) = sanctions {
+        proxy = proxy
+            .with_sanctions(settings)
+            .await
+            .context("starting sanctions enforcement")?;
+        if let Some(progress) = proxy.sanctions() {
+            tracing::info!(
+                status = ?progress.status(),
+                cursor = progress.cursor(),
+                "Opened sanctions cache"
+            );
+        }
+    }
     let listener = TcpListener::bind(address)
         .await
         .context("binding proxy listener")?;
@@ -98,10 +181,61 @@ mod tests {
     #[test]
     fn sample_loads_as_an_online_loopback_pair() -> Result<()> {
         let config: FileConfig = toml::from_str(include_str!("../atoll.example.toml"))?;
+        assert!(config.sanctions.is_none());
         assert!(config.proxy.online_mode);
         assert!(config.proxy.listen.ip().is_loopback());
         assert_ne!(config.proxy.listen, config.backends[0].endpoint);
         StaticDirectory::new(config.backends)?;
+        Ok(())
+    }
+
+    #[test]
+    fn sanctions_require_a_verified_destination_and_distinct_file_credentials() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let token = root.path().join("token");
+        let key = root.path().join("key");
+        let network = NetworkId::generate();
+        let load = |backends: &[Backend], forwarding: &str| -> Result<EdgeConfig> {
+            let mut settings: Sanctions = toml::from_str(&format!(
+                r#"
+                network = "{network}"
+                endpoint = "https://control.example"
+                data_dir = "data/proxy"
+                freshness_ms = 30000
+                token_file = "token"
+                address_key_file = "key"
+                [channels]
+                auction = "market"
+            "#
+            ))?;
+            settings.token_file.clone_from(&token);
+            settings.address_key_file.clone_from(&key);
+            settings.load(backends, forwarding)
+        };
+        let mut config: FileConfig = toml::from_str(include_str!("../atoll.example.toml"))?;
+        let forwarding = hex::encode(rand::random::<[u8; 32]>());
+        let bytes = rand::random::<[u8; 32]>();
+        std::fs::write(&key, hex::encode(bytes))?;
+        std::fs::write(
+            &token,
+            format!("{}\r\n", atoll_types::OperationId::generate()),
+        )?;
+        assert!(load(&config.backends, &forwarding).is_err());
+        config.backends[0].group = Some(atoll_types::GroupId::generate());
+        config.backends[0].instance = Some(atoll_types::InstanceId::generate());
+        let edge = load(&config.backends, &forwarding)?;
+        assert_eq!(edge.network, network);
+        assert_eq!(edge.freshness, Duration::from_secs(30));
+        assert_eq!(edge.channels["auction"], "market");
+        assert!(!edge.token.contains(['\n', '\r']));
+        assert!(edge.address_key == bytes);
+        assert!(load(&config.backends, &hex::encode(bytes)).is_err());
+        std::fs::write(&key, "invalid")?;
+        assert!(load(&config.backends, &forwarding).is_err());
+        for invalid in ["", "one\ntwo", "unexpected space", &"x".repeat(4097)] {
+            std::fs::write(&token, invalid)?;
+            assert!(credential(&token).is_err());
+        }
         Ok(())
     }
 }

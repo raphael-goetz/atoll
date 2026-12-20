@@ -56,8 +56,8 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Native plugin loading and file watching | Never enabled by Atoll | Absent | Absent | Absent | Absent | Absent | Rebuild |
 | Guest imports and ambient host access | No guest linker | Absent | Absent | Absent | Absent | Absent | Rebuild |
 
-The static profiles use Pumpkin's uniform full-bright mode. Validating baked
-light from published maps is future work. Automatic spawning controls natural,
+Lobby reads baked light from the published map. Arena retains uniform
+full brightness. Automatic spawning controls natural,
 special, world generation and spawner populations. Explicit summons and saved
 mobs have separate lifecycles. Player movement, collision and projectiles stay
 available with environmental updates disabled. The host command queue stays
@@ -74,7 +74,7 @@ so builders can enable them independently, subject to the dependencies below.
 All Atoll artifacts omit Pumpkin's native loader and watcher dependencies.
 Velocity forwarding replaces direct authentication when configured. The
 listener, authentication policy, MOTD and data directory require a restart.
-See [patches P012–P017](../../vendor/PATCHES.md).
+See [patches P012–P023](../../vendor/PATCHES.md).
 
 ## Select and override
 
@@ -94,8 +94,10 @@ missing_chunks = "empty"
 [server.workers]
 compute = 2
 
-[server.capabilities]
-weather_cycle = true
+[server.lobby]
+spawn = [0, 64, 0]
+border_diameter = 512
+time = 6000
 ```
 
 `--distro` takes precedence over `server.distro`. The chosen profile supplies
@@ -114,8 +116,8 @@ excluded from the settings report.
   counts and queue capacity are positive.
 - Read-only worlds disable both `capabilities.chunk_saving` and `player_data`.
   With no source they require `empty` and initialize a disposable void world.
-  With a published source, reads fall back to that map and changes remain
-  private. Persistent copy-on-write overlays require a source and a write-capable
+  Arena keeps changes private. Lobby rejects terrain changes entirely.
+  Persistent copy-on-write overlays require a source and a write-capable
   artifact. Conversion requires a separate writable copy with chunk saving
   enabled. See [storage and checkpoint rules](../../crates/atoll-server/README.md#world-storage).
 - Redstone requires block ticks. Chunk saving requires dynamic lighting to
@@ -137,6 +139,57 @@ excluded from the settings report.
   its private `world` directory. The server translates this combination for
   empty terrain to disposable read-only storage and a zero generation budget.
   An explicit count rendered as one is indistinguishable from that default.
+
+## Serving a lobby
+
+Point `server.storage.source` at a complete native world directory exported by
+[`MapStore::export`](../../crates/atoll-world/README.md) or a self-contained
+Atoll checkpoint. Choose a safe spawn on the published terrain. The map must
+already contain `level.dat` and native Pumpkin regions with baked light. Convert
+Anvil on a writable copy before publication. Keep the published directory
+immutable for the process lifetime. Roll out a new snapshot by restarting the
+instance. Without a source, `empty` supplies air for a mapless smoke test.
+There is no floor in that world.
+
+The [storage adapter](../../crates/atoll-pumpkin/src/storage.rs) takes a shared
+source lock on Unix and opens regions read-only. No scratch world, instance
+lock file, user cache, player records or checkpoints are written. Access lists
+can be supplied in advance. A managed process with separately pinned Kraken
+content still needs its own writable content cache outside the snapshot.
+With `missing_chunks = "reject"` the spawn chunk must exist at startup.
+Startup [checks each complete overworld chunk](../../crates/atoll-pumpkin/src/lighting.rs)
+for populated sky and block light, direct sky, emission, opacity, shape
+occlusion and attenuation. Incoming light at a horizontal chunk boundary is
+bounded by the brightest possible neighbour. The scan holds one decoded chunk
+at a time. Live chunk reads reuse the saved nibbles without a lighting worker.
+
+Lobby enforces adventure mode, read-only storage, disabled simulation
+capabilities, no player persistence and no built-in commands even in the full
+binary. The three `server.lobby` fields above show the defaults. Spawn is the
+feet block, centered on X and Z. The border width is in blocks, centered on
+spawn, with a minimum of two. Crossing it corrects the client position.
+Falling below the overworld floor returns the player to spawn. Time is fixed
+at 0–23999 ticks and the weather stays clear. Players take no damage and do
+not spend food. Block interactions still reach event handlers so a sign or
+button can act as a trigger. The built-in use, placement, break and explosion
+paths cannot alter the map. The [engine test](../../crates/atoll-pumpkin/src/capabilities/physics.rs)
+also attempts placement with a held block and direct lower-level edits.
+
+The server prepares registry and tag frames at startup for the pinned Java
+version. On join it sends the spawn chunk in the first batch before pairing
+nearby players, then prioritizes ready chunks in an outward square spiral.
+Each world has its own [FIFO packet cache](../../vendor/pumpkin/crates/pumpkin-core/src/net/chunk_sender/static_chunks.rs)
+keyed by protocol, compression and chunk position. Concurrent misses share
+one encode. The cache retains at most 4,096 entries and 32 MiB of packet
+bytes per world. Eviction permits a later re-encode. Per-connection encryption
+still happens after sharing. The [two-client test](../../crates/atoll-testkit/tests/storage.rs)
+compares the delivered packets, decodes their light layers and checks encoder
+counts through `RunningEngine::chunk_cache_stats`.
+`RunningEngine::subsystem_work` reports four independent counts for terrain
+generation jobs, mob AI steps, natural spawning censuses and comparator passes.
+The [profile test](../../crates/atoll-pumpkin/src/capabilities.rs) also exercises
+those counters with the corresponding features enabled. A colocated interaction
+entity gives an otherwise unpickable block display a clickable target.
 
 ## Revisions and live changes
 
@@ -170,7 +223,111 @@ and [stationary-player test](../../crates/atoll-testkit/tests/distros.rs).
    engine boundary, add a matrix column and record measurements. Coordinate
    manifest vocabulary and policy changes with the control plane before scheduling.
 
-## Idle measurements
+## Step 24 join bursts
+
+The [paired probe](../../crates/atoll-server/tests/support/lobby_load.rs) runs
+the default all-in-one executable with `--distro lobby`. To compare two
+versions, keep a separate copy of the default step 23 executable from
+`a0470e2` and supply its path. Omit the variable to measure just this version.
+Both local builds used rustc 1.100.1, unoptimized with line tables, on a
+shared arm64 macOS 27.2.1 machine. Other builds ran on the same host.
+
+```sh
+ATOLL_LOBBY_BASELINE=./step23-server cargo test -p atoll-server --test distros lobby_join_bursts -- --ignored --nocapture --test-threads=1
+```
+
+The probe saves a flat world with an 11-by-11 chunk area requested around spawn,
+publishes it through `MapStore::checkpoint_writable` and exports the same
+revision to both versions. Each burst gets a fresh process and cold packet
+cache. Startup and snapshot verification finish before measurement. The server
+uses view 6, simulation 3, offline loopback login and a 250-player limit.
+[Testkit clients](../../crates/atoll-wire/src/serverbound.rs) request view 4,
+report no known packs and connect from a separate process. The probe launches
+up to 50 bots together. At 200 bots it starts four groups 25 ms apart without
+waiting for earlier logins to complete. It never retries a failed connection.
+The bots remain at spawn and acknowledge terrain while the probe checks
+the final player count with a status ping. The operating system can cache files
+between runs.
+
+The latency sample starts immediately before each TCP connection and ends in
+the [socket reader](../../crates/atoll-testkit/src/session.rs) at the first
+chunk-batch finish. This includes configuration but excludes any client GPU
+work. The probe pools per-bot samples and uses nearest-rank percentiles. Ten
+single-client runs make the single-client p99 the slowest observed join.
+Three bursts each supply 150 samples at 50 bots and 600 at 200 bots.
+
+CPU is the server process's accumulated CPU time from just before launching
+the burst until all bots have received their initial position and first batch,
+divided by the total number of joins. A second reading includes two additional
+seconds of terrain delivery and ticking. Idle RSS is sampled one second after
+readiness. Loaded RSS is sampled with the second CPU reading. Both are means
+across launches. The per-player estimate divides the increase by the number
+of bots, so it includes shared terrain and packet allocations.
+
+### Published map results
+
+The complete step 24 run without a baseline kept every bot online at the
+population check in all 16 launches. The CPU columns give milliseconds per
+join, first through the initial position and batch, then through the extra
+two seconds. Memory columns are in MiB.
+
+| Bots | Median (ms) | p99 (ms) | CPU | CPU incl. 2 s | Idle RSS | Loaded RSS | RSS increase per bot |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 8.08 | 8.57 | 4.60 | 37.60 | 47.02 | 60.01 | 12.986 |
+| 50 | 89.09 | 97.53 | 1.73 | 3.23 | 47.01 | 83.59 | 0.732 |
+| 200 | 294.38 | 422.27 | 4.15 | 6.26 | 47.04 | 157.63 | 0.553 |
+
+The first paired run produced the following results on the same fixture
+recipe. Step 23 reset a connection during login in the first 200-bot burst.
+A repeat failed at the same point. The paired test stops on the first failure,
+so neither run yielded a complete 200-bot comparison on the exported map.
+
+| Step | Bots | Median (ms) | p99 (ms) | CPU | CPU incl. 2 s | Idle RSS | Loaded RSS | RSS increase per bot |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 23 | 1 | 34.18 | 307.23 | 25.90 | 141.20 | 45.15 | 81.10 | 35.950 |
+| 24 | 1 | 17.38 | 31.15 | 8.90 | 66.90 | 47.09 | 61.01 | 13.916 |
+| 23 | 50 | 245.68 | 348.92 | 30.93 | 58.93 | 45.13 | 174.96 | 2.597 |
+| 24 | 50 | 89.27 | 96.38 | 1.65 | 3.25 | 47.02 | 84.39 | 0.747 |
+
+At 50 bots the first pair spent about 95% less CPU per join through the
+initial batch and used 52% less loaded RSS. Idle RSS increased by 1.89 MiB.
+Wall time varied considerably under concurrent builds. In the second pair
+the 50-bot medians were 372.81 ms and 247.04 ms respectively, with 49.23
+and 3.02 ms CPU per join.
+
+### Additional stress runs
+
+An earlier stress variant launched all 200 sockets in a single scheduling
+turn. Two paired attempts ended in a connection reset during the 200-bot
+stage. The initial probe did not identify which version was serving the
+failed connection. A separate step 24 run of that unpaced variant completed
+three 200-bot bursts with all players online at the check. It measured
+525.27 ms median, 884.83 ms p99, 5.00 ms CPU per join and 161.48 MiB loaded
+RSS. Keep these observations separate from the paced comparison.
+
+For a direct 200-player comparison, a smaller fixture used the native
+checkpoint directory before catalog publication, requested just the central
+five-by-five chunks and allowed the empty terrain policy outside that area.
+The earlier probe ran a single unpaced burst at each size against both
+executables. It used the same first-batch timing and two-second RSS sampling.
+The single-client row has one observation per executable.
+
+| Step | Bots | Median (ms) | p99 (ms) | CPU ms per join | Idle RSS (MiB) | Loaded RSS (MiB) | Increase per bot (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 23 | 1 | 83.82 | 83.82 | 35.00 | 45.25 | 71.27 | 26.016 |
+| 24 | 1 | 115.20 | 115.20 | 23.00 | 47.19 | 60.69 | 13.500 |
+| 23 | 50 | 550.27 | 870.77 | 48.02 | 45.17 | 161.53 | 2.327 |
+| 24 | 50 | 227.81 | 245.52 | 3.26 | 47.11 | 60.91 | 0.276 |
+| 23 | 200 | 2,123.55 | 3,651.36 | 55.84 | 45.31 | 439.44 | 1.971 |
+| 24 | 200 | 1,779.97 | 1,971.70 | 5.93 | 47.20 | 160.95 | 0.569 |
+
+On this smaller fixture, 200-bot CPU per join fell by 89% and loaded RSS
+by 63%. The isolated single join took longer on step 24. These short burst
+observations exclude online authentication, real client rendering and
+sustained gameplay. The longer optimized Linux workload and tick targets
+belong to [step 30](../requirements/runtime.md#measurements-and-provisional-budgets).
+
+## Step 23 idle measurements
 
 The [testkit-backed probe](../../crates/atoll-server/tests/distros.rs) launches
 each child in a new directory with offline authentication on loopback and an

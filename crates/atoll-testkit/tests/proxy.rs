@@ -1,5 +1,8 @@
 //! Loopback Java sessions crossing a real proxy and the embedded server.
 
+#[path = "proxy/sanctions.rs"]
+mod sanctions;
+
 use std::{
     error::Error,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},

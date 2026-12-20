@@ -60,6 +60,9 @@ impl Weather {
         raining: bool,
         thundering: bool,
     ) {
+        if world.level.static_world.is_some() {
+            return;
+        }
         let was_raining = self.raining;
 
         self.clear_weather_time = clear_time;

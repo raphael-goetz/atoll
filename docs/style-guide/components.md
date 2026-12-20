@@ -8,12 +8,18 @@ Start with the task the user needs to complete. These pages describe the compone
 |---|---|---|
 | [Foundation](components/foundation.md) | Themes, type, the island mark, wordmark and icon set | `#foundation`, `#icons` |
 | [Controls](components/controls.md) | Buttons, form fields, choices, toggles, tabs and validation | `#controls` |
+| [Advanced forms](components/forms.md) | Dates, time, colors, file selection, tags, multiple choices, inline edits and error summaries | `#forms` |
 | [Display and feedback](components/display.md) | Cards, tags, badges, alerts, avatars, progress, empty states and loading states | `#display` |
 | [Tables and charts](components/data.md) | Tables, numeric readings, charts, sparklines and counters | `#data` |
+| [Network operations](components/network.md) | Player flow, instance health, load, uptime, queues and capacity | `#network` |
 | [Navigation](components/navigation.md) | App shell, navigation, breadcrumbs, pagination, steps and timelines | `#navigation` |
 | [Overlays and toasts](components/overlays.md) | Dialogs, drawers, confirmation, menus, command search and transient notices | `#overlays` |
 | [Panes](components/panes.md) | Editing code, issuing console commands and reading live logs | `#operations` |
+| [Content editors](components/editor.md) | Writing Markdown, reviewing revisions, inspecting JSON and editing configuration rows | `#editor` |
+| [Support and moderation](components/comms.md) | Conversations, ticket queues, reports, sanctions and notifications | `#comms` |
 | [Page sections](components/sections.md) | Heroes, feature rows, grids, marquees, media and page footers | `#sections` |
+| [Game maker](components/game.md) | Inventories, chat, HUD previews, player heads and game asset cards | `#game` |
+| [Motion and media](components/motion-and-media.md) | Reveals, edge blur, links, transitions, carousels, image inspection and video | `#motion` |
 
 ## Gallery
 

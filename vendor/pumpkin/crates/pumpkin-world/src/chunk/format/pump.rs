@@ -66,12 +66,17 @@ pub struct PumpFile {
 }
 
 impl PumpFile {
+    /// Inspect an existing native region without write access or a writable overlay.
+    pub fn open_read_only(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
+        let file = File::open(path).map_err(ChunkReadingError::IoError)?;
+        Self::from_file(path, region, Some(file), None)
+    }
+
     pub(crate) fn requires_upgrade(
         path: &Path,
         region: Vector2<i32>,
     ) -> Result<bool, ChunkReadingError> {
-        let file = File::open(path).map_err(ChunkReadingError::IoError)?;
-        let reader = Self::from_file(path, region, Some(file), None)?;
+        let reader = Self::open_read_only(path, region)?;
         for index in 0..CHUNK_COUNT {
             if let Some(raw) = reader.read_chunk(index)?
                 && Self::payload_requires_upgrade(&Self::decode_chunk(raw)?)?

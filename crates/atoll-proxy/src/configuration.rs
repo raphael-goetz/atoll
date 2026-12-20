@@ -11,12 +11,17 @@ use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use crate::{
     ProxyError,
+    control::Registration,
     placement::{Server, Target},
     revoked,
+    sanctions::Gate,
     transport::{Peer, Phase},
 };
 
 pub(super) struct Client {
+    // Start Configuration is already on the wire when an in-flight chat
+    // packet arrives. Defer feedback until play resumes, bounding the queue.
+    pub(super) pending_notice: Option<String>,
     pub(super) link: Peer,
     pub(super) state: ClientState,
     pub(super) limit: Duration,
@@ -30,14 +35,23 @@ impl Client {
     pub(super) async fn leave_play(
         &mut self,
         mut old: Option<&mut Server<'_>>,
+        gate: &Gate,
     ) -> Result<(), ProxyError> {
         self.link.send(switch::start_configuration()?).await?;
         timeout(self.limit, async {
             loop {
                 let frame = self.link.receive().await?;
-                match self.state.observe(&frame, true)? {
+                let kind = self.state.observe(&frame, true)?;
+                match kind {
                     ClientPacket::Acknowledged => break,
-                    ClientPacket::Chat | ClientPacket::ChatAck | ClientPacket::ChatSession => {
+                    ClientPacket::Chat
+                    | ClientPacket::ChatCommand(_)
+                    | ClientPacket::ChatAck
+                    | ClientPacket::ChatSession => {
+                        if let Some(reason) = gate.blocked(kind, self.state.locale()).await? {
+                            self.pending_notice = Some(reason);
+                            continue;
+                        }
                         if let Some(server) = &mut old
                             && server.send(frame).await.is_err()
                         {
@@ -73,21 +87,30 @@ impl Client {
         }
     }
 
-    pub(super) async fn configure(&mut self, target: &mut Target<'_>) -> Result<(), ProxyError> {
-        target.check()?;
+    pub(super) async fn configure(
+        &mut self,
+        target: &mut Target<'_>,
+        registration: &mut Registration,
+    ) -> Result<(), ProxyError> {
+        target.check().await?;
         tokio::select! {
             biased;
             () = revoked(&mut target.admission) => Err(ProxyError::Denied),
             result = async {
                 match &mut target.server {
-                    Some(server) => self.configure_backend(server).await,
-                    None => self.configure_limbo().await,
+                    Some(server) => self.configure_backend(server, &mut target.gate, registration).await,
+                    None => self.configure_limbo(&mut target.gate, registration).await,
                 }
             } => result,
         }
     }
 
-    async fn configure_backend(&mut self, server: &mut Server<'_>) -> Result<(), ProxyError> {
+    async fn configure_backend(
+        &mut self,
+        server: &mut Server<'_>,
+        gate: &mut Gate,
+        registration: &mut Registration,
+    ) -> Result<(), ProxyError> {
         // Preserve time for a fresh negotiation inside the initial login
         // deadline if the server stops responding after its opener.
         let deadline = Instant::now() + self.limit / 2;
@@ -156,12 +179,18 @@ impl Client {
         if !server.current() {
             return Err(ProxyError::Backend);
         }
+        gate.verify().await?;
         server.send(ack).await?;
         server.link.transition(Phase::Play)?;
-        self.join(server).await
+        self.join(server, gate, registration).await
     }
 
-    async fn join(&mut self, server: &mut Server<'_>) -> Result<(), ProxyError> {
+    async fn join(
+        &mut self,
+        server: &mut Server<'_>,
+        gate: &mut Gate,
+        registration: &mut Registration,
+    ) -> Result<(), ProxyError> {
         // Pumpkin admits the player before spawn_java_player queues Join Game.
         // A broadcast can win that race. Install the world first, then drain
         // those frames in order, within one deadline for the whole prelude.
@@ -196,6 +225,7 @@ impl Client {
         if let Some(registration) = self.state.play_registration()? {
             server.send(registration).await?;
         }
+        gate.arrive(registration, self.state.locale()).await?;
         self.link.send(login).await?;
         for packet in early {
             self.link.send(packet).await?;
@@ -233,11 +263,16 @@ impl Client {
         }
     }
 
-    async fn configure_limbo(&mut self) -> Result<(), ProxyError> {
+    async fn configure_limbo(
+        &mut self,
+        gate: &mut Gate,
+        registration: &mut Registration,
+    ) -> Result<(), ProxyError> {
         for packet in limbo::configuration()? {
             self.link.send(packet.clone()).await?;
         }
         self.finish(None).await?;
+        gate.arrive(registration, self.state.locale()).await?;
         self.spawn().await
     }
 

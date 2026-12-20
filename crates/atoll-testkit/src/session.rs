@@ -148,6 +148,8 @@ pub(super) async fn connect(
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
+    play.observe_chunks = options.observe_chunks;
+    let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
     let (actions, requests) = mpsc::channel(16);
@@ -168,6 +170,7 @@ pub(super) async fn connect(
         compression,
         entity_id,
         position,
+        first_batch,
         actions,
         events,
         task,
@@ -193,6 +196,8 @@ struct Play {
     yaw: f32,
     pitch: f32,
     loaded: bool,
+    observe_chunks: bool,
+    first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
 }
 
@@ -209,6 +214,8 @@ impl Play {
             yaw: 0.0,
             pitch: 0.0,
             loaded: false,
+            observe_chunks: false,
+            first_batch: watch::Sender::new(None),
             players: HashMap::new(),
         }
     }
@@ -228,7 +235,7 @@ impl Play {
             configure(reader, &mut self.writer).await?;
             let mut login_id = None;
             loop {
-                match decode_play(&reader.read().await?)? {
+                match self.decode(&reader.read().await?)? {
                     PlayPacket::Login { entity_id } if login_id.is_none() => {
                         login_id = Some(entity_id);
                     }
@@ -277,7 +284,7 @@ impl Play {
                     }
                 }
             };
-            match decode_play(&bytes)? {
+            match self.decode(&bytes)? {
                 PlayPacket::StartConfiguration => {
                     self.writer
                         .write(switch::configuration_acknowledged()?)
@@ -315,6 +322,16 @@ impl Play {
         Ok(())
     }
 
+    fn decode(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+        let packet = decode_play(bytes)?;
+        if matches!(packet, PlayPacket::Other)
+            && let Some(event) = super::terrain::observe(bytes, self.observe_chunks)?
+        {
+            self.emit(event);
+        }
+        Ok(packet)
+    }
+
     async fn receive(&mut self, packet: PlayPacket) -> Result<(), BotError> {
         match packet {
             PlayPacket::KeepAlive(id) => {
@@ -323,6 +340,10 @@ impl Play {
             }
             PlayPacket::Ping(id) => self.writer.write(serverbound::pong(id)?).await?,
             PlayPacket::ChunkBatchFinished => {
+                if self.first_batch.borrow().is_none() {
+                    self.first_batch
+                        .send_replace(Some(std::time::Instant::now()));
+                }
                 self.writer
                     .write(serverbound::chunk_batch_received()?)
                     .await?;

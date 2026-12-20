@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 
 use super::{Container, SectionLevel, SectionLink, SectionTitle};
+use crate::Reveal;
 
 /// A member's name and role with a decorative pixel portrait and optional profile links.
 #[component]
@@ -36,16 +37,22 @@ pub struct SectionStat {
 
 /// A full-width strip of figures. Empty data produces no landmark.
 #[component]
-pub fn StatsBand(label: String, stats: Vec<SectionStat>) -> Element {
+pub fn StatsBand(
+    label: String,
+    stats: Vec<SectionStat>,
+    #[props(default = true)] reveal: bool,
+) -> Element {
     rsx! {
         if !stats.is_empty() {
             section { class: "ui-stats-band", aria_label: label,
                 Container {
-                    dl {
-                        for stat in stats {
-                            div { key: "{stat.label}",
-                                dt { "{stat.label}" }
-                                dd { "{stat.value}" }
+                    Reveal { enabled: reveal,
+                        dl {
+                            for stat in stats {
+                                div { key: "{stat.label}",
+                                    dt { "{stat.label}" }
+                                    dd { "{stat.value}" }
+                                }
                             }
                         }
                     }
@@ -57,9 +64,15 @@ pub fn StatsBand(label: String, stats: Vec<SectionStat>) -> Element {
 
 /// A wrapping group of marks. Supply a visible name or alt text for each child.
 #[component]
-pub fn LogoWall(label: String, children: Element) -> Element {
+pub fn LogoWall(
+    label: String,
+    #[props(default = true)] reveal: bool,
+    children: Element,
+) -> Element {
     rsx! {
-        div { class: "ui-logo-wall", role: "group", aria_label: label, {children} }
+        div { role: "group", aria_label: label,
+            Reveal { class: "ui-logo-wall", enabled: reveal, stagger_ms: 50, {children} }
+        }
     }
 }
 
@@ -79,23 +92,26 @@ pub fn Footer(
     columns: Vec<FooterColumn>,
     legal: String,
     #[props(default = SectionLevel::H2)] level: SectionLevel,
+    #[props(default = true)] reveal: bool,
 ) -> Element {
     let mut columns = columns;
     columns.retain(|column| !column.links.is_empty());
     rsx! {
         footer { class: "ui-footer",
             Container {
-                div { class: "ui-footer-content",
-                    div { class: "ui-footer-brand", {brand} }
-                    if !columns.is_empty() {
-                        div { class: "ui-footer-columns",
-                            for column in columns {
-                                nav { key: "{column.heading}", aria_label: "{column.heading}",
-                                    SectionTitle { level, class: "ui-footer-heading", title: column.heading.clone() }
-                                    ul { role: "list",
-                                        for link in column.links {
-                                            li { key: "{link.href}",
-                                                a { href: link.href.clone(), "{link.label}" }
+                Reveal { enabled: reveal, stagger_ms: 50,
+                    div { class: "ui-footer-content",
+                        div { class: "ui-footer-brand", {brand} }
+                        if !columns.is_empty() {
+                            div { class: "ui-footer-columns",
+                                for column in columns {
+                                    nav { key: "{column.heading}", aria_label: "{column.heading}",
+                                        SectionTitle { level, class: "ui-footer-heading", title: column.heading.clone() }
+                                        ul { role: "list",
+                                            for link in column.links {
+                                                li { key: "{link.href}",
+                                                    a { href: link.href.clone(), "{link.label}" }
+                                                }
                                             }
                                         }
                                     }
@@ -103,8 +119,8 @@ pub fn Footer(
                             }
                         }
                     }
+                    p { class: "ui-footer-legal", "{legal}" }
                 }
-                p { class: "ui-footer-legal", "{legal}" }
             }
         }
     }
@@ -185,7 +201,7 @@ mod tests {
         assert!(html.contains("href=\"#island\""));
         assert!(html.contains("role=\"group\"") && html.contains("aria-label=\"Projects\""));
         assert!(html.contains("alt=\"Docks\""));
-        assert!(html.contains("class=\"ui-logo-wall\""));
+        assert!(html.contains("class=\"ui-reveal ui-logo-wall\""));
         assert!(CSS.contains(".ui-logo-wall { display:flex; flex-wrap:wrap"));
     }
 

@@ -169,6 +169,7 @@ struct Family(&'static str, &'static str, Glyph, fn() -> Element);
 const FAMILIES: &[Family] = &[
     Family("foundation", "Foundations", Glyph::Sun, FoundationGallery),
     Family("controls", "Controls", Glyph::Settings, ControlsGallery),
+    Family("forms", "Advanced forms", Glyph::Files, FormsGallery),
     Family(
         "display",
         "Display and feedback",
@@ -176,6 +177,7 @@ const FAMILIES: &[Family] = &[
         DisplayGallery,
     ),
     Family("data", "Tables and charts", Glyph::Overview, DataGallery),
+    Family("network", "Network views", Glyph::Servers, NetworkGallery),
     Family("navigation", "Navigation", Glyph::Menu, NavigationExamples),
     Family(
         "overlays",
@@ -189,7 +191,11 @@ const FAMILIES: &[Family] = &[
         Glyph::Terminal,
         PanesGallery,
     ),
+    Family("editor", "Content editors", Glyph::Files, EditorGallery),
+    Family("game", "Game maker", Glyph::Shield, GameGallery),
+    Family("comms", "Support & moderation", Glyph::Shield, CommsGallery),
     Family("sections", "Page sections", Glyph::Map, SectionsGallery),
+    Family("motion", "Motion and media", Glyph::Play, MotionGallery),
     Family("icons", "Icon set", Glyph::Box, IconGallery),
 ];
 
