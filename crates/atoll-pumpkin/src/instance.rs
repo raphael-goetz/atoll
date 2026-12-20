@@ -15,7 +15,23 @@ pub(crate) fn lock(root: &Path) -> Result<File, EngineError> {
         .create(true)
         .truncate(false)
         .open(root.join(".atoll.lock"))?;
-    match lease.try_lock() {
+    try_lease(lease, false)
+}
+
+/// Lock the directory inode itself so replacing a lock file cannot admit
+/// another writer. Readers need no write permissions or files in the source.
+#[cfg(unix)]
+pub(crate) fn lock_world(root: &Path, shared: bool) -> Result<File, EngineError> {
+    try_lease(File::open(root)?, shared)
+}
+
+fn try_lease(lease: File, shared: bool) -> Result<File, EngineError> {
+    let result = if shared {
+        lease.try_lock_shared()
+    } else {
+        lease.try_lock()
+    };
+    match result {
         Ok(()) => Ok(lease),
         Err(TryLockError::WouldBlock) => Err(EngineError::AlreadyRunning),
         Err(TryLockError::Error(error)) => Err(error.into()),

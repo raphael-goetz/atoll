@@ -39,6 +39,10 @@ impl ChunkListener {
     }
 
     pub fn fail_single_chunk_listeners(&self, pos: ChunkPos, error: &str) {
+        self.resolve_single(pos, Err(error));
+    }
+
+    pub(super) fn resolve_single(&self, pos: ChunkPos, result: Result<&SyncChunk, &str>) {
         let mut single = self
             .single
             .lock()
@@ -48,7 +52,7 @@ impl ChunkListener {
         while i < len {
             if single[i].0 == pos {
                 let (_, send) = single.remove(i);
-                let _ = send.send(Err(error.to_owned()));
+                let _ = send.send(result.cloned().map_err(str::to_owned));
                 len -= 1;
                 continue;
             }
@@ -81,24 +85,7 @@ impl ChunkListener {
     }
 
     pub fn process_new_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) {
-        {
-            let mut single = self
-                .single
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut i = 0;
-            let mut len = single.len();
-            while i < len {
-                if single[i].0 == pos {
-                    let (_, send) = single.remove(i);
-                    let _ = send.send(Ok(chunk.clone()));
-                    // log::debug!("single listener {i} send {pos:?}");
-                    len -= 1;
-                    continue;
-                }
-                i += 1;
-            }
-        }
+        self.resolve_single(pos, Ok(chunk));
         {
             let weak = Arc::downgrade(chunk);
             let mut global = self

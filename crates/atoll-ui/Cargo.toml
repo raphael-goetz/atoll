@@ -9,3 +9,23 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+gallery = []
+
+[dependencies]
+dioxus.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.3", features = ["futures"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Clipboard", "Document", "DomRect", "Element", "Event", "EventTarget", "FocusEvent",
+    "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement",
+    "KeyboardEvent", "Navigator", "Node", "NodeList", "ScrollIntoViewOptions",
+    "ScrollLogicalPosition", "Storage", "Window",
+] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+dioxus = { workspace = true, features = ["ssr"] }

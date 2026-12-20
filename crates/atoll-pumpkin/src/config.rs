@@ -63,6 +63,10 @@ impl ExecutorBudget {
 pub struct EngineConfig {
     /// Writable instance directory. Relative paths resolve from the launching directory.
     pub data_dir: PathBuf,
+    /// Storage for this world's files, independent of the writable instance state.
+    pub storage: crate::StorageConfig,
+    /// Time allowed for existing sessions to leave on a process stop signal.
+    pub drain_grace_seconds: u32,
     /// Per-instance worker counts. Defaults to one worker per pool.
     pub workers: ExecutorBudget,
     /// Runtime subsystem limits, fixed at construction.
@@ -96,6 +100,8 @@ impl Default for EngineConfig {
                 .map(|home| home.join(".atoll/server"))
                 .unwrap_or_default(),
             workers: ExecutorBudget::default(),
+            storage: crate::StorageConfig::default(),
+            drain_grace_seconds: 0,
             capabilities: crate::SubsystemCapabilities::default(),
             command_capacity: NonZeroU16::new(256).unwrap_or(NonZeroU16::MIN),
             bind_address: Ipv4Addr::LOCALHOST.into(),

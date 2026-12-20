@@ -1,0 +1,215 @@
+<section class="ui-pane" aria-label="Code · lobby.toml">
+<header class="ui-pane-bar">
+<h3>lobby.toml</h3>
+<span class="ui-pane-meta">TOML</span>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3">
+</path>
+</svg>Read only<label class="ui-pane-field">Find<input type="search" placeholder="Find text" value=""/>
+</label>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" aria-pressed="false">
+<span class="ui-btn-text">
+<span>Wrap</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M9 8h11v13H9zM5 16H4V3h11v1">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Copy</span>
+</span>
+</button>
+<span role="status" class="ui-pane-meta">
+</span>
+</header>
+<div class="ui-pane-body " data-wrap="false" tabindex="0" role="region" aria-label="lobby.toml">
+<pre id="config-ink">
+<span class="ui-line" id="config-line-1" tabindex="-1" data-active="false" data-match="false">
+<span class="ui-code-gutter" aria-hidden="true">1</span>
+<span style="color:var(--text);">capacity</span>
+<span style="color:var(--text);"> </span>
+<span style="color:var(--text);">=</span>
+<span style="color:var(--text);"> </span>
+<span style="color:var(--info);">64</span>
+</span>
+</pre>
+</div>
+</section>
+<section class="ui-pane" aria-label="Console · Lobby">
+<header class="ui-pane-bar">
+<h3>Console</h3>
+<label class="ui-pane-field">Find<input type="search" placeholder="Find text" value=""/>
+</label>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" aria-pressed="true">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12l5 5L20 6">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Wrap</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" disabled=true>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M9 8h11v13H9zM5 16H4V3h11v1">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Copy</span>
+</span>
+</button>
+<span role="status" class="ui-pane-meta">
+</span>
+</header>
+<div class="ui-console-target">
+<strong>Driftwood</strong>Lobby / Lobby · Preview<span class="ui-row ui-connection" role="status" aria-atomic="true">
+<span class="ui-status-pill" data-tone="success">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12l5 5L20 6">
+</path>
+</svg>Connected</span>
+</span>
+</div>
+<div class="ui-pane-body" tabindex="0" role="region" aria-label="Command history" data-wrap="true">No commands run</div>
+<footer class="ui-pane-foot">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3">
+</path>
+</svg>Read only. Running commands requires console access.</footer>
+</section>
+<section class="ui-pane" aria-label="Live logs · Lobby">
+<header class="ui-pane-bar">
+<h3>Live logs</h3>
+<span class="ui-row ui-connection" role="status" aria-atomic="true">
+<span class="ui-status-pill" data-tone="success">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12l5 5L20 6">
+</path>
+</svg>Connected</span>
+</span>
+<span class="ui-pane-meta">Driftwood · Preview · Lobby · UTC</span>
+</header>
+<div class="ui-pane-bar">
+<div class="ui-field" data-size="sm">
+<label for="stream-level">Level</label>
+<div class="ui-field-box" data-trailing="true">
+<select id="stream-level" name="stream-level" value="">
+<option value="" selected=true>All levels</option>
+<option value="Info">Info</option>
+<option value="Warning">Warning</option>
+<option value="Error">Error</option>
+</select>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 9l7 7 7-7">
+</path>
+</svg>
+</div>
+</div>
+<div class="ui-field" data-size="sm">
+<label for="stream-source">Source</label>
+<div class="ui-field-box" data-trailing="true">
+<select id="stream-source" name="stream-source" value="">
+<option value="" selected=true>All sources</option>
+</select>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 9l7 7 7-7">
+</path>
+</svg>
+</div>
+</div>
+<div class="ui-field" data-size="sm">
+<label for="stream-time-range">Time range</label>
+<div class="ui-field-box" data-trailing="true">
+<select id="stream-time-range" name="stream-time-range" value="0">
+<option value="0" selected=true>Retained history</option>
+<option value="300">Last 5 minutes</option>
+<option value="3600">Last hour</option>
+</select>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 9l7 7 7-7">
+</path>
+</svg>
+</div>
+</div>
+<label class="ui-pane-field">Find<input type="search" placeholder="Find text" value=""/>
+</label>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" aria-pressed="false">
+<span class="ui-btn-text">
+<span>Wrap</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" disabled=true>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M9 8h11v13H9zM5 16H4V3h11v1">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Copy</span>
+</span>
+</button>
+<span role="status" class="ui-pane-meta">
+</span>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" aria-pressed="true">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12l5 5L20 6">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Pause</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" aria-pressed="false">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M6 4l14 8-14 8z">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Follow</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" disabled=true>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Export</span>
+</span>
+</button>
+<span class="ui-pane-meta">Export requires separate permission.</span>
+</div>
+<div class="ui-pane-bar">Paused · 0 new<button class="ui-btn" type="button" data-size="sm" data-variant="neutral">
+<span class="ui-btn-text">
+<span>Jump to latest</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral">
+<span class="ui-btn-text">
+<span>Announce count</span>
+</span>
+</button>
+<span class="ui-sr-only" role="status">
+</span>
+</div>
+<div id="stream-records" class="ui-pane-body" tabindex="0" role="region" aria-label="Log records · UTC" aria-live="off" data-wrap="false">Waiting for records</div>
+<footer class="ui-pane-foot">
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" aria-pressed="false">
+<span class="ui-btn-text">
+<span>Text view</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" disabled=true>
+<span class="ui-btn-text">
+<span>Previous</span>
+</span>
+</button>
+<span class="ui-pane-meta">Page 1 of 1</span>
+<button class="ui-btn" type="button" data-size="sm" data-variant="neutral" disabled=true>
+<span class="ui-btn-text">
+<span>Next</span>
+</span>
+</button>
+</footer>
+</section>

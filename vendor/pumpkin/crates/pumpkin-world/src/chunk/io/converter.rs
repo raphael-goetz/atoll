@@ -296,6 +296,26 @@ pub fn convert_region(
     }
 }
 
+/// Check region formats and payload versions without opening sources for
+/// writing or decoding a legacy payload into an upgraded chunk.
+pub fn requires_conversion(
+    folder: &Path,
+    target: &ChunkConfig,
+) -> Result<bool, ChunkConversionError> {
+    let target = RegionFormat::from_config(target);
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if let Some((region, format)) = entry.file_name().to_str().and_then(parse_region_file_name)
+            && (format != target
+                || (format == RegionFormat::Pump
+                    && PumpFile::requires_upgrade(&entry.path(), region)?))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
     payload.starts_with(&PUMP_CHUNK_MAGIC)
         && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
@@ -856,6 +876,38 @@ mod tests {
             ))
         ));
         assert!(mca_path.exists());
+    }
+
+    #[test]
+    fn preflight_detects_old_data_versions_inside_current_pump_regions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::chunk::format::anvil::WORLD_DATA_VERSION;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        for version in [WORLD_DATA_VERSION, WORLD_DATA_VERSION - 1] {
+            let mut terrain = ChunkData::empty(0, 0).internal_to_pump_bytes()?.to_vec();
+            terrain[5..9].copy_from_slice(&version.to_be_bytes());
+            let mut root = NbtCompound::new();
+            root.put_int("DataVersion", version);
+            let named = pumpkin_nbt::Nbt::from(root.clone()).write();
+            let unnamed = pumpkin_nbt::Nbt::from(root).write_unnamed();
+            for payload in [Bytes::from(terrain), named, unnamed] {
+                let dir = TempDir::new()?;
+                let pos = Vector2::new(0, 0);
+                let path = dir.path().join(PumpFile::file_name(pos));
+                let mut file = PumpFile::open(&path, pos)?;
+                file.stage_chunk(0, PumpFile::encode_chunk(payload, &())?);
+                file.flush(true)?;
+                drop(file);
+                let before = std::fs::read(&path)?;
+                assert_eq!(
+                    requires_conversion(dir.path(), &ChunkConfig::Pump)?,
+                    version != WORLD_DATA_VERSION
+                );
+                assert_eq!(std::fs::read(&path)?, before);
+            }
+        }
+        Ok(())
     }
 
     #[test]

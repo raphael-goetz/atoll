@@ -16,6 +16,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 uuid.workspace = true
 
 [dev-dependencies]
+blake3.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

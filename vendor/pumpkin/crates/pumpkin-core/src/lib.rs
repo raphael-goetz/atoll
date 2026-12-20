@@ -266,6 +266,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
+                let _writes = server.player_data_storage.writes.lock().await;
                 player.remove().await;
                 player.save_on_disconnect(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
@@ -687,6 +688,7 @@ impl PumpkinServer {
     pub async fn shutdown(&self, tasks: &TaskTracker) -> Result<(), ShutdownError> {
         self.server.close_admission();
         self.server.stop_ticker().await;
+        let writes = self.server.player_data_storage.writes.lock().await;
         let mut result = self
             .server
             .player_data_storage
@@ -706,6 +708,7 @@ impl PumpkinServer {
             result = result.and(Err(ShutdownError::save("advancements", e)));
         }
 
+        drop(writes);
         let kick_message = TextComponent::text("Server stopped");
         for player in self.server.get_all_players() {
             player.kick(DisconnectReason::Shutdown, &kick_message);
@@ -715,6 +718,17 @@ impl PumpkinServer {
 
         tasks.close();
         tasks.wait().await;
+        if self
+            .server
+            .player_data_storage
+            .failed
+            .load(Ordering::Acquire)
+        {
+            result = result.and(Err(ShutdownError::save(
+                "players",
+                "background or disconnect save failed",
+            )));
+        }
 
         result = result.and(self.unload_plugins().await);
         result.and(self.server.shutdown_result().await)
@@ -841,6 +855,7 @@ impl PumpkinServer {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
+                        let _writes = server.player_data_storage.writes.lock().await;
                         player.remove().await;
                         player.save_on_disconnect(&server).await;
                         server.remove_player(&player);

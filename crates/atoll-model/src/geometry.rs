@@ -69,6 +69,9 @@ pub struct Face {
     pub rotation: u16,
     /// Zero-based index in the texture table, absent for an unresolved reference.
     pub texture: Option<usize>,
+    /// The editor left this side unpainted. Distinct from a broken slot index.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unassigned: bool,
 }
 
 /// Named attachment point in bone space.
@@ -255,6 +258,8 @@ pub(crate) fn cube(
                 uv,
                 rotation,
                 texture,
+                unassigned: texture.is_none()
+                    && face.is_none_or(|face| face.texture == Value::Bool(false)),
             },
         );
     }
@@ -352,6 +357,7 @@ mod tests {
                 uv: [8.0, 1.0, 3.0, 7.0],
                 rotation: 270,
                 texture: Some(1),
+                unassigned: false,
             }
         );
         assert!(report.diagnostics.is_empty());

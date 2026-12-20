@@ -33,7 +33,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
 | 17 | Proxy v0 | `atoll-proxy` does handshake, online-mode auth, encryption, compression and Velocity-modern forwarding to `atoll-server`, using the live backend list | 8, 14 | ⬜ |
 | 18 | Switching and fallback | Server switching, lobby fallback on kick or crash, and a built-in limbo when no backend is free | 17 | ⬜ |
-| 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | ⬜ |
+| 19 | Studio v0 | Dioxus Studio with the style guide, login and a live network overview | 13 | 🔄 |
 | 20 | M2 demo | `atoll up` starts control, node, proxy, a lobby, Studio and MCP; an end-to-end test sees a bot join through the proxy and appear in Studio and over MCP | 11–19 | ⬜ |
 
 ## Phase 3: Distros and engine hooks (M3 "lean servers")
@@ -41,7 +41,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ✅ |
-| 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ⬜ |
+| 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ✅ |
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ⬜ |
 | 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ⬜ |
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ⬜ |
@@ -71,7 +71,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 41 | Blockbench import | `.bbmodel` to model IR with hierarchy, cubes, UVs, textures and animations; a reference model corpus imports; unsupported features are reported | 31 | ✅ |
-| 42 | Model baking | Bones become item models and atlases in the pack | 33, 41 | ⬜ |
+| 42 | Model baking | Bones become item models and atlases in the pack | 33, 41 | ✅ |
 | 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | ⬜ |
 | 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | ⬜ |
 | 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ⬜ |
@@ -102,7 +102,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 61 | Kraken core | Schemas, content identity, append-only revisions, canonical digests | 9 | ✅ |
 | 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ✅ |
-| 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ⬜ |
+| 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ✅ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |
 | 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ⬜ |
 | 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ⬜ |
