@@ -42,7 +42,7 @@ exact network in `X-Atoll-Scope`. Bind the non-secret credential IDs with
 The host rejects node bearers on all other HTTP routes, including discovery.
 Operators inspect samples with `node.health` under `network.read`.
 
-Only `POST /v1/operations/auth.login` accepts an anonymous invocation.
+Only `POST /v1/operations/auth.login` accepts an anonymous management invocation.
 Plan with the handle, password and optional second factor in `input`, then
 apply with the identical input and the returned plan ID. For native callers
 without Origin, the applied result contains a one-time session secret.
@@ -102,6 +102,49 @@ The default request budget is 256 KiB of JSON, 240 requests per minute
 with continuous refill and 16 concurrent requests or streams per subject.
 Discovery and top-level lists default to 100 items per page. Hosts can
 override these defaults with `Api::with_limits`.
+
+Each discovery descriptor includes full input and output JSON Schemas.
+The [discovery regression test](../../crates/atoll-api/tests/operations.rs)
+requires every default-size `GET /v1/operations` page for an owner to stay
+under **512 KiB (524,288 bytes)** of uncompressed JSON, including the
+envelope and cursor. This per-page budget leaves room for richer schemas
+as the catalog grows across pages. Only CI enforces this budget.
+Run `cargo test -p atoll-api --test operations discover -- --nocapture`
+to see page sizes and separate totals for input and output schemas.
+
+## Publish and download packs
+
+The [build worker](../../crates/atoll-pack/README.md#build-and-stage) stages
+a verified stack in the publisher's scope. Use the normal operation envelope
+for these [registry calls](../../crates/atoll-ops/src/packs.rs). A selection
+contains `release` (a typed release ID) and optional `target` (defaults to
+`java-26.4.1`). The `java-1.21.4` fixture is a compiler target only.
+
+| Operation | Grant | Input and result |
+| --- | --- | --- |
+| `pack.publish` | `content.publish` | Plan and apply a selection. The reviewed ZIPs become public together. Manifest and registry bytes remain private. |
+| `pack.list` | `content.read` | Pass `{}` for published packs grouped by release and target in this scope. |
+| `pack.delivery` | `content.read` | Pass a selection for ordered URLs, lengths, BLAKE3 digests, Java SHA-1 hashes, dependencies, required flags and fresh per-push UUIDs. |
+
+Java clients fetch `GET /packs/{digest}.zip` without credentials. A digest
+is 64 lowercase hexadecimal digits. Only published ZIPs resolve. Responses
+use `application/zip`, a strong quoted ETag and one year of public immutable
+caching. `HEAD` returns metadata. `If-None-Match` can return 304. A single
+byte range supports closed, open-ended and suffix requests with 206 or 416.
+Multipart requests and stale `If-Range` validators get the complete ZIP.
+
+The [API host](../../crates/atoll-api/src/lib.rs) advertises its configured
+origin by default. Set `Api::with_pack_host` with a parsed `PublicBaseUrl`
+and `packs::PackLimits` to override it. A reverse proxy must strip any
+configured path prefix before routing to `/packs/`. Use a reachable HTTP(S)
+base without credentials, query or fragment. The default local base is
+`http://localhost:8080`. No request header selects a download host.
+
+The public host allows 16 concurrent lookups or streams and 120 requests per
+minute per socket peer, with continuous refill. Saturation returns 503 and
+peer throttling returns 429. Supply socket connect info on the listener.
+Clients behind the same reverse proxy share its budget. Listeners without
+connect info share one budget across all peers.
 
 ## Follow a job
 

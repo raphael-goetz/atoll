@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction};
-use atoll_types::{AccountId, ApiError, ContentId, ErrorCode, NetworkId, ReleaseId, Timestamp};
+use atoll_types::{
+    AccountId, ApiError, ContentId, ErrorCode, NetworkId, ReleaseId, Timestamp, TokenId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -43,7 +45,7 @@ fn hash(value: impl Serialize) -> atoll_store::Result<BlobId> {
     Ok(BlobId::digest(&canonical_json(&value)?))
 }
 
-fn candidate(
+pub(crate) fn candidate(
     tx: &impl ReadTransaction,
     network: NetworkId,
     digest: BlobId,
@@ -85,6 +87,7 @@ fn resolve_changes(
     network: NetworkId,
     item: &Draft,
     head: Option<&ReleaseManifest>,
+    pending: &Content,
 ) -> atoll_store::Result<Content> {
     let changes = rebase(tx, network, item, head, &[])?;
     let mut pins: BTreeMap<_, _> = head
@@ -104,12 +107,361 @@ fn resolve_changes(
             }
         }
     }
-    graph::resolve(tx, network, pins, &removed)
+    graph::resolve(tx, network, pins, &removed, pending)
 }
 
 enum Inputs {
     Changes(Content),
     Retained(Box<ReleaseManifest>),
+}
+
+// Provisional rows have no globally allocated revision until publication.
+// A concurrent save must invalidate the proposal, even when both branches
+// would otherwise use the same (id, revision) pair.
+fn check_pending(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    env: &Environment,
+    pending: &Content,
+) -> Result<()> {
+    if !pending.is_empty() && item.base != env.active {
+        let load = |id| release(tx, network, id);
+        let base = item.base.map(load).transpose()?;
+        let current = env.active.map(load).transpose()?;
+        for id in pending.keys() {
+            if base.as_ref().and_then(|m| m.content.get(id))
+                != current.as_ref().and_then(|m| m.content.get(id))
+            {
+                return Err(conflict(
+                    "release changed a staged entry, refresh the draft",
+                ));
+            }
+        }
+    }
+    for (&id, row) in pending {
+        let head = storage::lookup(tx, network, id, None)?;
+        if row.id != id
+            || tx
+                .get(storage::KEYS, &(network, row.key.clone()))?
+                .is_some_and(|existing| existing.value != id)
+            || row.parent.unwrap_or_default().checked_add(1) != Some(row.revision)
+            || head.as_ref().map(|r| r.revision) != row.parent
+            || head.as_ref().is_some_and(|r| r.tombstone)
+            || item.changes.get(&id) != Some(&(!row.tombstone).then_some(row.reference()))
+        {
+            return Err(conflict("staged revision changed, refresh the draft"));
+        }
+    }
+    Ok(())
+}
+
+fn inputs(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    expected: u64,
+    pending: &Content,
+    json_only: bool,
+) -> Result<(Environment, Inputs)> {
+    item.check_version(expected)?;
+    let env = environment(tx, network, &item.environment)?;
+    if item.status == DraftStatus::ChangesRequested
+        && let Some(digest) = item.candidate
+        && check_target(&candidate(tx, network, digest)?, &env).is_ok()
+    {
+        return Err(conflict("resolve requested changes before resubmitting"));
+    }
+    check_pending(tx, network, item, &env, pending)?;
+    let inputs = match item.kind {
+        ReleaseKind::Changes => {
+            let head = env.active.map(|id| release(tx, network, id)).transpose()?;
+            if json_only
+                && head.as_ref().is_some_and(|m| {
+                    !m.artifacts.is_empty() || m.compatibility != crate::Compatibility::default()
+                })
+            {
+                return Err(invalid("provide an explicit build for compiled content"));
+            }
+            Inputs::Changes(resolve_changes(tx, network, item, head.as_ref(), pending)?)
+        }
+        ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) => {
+            if env.active == Some(source) {
+                return Err(conflict("source is already active"));
+            }
+            Inputs::Retained(Box::new(release(tx, network, source)?))
+        }
+    };
+    Ok((env, inputs))
+}
+
+fn candidate_digest(
+    network: NetworkId,
+    item: &Draft,
+    env: &Environment,
+    manifest: &ReleaseManifest,
+    pending: &Content,
+) -> Result<BlobId> {
+    let identity = (
+        "kraken.candidate.v1",
+        network,
+        item.id,
+        item.edit_version,
+        item.kind,
+        env,
+        manifest.release,
+        manifest.digest,
+    );
+    // Preserve the digest of existing candidates. For pending edits, bind even
+    // the tombstone metadata that is absent from the published content graph.
+    Ok(if pending.is_empty() {
+        hash(identity)?
+    } else {
+        hash((identity, item.author, item.agent, pending))?
+    })
+}
+
+fn build_candidate(
+    network: NetworkId,
+    item: &Draft,
+    env: &Environment,
+    inputs: Inputs,
+    pending: &Content,
+    build: impl FnOnce(&Content) -> Result<BuildOutput>,
+) -> Result<Candidate> {
+    let (content, artifacts, compatibility, digest) = match inputs {
+        Inputs::Changes(content) => {
+            let BuildOutput {
+                artifacts,
+                compatibility,
+            } = build(&content)?;
+            if !valid_id(&compatibility.compiler) || artifacts.keys().any(|name| !valid_id(name)) {
+                return Err(invalid("provide a compiler identity and named artifacts"));
+            }
+            let digest = hash(("kraken.snapshot.v1", &content, &artifacts, &compatibility))?;
+            (content, artifacts, compatibility, digest)
+        }
+        Inputs::Retained(source) => (
+            source.content,
+            source.artifacts,
+            source.compatibility,
+            source.digest,
+        ),
+    };
+    env.check(&compatibility)?;
+    let manifest = ReleaseManifest {
+        release: ReleaseId::generate(),
+        environment: env.name.clone(),
+        generation: env
+            .generation
+            .checked_add(1)
+            .ok_or(atoll_store::Error::Exhausted)?,
+        parent: env.active,
+        content,
+        artifacts,
+        compatibility,
+        digest,
+    };
+
+    Ok(Candidate {
+        draft: item.id,
+        edit_version: item.edit_version,
+        settings_version: env.settings_version,
+        digest: candidate_digest(network, item, env, &manifest, pending)?,
+        manifest,
+    })
+}
+
+pub(crate) fn submission(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    expected: u64,
+    pending: &Content,
+) -> Result<Candidate> {
+    let (env, inputs) = inputs(tx, network, item, expected, pending, true)?;
+    build_candidate(network, item, &env, inputs, pending, |_| {
+        Ok(BuildOutput::default())
+    })
+}
+
+pub(crate) fn check_submission(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    proposal: &Candidate,
+    env: &Environment,
+) -> Result<()> {
+    item.check_version(proposal.edit_version)?;
+    check_target(proposal, env)?;
+    let pending = crate::operations::pending(tx, network, item.id)?;
+    check_pending(tx, network, item, env, &pending)?;
+    if candidate_digest(network, item, env, &proposal.manifest, &pending)? != proposal.digest {
+        return Err(conflict("submission changed, request a new review"));
+    }
+    Ok(())
+}
+
+pub(crate) fn submit(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    original: &Draft,
+    proposal: &Candidate,
+) -> Result<Draft> {
+    let mut item = draft(tx, network, original.id)?;
+    if item.candidate != original.candidate
+        || (item.status == DraftStatus::ChangesRequested
+            && original.status != DraftStatus::ChangesRequested)
+    {
+        return Err(conflict("submission changed during build"));
+    }
+    let env = environment(tx, network, &item.environment)?;
+    check_submission(tx, network, &item, proposal, &env)?;
+    for output in proposal.manifest.outputs() {
+        storage::retain(tx, network, output)?;
+    }
+    tx.put(CANDIDATES, &(network, proposal.digest), proposal, Some(0))?;
+    item.candidate = Some(proposal.digest);
+    item.status = item.evaluate(env.settings.review);
+    tx.put(DRAFTS, &(network, item.id), &item, None)?;
+    Ok(item)
+}
+
+pub(crate) fn reviewed(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    digest: BlobId,
+    reviewer: AccountId,
+    agent: Option<TokenId>,
+    decision: ReviewDecision,
+) -> Result<Draft> {
+    if agent.is_some() && !matches!(decision, ReviewDecision::Comment(_)) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "a human reviewer is required",
+        ));
+    }
+    if let ReviewDecision::Comment(text) | ReviewDecision::RequestChanges(text) = &decision
+        && text.trim().is_empty()
+    {
+        return Err(invalid("provide review text"));
+    }
+    check_candidate(item, digest)?;
+    let proposal = candidate(tx, network, digest)?;
+    let env = environment(tx, network, &item.environment)?;
+    check_submission(tx, network, item, &proposal, &env)?;
+    let policy = env.settings.review;
+    if decision == ReviewDecision::Approve
+        && policy.exclude_author
+        && (reviewer == item.author || reviewer == item.content_author)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "an independent reviewer must approve",
+        ));
+    }
+    let mut item = item.clone();
+    item.reviews.push(Review {
+        candidate: digest,
+        reviewer,
+        agent,
+        decision,
+        at: Timestamp::now(),
+    });
+    item.status = item.evaluate(policy);
+    Ok(item)
+}
+
+fn check_approved(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    proposal: &Candidate,
+    env: &Environment,
+) -> Result<()> {
+    check_candidate(item, proposal.digest)?;
+    if proposal.manifest.parent != env.active && item.kind == ReleaseKind::Changes {
+        // Report overlapping identities when the target changed since review.
+        let head = env.active.map(|id| release(tx, network, id)).transpose()?;
+        rebase(tx, network, item, head.as_ref(), &[])?;
+    }
+    check_submission(tx, network, item, proposal, env)?;
+    if item.evaluate(env.settings.review) != DraftStatus::Approved {
+        return Err(conflict("approval required before publication"));
+    }
+    Ok(())
+}
+
+pub(crate) fn approved(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    digest: BlobId,
+) -> Result<Candidate> {
+    check_candidate(item, digest)?;
+    let proposal = candidate(tx, network, digest)?;
+    let env = environment(tx, network, &item.environment)?;
+    check_approved(tx, network, item, &proposal, &env)?;
+    Ok(proposal)
+}
+
+pub(crate) fn commit(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    item: &Draft,
+    proposal: &Candidate,
+    publisher: AccountId,
+) -> Result<()> {
+    let mut current = draft(tx, network, item.id)?;
+    if current != *item {
+        return Err(conflict("draft or review changed before publication"));
+    }
+    let mut all = environments(tx, network)?;
+    let env = all
+        .get_mut(&item.environment)
+        .ok_or_else(unknown_environment)?;
+    check_approved(tx, network, item, proposal, env)?;
+    crate::operations::materialize(tx, network, item)?;
+    let manifest = &proposal.manifest;
+    let release = manifest.release;
+    let audit = ReleaseAudit {
+        network,
+        release,
+        environment: env.name.clone(),
+        generation: manifest.generation,
+        draft: item.id,
+        candidate: proposal.digest,
+        policy: item.policy(env.settings.review),
+        kind: item.kind,
+        author: item.author,
+        content_author: item.content_author,
+        approvers: item.votes().0,
+        publisher,
+        at: Timestamp::now(),
+    };
+    tx.put(RELEASES, &(network, release), manifest, Some(0))?;
+    tx.put(
+        crate::release::GENERATIONS,
+        &(network, env.name.clone(), manifest.generation),
+        &release,
+        Some(0),
+    )?;
+    env.active = Some(release);
+    env.generation = manifest.generation;
+    tx.put(ENVIRONMENTS, &network, &all, None)?;
+    current.status = DraftStatus::Published(release);
+    tx.put(DRAFTS, &(network, item.id), &current, None)?;
+    tx.append(
+        "kraken.release.published",
+        json!({
+            "network": network, "release": release, "environment": manifest.environment,
+            "generation": manifest.generation, "digest": manifest.digest,
+        }),
+    )?;
+    tx.put(AUDIT, &(network, release), &audit, Some(0))?;
+
+    Ok(())
 }
 
 impl<S: Storage> Kraken<S> {
@@ -145,115 +497,20 @@ impl<S: Storage> Kraken<S> {
         build: impl FnOnce(&Content) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
         let network = self.network;
-        let (original, env, inputs) = self.store.read(|tx| {
+        let (item, env, inputs, pending) = self.store.read(|tx| {
             let item = draft(tx, network, id)?;
-            item.check_version(expected)?;
-            let env = environment(tx, network, &item.environment)?;
-            if item.status == DraftStatus::ChangesRequested
-                && let Some(digest) = item.candidate
-                && check_target(&candidate(tx, network, digest)?, &env).is_ok()
-            {
-                return Err(conflict("resolve requested changes before resubmitting").into());
-            }
-            let inputs = match item.kind {
-                ReleaseKind::Changes => {
-                    let head = env.active.map(|id| release(tx, network, id)).transpose()?;
-                    if json_only
-                        && head.as_ref().is_some_and(|m| {
-                            !m.artifacts.is_empty()
-                                || m.compatibility != crate::Compatibility::default()
-                        })
-                    {
-                        return Err(
-                            invalid("provide an explicit build for compiled content").into()
-                        );
-                    }
-                    Inputs::Changes(resolve_changes(tx, network, &item, head.as_ref())?)
-                }
-                ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) => {
-                    if env.active == Some(source) {
-                        return Err(conflict("source is already active").into());
-                    }
-                    Inputs::Retained(Box::new(release(tx, network, source)?))
-                }
-            };
-            Ok((item, env, inputs))
+            let pending = crate::operations::pending(tx, network, item.id)?;
+            let (env, inputs) = inputs(tx, network, &item, expected, &pending, json_only)?;
+            Ok((item, env, inputs, pending))
         })?;
-        let (content, artifacts, compatibility, digest) = match inputs {
-            Inputs::Changes(content) => {
-                let BuildOutput {
-                    artifacts,
-                    compatibility,
-                } = build(&content)?;
-                if !valid_id(&compatibility.compiler)
-                    || artifacts.keys().any(|name| !valid_id(name))
-                {
-                    return Err(invalid("provide a compiler identity and named artifacts"));
-                }
-                let digest = hash(("kraken.snapshot.v1", &content, &artifacts, &compatibility))?;
-                (content, artifacts, compatibility, digest)
-            }
-            Inputs::Retained(source) => (
-                source.content,
-                source.artifacts,
-                source.compatibility,
-                source.digest,
-            ),
-        };
-        env.check(&compatibility)?;
-        let manifest = ReleaseManifest {
-            release: ReleaseId::generate(),
-            environment: env.name.clone(),
-            generation: env
-                .generation
-                .checked_add(1)
-                .ok_or(atoll_store::Error::Exhausted)?,
-            parent: env.active,
-            content,
-            artifacts,
-            compatibility,
-            digest,
-        };
-        self.verify(&manifest)?;
-        let proposal = Candidate {
-            draft: id,
-            edit_version: expected,
-            settings_version: env.settings_version,
-            digest: hash((
-                "kraken.candidate.v1",
-                network,
-                id,
-                expected,
-                original.kind,
-                &env,
-                manifest.release,
-                digest,
-            ))?,
-            manifest,
-        };
-        self.store.write(|tx| {
-            let mut item = draft(tx, network, id)?;
-            item.check_version(expected)?;
-            if item.candidate != original.candidate
-                || (item.status == DraftStatus::ChangesRequested
-                    && original.status != DraftStatus::ChangesRequested)
-            {
-                return Err(conflict("submission changed during build").into());
-            }
-            check_target(&proposal, &environment(tx, network, &item.environment)?)?;
-            for output in proposal.manifest.outputs() {
-                storage::retain(tx, network, output)?;
-            }
-            tx.put(CANDIDATES, &(network, proposal.digest), &proposal, Some(0))?;
-            item.candidate = Some(proposal.digest);
-            item.status = item.evaluate(env.settings.review);
-            tx.put(DRAFTS, &(network, id), &item, None)?;
-            Ok(())
-        })?;
+        let proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
+        self.verify(&proposal.manifest)?;
+        self.store
+            .write(|tx| Ok(submit(tx, network, &item, &proposal)?))?;
         Ok(proposal)
     }
 
-    fn verify(&self, manifest: &ReleaseManifest) -> Result<()> {
+    pub(crate) fn verify(&self, manifest: &ReleaseManifest) -> Result<()> {
         let mut verified = HashSet::new();
         for address in manifest
             .outputs()
@@ -277,39 +534,12 @@ impl<S: Storage> Kraken<S> {
         reviewer: AccountId,
         decision: ReviewDecision,
     ) -> Result<Draft> {
-        if let ReviewDecision::Comment(text) | ReviewDecision::RequestChanges(text) = &decision
-            && text.trim().is_empty()
-        {
-            return Err(invalid("provide review text"));
-        }
         let network = self.network;
         Ok(self.store.write(|tx| {
-            let mut item = draft(tx, network, id)?;
-            check_candidate(&item, digest)?;
-            let proposal = candidate(tx, network, digest)?;
-            item.check_version(proposal.edit_version)?;
-            let env = environment(tx, network, &item.environment)?;
-            check_target(&proposal, &env)?;
-            let policy = env.settings.review;
-            if decision == ReviewDecision::Approve
-                && policy.exclude_author
-                && (reviewer == item.author || reviewer == item.content_author)
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Forbidden,
-                    "an independent reviewer must approve",
-                )
-                .into());
-            }
-            item.reviews.push(Review {
-                candidate: digest,
-                reviewer,
-                decision,
-                at: Timestamp::now(),
-            });
-            item.status = item.evaluate(policy);
-            tx.put(DRAFTS, &(network, id), &item, None)?;
-            Ok(item)
+            let item = draft(tx, network, id)?;
+            let saved = reviewed(tx, network, &item, digest, reviewer, None, decision)?;
+            tx.put(DRAFTS, &(network, id), &saved, None)?;
+            Ok(saved)
         })?)
     }
 
@@ -338,63 +568,12 @@ impl<S: Storage> Kraken<S> {
         // inside the transaction, including votes cast during verification.
         self.verify(&proposal.manifest)?;
         let result = self.store.write(|tx| {
-            let mut item = draft(tx, network, id)?;
+            let item = draft(tx, network, id)?;
             check_candidate(&item, digest)?;
             if let DraftStatus::Published(release) = item.status {
                 return Ok(Some(release));
             }
-            item.check_version(proposal.edit_version)?;
-            let mut all = environments(tx, network)?;
-            let env = all
-                .get_mut(&item.environment)
-                .ok_or_else(unknown_environment)?;
-            if proposal.manifest.parent != env.active && item.kind == ReleaseKind::Changes {
-                // Return every overlapping identity even when the head moved
-                // between submission and the final generation comparison.
-                let head = env.active.map(|id| release(tx, network, id)).transpose()?;
-                rebase(tx, network, &item, head.as_ref(), &[])?;
-            }
-            check_target(&proposal, env)?;
-            if item.evaluate(env.settings.review) != DraftStatus::Approved {
-                return Err(conflict("approval required before publication").into());
-            }
-            let manifest = &proposal.manifest;
-            let release = manifest.release;
-            let audit = ReleaseAudit {
-                network,
-                release,
-                environment: env.name.clone(),
-                generation: manifest.generation,
-                draft: id,
-                candidate: digest,
-                policy: env.settings.review,
-                kind: item.kind,
-                author: item.author,
-                content_author: item.content_author,
-                approvers: item.votes().0,
-                publisher,
-                at: Timestamp::now(),
-            };
-            tx.put(RELEASES, &(network, release), manifest, Some(0))?;
-            tx.put(
-                crate::release::GENERATIONS,
-                &(network, env.name.clone(), manifest.generation),
-                &release,
-                Some(0),
-            )?;
-            env.active = Some(release);
-            env.generation = manifest.generation;
-            tx.put(ENVIRONMENTS, &network, &all, None)?;
-            item.status = DraftStatus::Published(release);
-            tx.put(DRAFTS, &(network, id), &item, None)?;
-            tx.append(
-                "kraken.release.published",
-                json!({
-                    "network": network, "release": release, "environment": manifest.environment,
-                    "generation": manifest.generation, "digest": manifest.digest,
-                }),
-            )?;
-            tx.put(AUDIT, &(network, release), &audit, Some(0))?;
+            commit(tx, network, &item, &proposal, publisher)?;
             Ok(None)
         })?;
         match result {
@@ -408,5 +587,132 @@ impl<S: Storage> Kraken<S> {
             return Err(conflict("draft already published by another account"));
         }
         self.release(release)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_store::Store;
+
+    #[test]
+    fn delegated_drafts_require_a_vote_even_under_solo_policy()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(Store::open(dir.path())?, network);
+        let author = AccountId::generate();
+        let agent = TokenId::generate();
+        let open = || {
+            cms.store.write(|tx| {
+                let item = crate::draft::open(
+                    tx,
+                    network,
+                    "dev",
+                    "Copy",
+                    author,
+                    Some(agent),
+                    ReleaseKind::Changes,
+                )?;
+                crate::draft::insert(tx, network, &item)?;
+                Ok(item.id)
+            })
+        };
+
+        cms.register_schema(crate::Schema::new("card", 1, json!({"type":"string"})))?;
+        let card = cms.create("hub:card".parse()?, "card", 1, json!("first"))?;
+        let id = open()?;
+        let raw_edit = [crate::DraftEdit::Pin(card.reference())];
+        assert_eq!(
+            cms.save_draft(id, 0, &raw_edit).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        let proposal = cms.submit_draft(id, 0)?;
+        assert_eq!(cms.draft(id)?.status, DraftStatus::InReview);
+        cms.store.read(|tx| {
+            let item = draft(tx, network, id)?;
+            let decide = |decision| {
+                reviewed(
+                    tx,
+                    network,
+                    &item,
+                    proposal.digest,
+                    author,
+                    Some(agent),
+                    decision,
+                )
+            };
+            assert_eq!(
+                decide(ReviewDecision::Approve).unwrap_err().code,
+                ErrorCode::Forbidden
+            );
+            let discussion = decide(ReviewDecision::Comment("Ready for review".into()))?;
+            assert_eq!(discussion.reviews[0].agent, Some(agent));
+            assert_eq!(discussion.status, DraftStatus::InReview);
+            Ok(())
+        })?;
+        assert_eq!(
+            cms.publish(id, proposal.digest, author).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        let approved = cms.review(id, proposal.digest, author, ReviewDecision::Approve)?;
+        assert_eq!(approved.agent, Some(agent));
+        let release = cms.publish(id, proposal.digest, author)?;
+        let evidence = cms.release_audit(release.release)?;
+        assert_eq!(evidence.policy.required_approvals, 1);
+        assert_eq!(evidence.approvers, [author].into());
+
+        let id = open()?;
+        let proposal = cms.submit_draft(id, 0)?;
+        cms.store.write(|tx| {
+            let current = draft(tx, network, id)?;
+            let closed = crate::draft::discard(&current, 0)?;
+            tx.put(DRAFTS, &(network, id), &closed, None)?;
+            Ok(())
+        })?;
+        assert_eq!(cms.draft(id)?.status, DraftStatus::Discarded);
+        assert!(cms.submit_draft(id, 0).is_err());
+        assert!(
+            cms.review(id, proposal.digest, author, ReviewDecision::Approve)
+                .is_err()
+        );
+        assert!(cms.publish(id, proposal.digest, author).is_err());
+        assert!(cms.save_draft(id, 0, &raw_edit).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_revision_cannot_alias_a_concurrent_save()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(Store::open(dir.path())?, network);
+        cms.register_schema(crate::Schema::new("card", 1, json!({"type":"string"})))?;
+        let card = cms.create("hub:card".parse()?, "card", 1, json!("first"))?;
+        let mut item = cms.create_draft("dev", "Proposal", AccountId::generate())?;
+        let mut row = cms
+            .store
+            .read(|tx| storage::lookup(tx, network, card.id, None))?
+            .unwrap();
+        row.parent = Some(1);
+        row.revision = 2;
+        row.digest = BlobId::digest(br#""proposed""#);
+        item.changes.insert(card.id, Some(row.reference()));
+        let pending = Content::from([(card.id, row.clone())]);
+        let resolve = || {
+            cms.store
+                .read(|tx| Ok(submission(tx, network, &item, 0, &pending)?))
+        };
+        let preview = resolve()?;
+        assert_eq!(preview.manifest.content[&card.id], row);
+        assert_eq!(cms.get(card.id, None)?, Some(card.clone()));
+        let winner = cms.update(card.id, 1, 1, json!("concurrent"))?;
+        assert_eq!(winner.reference(), row.reference());
+        assert_ne!(winner.digest, row.digest);
+        assert_eq!(
+            ApiError::from(resolve().unwrap_err()).code,
+            ErrorCode::Conflict
+        );
+        Ok(())
     }
 }

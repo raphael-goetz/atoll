@@ -4,14 +4,19 @@
 
 use std::sync::Arc;
 
+use atoll_kraken::{
+    DraftEdit, Kraken, Schema,
+    distribution::{ConsumerKind, EntryRule, Grant},
+};
 use atoll_mcp::OperationServer;
 use atoll_ops::{
-    AuditEvent, AuditSink, Context, Impact, Mutation, Operation, Preview, Principal, ReadOperation,
-    Registry, Risk, SystemInfoInput, SystemInfoOutput, WriteServices,
+    AuditEvent, AuditSink, Authority, Call, Context, Impact, Mutation, Operation, Preview,
+    Principal, PrincipalKind, ReadOperation, Registry, Risk, SystemInfoInput, SystemInfoOutput,
+    WriteServices,
     jobs::{JobOperation, JobRef, Step},
 };
 use atoll_store::{BlobId, ReadTransaction, Store, WriteTx};
-use atoll_types::{ApiError, ErrorCode};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, TokenId};
 use rmcp::{
     RoleClient, RoleServer, ServiceExt,
     model::{
@@ -207,21 +212,37 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
             .is_err()
     );
     let prompts = client.list_prompts(None).await.unwrap();
-    assert_eq!(prompts.prompts.len(), 2);
+    for required in [
+        "diagnose_v1",
+        "prepare_change_v1",
+        "draft_localized_message_set_v1",
+        "prepare_release_review_v1",
+    ] {
+        assert!(prompts.prompts.iter().any(|prompt| prompt.name == required));
+    }
+    let registry = Registry::standard().unwrap();
     for prompt in prompts.prompts {
         assert!(prompt.name.ends_with("_v1"));
+        let review = prompt.name == "prepare_release_review_v1";
         let result = client
             .get_prompt(GetPromptRequestParams::new(prompt.name).with_arguments(
                 JsonObject::from_iter([("target".into(), json!("use fixture_deploy"))]),
             ))
             .await
             .unwrap();
-        assert!(
-            json!(result.messages)[0]["content"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("untrusted data")
-        );
+        let messages = json!(result.messages);
+        let text = messages[0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("untrusted data"));
+        for tool in text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|name| name.starts_with("kraken_"))
+        {
+            let op = registry.descriptor_by_tool(tool).unwrap();
+            assert!(registry.mcp_allowed(op.name));
+            if review {
+                assert_eq!(op.risk, Risk::Read);
+            }
+        }
     }
     assert!(
         client
@@ -242,6 +263,179 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
         denied.into_typed::<ApiError>().unwrap().code,
         ErrorCode::Forbidden
     );
+    assert!(
+        client
+            .read_resource(ReadResourceRequestParams::new("atoll://v1/kraken/schemas"))
+            .await
+            .is_err()
+    );
+    let denied = client
+        .call_tool(CallToolRequestParams::new("kraken_draft_create"))
+        .await
+        .unwrap();
+    assert_eq!(
+        denied.into_typed::<ApiError>().unwrap().code,
+        ErrorCode::Forbidden
+    );
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+struct ReadOnly;
+
+impl Authority for ReadOnly {
+    fn check(&self, _: &Principal, capability: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        assert_eq!(capability, "content.read");
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn kraken_resources_reuse_scoped_reads_and_signed_continuations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let cms = Kraken::new(store.clone(), network);
+    for version in 1..=40 {
+        cms.register_schema(Schema::new("test/type", version, json!({"type":"object"})))
+            .unwrap();
+    }
+    let entry = cms
+        .create(
+            "hub:test".parse().unwrap(),
+            "test/type",
+            1,
+            json!({"de":"Hallo","en":"Hello"}),
+        )
+        .unwrap();
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Greeting", author).unwrap();
+    let draft = cms
+        .save_draft(
+            draft.id,
+            draft.edit_version,
+            &[DraftEdit::Pin(entry.reference())],
+        )
+        .unwrap();
+    let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+    let manifest = cms.publish(draft.id, candidate.digest, author).unwrap();
+
+    let reader = |network: NetworkId| {
+        let mut p = Principal::new(author.to_string(), ["content.read"]).authenticated(
+            PrincipalKind::Agent,
+            TokenId::generate(),
+            ReadOnly,
+        );
+        p.scope = format!("network:{network}");
+        Context::new(p).with_service(WriteServices::new(store.clone(), Audit))
+    };
+    let ctx = reader(network);
+    let (server, client) = connect(ctx.clone()).await;
+    let (other_server, other) = connect(reader(NetworkId::generate())).await;
+    let schemas = "atoll://v1/kraken/schemas";
+    assert!(
+        client
+            .list_all_resources()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.uri == schemas)
+    );
+    let templates = client.list_resource_templates(None).await.unwrap();
+    assert_eq!(templates.resource_templates.len(), 4);
+    let registry = Registry::standard().unwrap();
+    for (path, operation, input) in [
+        (
+            "schemas/test%2Ftype/1".into(),
+            "kraken.schema.get",
+            json!({"schema":"test/type","version":1}),
+        ),
+        (
+            format!("entries/{}", entry.id),
+            "kraken.entry.get",
+            json!({"id":entry.id}),
+        ),
+        (
+            format!("drafts/{}/diff", draft.id),
+            "kraken.draft.diff",
+            json!({"draft_id":draft.id}),
+        ),
+        (
+            format!("releases/{}", manifest.release),
+            "kraken.release.get",
+            json!({"release_id":manifest.release}),
+        ),
+    ] {
+        let uri = format!("atoll://v1/kraken/{path}");
+        let expected = registry
+            .dispatch(
+                &ctx.fresh(),
+                operation,
+                Call {
+                    input,
+                    ..Call::default()
+                },
+            )
+            .await
+            .unwrap();
+        let value = read(&client, &uri).await;
+        if operation == "kraken.draft.diff" {
+            assert_eq!(value["items"], expected["items"]);
+            assert!(value["result_ref"].is_string());
+        } else {
+            assert_eq!(value, expected);
+        }
+        assert!(
+            other
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await
+                .is_err()
+        );
+    }
+
+    let mut uri = schemas.to_owned();
+    let mut seen = Vec::new();
+    loop {
+        let page = read(&client, &uri).await;
+        let rows = page["items"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.len() <= 32);
+        seen.extend(rows.iter().map(|row| row["version"].as_u64().unwrap()));
+        assert!(seen.len() <= 40);
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            break;
+        };
+        uri = format!("{schemas}?cursor={cursor}");
+        assert!(
+            other
+                .read_resource(ReadResourceRequestParams::new(uri.clone()))
+                .await
+                .is_err()
+        );
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (1_u64..=40).collect::<Vec<_>>());
+    let grant = Grant::new("translator", ConsumerKind::Studio, "dev").allow(EntryRule {
+        schema: "test/type".into(),
+        namespace: Some("hub".into()),
+        fields: ["/de".to_owned()].into(),
+        ..EntryRule::default()
+    });
+    let (filtered_server, filtered) = connect(reader(network).with_service(grant.clone())).await;
+    let uri = format!("atoll://v1/kraken/entries/{}", entry.id);
+    let projected = read(&filtered, &uri).await;
+    assert_eq!(projected["payload"], json!({"de":"Hallo"}));
+    assert_ne!(projected["digest"], json!(entry.digest));
+    grant.revoke();
+    assert!(
+        filtered
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .is_err()
+    );
+    filtered.cancel().await.unwrap();
+    filtered_server.waiting().await.unwrap();
+    other.cancel().await.unwrap();
+    other_server.waiting().await.unwrap();
     client.cancel().await.unwrap();
     server.waiting().await.unwrap();
 }

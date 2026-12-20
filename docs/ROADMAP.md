@@ -58,7 +58,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ✅ |
 | 32 | Asset pipeline | Content-addressed textures, models and sounds with bounded decoding and validation | 9 | ✅ |
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ✅ |
-| 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ⬜ |
+| 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | 🔄 |
 | 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | ⬜ |
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ⬜ |
@@ -109,7 +109,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 67 | Webhooks | Outbox-based delivery with retries and signatures | 62 | ⬜ |
 | 68 | Octopus importer | Read-only migration from Octopus with a reconciliation report | 62 | ⬜ |
 | 69 | Kraken in Studio | Schema designer, entry editor, review with diffs, release and promote screens | 19, 64 | ⬜ |
-| 70 | Kraken over MCP | Typed tools; AI edits land as drafts behind review gates | 62 | ⬜ |
+| 70 | Kraken over MCP | Typed tools; AI edits land as drafts behind review gates | 62 | ✅ |
 
 ## Phase 8: Studio II, building and maps (M8 "build and explore in the browser")
 
@@ -131,7 +131,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
-| 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ⬜ |
+| 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | 🔄 |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | ⬜ |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ⬜ |

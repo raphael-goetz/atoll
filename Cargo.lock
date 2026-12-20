@@ -346,8 +346,10 @@ version = "0.0.0"
 dependencies = [
  "atoll-auth",
  "atoll-client",
+ "atoll-content",
  "atoll-mcp",
  "atoll-ops",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
  "axum",
@@ -361,6 +363,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "subtle",
  "tempfile",
  "tokio",
@@ -480,6 +483,8 @@ version = "0.0.0"
 name = "atoll-mcp"
 version = "0.0.0"
 dependencies = [
+ "atoll-auth",
+ "atoll-kraken",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -516,6 +521,16 @@ dependencies = [
 [[package]]
 name = "atoll-moderation"
 version = "0.0.0"
+dependencies = [
+ "atoll-kraken",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "atoll-node"
@@ -559,8 +574,12 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-auth",
+ "atoll-content",
  "atoll-control",
  "atoll-kraken",
+ "atoll-moderation",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -594,6 +613,8 @@ dependencies = [
  "sha1 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
+ "uuid",
  "zip",
 ]
 
