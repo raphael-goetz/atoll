@@ -188,6 +188,35 @@ pub struct RevokeToken {
     pub token_id: TokenId,
 }
 
+/// Inspect the installation's or a single scope's agent capability ceiling.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetAgentPolicy {
+    /// Omit for the installation-wide ceiling.
+    pub scope: Option<Scope>,
+}
+
+/// An exact allowlist can only narrow the grants available to an agent.
+#[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentRules {
+    /// Keep the enclosing policy and built-in restrictions.
+    #[default]
+    Inherit,
+    /// Deny all grants outside this set. An empty set disables agent access.
+    Allow(BTreeSet<String>),
+}
+
+/// Replace the agent capability ceiling at one boundary.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPolicy {
+    /// Omit to restrict every agent in this installation.
+    pub scope: Option<Scope>,
+    /// Explicit rule. Omitting this field never resets a policy.
+    pub rules: AgentRules,
+}
+
 macro_rules! empty {
     ($($name:ident),*) => {$(
         #[doc = concat!("No arguments for ", stringify!($name), ".")]
@@ -341,6 +370,23 @@ contract!(
     Read,
     "Inspect a filtered page of redacted audit events"
 );
+contract!(
+    GetAgentPolicy,
+    AgentPolicy,
+    "agent.policy.get",
+    "auth.agent_policy",
+    Read,
+    "Inspect the agent capability ceiling at one boundary"
+);
+contract!(
+    AgentPolicy,
+    AgentPolicy,
+    "agent.policy.set",
+    "auth.agent_policy",
+    Write,
+    "Replace the agent capability ceiling and invalidate affected plans",
+    CONFIRM
+);
 
 /// Domain implementation of a privileged read.
 pub trait Query<I: Contract>: Send + Sync + 'static {
@@ -441,4 +487,13 @@ where
     registry.register_mutation(Handler::<S, Role>(PhantomData))?;
     registry.register_mutation(Handler::<S, CreateToken>(PhantomData))?;
     registry.register_mutation(Handler::<S, RevokeToken>(PhantomData))
+}
+
+/// Add agent policy management without changing the existing identity service contract.
+pub fn register_agent_policy<S>(registry: &mut Registry) -> Result<(), RegistrationError>
+where
+    S: Query<GetAgentPolicy> + Change<AgentPolicy>,
+{
+    registry.register_read(Handler::<S, GetAgentPolicy>(PhantomData))?;
+    registry.register_mutation(Handler::<S, AgentPolicy>(PhantomData))
 }

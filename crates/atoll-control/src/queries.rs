@@ -66,7 +66,7 @@ network_list!(ListTemplates, Template, templates);
 network_list!(ListGroups, Group, groups);
 
 /// Reference to an existing group.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupRef {
     /// Owning network.

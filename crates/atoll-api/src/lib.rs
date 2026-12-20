@@ -3,6 +3,7 @@
 
 mod access;
 mod events;
+mod mcp;
 mod openapi;
 mod pages;
 
@@ -74,6 +75,7 @@ pub struct Api {
     auth: Authenticator,
     store: Store,
     origin: Option<String>,
+    mcp: Option<mcp::Listener>,
     limits: Limits,
     quotas: access::Quotas,
     tickets: events::Tickets,
@@ -87,6 +89,7 @@ impl Api {
             auth: Authenticator::new(store.clone()),
             store,
             origin: None,
+            mcp: None,
             limits: Limits::default(),
             quotas: access::Quotas::default(),
             tickets: events::Tickets::default(),
@@ -114,7 +117,7 @@ impl Api {
     /// Expose the management routes without opening a listener.
     pub fn router(self) -> Router {
         let api = Arc::new(self);
-        Router::new()
+        let routes = Router::new()
             .route("/v1/operations", get(list))
             .route("/v1/operations/{name}", post(call))
             .route("/v1/session/csrf", get(csrf_token))
@@ -124,8 +127,15 @@ impl Api {
             .method_not_allowed_fallback(wrong_method)
             .fallback(unknown_route)
             .layer(DefaultBodyLimit::max(api.limits.body_bytes))
-            .layer(middleware::from_fn_with_state(api.clone(), access::guard))
-            .with_state(api)
+            .layer(middleware::from_fn_with_state(api.clone(), access::guard));
+        // MCP accepts a different audience and never consumes session cookies.
+        // Add it outside the REST authentication layer.
+        let routes = if api.mcp.is_some() {
+            routes.route("/v1/mcp", axum::routing::any(mcp::handle))
+        } else {
+            routes
+        };
+        routes.with_state(api)
     }
 }
 

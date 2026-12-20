@@ -221,6 +221,16 @@ impl<'a> AssetPipeline<'a> {
             ) {
                 return Err(mismatch());
             }
+            if kind == AssetKind::Blockbench
+                && value["textures"]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().any(model::embedded))
+            {
+                // Match the compiler's bounded validation before accepting a
+                // project whose embedded pixels supersede local editor links.
+                let _ = atoll_model::import_bbmodel(bytes, |_| None)
+                    .map_err(|_| invalid("invalid Blockbench project or embedded PNG"))?;
+            }
             (kind, AssetMetadata::Model(model))
         } else {
             return Err(invalid("unrecognized asset format"));

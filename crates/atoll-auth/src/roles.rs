@@ -19,11 +19,20 @@ const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
 static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     let mut roles = BTreeMap::new();
     let mut add = |name: &'static str, extra: &[&str]| {
-        let capabilities = ["system.read", "network.read", "auth.tokens"]
-            .into_iter()
-            .chain(extra.iter().copied())
-            .map(String::from)
-            .collect();
+        let capabilities = [
+            "system.read",
+            "network.read",
+            "auth.tokens",
+            "jobs.read",
+            "jobs.cancel",
+            "plans.read",
+            "plans.batch",
+            "plans.approve",
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(String::from)
+        .collect();
         roles.insert(
             name,
             Role {
@@ -100,6 +109,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     capabilities.extend(
         [
             "ops.production",
+            "auth.agent_policy",
             "moderation.permanent",
             "audit.export",
             "audit.retention",
@@ -143,7 +153,7 @@ fn valid_segment(segment: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
-fn valid_grant(grant: &str) -> bool {
+pub(super) fn valid_grant(grant: &str) -> bool {
     // Login and logout describe a credential state, never a role.
     !matches!(grant, "auth.login" | "auth.logout")
         && grant.len() <= 128

@@ -182,6 +182,14 @@ fn lookup<V: DeserializeOwned>(
 }
 
 impl ReadTransaction for Snapshot {
+    fn outbox_tail(&self) -> Result<u64> {
+        Ok(self
+            .0
+            .open_table(outbox::LOG)?
+            .last()?
+            .map_or(0, |(key, _)| key.value()))
+    }
+
     fn get<K: Serialize + ?Sized, V: DeserializeOwned>(
         &self,
         table: Table<K, V>,
@@ -204,6 +212,14 @@ impl ReadTransaction for Snapshot {
 }
 
 impl ReadTransaction for WriteTx {
+    fn outbox_tail(&self) -> Result<u64> {
+        Ok(self
+            .tx
+            .open_table(outbox::LOG)?
+            .last()?
+            .map_or(0, |(key, _)| key.value()))
+    }
+
     fn get<K: Serialize + ?Sized, V: DeserializeOwned>(
         &self,
         table: Table<K, V>,

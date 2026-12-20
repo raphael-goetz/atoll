@@ -36,7 +36,11 @@ impl Remote {
             return Ok(None);
         };
         let mut client = Client::new(&server)?;
-        if let Some(raw) = args.get_one::<String>("scope") {
+        // Token issuance is a staff operation at installation scope. The
+        // requested delegation scope belongs in the typed operation input.
+        if args.subcommand_name() != Some("agent")
+            && let Some(raw) = args.get_one::<String>("scope")
+        {
             client = client
                 .with_scope(serde_json::from_str(raw).map_err(|_| invalid("Invalid scope JSON"))?);
         }
@@ -62,12 +66,12 @@ impl Remote {
     }
 
     pub(super) async fn invoke(
-        mut self,
+        self,
         name: &str,
         args: &ArgMatches,
         call: Call,
     ) -> Result<Value, ApiError> {
-        let mut request = CallRequest {
+        let request = CallRequest {
             input: call.input,
             mode: call.mode,
             plan_id: call.plan_id,
@@ -78,19 +82,32 @@ impl Remote {
             cursor: args.get_one::<String>("cursor").map(Cursor::new),
         };
         if args.get_flag("review") {
-            if !self.staff_session || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-                return Err(ApiError::new(
-                    ErrorCode::Forbidden,
-                    "Review requires a staff session and an interactive terminal",
-                ));
-            }
-            let plan = self.client.plan(name, &request.input).await?;
-            confirm(name, &plan)?;
-            self.client = self.client.confirm(&plan.digest);
-            request.mode = Mode::Apply;
-            request.plan_id = Some(plan.plan_id);
+            return self.review(name, request).await;
         }
-        serde_json::to_value(self.client.invoke::<Value>(name, &request).await?)
+        self.send(name, &request).await
+    }
+
+    pub(super) async fn review(
+        mut self,
+        name: &str,
+        mut request: CallRequest,
+    ) -> Result<Value, ApiError> {
+        if !self.staff_session || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Review requires a staff session and an interactive terminal",
+            ));
+        }
+        let plan = self.client.plan(name, &request.input).await?;
+        confirm(name, &plan)?;
+        self.client = self.client.confirm(&plan.digest);
+        request.mode = Mode::Apply;
+        request.plan_id = Some(plan.plan_id);
+        self.send(name, &request).await
+    }
+
+    async fn send(&self, name: &str, request: &CallRequest) -> Result<Value, ApiError> {
+        serde_json::to_value(self.client.invoke::<Value>(name, request).await?)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot serialize operation result"))
     }
 }

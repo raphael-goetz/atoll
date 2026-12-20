@@ -76,7 +76,7 @@ fn fixture() -> (ContentSet, Blobs) {
     let sound = add("demo:sounds/bell.ogg", OGG);
     let rig = add(
         "demo:guide.bbmodel",
-        br#"{"meta":{"format_version":"5.0"},"elements":[],"textures":[],"outliner":[]}"#,
+        br#"{"meta":{"format_version":"5.0"},"resolution":{"width":16,"height":16},"elements":[],"textures":[],"outliner":[]}"#,
     );
     let content = serde_json::from_value(json!({"assets":assets,"entries":[
         entry(1,"bell","item",json!({"model":model,"display_name":[{"text":"Bell"}],"material":"minecraft:paper"})),
@@ -149,6 +149,10 @@ fn profiles_match_their_archived_resource_snapshots_and_hashes() {
         );
         assert_eq!(json!(inspect(&pack)), Value::Object(expected));
         let manifest = &pack.manifest;
+        // Empty projects have no client resources, even for furniture.
+        assert_eq!(manifest.rigs.len(), 2);
+        assert!(manifest.rigs.values().all(|rig| rig.nodes.is_empty()));
+        assert!(manifest.allocations.part_models.is_empty());
         let archive = &snapshots["archives"][key.as_str().unwrap()];
         assert_eq!(archive["sha1"], manifest.sha1);
         assert_eq!(archive["blake3"], manifest.pack.blake3.to_string());

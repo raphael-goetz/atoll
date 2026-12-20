@@ -6,6 +6,7 @@ use std::{marker::PhantomData, sync::OnceLock};
 use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
+use serde_json::Value;
 
 use crate::{
     Context, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
@@ -70,10 +71,14 @@ where
 // expiry cannot change the actions between approval and staging.
 struct Decision<T>(OnceLock<Prepared<T>>);
 
-impl<I: Change> Mutation for Write<I>
+impl<I: Change + serde::Serialize> Mutation for Write<I>
 where
     Self: Operation<Input = I, Output = I::Output>,
 {
+    fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
+        crate::encode(input)
+    }
+
     fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
         Ok(ctx
             .clone()

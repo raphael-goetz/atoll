@@ -376,6 +376,12 @@ impl<S: Storage> Kraken<S> {
                 at: Timestamp::now(),
             };
             tx.put(RELEASES, &(network, release), manifest, Some(0))?;
+            tx.put(
+                crate::release::GENERATIONS,
+                &(network, env.name.clone(), manifest.generation),
+                &release,
+                Some(0),
+            )?;
             env.active = Some(release);
             env.generation = manifest.generation;
             tx.put(ENVIRONMENTS, &network, &all, None)?;

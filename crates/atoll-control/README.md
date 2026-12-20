@@ -2,9 +2,8 @@
 
 The installation catalog from `atoll_auth::registry()` includes the contracts
 in [atoll-ops](../atoll-ops/src/control.rs). The authenticated API, remote CLI
-and an MCP server with an authorized context all dispatch the same calls.
-The local demo identity has only `system.read`. See the [API guide](../../docs/api/README.md)
-for authentication, scope headers and CLI review.
+and [MCP profiles](../../docs/architecture/ai.md) dispatch the same calls.
+See the [API guide](../../docs/api/README.md) for authentication and scope headers.
 
 ## Operations
 
@@ -16,12 +15,31 @@ for authentication, scope headers and CLI review.
 | `node.assignments` | `node.assignments` | Enrolled credential and exact network |
 | `node.report` | `node.report` | Enrolled credential, exact network and assigned lifetime |
 
+## Review and apply
+
 All writes use the registry's dry-run, plan and apply modes. Review the
-returned impact and apply with the original input, plan ID and a fresh
-idempotency key. A retry of that apply uses the same key. Explicit stops and
-changes to groups in protected environments require staff confirmation with
-`ops.production`. The names `prod` and `production` are always protected.
-Mark any other live environment with `production: true` when creating it.
+impact, then apply with the original input and plan ID. Keep the same
+idempotency key for retries. Each receipt confirms a committed change to
+desired state or an observation. For scale, drain and stop, track the actual
+process through `instance.list`. The node acts on persisted assignments.
+The registry's [job queue](../../docs/architecture/operations.md#queue-long-running-work)
+is for long-running work performed by a control host worker.
+
+Explicit stops and changes to groups in protected environments require staff
+confirmation with `ops.production`. The names `prod` and `production` are always
+protected. Mark any other live environment with `production: true` when creating it.
+
+An agent's grants are limited by the issuer's current roles, the delegation
+and the installation and scope policies. Only enrolled nodes can poll or report.
+For a protected agent request, a staff reviewer in the same scope inspects
+`plan.get` and confirms the plan ID and digest through `plan.approve`. The
+reviewer needs `plans.read`, `plans.approve`, `ops.production` and the original
+operation grant. The agent can then apply the confirmed plan. See the
+[review workflow](../../docs/architecture/ai.md#authority-and-review).
+
+Use ordered batches for independent changes. A placement plan binds the
+network's desired and observed revisions. If an earlier step changes these
+revisions, inspect the committed receipts and replan against the new state.
 
 ## Bring up a desired group
 
@@ -132,4 +150,6 @@ as the Rust wire types. Authenticate as the node on both operations.
 
 The [fake-node acceptance tests](../atoll-ops/tests/control.rs) exercise
 restart, concurrent plans, node isolation and migration through the registry.
+The [delegation test](../atoll-auth/tests/control.rs) covers staff review of
+production scale, drain and stop plans and withdrawal of the agent's project grant.
 The [pure tests](tests/reconcile.rs) cover startup, headroom and override timing.

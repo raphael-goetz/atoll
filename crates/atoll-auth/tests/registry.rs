@@ -321,6 +321,13 @@ async fn bearer_audiences_are_distinct_and_secrets_never_reach_a_receipt() {
             .unwrap();
         let secret = issued["token"].as_str().unwrap();
         assert!(secret.starts_with(&format!("atl_{name}_")));
+        assert_eq!(
+            atoll_auth::looks_like_agent_token(secret),
+            kind == PrincipalKind::Agent
+        );
+        assert!(!atoll_auth::looks_like_agent_token(
+            &secret[..secret.len() - 1]
+        ));
         let retry = f.registry.dispatch(&ctx, "token.create", call).await;
         assert!(matches!(retry, Err(e) if e.code == ErrorCode::Conflict));
 
@@ -435,6 +442,8 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
     assert!(!current.allows("content.write"));
     for grant in [
         "ops.production",
+        "plans.approve",
+        "auth.agent_policy",
         "auth.admin",
         "audit.read",
         "auth.tokens",
@@ -660,6 +669,14 @@ async fn agent_plan_requires_live_staff_approval_and_revocation_cancels_pending_
     f.registry.register_mutation(Deploy).unwrap();
     let input = json!({"kind":"agent","label":"workflow", "capabilities":["network.write"],"expires_at":future()});
     let token = f.change(&f.owner, "token.create", input).await.unwrap();
+    assert!(
+        f.auth
+            .authenticate_agent(
+                token["token"].as_str().unwrap(),
+                Scope::Namespace("another".into())
+            )
+            .is_err()
+    );
     let agent = f.auth.context(
         f.auth
             .authenticate(token["token"].as_str().unwrap(), PrincipalKind::Agent, None)
@@ -710,6 +727,249 @@ async fn agent_plan_requires_live_staff_approval_and_revocation_cancels_pending_
     );
     assert_eq!(row.metadata.digest.as_ref(), Some(&plan.digest));
     assert_eq!(row.delegation.as_deref(), token["id"].as_str());
+}
+
+#[tokio::test]
+async fn project_policy_limits_delegation_and_invalidates_an_unchanged_pending_action() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let scope = Scope::Namespace("build".into());
+    let delegation = json!({
+        "kind":"agent", "label":"build", "scope":scope, "expires_at":future(),
+        "capabilities":["network.write", "system.read"]
+    });
+    let issued = f
+        .change(&f.owner, "token.create", delegation.clone())
+        .await
+        .unwrap();
+    let secret = issued["token"].as_str().unwrap();
+    let connect = || f.auth.authenticate_agent(secret, scope.clone()).unwrap();
+    let agent = f.auth.context(connect());
+    assert!(agent.principal.allows("network.write"));
+    assert!(!agent.principal.allows("network.read"));
+    assert!(!agent.principal.allows("plans.approve"));
+    assert!(!agent.principal.allows("auth.tokens"));
+    let owner = atoll_ops::jobs::JobOwner::from(&agent.principal);
+    assert!(f.auth.job_context(&owner).is_ok());
+    let input = json!({"generation":1});
+    let plan = f.plan(&agent, "network.deploy", &input).await.unwrap();
+    let rules = json!({"scope":scope, "rules":{"allow":["system.read"]}});
+    let policy = f.plan(&f.owner, "agent.policy.set", &rules).await.unwrap();
+    assert!(!policy.impact.approvals.is_empty());
+    let unconfirmed = f
+        .registry
+        .dispatch(
+            &f.owner.fresh(),
+            "agent.policy.set",
+            apply_call(&policy, rules.clone()),
+        )
+        .await;
+    assert!(matches!(unconfirmed, Err(e) if e.code == ErrorCode::Forbidden));
+    f.change(&f.owner, "agent.policy.set", rules.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.read("agent.policy.get", json!({"scope":scope})).await,
+        rules
+    );
+    assert!(!agent.principal.allows("network.write"));
+    assert!(f.auth.job_context(&owner).is_err());
+    let restricted = connect();
+    assert!(restricted.allows("system.read"));
+    assert!(!restricted.allows("network.write"));
+    assert!(f.owner.principal.allows("network.write"));
+    // Choosing an API token in a local profile must not bypass agent policy.
+    let mut personal = delegation.clone();
+    personal["kind"] = json!("api");
+    let personal = f.change(&f.owner, "token.create", personal).await.unwrap();
+    let bearer = personal["token"].as_str().unwrap();
+    let api = f
+        .auth
+        .authenticate(bearer, PrincipalKind::Api, Some(scope.clone()))
+        .unwrap();
+    assert!(api.allows("network.write"));
+    let local = f
+        .auth
+        .authenticate_mcp(bearer, PrincipalKind::Api, scope.clone())
+        .unwrap();
+    assert!(local.allows("system.read"));
+    assert!(!local.allows("network.write"));
+    assert!(f.auth.authenticate_agent(bearer, scope.clone()).is_err());
+    let restored = f
+        .auth
+        .job_context(&atoll_ops::jobs::JobOwner::from(&local))
+        .unwrap();
+    assert!(!restored.principal.allows("network.write"));
+    let rejected = f.plan(&f.owner, "token.create", &delegation).await;
+    assert!(matches!(rejected, Err(e) if e.code == ErrorCode::Forbidden));
+
+    // Resetting policy grants no new access beyond the original delegation.
+    // Even when every effective grant is restored the old approval is stale.
+    f.change(
+        &f.owner,
+        "agent.policy.set",
+        json!({"scope":scope,"rules":"inherit"}),
+    )
+    .await
+    .unwrap();
+    let restored = f.auth.context(connect());
+    assert!(restored.principal.allows("network.write"));
+    assert!(!restored.principal.allows("network.read"));
+    assert!(f.auth.job_context(&owner).is_err());
+    let stale = f
+        .registry
+        .dispatch(&restored, "network.deploy", apply_call(&plan, input))
+        .await;
+    assert!(matches!(stale, Err(e) if e.code == ErrorCode::Conflict));
+
+    f.change(
+        &f.owner,
+        "agent.policy.set",
+        json!({"rules":{"allow":["system.read"]}}),
+    )
+    .await
+    .unwrap();
+    f.change(
+        &f.owner,
+        "agent.policy.set",
+        json!({"scope":scope,"rules":{"allow":["network.write"]}}),
+    )
+    .await
+    .unwrap();
+    let restricted = connect();
+    assert!(!restricted.allows("system.read"));
+    assert!(!restricted.allows("network.write"));
+}
+
+#[tokio::test]
+async fn a_separate_human_session_can_confirm_an_agent_plan_until_rotation_or_revocation() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let scope = Scope::Network(atoll_types::NetworkId::generate());
+    let (reviewer_id, password) = f.account("reviewer").await;
+    let role = json!({"account_id":reviewer_id,"role":"owner","scope":scope});
+    f.change(&f.owner, "role.assign", role.clone())
+        .await
+        .unwrap();
+    let session = f.auth.login("reviewer", &password, "test").unwrap();
+    let staff = |secret: &str| {
+        f.auth.context(
+            f.auth
+                .authenticate(secret, PrincipalKind::Staff, Some(scope.clone()))
+                .unwrap(),
+        )
+    };
+    let reviewer = staff(&session.token);
+    let issued = f
+        .change(
+            &f.owner,
+            "token.create",
+            json!({
+                "kind":"agent","label":"workflow","scope":scope,
+                "capabilities":["plans.read","network.write"],"expires_at":future()
+            }),
+        )
+        .await
+        .unwrap();
+    let agent = f.auth.context(
+        f.auth
+            .authenticate_agent(issued["token"].as_str().unwrap(), scope.clone())
+            .unwrap(),
+    );
+    let input = json!({"generation":1});
+    let plan = f.plan(&agent, "network.deploy", &input).await.unwrap();
+    let call = apply_call(&plan, input);
+    let read = Call {
+        input: json!({"plan_id":plan.plan_id}),
+        ..Default::default()
+    };
+    let review = json!({"plan_id":plan.plan_id, "digest":plan.digest});
+    let pending = f
+        .registry
+        .dispatch(&agent.fresh(), "plan.get", read.clone())
+        .await
+        .unwrap();
+    assert_eq!(pending["approval"], "pending");
+    assert_eq!(pending["digest"], plan.digest);
+    let denied = f
+        .registry
+        .dispatch(&agent.fresh(), "network.deploy", call.clone())
+        .await;
+    assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
+    let self_approval = f.plan(&agent, "plan.approve", &review).await;
+    assert!(matches!(self_approval, Err(e) if e.code == ErrorCode::Forbidden));
+    let wrong = json!({"plan_id":plan.plan_id, "digest":"different"});
+    assert!(f.plan(&reviewer, "plan.approve", &wrong).await.is_err());
+    f.change(&reviewer, "plan.approve", review.clone())
+        .await
+        .unwrap();
+    let confirmed = f
+        .registry
+        .dispatch(&agent.fresh(), "plan.get", read.clone())
+        .await
+        .unwrap();
+    assert_eq!(confirmed["approval"], "confirmed");
+
+    let worker = atoll_ops::jobs::JobOwner::from(&reviewer.principal);
+    assert!(f.auth.job_context(&worker).is_ok());
+    let rotated = f.auth.rotate_session(&session.token).unwrap();
+    assert!(f.auth.job_context(&worker).is_err());
+    let status = f
+        .registry
+        .dispatch(&agent.fresh(), "plan.get", read)
+        .await
+        .unwrap();
+    assert_eq!(status["approval"], "stale");
+    let stale = f
+        .registry
+        .dispatch(&agent.fresh(), "network.deploy", call.clone())
+        .await;
+    assert!(
+        matches!(stale, Err(e) if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden))
+    );
+
+    let reviewer = staff(&rotated.token);
+    f.change(&reviewer, "plan.approve", review).await.unwrap();
+    let apply = agent.fresh();
+    for _ in 0..2 {
+        assert_eq!(
+            f.registry
+                .dispatch(&apply, "network.deploy", call.clone())
+                .await
+                .unwrap(),
+            true
+        );
+    }
+    let rows = f
+        .read(
+            "audit.query",
+            json!({"operation":"network.deploy","outcome":"success"}),
+        )
+        .await;
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        rows["items"][0]["metadata"]["approved_by"],
+        json!(reviewer_id)
+    );
+    assert_eq!(rows["items"][0]["delegation"], issued["id"]);
+
+    let input = json!({"generation":2});
+    let plan = f.plan(&agent, "network.deploy", &input).await.unwrap();
+    f.change(
+        &reviewer,
+        "plan.approve",
+        json!({"plan_id":plan.plan_id,"digest":plan.digest}),
+    )
+    .await
+    .unwrap();
+    let mut revoked = role;
+    revoked["remove"] = json!(true);
+    f.change(&f.owner, "role.assign", revoked).await.unwrap();
+    let denied = f
+        .registry
+        .dispatch(&agent.fresh(), "network.deploy", apply_call(&plan, input))
+        .await;
+    assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
 }
 
 #[tokio::test]

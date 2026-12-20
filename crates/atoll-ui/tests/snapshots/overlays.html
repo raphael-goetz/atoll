@@ -1,0 +1,76 @@
+<dialog id="review" class="ui-modal" open=true role="dialog" aria-modal="true" aria-labelledby="review-title" data-docked="false">
+<header class="ui-panel-title">
+<h2 id="review-title" tabindex="-1">Restart Lobby?</h2>
+<button class="ui-btn" type="button" data-size="md" data-variant="quiet" data-square="true" aria-label="Close">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 5l14 14M5 19 19 5">
+</path>
+</svg>
+</button>
+</header>
+<div class="ui-panel-body" role="region" aria-labelledby="review-title" tabindex="0">
+<div class="ui-stack">
+<strong>Driftwood · Preview · Lobby</strong>
+<span class="ui-row ui-connection" role="status" aria-atomic="true">
+<span class="ui-status-pill" data-tone="success">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12l5 5L20 6">
+</path>
+</svg>Connected</span>
+</span>
+<p>184 players will return to the queue.</p>
+<p role="alert">The target or action changed. Close and review the current selection.</p>
+</div>
+</div>
+<footer class="ui-panel-actions">
+<button class="ui-cancel" type="button" data-cancel="">Cancel</button>
+<button class="ui-btn" type="button" data-size="md" data-variant="destructive" disabled=true>
+<span class="ui-btn-text">
+<span>Restart Lobby</span>
+</span>
+</button>
+</footer>
+</dialog>
+<dialog id="find" class="ui-palette" open=true role="dialog" aria-modal="true" aria-labelledby="find-title" data-docked="false">
+<header class="ui-panel-title">
+<h2 id="find-title">Find a command</h2>
+<button class="ui-btn" type="button" data-size="md" data-variant="quiet" data-square="true" aria-label="Close">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 5l14 14M5 19 19 5">
+</path>
+</svg>
+</button>
+</header>
+<input id="find-search" role="combobox" aria-label="Search commands and groups" aria-controls="find-results" aria-expanded="true" aria-autocomplete="list" aria-activedescendant="find-option-logs" autocomplete="off" placeholder="Search commands and groups" value=""/>
+<div id="find-results" role="listbox" aria-label="Commands">
+<div role="presentation" class="ui-eyebrow">Recent</div>
+<div id="find-option-logs" role="option" aria-selected="true" aria-label="Recent, View logs, Lobby">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 6l6 6-6 6m9 0h7">
+</path>
+</svg>
+<strong>View logs</strong>
+<span class="ui-caption">Lobby</span>
+<svg class="ui-icon" data-directional="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12h16m-7-7 7 7-7 7">
+</path>
+</svg>
+</div>
+</div>
+<div class="ui-row">
+<span role="status">1 command</span>
+</div>
+<footer class="ui-caption">↑ ↓ Move · Enter Choose · Esc Close</footer>
+</dialog>
+<dialog id="properties" class="ui-drawer ui-inspector" open=true role="complementary" aria-labelledby="properties-title" data-docked="true">
+<header class="ui-panel-title">
+<h2 id="properties-title" tabindex="-1">Properties</h2>
+<button class="ui-btn" type="button" data-size="md" data-variant="quiet" data-square="true" aria-label="Close">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 5l14 14M5 19 19 5">
+</path>
+</svg>
+</button>
+</header>
+<div class="ui-panel-body" role="region" aria-labelledby="properties-title" tabindex="0">Lobby</div>
+</dialog>

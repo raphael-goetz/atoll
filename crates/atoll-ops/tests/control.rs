@@ -310,9 +310,12 @@ async fn restart_keeps_unacknowledged_work_and_scaling_reuses_reservations() {
     let current = node.read(control::NODE_ASSIGNMENTS, resume.clone()).await;
     assert_eq!(current["unchanged"], true);
     assert_eq!(current["assignments"], json!([]));
-    let up = f.scale(2);
+    let mut up = f.scale(2);
     let plan = op.plan("group.scale", &up).await;
     assert_eq!(op.read("group.scale", up.clone()).await, json!(plan.impact));
+    assert!(!plan.impact.recovery.is_empty());
+    // Clients can send the typed default explicitly when applying a plan.
+    up["expires_at"] = Value::Null;
     assert_eq!(plan.impact.changes["actions"].as_array().unwrap().len(), 1);
     // Both reservations use the same fixed-price host.
     assert_eq!(plan.impact.changes["incremental_monthly_cents"], 0);
@@ -386,6 +389,23 @@ async fn restart_keeps_unacknowledged_work_and_scaling_reuses_reservations() {
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn completed_node_reports_do_not_exhaust_the_issuers_pending_plan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let poll = f.node.poll(&host).await;
+    let assignment = &poll["assignments"][0];
+    for phase in ["preparing", "starting", "ready"] {
+        f.node.report(&host, assignment, phase).await;
+    }
+    // The limit is 256 outstanding proposals per issuer, across all nodes.
+    for _ in 0..128 {
+        f.node.report(&host, assignment, "allocated").await;
+        f.node.report(&host, assignment, "ready").await;
+    }
 }
 
 #[tokio::test]
@@ -463,6 +483,7 @@ async fn moving_out_and_back_preserves_identity_and_fences_old_processes() {
         ] {
             let before = source.poll(&host).await;
             let plan = op.plan(command, &target).await;
+            assert!(!plan.impact.recovery.is_empty());
             assert_eq!(plan.impact.changes["actions"].as_array().unwrap().len(), 1);
             if command == "instance.stop" {
                 assert!(plan.impact.approvals.iter().any(|a| a == "ops.production"));

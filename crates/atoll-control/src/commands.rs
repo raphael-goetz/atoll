@@ -49,7 +49,7 @@ fn impact(target: impl ToString, changes: impl Serialize) -> Impact {
 }
 
 /// Set an installation-wide network boundary and aggregate process budget.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateNetwork {
     /// Unique installation-local name.
@@ -103,7 +103,7 @@ impl Change for CreateNetwork {
 }
 
 /// Add a deployment environment.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateEnvironment {
     /// Owning network.
@@ -146,7 +146,7 @@ impl Change for CreateEnvironment {
 }
 
 /// Enroll one credential-bound node.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterNode {
     /// Owning network.
@@ -221,7 +221,7 @@ impl Change for RegisterNode {
 }
 
 /// Change eligibility without evicting current assignments.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CordonNode {
     /// Owning network.
@@ -261,7 +261,7 @@ impl Change for CordonNode {
 }
 
 /// Reserve a template name without publishing mutable contents.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTemplate {
     /// Owning network.
@@ -301,7 +301,7 @@ impl Change for CreateTemplate {
 }
 
 /// Append a revision after resolving every referenced artifact.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublishTemplate {
     /// Owning network.
@@ -344,7 +344,7 @@ impl Change for PublishTemplate {
 }
 
 /// Create one scaling authority pinned to a published revision.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateGroup {
     /// Owning network.
@@ -405,7 +405,7 @@ impl Change for CreateGroup {
 }
 
 /// Update a fixed count, or apply a manual override until a future instant.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScaleGroup {
     /// Owning network.
@@ -457,7 +457,11 @@ impl Change for ScaleGroup {
             }
         }
         s.dirty = before != (group.policy, group.manual);
-        plan_group(s, store, self.group_id, now)
+        let mut prepared = plan_group(s, store, self.group_id, now)?;
+        prepared.impact.recovery.push(
+            "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
+        );
+        Ok(prepared)
     }
 }
 
@@ -506,7 +510,7 @@ fn plan_group(
 
 /// One generation-specific shutdown instruction. The operation name selects
 /// graceful drain or explicit stop, never an input-controlled risk flag.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shutdown<const STOP: bool> {
     /// Owning network.
@@ -540,6 +544,9 @@ impl<const STOP: bool> Change for Shutdown<STOP> {
             Some((self.instance_id, self.generation, intent)),
         )?;
         let mut effects = stage(&mut s, plan, now)?;
+        effects.recovery.push(
+            "Confirm exit in instance.list, then plan group.reconcile to restore capacity under the current policy.".into(),
+        );
         if STOP {
             // The registry adds the mandatory destructive approval itself.
             effects.approvals.retain(|grant| grant != "ops.production");

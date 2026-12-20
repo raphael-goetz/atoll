@@ -11,6 +11,14 @@
 //! as `demo:textures/item/coin.png.mcmeta`. Unbound Minecraft resources are
 //! provided by the client. Supply overlays in explicit low-to-high order.
 //!
+//! For Blockbench rigs, explicit texture variables match the source texture
+//! ID (the decimal slot by default) and override embedded PNGs. Relative
+//! links resolve in the model's namespace using the snapshot asset map.
+//! Read [`PackManifest::rigs`] for the active display graphs of rigs and
+//! furniture. The same graphs are stored in the registry under `rigs`.
+//! Generate their schema with
+//! `schemars::schema_for!(BTreeMap<atoll_content::ContentId, atoll_model::RuntimeRig>)`.
+//!
 //! ```
 //! use atoll_content::ContentSet;
 //! use atoll_pack::compiler::{AssetSource, CompileOptions, PackManifest, Target, compile};
@@ -33,10 +41,12 @@ mod carriers;
 mod models;
 mod overlay;
 mod render;
+mod rigs;
 
 use std::collections::{BTreeMap, HashMap};
 
 use atoll_content::{CarrierPools, ContentSet, Severity};
+use atoll_model::BakeProfile;
 use atoll_store::{BlobError, BlobId, BlobStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,6 +76,8 @@ pub struct TargetProfile {
     pub pack_format: u32,
     /// Resource pack minor version.
     pub minor: u32,
+    /// Coordinate and rotation rules used for Blockbench geometry.
+    pub bake: BakeProfile,
     /// Namespaced item definitions in the items directory.
     pub item_definitions: bool,
     /// Direct selection using the item_model component.
@@ -99,6 +111,10 @@ impl Target {
             target: self,
             pack_format: if current { 104 } else { 46 },
             minor: 0,
+            bake: match self {
+                Self::Java26_4_1 => BakeProfile::Java26_4_1,
+                Self::Java1_21_4 => BakeProfile::Java1_21_4,
+            },
             item_definitions: true,
             item_model_component: true,
             font_providers: true,
@@ -175,6 +191,8 @@ pub enum DiagnosticCode {
     Content(atoll_content::DiagnosticCode),
     /// A required sprite or bitmap was absent.
     MissingTexture,
+    /// A target-specific geometry adjustment or preview warning.
+    Bake(atoll_model::BakeCode),
     /// A source model, parent, or override was absent or cyclic.
     UnresolvedModel,
     /// A required audio file or metadata sidecar was absent.
@@ -265,10 +283,14 @@ pub fn compile(
     options: CompileOptions<'_>,
 ) -> Result<CompiledPack, CompileError> {
     let profile = options.target.profile();
-    let allocations = allocation::plan(content, &options, &profile)?;
-    let warnings = allocation::capabilities(content, &profile, options.unsupported)?;
-    let mut output = render::Renderer::new(content, blobs, &profile, &allocations);
+    let plan = allocation::plan(content, &options, &profile)?;
+    let mut warnings = allocation::capabilities(content, &profile, options.unsupported)?;
+    let mut output = render::Renderer::new(content, blobs, &profile, plan);
     output.generate()?;
     output.merge(options.overlays)?;
-    archive::package(content, output.files, profile, allocations, warnings).map_err(Into::into)
+    warnings.extend(output.warnings);
+    let render::Renderer {
+        files, plan, rigs, ..
+    } = output;
+    archive::package(content, files, profile, plan.allocations, rigs, warnings).map_err(Into::into)
 }
