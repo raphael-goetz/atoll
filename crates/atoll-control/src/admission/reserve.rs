@@ -1,0 +1,297 @@
+//! Candidate validation and the atomic hold of a named, authenticated roster.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use atoll_routing::{
+    CompiledPolicy, Purpose, Replica, RouteRequest,
+    seats::{Allocation, Claim, Member, PartyRevision, RequestId, SeatError},
+};
+
+use super::{Authority, Context, ResultSeat, check, verify_session};
+
+/// Candidate selected by an edge. A managed installation will reload its
+/// own directory and policy in the same transaction that holds the seat.
+pub struct Candidate<'a> {
+    /// Advisory snapshot at ranking time.
+    pub replica: &'a Replica,
+    /// Whether this report counts the edge's live sessions.
+    pub includes_local: bool,
+    /// Trusted standalone policy used during selection.
+    pub policy: Arc<CompiledPolicy>,
+    /// This attempt is valid only while the named grant is still active.
+    pub reclaim: bool,
+}
+
+impl<'a> Candidate<'a> {
+    fn ordinary(replica: &'a Replica, includes_local: bool) -> Self {
+        Self {
+            replica,
+            includes_local,
+            policy: Arc::default(),
+            reclaim: false,
+        }
+    }
+}
+
+impl Authority {
+    /// Supply a trusted standalone directory. Once installed, a caller's
+    /// candidate cannot replace it. Managed installations use node reports.
+    pub fn publish_directory(
+        &self,
+        replicas: Vec<Replica>,
+        includes_local: bool,
+    ) -> ResultSeat<()> {
+        self.write(|ledger, context, _| {
+            let Context::Standalone(local) = context else {
+                return Err(SeatError::Ineligible);
+            };
+            let mut next = BTreeMap::new();
+            for replica in replicas {
+                if replica.generation == 0
+                    || replica.replica.is_empty()
+                    || local
+                        .directory
+                        .get(&replica.replica)
+                        .is_some_and(|(old, _)| old.generation > replica.generation)
+                    || next
+                        .insert(replica.replica.clone(), (replica, includes_local))
+                        .is_some()
+                {
+                    return Err(SeatError::Stale);
+                }
+            }
+            for (replica, _) in next.values() {
+                ledger.fence(replica);
+            }
+            local.directory = next;
+            local.pinned = true;
+            Ok(())
+        })
+    }
+
+    /// Install a verified standalone roster. Managed networks always re-read
+    /// the social authority under the admission writer.
+    pub fn publish_party(&self, party: PartyRevision, members: Vec<Member>) -> ResultSeat<()> {
+        self.write(|_, context, _| {
+            let Context::Standalone(local) = context else {
+                return Err(SeatError::Ineligible);
+            };
+            if members.is_empty()
+                || members.len() > 16
+                || party.revision == 0
+                || local
+                    .parties
+                    .get(&party.party)
+                    .is_some_and(|(current, _)| *current >= party.revision)
+            {
+                return Err(SeatError::Party);
+            }
+            local.parties.insert(party.party, (party.revision, members));
+            Ok(())
+        })
+    }
+
+    /// Commit one named seat. Facts are trusted edge inputs after access and
+    /// sanction checks. Replaying a committed ID never initiates another move.
+    pub fn reserve(
+        &self,
+        id: RequestId,
+        member: Member,
+        route: &RouteRequest,
+        replica: &Replica,
+        includes_local: bool,
+    ) -> ResultSeat<Claim> {
+        self.reserve_routed(
+            id,
+            member,
+            route,
+            Candidate::ordinary(replica, includes_local),
+        )
+    }
+
+    /// Reserve after ranking under a trusted standalone policy. Managed
+    /// authorities always use the policy published in the control transaction.
+    pub fn reserve_routed(
+        &self,
+        id: RequestId,
+        member: Member,
+        route: &RouteRequest,
+        candidate: Candidate<'_>,
+    ) -> ResultSeat<Claim> {
+        self.allocate(id, None, &[member], route, candidate)?
+            .pop()
+            .ok_or(SeatError::Party)
+    }
+
+    /// Hold a complete eligible roster at its captured membership revision.
+    /// The route represents the access facts common to all party members.
+    pub fn reserve_party(
+        &self,
+        id: RequestId,
+        party: PartyRevision,
+        members: &[Member],
+        route: &RouteRequest,
+        replica: &Replica,
+        includes_local: bool,
+    ) -> ResultSeat<Vec<Claim>> {
+        if route.purpose != Purpose::PartyMove {
+            return Err(SeatError::Party);
+        }
+        self.allocate(
+            id,
+            Some(party),
+            members,
+            route,
+            Candidate::ordinary(replica, includes_local),
+        )
+    }
+
+    fn allocate(
+        &self,
+        id: RequestId,
+        party: Option<PartyRevision>,
+        members: &[Member],
+        route: &RouteRequest,
+        candidate: Candidate<'_>,
+    ) -> ResultSeat<Vec<Claim>> {
+        let Candidate {
+            replica,
+            includes_local,
+            policy: edge_policy,
+            reclaim,
+        } = candidate;
+        let bytes = serde_json::to_vec(&(party, members, route, replica.target(), reclaim))
+            .map_err(|_| SeatError::Ineligible)?;
+        let fingerprint = *blake3::hash(&bytes).as_bytes();
+        self.write(|ledger, mut context, now| {
+            self.connected()?;
+            ledger.available()?;
+            let limits = context.limits()?;
+            // An ID outside the replay window is refused even if its receipt
+            // still exists. Inside the window, a receipt is authoritative.
+            if let Some(previous) = context.receipt(id, &limits, now)? {
+                return Err(if previous == fingerprint {
+                    SeatError::Replay
+                } else {
+                    SeatError::Conflict
+                });
+            }
+            // Ranking and the store write can straddle the grace deadline.
+            // A stale grant must take the ordinary fallback path instead.
+            if reclaim && (route.purpose != Purpose::Reconnect
+                || !matches!(members, [member] if ledger.grant(member.player, now) == Some(replica.target()))) {
+                return Err(SeatError::Stale);
+            }
+            let claims = match &mut context {
+                Context::Managed(tx, network, cache) => {
+                    let network = *network;
+                    let tx = &**tx;
+                    let directory = cache.get(tx, network, now)?;
+                    let dest = directory
+                        .replicas
+                        .get(&replica.replica)
+                        .ok_or(SeatError::Stale)?;
+                    check_target(replica, dest)?;
+                    if let Some(party) = party {
+                        let roster = atoll_social::reservation_roster(
+                            tx,
+                            network,
+                            party.party,
+                            party.revision,
+                            now,
+                        )
+                        .map_err(|_| SeatError::Party)?;
+                        let references: BTreeSet<_> =
+                            members.iter().filter_map(|m| m.reference).collect();
+                        if references.len() != members.len()
+                            || references.len() != roster.members.len()
+                            || roster.members.iter().any(|r| !references.contains(r))
+                        {
+                            return Err(SeatError::Party);
+                        }
+                    }
+                    for &member in members {
+                        verify_session(tx, network, member, dest, check(route.purpose), now)?;
+                    }
+                    ledger.fence_directory(&directory.replicas);
+                    ledger.allocate(
+                        Allocation {
+                            members,
+                            route,
+                            policy: &directory.policy,
+                            replica: dest,
+                            includes_local: true,
+                            limits,
+                        },
+                        directory.replicas.values().map(|r| (r, true)),
+                        now,
+                    )?
+                }
+                Context::Standalone(local) => {
+                    if edge_policy.revision() < local.policy.revision() {
+                        return Err(SeatError::Stale);
+                    }
+                    local.policy = edge_policy;
+                    if let Some(party) = party {
+                        let Some((revision, roster)) = local.parties.get(&party.party) else {
+                            return Err(SeatError::Party);
+                        };
+                        if *revision != party.revision
+                            || roster.len() != members.len()
+                            || !members.iter().all(|member| roster.contains(member))
+                        {
+                            return Err(SeatError::Party);
+                        }
+                    }
+                    if !local.pinned {
+                        if local
+                            .directory
+                            .get(&replica.replica)
+                            .is_some_and(|(old, _)| old.generation > replica.generation)
+                        {
+                            return Err(SeatError::Stale);
+                        }
+                        local
+                            .directory
+                            .insert(replica.replica.clone(), (replica.clone(), includes_local));
+                    }
+                    let (dest, inclusive) = local
+                        .directory
+                        .get(&replica.replica)
+                        .ok_or(SeatError::Stale)?;
+                    check_target(replica, dest)?;
+                    ledger.fence(dest);
+                    ledger.allocate(
+                        Allocation {
+                            members,
+                            route,
+                            policy: &local.policy,
+                            replica: dest,
+                            includes_local: *inclusive,
+                            limits,
+                        },
+                        local.directory.values().map(|(r, i)| (r, *i)),
+                        now,
+                    )?
+                }
+            };
+            context.remember(id, fingerprint, &limits, now)?;
+            Ok(claims)
+        })
+    }
+}
+fn check_target(expected: &Replica, current: &Replica) -> ResultSeat<()> {
+    if expected.generation == 0
+        || expected.replica.is_empty()
+        || expected.generation != current.generation
+        || expected.group != current.group
+        || expected.phase != current.phase
+        || expected.release != current.release
+    {
+        return Err(SeatError::Stale);
+    }
+    Ok(())
+}

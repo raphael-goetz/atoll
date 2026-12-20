@@ -4,16 +4,16 @@
 use std::time::Duration;
 
 use atoll_moderation::decisions::{self, Confirmation, NetworkPolicy, RoleLimits};
-use atoll_social::{Change, audience, follow};
+use atoll_social::{Change, admission_allowed, audience, follow};
 use atoll_store::Storage;
 use atoll_types::{
-    AccountId, CaseId, Timestamp,
-    moderation::{AddressRange, Explanation, SanctionKind, SanctionScope},
-    players::PlayerRef,
+    AccountId, CaseId, GroupId, InstanceId, Timestamp,
+    moderation::{AddressRange, Check, Explanation, SanctionKind, SanctionScope},
+    players::{PlayerRef, SessionEpoch},
     sanctions::Issue,
     social::{
         Activity, AudienceAction, FollowOutcome, FollowRequest, FriendAction, FriendChange, Hide,
-        MoveRequest, MoveTarget, PartyAction,
+        MoveRequest, MoveTarget, PartyAction, SessionEvent,
     },
 };
 
@@ -69,6 +69,69 @@ impl Network {
             })
             .unwrap();
         expiry
+    }
+}
+
+#[test]
+fn admission_requires_the_current_epoch_and_checks_the_proposed_destination() {
+    for by_group in [true, false] {
+        let net = Network::new();
+        let player = PlayerRef::generate();
+        let (epoch, source) = net.connect(player, Activity::Lobby);
+        let target = (GroupId::generate(), InstanceId::generate());
+        let allowed = |epoch, destination, check, now| {
+            net.store
+                .read(|tx| {
+                    Ok(admission_allowed(
+                        tx,
+                        net.id,
+                        player,
+                        epoch,
+                        destination,
+                        check,
+                        now,
+                    )?)
+                })
+                .unwrap()
+        };
+        assert!(allowed(epoch, target, Check::Login, net.now));
+        assert!(!allowed(epoch, target, Check::Help, net.now));
+        assert!(!allowed(
+            SessionEpoch::generate(),
+            target,
+            Check::Login,
+            net.now
+        ));
+        let scope = if by_group {
+            SanctionScope::Group(target.0)
+        } else {
+            SanctionScope::Server(target.1)
+        };
+        let expiry = net.restrict(player, SanctionKind::Ban, scope);
+        for action in [
+            Check::Login,
+            Check::Reconnect,
+            Check::Fallback,
+            Check::Transfer,
+            Check::QuickJoin,
+            Check::PartyMove,
+            Check::Follow,
+            Check::StaffTransfer,
+        ] {
+            assert!(!allowed(epoch, target, action.clone(), net.now));
+            assert!(allowed(
+                epoch,
+                (GroupId::generate(), source),
+                action.clone(),
+                net.now
+            ));
+            assert!(allowed(epoch, target, action, expiry));
+        }
+        net.event(player, SessionEvent::Disconnected { epoch });
+        assert!(!allowed(epoch, target, Check::Reconnect, expiry));
+        let (next, _) = net.connect(player, Activity::Queue);
+        assert!(!allowed(epoch, target, Check::Reconnect, expiry));
+        assert!(allowed(next, target, Check::Reconnect, expiry));
     }
 }
 
@@ -282,13 +345,33 @@ fn live_peer_selectors_distinguish_an_unrelated_session_and_expire_on_transfer()
             Ok(atoll_social::bind_peer(tx, net.id, viewer, epoch, tokens)?)
         })
     };
+    let destination = (GroupId::generate(), InstanceId::generate());
+    let admit = |epoch| {
+        net.store
+            .read(|tx| {
+                Ok(admission_allowed(
+                    tx,
+                    net.id,
+                    viewer,
+                    epoch,
+                    destination,
+                    Check::QuickJoin,
+                    net.now,
+                )?)
+            })
+            .unwrap()
+    };
     assert!(!check());
+    assert!(!admit(epoch));
     bind(epoch, other).unwrap();
     assert!(check());
+    assert!(admit(epoch));
     assert!(bind(epoch, restricted).is_err());
     let (next, _) = net.connect(viewer, Activity::Queue);
     assert!(!check());
+    assert!(!admit(next));
     assert!(bind(epoch, other).is_err());
     bind(next, restricted).unwrap();
     assert!(!check());
+    assert!(!admit(next));
 }

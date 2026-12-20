@@ -70,9 +70,11 @@ the original target and game phase. Only eligible lobbies appear, excluding
 the current choice and failed attempts. An actual retry checks a fresh
 snapshot. A player without a destination may wait in authorized limbo.
 
-* Available seats are the smaller of free connections and free participants
-  when both limits apply, less pending seats, floored at zero. Unknown
-  required occupancy excludes the replica. The whole party must fit.
+* Available seats are the smaller of free connections and free places in
+  the requested role, including pending seats and floored at zero. Observers
+  require trusted player state `spectator` and the `network.spectate`
+  permission. Unknown required occupancy excludes the replica. The whole
+  party must fit.
 * Lobbies minimize the larger occupied fraction across both limits, divided
   by the positive weight. Both fractions include pending seats. Games
   maximize the participant fraction, using connections when no participant
@@ -85,8 +87,39 @@ snapshot. A player without a destination may wait in authorized limbo.
   the revision, purpose, outcome and aggregate counts. They omit the host,
   permissions, player facts, rule names, replica IDs and endpoints.
   Simulation leaves counters, tickets and seats untouched. A directory
-  choice is advisory until admission succeeds. Cross-proxy reservations
-  belong to step 52 in [the roadmap](../../docs/ROADMAP.md).
+  choice is advisory until admission succeeds.
+
+## Committing seats
+
+The [control authority](../atoll-control/src/admission.rs) runs the
+[seat ledger](src/seats/ledger.rs) under the same writer as the current
+policy, directory, authenticated sessions, roster revision and global
+limits. A cached directory is valid only for its committed revision and
+lease window. Under the writer, each destination must still pass admission
+and fit the named roster. The Java server-list maximum has no effect.
+Transfers charge both destinations until cutover and count the player once
+globally. A change of role must fit both role ceilings during the transfer.
+
+All members of a party hold seats under one reservation ID. An application
+reuses the request ID across attempts. A successful allocation records a
+durable receipt that outlives its claims for the replay window
+(`replay_seconds`, 24 hours by default). Within the window a repeat returns
+`Replay` and changed inputs return `Conflict`. Neither starts a new move.
+After the window the ID is refused with `RequestExpired` by its own ULID
+timestamp, even once the receipt is pruned. Committed allocations prune
+expired receipts in small batches.
+An uncommitted rejection leaves the next candidate available for the same
+request. Each runtime claim binds one player, session epoch, role,
+destination generation and deadline. Only a confirmed arrival replaces the
+old attachment. Uncertain outcomes remain charged until reconciled by ID.
+
+On edge loss a protected place can be reclaimed with a fresh epoch after
+the current access, routing and runtime checks. A crash of the bundled
+edge uses its last persisted activity to bound grace. Replaying a loss or
+restarting after expiry cannot extend grace. During an outage, established
+play continues. New commitments require a reconciled inventory of confirmed
+claims. See [proxy handoff](../atoll-proxy/README.md#seat-reservations) and
+[control operations](../atoll-control/README.md).
 
 ## Local latency
 
@@ -104,3 +137,20 @@ On 2026-12-20 the optimized benchmark on an ARM64 Mac running macOS
 27.2.1 measured **120.583 µs p50** and **193.167 µs p99** on one thread.
 The provisional target is below 1 ms p99. These figures exclude network
 I/O, authentication, heartbeat ingestion and policy compilation.
+
+### Managed reservation latency
+
+Run `cargo test -p atoll-control --lib health::tests::managed_reservation_latency_1000_replicas -- --ignored --exact --nocapture`.
+The [fixture](../atoll-control/src/health.rs) enrolls one node with 1,000
+serving lobbies, publishes the default policy and registers a player. One
+caller reserves one place at the selected lobby with a fresh request ID on
+each iteration. Timing includes the session and capacity checks and the
+durable transaction commit. It excludes selection, heartbeat publication,
+release and network round trips. Percentiles use nearest rank over 500
+samples after 20 warm-ups.
+
+On 2026-12-20 the unoptimized test profile on an ARM64 Mac measured
+**3.133 ms p50** and **5.084 ms p99**. A second run on the same day, while
+other builds shared the CPU, measured 4.949 ms p50 and 9.625 ms p99. This
+measures a single writer with no competing requests and an otherwise empty
+seat ledger.

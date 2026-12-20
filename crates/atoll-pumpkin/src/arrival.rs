@@ -3,8 +3,22 @@
 use std::sync::atomic::Ordering;
 
 use atoll_types::{InstanceId, PlayerId, Timestamp, players::SessionEpoch};
+use pumpkin_core::server::Server;
 
 use crate::RunningEngine;
+
+// Pumpkin's has_client_loaded() also accepts an elapsed timeout. Only
+// the actual Java load acknowledgement can confirm this arrival.
+pub(super) fn loaded(server: &Server, player: PlayerId, connection: Option<u64>) -> bool {
+    !server.stop_token.is_cancelled()
+        && server.get_player_by_uuid(player.0).is_some_and(|p| {
+            p.client
+                .java()
+                .is_some_and(|java| connection.is_none_or(|id| id == java.id))
+                && !p.client.closed()
+                && p.client_loaded.load(Ordering::Relaxed)
+        })
+}
 
 /// One named seat issued by the admission authority. The reservation identifier
 /// is opaque to the engine and may be shared by the seats of a party.
@@ -78,15 +92,7 @@ impl RunningEngine {
         if Timestamp::now() >= seat.expires_at {
             return Err(ArrivalError::Expired);
         }
-        // Pumpkin's has_client_loaded() also accepts an elapsed timeout. Only
-        // the actual Java load acknowledgement can confirm this arrival.
-        if self.server.stop_token.is_cancelled()
-            || !self.server.get_player_by_uuid(player.0).is_some_and(|p| {
-                p.client.java().is_some()
-                    && !p.client.closed()
-                    && p.client_loaded.load(Ordering::Relaxed)
-            })
-        {
+        if !loaded(&self.server, player, None) {
             return Err(ArrivalError::NotOnline);
         }
         redeem(seat).await

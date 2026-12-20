@@ -1,9 +1,10 @@
-//! Reserve local capacity before dialing. A prepared connection owns its
+//! Reserve capacity before dialing. A prepared connection owns its
 //! assignment until it fails, gets superseded, or disconnects.
 
 use std::{net::IpAddr, time::Duration};
 
-use atoll_routing::RouteRequest;
+use atoll_control::handoff::{self, Proof};
+use atoll_routing::{RouteRequest, seats::RequestId};
 use atoll_types::moderation::Check;
 use atoll_wire::{
     ConfigPacket, LoginPacket, PROTOCOL_VERSION, decode_config, decode_login, edge, limbo,
@@ -13,7 +14,10 @@ use atoll_wire::{
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 
 use crate::{
-    Assignment, Profile, Proxy, ProxyError, forwarding, revoked,
+    Assignment, Profile, Proxy, ProxyError,
+    control::Registration,
+    forwarding, revoked,
+    routing::Attempt,
     sanctions::{Gate, Identity},
     transport::{Link, Peer, Phase, Side},
 };
@@ -21,8 +25,10 @@ use crate::{
 pub(super) const ATTEMPTS: usize = 3;
 
 pub(super) struct Server<'a> {
-    pub(super) assignment: Assignment<'a>,
+    // Close both streams before the seat guard reconciles a failed arrival.
     pub(super) link: Peer,
+    pub(super) proof: Option<Proof>,
+    pub(super) assignment: Assignment<'a>,
     pub(super) first: Option<Vec<u8>>,
 }
 
@@ -100,28 +106,50 @@ impl Proxy {
         &self,
         profile: &Profile,
         ip: IpAddr,
-        identity: Option<&Identity>,
+        registration: &Registration,
         mut route: RouteRequest,
+        mut grant: Option<atoll_routing::Target>,
     ) -> Result<(Target<'_>, Vec<u8>), ProxyError> {
         let mut failed = Vec::new();
-        let action = identity.map_or(Check::Login, Identity::initial);
+        let identity = registration.identity.as_ref();
+        let mut action = identity.map_or(Check::Login, Identity::initial);
+        if grant.is_some() && action == Check::Login {
+            action = Check::Reconnect;
+        }
         for _ in 0..ATTEMPTS {
-            let Ok(assignment) = self
-                .assign(route.clone(), None, &failed, identity, action.clone())
-                .await
-            else {
-                break;
+            let attempt = Attempt {
+                id: RequestId::generate(),
+                registration,
+                action: action.clone(),
+                source: None,
+                failed: &failed,
+                grant: grant.as_ref(),
             };
+            let assignment = match self.assign(route.clone(), attempt).await {
+                Ok(assignment) => assignment,
+                Err(_) if grant.take().is_some() => {
+                    // A stale or inaccessible match gives no rights to a
+                    // replacement generation. Look for an eligible lobby.
+                    route = route.fallback();
+                    action = Check::Fallback;
+                    continue;
+                }
+                Err(ProxyError::Denied) => return Err(ProxyError::Denied),
+                Err(_) => break,
+            };
+            grant = None;
             failed.push((
                 assignment.backend.replica.clone(),
                 assignment.backend.generation,
             ));
             route = route.fallback();
+            action = Check::Fallback;
             match self.prepare(assignment, profile, ip).await {
                 Err(ProxyError::Backend) => continue,
                 result => return result,
             }
         }
+        self.check_authority().await?;
         let target = self.waiting_room(profile, identity, action).await?;
         let properties: Vec<_> = profile
             .properties
@@ -146,18 +174,8 @@ impl Proxy {
         // Leave time in the initial login budget for another lobby or limbo.
         let budget = (self.deadline() / 4).min(Duration::from_secs(3));
         timeout(budget, async {
-            let selected = &assignment.backend;
-            let mut admission = match &self.policy {
-                None => None,
-                Some(policy) => {
-                    let allowed = policy.subscribe(profile.id, selected).await;
-                    if !*allowed.borrow() || allowed.has_changed().is_err() {
-                        return Err(ProxyError::Denied);
-                    }
-                    Some(allowed)
-                }
-            };
-            let (link, success, first) = tokio::select! {
+            let mut admission = assignment.admission.take();
+            let (link, success, first, proof) = tokio::select! {
                 biased;
                 () = revoked(&mut admission) => return Err(ProxyError::Denied),
                 result = self.forward(&assignment, profile, ip) => result?,
@@ -165,6 +183,7 @@ impl Proxy {
             let gate = std::mem::take(&mut assignment.gate);
             let server = Server {
                 link,
+                proof,
                 assignment,
                 first: Some(first),
             };
@@ -185,14 +204,33 @@ impl Proxy {
         assignment: &Assignment<'_>,
         profile: &Profile,
         ip: IpAddr,
-    ) -> Result<(Peer, Vec<u8>, Vec<u8>), ProxyError> {
-        if !assignment.current() {
+    ) -> Result<(Peer, Vec<u8>, Vec<u8>, Option<Proof>), ProxyError> {
+        if !assignment.current() || assignment.seat.claim.member.player.0 != profile.id {
             return Err(ProxyError::Backend);
         }
         let endpoint = assignment.backend.endpoint;
-        let socket = TcpStream::connect(endpoint)
+        let mut socket = TcpStream::connect(endpoint)
             .await
             .map_err(|_| ProxyError::Backend)?;
+        let proof = if self.seats.managed() {
+            if !assignment.backend.includes_local {
+                return Err(ProxyError::Backend);
+            }
+            Some(
+                handoff::offer(&mut socket, self.secret.as_bytes(), &assignment.seat.claim)
+                    .await
+                    .map_err(|_| ProxyError::Backend)?,
+            )
+        } else {
+            None
+        };
+        // A managed runtime has now authenticated this precise offer on
+        // the Java socket. Redeem before sending any player login packets.
+        if !assignment.current() {
+            return Err(ProxyError::Backend);
+        }
+        assignment.gate.verify().await?;
+        assignment.seat.redeem().await?;
         let mut backend = Link::new(socket, Side::Backend, &self.metrics.backend)?;
         backend
             .send(serverbound::login_handshake(
@@ -254,7 +292,7 @@ impl Proxy {
             return Err(ProxyError::Backend);
         }
         switch::valid_start(&first).map_err(|_| ProxyError::Backend)?;
-        Ok((link, success, first))
+        Ok((link, success, first, proof))
     }
 }
 

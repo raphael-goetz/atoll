@@ -189,10 +189,13 @@ contracts! {
         domain::RoutingHistory => "routing.policy.history", "network.read", Read, "List published routing revisions, newest first";
         domain::ValidateRoutingPolicy => "routing.policy.validate", "network.read", Read, "Compile proposed routing rules and report field errors without publishing";
         domain::SimulateRoute => "routing.simulate", "network.read", Read, "Explain a join or move against the current directory without changing counters, tickets or reservations";
+        domain::InspectReservations => "reservation.inspect", "network.read", Read, "Inspect network seat counts, reservation states and admission availability";
+        domain::GetReservationLimits => "reservation.limits.get", "network.read", Read, "Read global seat limits, expiry windows and their revision";
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change, idempotent = true {
         domain::PublishRoutingPolicy => "routing.policy.publish", "network.write", Write, "Publish validated routing rules if the active revision still matches";
+        domain::SetReservationLimits => "reservation.limits.set", "network.write", Write, "Set network participant, spectator and connection limits and expiry windows at the reviewed revision";
     }
     Write, register_mutation, Change, idempotent = false {
         domain::CreateNetwork => "network.create", "network.write", Write, "Create a network and set its process budget";

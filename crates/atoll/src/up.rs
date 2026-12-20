@@ -151,6 +151,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     };
     let (publisher, directory) =
         DirectoryPublisher::new(Snapshot::new(0, vec![]).map_err(proxy_error)?);
+    let seats = atoll_control::admission::Authority::managed(store.clone(), seed.network_id);
+    let recovery = seats.clone();
+    tokio::task::spawn_blocking(move || recovery.recover_local_edge())
+        .await
+        .map_err(|_| unavailable("Seat recovery worker stopped"))?
+        .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
     let proxy = Proxy::new(
         ProxyConfig {
             listen: public,
@@ -166,7 +172,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         ),
     )
     .await
-    .map_err(proxy_error)?;
+    .map_err(proxy_error)?
+    .with_authority(seats);
 
     #[cfg(unix)]
     let signal = {

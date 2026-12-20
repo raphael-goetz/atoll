@@ -1,5 +1,7 @@
 //! Loopback Java sessions crossing a real proxy and the embedded server.
 
+#[path = "proxy/reservations.rs"]
+mod reservations;
 #[path = "proxy/sanctions.rs"]
 mod sanctions;
 
@@ -57,11 +59,11 @@ async fn with_trust(
     result?
 }
 
-async fn forwarded_engine(root: &Path, key: &str, trusted: IpAddr) -> Result<RunningEngine> {
+fn forwarded_config(root: &Path, key: &str, trusted: IpAddr) -> Result<EngineConfig> {
     std::fs::create_dir_all(root)?;
     let secret_file = root.join("forwarding.key");
     std::fs::write(&secret_file, format!("{key}\n"))?;
-    let server = Engine::start(EngineConfig {
+    Ok(EngineConfig {
         data_dir: root.join("server"),
         port: 0,
         online_mode: false,
@@ -74,8 +76,10 @@ async fn forwarded_engine(root: &Path, key: &str, trusted: IpAddr) -> Result<Run
         simulation_distance: 2,
         ..EngineConfig::default()
     })
-    .await?;
-    Ok(server)
+}
+
+async fn forwarded_engine(root: &Path, key: &str, trusted: IpAddr) -> Result<RunningEngine> {
+    Ok(Engine::start(forwarded_config(root, key, trusted)?).await?)
 }
 
 // Only a digest registered by the test client can authenticate this profile.
@@ -580,6 +584,51 @@ async fn proxy_rejects_a_backend_that_never_requests_forwarding() -> Result {
         Ok(())
     })
     .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_checks_the_forwarded_player_and_spectator_role_before_confirmation() -> Result {
+    use atoll_pumpkin::ManagedArrival;
+    use atoll_types::{PlayerId, Timestamp};
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let config = forwarded_config(dir.path(), &key, Ipv4Addr::LOCALHOST.into())?;
+    let (loaded, mut confirmations) = tokio::sync::mpsc::channel(2);
+    // Inject only the result of the authenticated preface. Both attempts
+    // still require genuine Velocity authentication and the Java load ACK.
+    let gate: Arc<atoll_pumpkin::AdmissionGate> = Arc::new(move |_, _| {
+        let loaded = loaded.clone();
+        Box::pin(async move {
+            Ok(ManagedArrival {
+                player: PlayerId(Profile::offline("Observer").id),
+                spectator: true,
+                expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
+                confirm: Box::pin(
+                    async move { loaded.try_send(()).map_err(std::io::Error::other) },
+                ),
+            })
+        })
+    });
+    let server = Engine::start_managed(config, gate).await?;
+    let edge = start(server.local_addr(), key, offline(), Arc::default()).await?;
+    let mut other = Bot::connect(edge.addr, BotOptions::named("Other")).await?;
+    other
+        .wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+            WAIT,
+        )
+        .await?;
+    assert!(server.online_players().is_empty());
+    assert!(confirmations.try_recv().is_err());
+    other.disconnect().await?;
+    let observer = Bot::connect(edge.addr, BotOptions::named("Observer")).await?;
+    assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
+    let metrics = server.sample_runtime_metrics().await?;
+    assert_eq!((metrics.players, metrics.participants), (1, 0));
+    observer.disconnect().await?;
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

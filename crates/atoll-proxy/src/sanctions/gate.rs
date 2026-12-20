@@ -98,6 +98,14 @@ impl Edge {
 }
 
 impl Identity {
+    pub(crate) fn member(&self) -> Result<atoll_routing::seats::Member, ProxyError> {
+        Ok(atoll_routing::seats::Member {
+            player: self.player,
+            epoch: self.context.epoch.ok_or_else(unavailable)?,
+            reference: Some(self.context.subject),
+        })
+    }
+
     pub(crate) async fn checkpoint(&self) -> Result<(), ProxyError> {
         let epoch = self.context.epoch.ok_or_else(unavailable)?;
         self.shared

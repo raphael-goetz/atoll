@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use atoll_moderation::decisions;
 use atoll_store::ReadTransaction;
 use atoll_types::{
-    ApiError, NetworkId, Timestamp,
+    ApiError, GroupId, InstanceId, NetworkId, Timestamp,
     moderation::{Check, CheckContext},
     players::{PlayerRef, SessionEpoch},
     sanctions::PreviewPolicy,
@@ -68,6 +68,32 @@ pub(super) fn permitted(
 ) -> Result<bool, ApiError> {
     let owner = person(tx, network, player)?;
     moderation(tx, network, player, check, owner.online.as_ref(), now)
+}
+
+/// Recheck a verified owner's epoch and destination sanctions inside the seat
+/// transaction. The caller supplies the group and instance from the trusted
+/// directory. Only the current session can supply the moving player's peer facts.
+pub fn admission_allowed(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+    epoch: SessionEpoch,
+    (group, server): (GroupId, InstanceId),
+    check: Check,
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    if !check.is_admission() {
+        return Ok(false);
+    }
+    let Some(mut route) = person(tx, network, player)?
+        .online
+        .filter(|s| s.epoch == epoch)
+    else {
+        return Ok(false);
+    };
+    route.group = Some(group);
+    route.server = server;
+    moderation(tx, network, player, check, Some(&route), now)
 }
 
 fn facts(

@@ -46,7 +46,8 @@ pub struct Capacity {
     pub matches: u32,
     /// Rounds that reserve the whole process.
     pub exclusive_rounds: u32,
-    /// Additional units, keyed by stable lower-case names.
+    /// Additional units, keyed by stable lower-case names. The role limits
+    /// `participants` and `spectators` can be zero to disable that role.
     pub custom: BTreeMap<String, u32>,
 }
 
@@ -363,7 +364,7 @@ impl Manifest {
             ));
         }
         for (name, &limit) in &self.capacity.custom {
-            if limit == 0
+            if (limit == 0 && !matches!(name.as_str(), "participants" | "spectators"))
                 || matches!(name.as_str(), "players" | "matches" | "exclusive_rounds")
                 || name.len() > 64
                 || !name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -373,7 +374,7 @@ impl Manifest {
             {
                 return Err(invalid(
                     "manifest.capacity.custom",
-                    "Use a distinct lower-case unit name and a positive limit",
+                    "Use a distinct lower-case unit name. Only participant and spectator limits may be zero",
                 ));
             }
         }
@@ -412,6 +413,22 @@ mod tests {
             "capacity": {"players": 16, "custom": {"teams": 4}}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn zero_role_caps_close_admission_independently_of_the_connection_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut template = lobby(&store);
+        for role in ["spectators", "participants"] {
+            template.capacity.custom.insert(role.into(), 0);
+            template.check_limits().unwrap();
+        }
+        let runtime = crate::RuntimeRequirements::from(&template);
+        assert_eq!(runtime.connection_limit, 16);
+        assert_eq!(runtime.participant_limit, 0);
+        template.capacity.custom.insert("teams".into(), 0);
+        assert!(template.check_limits().is_err());
     }
 
     #[test]

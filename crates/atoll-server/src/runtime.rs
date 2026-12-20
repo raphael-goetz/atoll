@@ -1,13 +1,14 @@
 //! Dedicated managed-process lifecycle. Only the monitor owns the hard stop
 //! deadline. Engine teardown always runs, including after a lost report.
 
-use std::{collections::BTreeSet, io, path::Path, time::Duration};
+use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
+use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff};
 use atoll_node::RuntimeLink;
 use atoll_pumpkin::{
-    Distro, Engine, EngineConfig, MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
+    Distro, Engine, EngineConfig, ManagedArrival, MissingChunkPolicy, RunningEngine, SaveOutcome,
+    StorageMode,
 };
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
@@ -153,7 +154,27 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
-    let mut engine = Engine::start(server).await.context("starting server")?;
+    let mut engine = if server.forwarding.is_some() {
+        let assignment = link.assignment();
+        Engine::start_managed(
+            server,
+            Arc::new(move |socket, key| {
+                Box::pin(async move {
+                    let pending = handoff::accept(socket, key, assignment).await?;
+                    Ok(ManagedArrival {
+                        player: pending.claim().member.player,
+                        spectator: pending.spectator(),
+                        expires_at: pending.claim().expires_at,
+                        confirm: Box::pin(pending.loaded()),
+                    })
+                })
+            }),
+        )
+        .await
+    } else {
+        Engine::start(server).await
+    }
+    .context("starting server")?;
     crate::ready(&engine)?;
 
     // Engine::start waits for the first complete tick. Require a second

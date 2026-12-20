@@ -212,8 +212,12 @@ pub struct Replica {
     pub participant_limit: Option<u32>,
     /// Occupied participant seats.
     pub participants: Option<u32>,
-    /// Additional seats in flight against both limits.
+    /// Optional maximum number of spectators.
+    pub spectator_limit: Option<u32>,
+    /// Pending participants, charged against both participants and connections.
     pub pending: u32,
+    /// Pending spectators, charged against both spectators and connections.
+    pub spectator_pending: u32,
     /// Positive relative lobby weight. Zero disables admission.
     pub weight: u32,
 }
@@ -238,7 +242,9 @@ impl Default for Replica {
             connections: None,
             participant_limit: None,
             participants: None,
+            spectator_limit: None,
             pending: 0,
+            spectator_pending: 0,
             weight: 1,
         }
     }

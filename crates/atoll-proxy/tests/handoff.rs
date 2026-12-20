@@ -7,7 +7,9 @@ use atoll_proxy::{
     Backend, DirectoryPublisher, MojangVerifier, Profile, Proxy, ProxyConfig, ResolvedPlayers,
     Snapshot, SwitchError, SwitchHandle,
 };
-use atoll_routing::{CompiledPolicy, Conditions, Purpose, Rule, RuleSet, Selection};
+use atoll_routing::{
+    CompiledPolicy, Conditions, Purpose, Rule, RuleSet, Selection, seats::RequestId,
+};
 use atoll_types::{
     GroupId, InstanceId,
     players::{PlayerRef, SessionEpoch},
@@ -135,6 +137,74 @@ async fn runtime_moves_distinguish_missing_groups_from_full_instances() -> Resul
     .await?
 }
 
+#[tokio::test]
+async fn replaying_a_completed_move_after_returning_never_dials_the_target_again() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let instance = InstanceId::generate();
+        network.directory.replace(Snapshot::new(
+            2,
+            vec![
+                Backend::ready("source", 1, network.source.local_addr()?, 1),
+                Backend {
+                    group: Some(GroupId::generate()),
+                    instance: Some(instance),
+                    lobby: false,
+                    ..Backend::ready("target", 1, network.target.local_addr()?, 1)
+                },
+            ],
+        )?)?;
+        let id = RequestId::generate();
+        let request = MoveRequest {
+            player: PlayerRef::generate(),
+            epoch: SessionEpoch::generate(),
+            target: MoveTarget::Instance(instance),
+        };
+        let player = Profile::offline(NAME).id;
+        let resolve = Arc::new(move |_: MoveRequest| {
+            Some(ResolvedPlayers {
+                player,
+                leader: None,
+            })
+        });
+        let first = resolve.clone();
+        let switches = network.switches.clone();
+        let requested =
+            tokio::spawn(async move { switches.request_move_with_id(id, request, first).await });
+        let mut destination = Peer::backend(&network.target, 0).await?;
+        network.transfer(&mut destination).await?;
+        assert_eq!(requested.await?, MoveOutcome::Arrived);
+
+        // After moving back, the first destination is eligible again. Only
+        // the request receipt can prevent another effective move.
+        let switches = network.switches.clone();
+        let returning = tokio::spawn(async move { switches.switch(player, "source").await });
+        let mut source = Peer::backend(&network.source, 0).await?;
+        network.transfer(&mut source).await?;
+        returning.await??;
+        let inventory = network.switches.occupied();
+        assert_eq!(inventory.len(), 1);
+        assert_eq!(inventory[0].target.replica, "source");
+        for _ in 0..100 {
+            tokio::select! {
+                biased;
+                incoming = network.target.accept() => {
+                    incoming?;
+                    return Err("a replay dialed the destination again".into());
+                }
+                outcome = network.switches.request_move_with_id(id, request, resolve.clone()) => {
+                    assert_eq!(outcome, MoveOutcome::Unavailable);
+                }
+            }
+            assert!(network.switches.occupied() == inventory);
+        }
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(source.receive().await?, actions::chat_ack(1)?);
+        Ok(())
+    })
+    .await?
+}
+
 impl Peer {
     fn new(socket: TcpStream) -> Result<Self> {
         socket.set_nodelay(true)?;
@@ -200,6 +270,7 @@ impl Peer {
 struct Network {
     client: Peer,
     old: Peer,
+    source: TcpListener,
     target: TcpListener,
     directory: DirectoryPublisher,
     switches: SwitchHandle,
@@ -272,6 +343,7 @@ impl Network {
         Ok(Self {
             client,
             old,
+            source,
             target,
             directory,
             switches,
@@ -285,6 +357,15 @@ impl Network {
             tokio::spawn(async move { switches.switch(Profile::offline(NAME).id, "target").await });
         let destination = Peer::backend(&self.target, 0).await?;
         Ok((destination, requested))
+    }
+
+    async fn transfer(&mut self, destination: &mut Peer) -> Result {
+        destination.send(edge::known_packs()?).await?;
+        assert_eq!(self.client.receive().await?, switch::start_configuration()?);
+        self.acknowledge(destination).await?;
+        self.client.send(actions::known_packs()?).await?;
+        assert_eq!(destination.receive().await?, actions::known_packs()?);
+        destination.finish(&mut self.client).await
     }
 
     async fn acknowledge(&mut self, destination: &mut Peer) -> Result {

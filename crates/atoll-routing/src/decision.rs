@@ -3,7 +3,7 @@ use std::{cmp::Ordering, collections::BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CompiledPolicy, Purpose, Replica, RouteRequest, Rule, Selection};
+use crate::{CompiledPolicy, Purpose, Replica, RouteRequest, Rule, Selection, seats::Role};
 
 /// Stable identity, independent of directory iteration order or endpoint.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema)]
@@ -25,8 +25,14 @@ pub struct Capacity {
     pub participant_limit: Option<u32>,
     /// Occupied participants.
     pub participants: Option<u32>,
-    /// Pending seats charged to both limits.
+    /// Spectator cap, independent of the participant cap.
+    pub spectator_limit: Option<u32>,
+    /// Pending participant seats.
     pub pending: u32,
+    /// Pending spectator seats.
+    pub spectator_pending: u32,
+    /// Role checked against the connection limit and its own limit.
+    pub role: Role,
     /// Seats requested together.
     pub requested: u32,
     /// Minimum remaining seats after pending, before this request.
@@ -36,29 +42,46 @@ pub struct Capacity {
 }
 
 impl Replica {
-    fn target(&self) -> Target {
+    /// Identity of this replica lifetime, independent of occupancy.
+    pub fn target(&self) -> Target {
         Target {
             replica: self.replica.clone(),
             generation: self.generation,
         }
     }
 
-    fn seats(&self, requested: u32) -> Capacity {
+    fn seats(&self, request: &RouteRequest) -> Capacity {
+        let role = request.role();
         let available = self.connections.and_then(|occupied| {
-            let free = self.capacity.saturating_sub(occupied);
-            let seats = match self.participant_limit {
-                None => free,
-                Some(limit) => free.min(limit.saturating_sub(self.participants?)),
-            };
-            Some(seats.saturating_sub(self.pending))
+            let free = self
+                .capacity
+                .saturating_sub(occupied)
+                .saturating_sub(self.pending)
+                .saturating_sub(self.spectator_pending);
+            Some(match (role, self.participant_limit, self.spectator_limit) {
+                (Role::Participant, Some(limit), _) => free.min(
+                    limit
+                        .saturating_sub(self.participants?)
+                        .saturating_sub(self.pending),
+                ),
+                (Role::Spectator, _, Some(limit)) => free.min(
+                    limit
+                        .saturating_sub(occupied.checked_sub(self.participants?)?)
+                        .saturating_sub(self.spectator_pending),
+                ),
+                _ => free,
+            })
         });
         Capacity {
             limit: self.capacity,
             connections: self.connections,
             participant_limit: self.participant_limit,
             participants: self.participants,
+            spectator_limit: self.spectator_limit,
             pending: self.pending,
-            requested,
+            spectator_pending: self.spectator_pending,
+            role,
+            requested: request.party_size,
             available,
             weight: self.weight,
         }
@@ -197,7 +220,7 @@ fn reject(
             .as_deref()
             .is_some_and(|p| p.eq_ignore_ascii_case(value))
     };
-    Some(if rule.selection == Selection::Deny {
+    Some(if rule.selection == Selection::Deny || !r.role_allowed() {
         Denied
     } else if mismatch(&r.group, &rule.group, Some(&b.group)) {
         Group
@@ -263,12 +286,22 @@ impl<'a> Candidate<'a> {
         // Eligibility guarantees both denominators are positive and that
         // occupied + pending fits in u32. Compare exact ratios, even for
         // full-width capacities and weights.
-        let mut used = u64::from(seats.connections.unwrap_or_default()) + u64::from(seats.pending);
+        let connections = seats.connections.unwrap_or_default();
+        let mut used =
+            u64::from(connections) + u64::from(seats.pending) + u64::from(seats.spectator_pending);
         let mut limit = u64::from(seats.limit);
-        if let (Some(cap), Some(count)) = (seats.participant_limit, seats.participants) {
-            let participants = u64::from(count) + u64::from(seats.pending);
-            if !backend.lobby || participants * limit > used * u64::from(cap) {
-                used = participants;
+        let (cap, count, pending) = match seats.role {
+            Role::Participant => (seats.participant_limit, seats.participants, seats.pending),
+            Role::Spectator => (
+                seats.spectator_limit,
+                seats.participants.and_then(|n| connections.checked_sub(n)),
+                seats.spectator_pending,
+            ),
+        };
+        if let (Some(cap), Some(count)) = (cap, count) {
+            let taken = u64::from(count) + u64::from(pending);
+            if !backend.lobby || taken * limit > used * u64::from(cap) {
+                used = taken;
                 limit = u64::from(cap);
             }
         }
@@ -308,6 +341,26 @@ impl<'a> Candidate<'a> {
 }
 
 impl CompiledPolicy {
+    /// Recheck a hold against the latest eligibility facts. A heartbeat can
+    /// already include this arrival, so a full count is expected. Unknown
+    /// occupancy, policy changes and every other refusal still close the gate.
+    pub fn allows_held(&self, request: &RouteRequest, replica: &Replica, now: u64) -> bool {
+        let excluded = request.excluded.iter().map(String::as_str).collect();
+        let seats = replica.seats(request);
+        request.party_size > 0
+            && matches!(
+                reject(
+                    request,
+                    self.matched(request),
+                    replica,
+                    seats,
+                    now,
+                    &excluded
+                ),
+                None | Some(Rejection::Full)
+            )
+    }
+
     /// Evaluate a complete captured directory at a fixed Unix second.
     /// No clock reads, I/O, metrics, mutations, tickets or reservations.
     pub fn evaluate(&self, request: &RouteRequest, replicas: &[Replica], now: u64) -> Decision {
@@ -317,7 +370,7 @@ impl CompiledPolicy {
         let mut eligible: Vec<_> = replicas
             .iter()
             .filter_map(|b| {
-                let capacity = b.seats(request.party_size);
+                let capacity = b.seats(request);
                 if let Some(reason) = reject(request, rule, b, capacity, now, &excluded) {
                     rejected.push(Rejected {
                         target: b.target(),
@@ -364,7 +417,7 @@ impl CompiledPolicy {
                     .iter()
                     .filter(|b| b.lobby && b.replica != best.backend.replica)
                     .filter_map(|b| {
-                        let seats = b.seats(recovery.party_size);
+                        let seats = b.seats(&recovery);
                         reject(&recovery, Some(fallback), b, seats, now, &excluded)
                             .is_none()
                             .then(|| Candidate::new(b, seats))

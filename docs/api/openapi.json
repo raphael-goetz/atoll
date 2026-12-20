@@ -6543,7 +6543,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -6756,7 +6756,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -7036,7 +7036,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -7307,7 +7307,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -7593,7 +7593,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -7896,7 +7896,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -9258,6 +9258,15 @@
                   }
                 ],
                 "description": "Controller acceptance time of the runtime sample. Absent for stale observations."
+              },
+              "spectator_limit": {
+                "description": "Spectator ceiling from this assignment's immutable template, within the connection cap.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "template_id": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/TemplateId",
@@ -28701,7 +28710,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -29062,7 +29071,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -29413,7 +29422,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -30155,7 +30164,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -32610,7 +32619,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -34923,6 +34932,461 @@
         "title": "Report",
         "type": "object"
       },
+      "reservation.inspect.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Inspect seat counts and reservation states without exposing player identities.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/reservation.inspect.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "InspectReservations",
+        "type": "object"
+      },
+      "reservation.inspect.Output": {
+        "$defs": {
+          "ReservationId": {
+            "pattern": "^seat_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Role": {
+            "description": "A connection consumes one seat in exactly one role.",
+            "oneOf": [
+              {
+                "const": "participant",
+                "description": "Plays the game.",
+                "type": "string"
+              },
+              {
+                "const": "spectator",
+                "description": "Observes gameplay without taking part.",
+                "type": "string"
+              }
+            ]
+          },
+          "SeatView": {
+            "description": "Redacted per-seat explanation. Only the reservation ID links party rows.",
+            "properties": {
+              "age_seconds": {
+                "description": "Time since the reservation was issued.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/reservation.inspect.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Automatic release deadline, if one applies."
+              },
+              "phase": {
+                "description": "Gameplay phase at allocation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reservation": {
+                "$ref": "#/components/schemas/reservation.inspect.Output/$defs/ReservationId",
+                "description": "Correlation handle. This alone cannot authorize a transition."
+              },
+              "role": {
+                "$ref": "#/components/schemas/reservation.inspect.Output/$defs/Role",
+                "description": "Connection role."
+              },
+              "status": {
+                "$ref": "#/components/schemas/reservation.inspect.Output/$defs/Status",
+                "description": "Current charge."
+              },
+              "target": {
+                "$ref": "#/components/schemas/reservation.inspect.Output/$defs/Target",
+                "description": "Exact backend lifetime."
+              }
+            },
+            "required": [
+              "reservation",
+              "target",
+              "phase",
+              "role",
+              "status",
+              "age_seconds",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "description": "State of one claim. Uncertain seats stay charged until explicitly resolved.",
+            "oneOf": [
+              {
+                "const": "held",
+                "description": "Allocated, before forwarding.",
+                "type": "string"
+              },
+              {
+                "const": "redeemed",
+                "description": "The named destination is preparing this arrival.",
+                "type": "string"
+              },
+              {
+                "const": "uncertain",
+                "description": "Awaiting proof of arrival or absence by reservation ID.",
+                "type": "string"
+              },
+              {
+                "const": "occupied",
+                "description": "Confirmed by the runtime.",
+                "type": "string"
+              },
+              {
+                "const": "grant",
+                "description": "Protected after edge loss.",
+                "type": "string"
+              },
+              {
+                "const": "released",
+                "description": "No longer active.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "Stable identity, independent of directory iteration order or endpoint.",
+            "properties": {
+              "generation": {
+                "description": "Exact replica lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "replica": {
+                "description": "Replica ID.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "replica",
+              "generation"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A non-mutating view at one authority timestamp.",
+        "properties": {
+          "grants": {
+            "description": "Protected reconnect seats included in held.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "held": {
+            "description": "Includes pending, uncertain and protected reconnect seats.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "occupied": {
+            "description": "Runtime-confirmed connections.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reservations": {
+            "description": "Live seats. Expired claims are omitted even without a new writer.",
+            "items": {
+              "$ref": "#/components/schemas/reservation.inspect.Output/$defs/SeatView"
+            },
+            "type": "array"
+          },
+          "suspended": {
+            "description": "New commitments are suspended.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "held",
+          "occupied",
+          "grants",
+          "suspended",
+          "reservations"
+        ],
+        "title": "Inspection",
+        "type": "object"
+      },
+      "reservation.limits.get.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read the limits and the precondition for changing them.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/reservation.limits.get.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "GetReservationLimits",
+        "type": "object"
+      },
+      "reservation.limits.get.Output": {
+        "$defs": {
+          "Limits": {
+            "additionalProperties": false,
+            "description": "Independent global ceilings. The Java server-list maximum is presentation only.",
+            "properties": {
+              "connections": {
+                "description": "Both roles combined.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hold_seconds": {
+                "description": "Seconds to complete arrival. Expiry is exclusive.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Players taking part in gameplay.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reconnect_seconds": {
+                "description": "Seconds to protect a seat after edge loss. Zero disables protection.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "replay_seconds": {
+                "default": 86400,
+                "description": "Seconds to remember a committed request ID. A request ID dated before\nthis window is refused instead of applied, and its receipt is pruned.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "spectators": {
+                "description": "Authorized observers.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "participants",
+              "spectators",
+              "connections",
+              "hold_seconds",
+              "reconnect_seconds",
+              "replay_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Active network-wide admission limits. The Java server-list maximum is independent.",
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/reservation.limits.get.Output/$defs/Limits",
+            "description": "Applied when making new seat commitments."
+          },
+          "revision": {
+            "description": "Network-local revision. Zero means the installation defaults apply.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "limits"
+        ],
+        "title": "ReservationLimits",
+        "type": "object"
+      },
+      "reservation.limits.set.Input": {
+        "$defs": {
+          "Limits": {
+            "additionalProperties": false,
+            "description": "Independent global ceilings. The Java server-list maximum is presentation only.",
+            "properties": {
+              "connections": {
+                "description": "Both roles combined.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hold_seconds": {
+                "description": "Seconds to complete arrival. Expiry is exclusive.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Players taking part in gameplay.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reconnect_seconds": {
+                "description": "Seconds to protect a seat after edge loss. Zero disables protection.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "replay_seconds": {
+                "default": 86400,
+                "description": "Seconds to remember a committed request ID. A request ID dated before\nthis window is refused instead of applied, and its receipt is pruned.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "spectators": {
+                "description": "Authorized observers.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "participants",
+              "spectators",
+              "connections",
+              "hold_seconds",
+              "reconnect_seconds"
+            ],
+            "type": "object"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the complete admission settings of one network.",
+        "properties": {
+          "expected_revision": {
+            "description": "Revision returned by the last read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/reservation.limits.set.Input/$defs/Limits",
+            "description": "New caps and expiry windows."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/reservation.limits.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "expected_revision",
+          "limits"
+        ],
+        "title": "SetReservationLimits",
+        "type": "object"
+      },
+      "reservation.limits.set.Output": {
+        "$defs": {
+          "Limits": {
+            "additionalProperties": false,
+            "description": "Independent global ceilings. The Java server-list maximum is presentation only.",
+            "properties": {
+              "connections": {
+                "description": "Both roles combined.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hold_seconds": {
+                "description": "Seconds to complete arrival. Expiry is exclusive.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Players taking part in gameplay.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reconnect_seconds": {
+                "description": "Seconds to protect a seat after edge loss. Zero disables protection.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "replay_seconds": {
+                "default": 86400,
+                "description": "Seconds to remember a committed request ID. A request ID dated before\nthis window is refused instead of applied, and its receipt is pruned.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "spectators": {
+                "description": "Authorized observers.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "participants",
+              "spectators",
+              "connections",
+              "hold_seconds",
+              "reconnect_seconds",
+              "replay_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Active network-wide admission limits. The Java server-list maximum is independent.",
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/reservation.limits.set.Output/$defs/Limits",
+            "description": "Applied when making new seat commitments."
+          },
+          "revision": {
+            "description": "Network-local revision. Zero means the installation defaults apply.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "limits"
+        ],
+        "title": "ReservationLimits",
+        "type": "object"
+      },
       "role.assign.Input": {
         "$defs": {
           "AccountId": {
@@ -36957,13 +37421,32 @@
                 ]
               },
               "pending": {
-                "description": "Pending seats charged to both limits.",
+                "description": "Pending participant seats.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
               "requested": {
                 "description": "Seats requested together.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "role": {
+                "$ref": "#/components/schemas/routing.simulate.Output/$defs/Role",
+                "description": "Role checked against the connection limit and its own limit."
+              },
+              "spectator_limit": {
+                "description": "Spectator cap, independent of the participant cap.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "spectator_pending": {
+                "description": "Pending spectator seats.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -36980,7 +37463,10 @@
               "connections",
               "participant_limit",
               "participants",
+              "spectator_limit",
               "pending",
+              "spectator_pending",
+              "role",
               "requested",
               "available",
               "weight"
@@ -37138,6 +37624,21 @@
               {
                 "const": "full",
                 "description": "Insufficient capacity for this whole request.",
+                "type": "string"
+              }
+            ]
+          },
+          "Role": {
+            "description": "A connection consumes one seat in exactly one role.",
+            "oneOf": [
+              {
+                "const": "participant",
+                "description": "Plays the game.",
+                "type": "string"
+              },
+              {
+                "const": "spectator",
+                "description": "Observes gameplay without taking part.",
                 "type": "string"
               }
             ]
@@ -40811,7 +41312,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -41076,7 +41577,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -41326,7 +41827,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -41557,7 +42058,7 @@
                   "type": "integer"
                 },
                 "default": {},
-                "description": "Additional units, keyed by stable lower-case names.",
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
                 "type": "object"
               },
               "exclusive_rounds": {
@@ -59751,6 +60252,308 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/reservation.inspect": {
+      "post": {
+        "description": "Inspect network seat counts, reservation states and admission availability",
+        "operationId": "reservation.inspect",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/reservation.inspect.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/reservation.inspect.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect network seat counts, reservation states and admission availability",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/reservation.limits.get": {
+      "post": {
+        "description": "Read global seat limits, expiry windows and their revision",
+        "operationId": "reservation.limits.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/reservation.limits.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/reservation.limits.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read global seat limits, expiry windows and their revision",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/reservation.limits.set": {
+      "post": {
+        "description": "Set network participant, spectator and connection limits and expiry windows at the reviewed revision",
+        "operationId": "reservation.limits.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/reservation.limits.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/reservation.limits.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set network participant, spectator and connection limits and expiry windows at the reviewed revision",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

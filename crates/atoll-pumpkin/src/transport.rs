@@ -1,22 +1,172 @@
-//! In-process Java connections share the instance's admission and shutdown paths.
+//! Managed and in-process Java connections share the engine's login and shutdown.
 
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
+use atoll_types::{PlayerId, Timestamp};
 use pumpkin_core::{
     net::{PacketRateLimiter, java::pending::PendingConnection},
     serve_java_connection,
     server::Server,
 };
-use tokio::io::{DuplexStream, duplex, split};
+use pumpkin_util::GameMode;
+use tokio::{
+    io::{DuplexStream, duplex, split},
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::{sleep, timeout},
+};
 
 use crate::{EngineError, RunningEngine};
+
+/// Authenticated offer on one socket. The callback runs only after a matching
+/// Velocity login and a world-load acknowledgement on this connection.
+pub struct ManagedArrival {
+    /// Expected Java identity.
+    pub player: PlayerId,
+    /// Whether this admission can consume only a spectator seat.
+    pub spectator: bool,
+    /// Exclusive deadline, including login and configuration.
+    pub expires_at: Timestamp,
+    /// Report arrival and await the authority's confirmation.
+    pub confirm: Pin<Box<dyn Future<Output = io::Result<()>> + Send>>,
+}
+
+/// Authenticate the reservation preface with the runtime's forwarding key.
+/// The gate must leave the following Java handshake on the same socket.
+pub type AdmissionGate = dyn for<'a> Fn(
+        &'a mut TcpStream,
+        &'a [u8],
+    ) -> Pin<Box<dyn Future<Output = io::Result<ManagedArrival>> + Send + 'a>>
+    + Send
+    + Sync;
+
+pub(super) async fn listen(
+    server: Arc<Server>,
+    listener: TcpListener,
+    peers: Vec<IpAddr>,
+    gate: Arc<AdmissionGate>,
+    ids: Arc<AtomicU64>,
+) {
+    // Bound unauthenticated prefaces independently of established play.
+    let prefaces = Arc::new(Semaphore::new(128));
+    loop {
+        let accepted = tokio::select! {
+            () = server.stop_token.cancelled() => return,
+            result = listener.accept() => result,
+        };
+        let Ok((mut stream, peer)) = accepted else {
+            // A transient accept error must not terminate established play.
+            tracing::warn!("Managed listener could not accept a connection");
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        if !peers
+            .iter()
+            .any(|ip| ip.to_canonical() == peer.ip().to_canonical())
+        {
+            continue;
+        }
+        let Ok(permit) = prefaces.clone().try_acquire_owned() else {
+            continue;
+        };
+        let engine = server.clone();
+        let gate = gate.clone();
+        let ids = ids.clone();
+        drop(server.spawn_task(async move {
+            let network = &engine.advanced_config.networking;
+            let key = network.proxy.velocity.secret.as_bytes();
+            let Ok(Ok(seat)) = timeout(Duration::from_secs(3), gate(&mut stream, key)).await else {
+                return;
+            };
+            drop(permit);
+            let Some(limit) = seat.expires_at.duration_since(Timestamp::now()) else {
+                return;
+            };
+            let id = ids.fetch_sub(1, Ordering::Release);
+            let pending = PendingConnection::new(
+                stream,
+                peer,
+                id,
+                PacketRateLimiter::from_config(&network.java.packet_limiter),
+                Arc::downgrade(&engine),
+            );
+            let close = pending.close_token.clone();
+            let connection = serve_named(engine.clone(), pending, seat.player);
+            tokio::pin!(connection);
+            tokio::select! {
+                () = &mut connection => return,
+                result = timeout(limit, confirm(&engine, seat, id)) => {
+                    if !matches!(result, Ok(Ok(()))) {
+                        close.cancel();
+                    }
+                }
+            }
+            // Never abort the Java task. Its disconnect path saves the player
+            // and removes the live session, even on a failed confirmation.
+            connection.await;
+        }));
+    }
+}
+
+// Drive Pumpkin's own login handlers through the verified Velocity response.
+// Check the authenticated UUID before processing the login acknowledgement or
+// entering configuration. The client-supplied LoginStart UUID is not proof.
+async fn serve_named(server: Arc<Server>, mut pending: PendingConnection, player: PlayerId) {
+    while !pending.login_success_sent {
+        let Some(packet) = (tokio::select! {
+            () = server.stop_token.cancelled() => return,
+            packet = pending.get_packet() => packet,
+        }) else {
+            return;
+        };
+        if !pending.packet_limiter.check_packet()
+            || !matches!(pending.handle_packet(&server, &packet).await, Ok(None))
+        {
+            return;
+        }
+    }
+    if pending
+        .gameprofile
+        .as_ref()
+        .is_some_and(|p| p.id == player.0)
+    {
+        serve_java_connection(server, pending).await;
+    }
+}
+
+async fn confirm(server: &Server, seat: ManagedArrival, id: u64) -> io::Result<()> {
+    loop {
+        if let Some(player) = server.get_player_by_uuid(seat.player.0)
+            && player.client.java().is_some_and(|java| java.id == id)
+            && !player.client.closed()
+        {
+            if player.is_spectator() != seat.spectator {
+                let mode = if seat.spectator {
+                    GameMode::Spectator
+                } else {
+                    server.basic_config.default_gamemode
+                };
+                player.set_gamemode(mode);
+                if player.is_spectator() != seat.spectator {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+            }
+            if crate::arrival::loaded(server, seat.player, Some(id)) {
+                return seat.confirm.await;
+            }
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
 
 /// Pumpkin joins server tasks after checking the listener's disconnect writes.
 /// On an empty roster this checks the sticky player-save error without writing

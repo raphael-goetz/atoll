@@ -291,6 +291,32 @@ impl Ready {
         Ok(())
     }
 
+    // A runtime heartbeat can include a connection before it has loaded.
+    // Wait for the child's authenticated proof, then inspect the committed seat.
+    async fn occupied(&self, owner: &Client) -> Result<Value> {
+        let input = json!({"network_id": self.network_id});
+        timeout(WAIT, async {
+            loop {
+                let snapshot = owner
+                    .read::<Value>("reservation.inspect", &input)
+                    .await?
+                    .output;
+                if snapshot["occupied"] == 1 {
+                    ensure!(snapshot["held"] == 0);
+                    let rows = snapshot["reservations"]
+                        .as_array()
+                        .context("missing seat list")?;
+                    ensure!(rows.len() == 1 && rows[0]["status"] == "occupied");
+                    ensure!(rows[0]["role"] == "participant");
+                    return Ok(rows[0].clone());
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .context("waiting for confirmed Java arrival")?
+    }
+
     // Same operation, input and session as Studio's network overview.
     async fn instance(&self, owner: &Client, phase: &str) -> Result<Value> {
         let input = json!({"network_id":self.network_id});
@@ -545,6 +571,7 @@ async fn bundled_proxy_enforces_an_owner_ban_on_reconnect() -> Result<()> {
         .await?
         .with_scope(Scope::Network(ready.network_id));
     let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    ready.occupied(&staff).await?;
     // Publishing a new rule set must reach the running proxy without
     // replacing its sanction feed or interrupting established players.
     assert_eq!(ready.routing_revision, 0);
@@ -638,6 +665,9 @@ async fn one_installation_serves_the_bot_studio_and_both_mcp_transports() -> Res
     lobby_echo(&mut bot, "first visit").await?;
     let lobby = ready.instance(&owner, "allocated").await?;
     check_players(&lobby, 1);
+    let first_seat = ready.occupied(&owner).await?;
+    assert_eq!(first_seat["target"]["replica"], lobby["id"]);
+    assert_eq!(first_seat["target"]["generation"], lobby["generation"]);
     let node = json!({"network_id":ready.network_id, "node_id":lobby["node_id"]});
     let samples = owner.read::<Vec<Value>>("node.health", &node).await?.output;
     let health = &samples.last().context("no heartbeat")?["heartbeat"]["instances"][0];
@@ -668,6 +698,10 @@ async fn one_installation_serves_the_bot_studio_and_both_mcp_transports() -> Res
     lobby_echo(&mut bot, "second visit").await?;
     let replacement = ready.instance(&owner, "allocated").await?;
     check_players(&replacement, 1);
+    let next_seat = ready.occupied(&owner).await?;
+    assert_ne!(first_seat["reservation"], next_seat["reservation"]);
+    assert_eq!(next_seat["target"]["replica"], replacement["id"]);
+    assert_eq!(next_seat["target"]["generation"], replacement["generation"]);
     assert_eq!(replacement["id"], lobby["id"]);
     assert!(replacement["generation"].as_u64().unwrap() > lobby["generation"].as_u64().unwrap());
 

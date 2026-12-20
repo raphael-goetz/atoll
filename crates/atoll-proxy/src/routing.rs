@@ -1,4 +1,4 @@
-//! One local selection path for login, switches, recovery and limbo retries.
+//! One admission path for login, switches, recovery and limbo retries.
 
 use std::{
     net::SocketAddr,
@@ -6,15 +6,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use atoll_routing::{Purpose, Rejection, Replica, RouteRequest};
-use atoll_types::{InstanceId, moderation::Check};
+use atoll_routing::{
+    Purpose, Rejection, RouteRequest, Target,
+    seats::{RequestId, SeatError},
+};
+use atoll_types::{InstanceId, Timestamp, moderation::Check};
 use atoll_wire::PROTOCOL_VERSION;
+use tokio::{sync::watch, time::timeout};
 use uuid::Uuid;
 
-use crate::{
-    Backend, Proxy, ProxyError,
-    sanctions::{Gate, Identity},
-};
+use crate::{Backend, Proxy, ProxyError, control::Registration, sanctions::Gate, seats::Seat};
 
 fn now() -> u64 {
     SystemTime::now()
@@ -22,103 +23,52 @@ fn now() -> u64 {
         .map_or(u64::MAX, |age| age.as_secs())
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct LocalPressure {
-    connected: u32,
-    pending: u32,
-}
-
-impl LocalPressure {
-    fn candidate(self, backend: &Backend) -> Replica {
-        let mut replica = backend.candidate(self.connected);
-        replica.pending = replica.pending.saturating_add(self.pending);
-        replica
-    }
-
-    fn release(&mut self, confirmed: bool) {
-        if confirmed {
-            self.connected -= 1;
-        } else {
-            self.pending -= 1;
-        }
-    }
+pub(super) struct Attempt<'a> {
+    pub(super) id: RequestId,
+    pub(super) registration: &'a Registration,
+    pub(super) action: Check,
+    pub(super) source: Option<SocketAddr>,
+    pub(super) failed: &'a [(String, u64)],
+    pub(super) grant: Option<&'a Target>,
 }
 
 pub(super) struct Assignment<'a> {
     proxy: &'a Proxy,
     pub(super) gate: Gate,
+    pub(super) admission: Option<watch::Receiver<bool>>,
     pub(super) backend: Backend,
+    pub(super) seat: Seat,
     request: RouteRequest,
-    confirmed: bool,
 }
 
 impl Assignment<'_> {
-    pub(super) fn confirm(&mut self) {
-        if self.confirmed {
-            return;
-        }
-        let mut assigned = self
-            .proxy
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(local) =
-            assigned.get_mut(&(self.backend.replica.clone(), self.backend.generation))
-        {
-            local.pending -= 1;
-            local.connected += 1;
-            self.confirmed = true;
-        }
-    }
-
     /// Recheck eligibility against the latest policy and generation at every
-    /// forwarding barrier. A check of an existing choice is not a new decision.
+    /// forwarding barrier. A check of an existing hold is not a new allocation.
     pub(super) fn current(&self) -> bool {
-        let old = &self.backend;
-        let Some(mut others) = self
-            .proxy
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(old.replica.clone(), old.generation))
-            .copied()
-        else {
+        if Timestamp::now() >= self.seat.claim.expires_at {
             return false;
-        };
-        others.release(self.confirmed);
+        }
+        let old = &self.backend;
         let view = self.proxy.directory.snapshot();
         view.backends().iter().any(|b| {
-            b.replica == old.replica
-                && b.generation == old.generation
-                && b.endpoint == old.endpoint
-                && b.group == old.group
-                && b.instance == old.instance
-                && b.routing_group == old.routing_group
-                && b.lobby == old.lobby
-                && b.release == old.release
-                && view
-                    .policy
-                    .evaluate(&self.request, &[others.candidate(b)], now())
-                    .selected
-                    .is_some()
-        })
-    }
-}
-
-impl Drop for Assignment<'_> {
-    fn drop(&mut self) {
-        let mut assigned = self
-            .proxy
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (self.backend.replica.clone(), self.backend.generation);
-        if let Some(local) = assigned.get_mut(&key) {
-            local.release(self.confirmed);
-            if local.connected == 0 && local.pending == 0 {
-                assigned.remove(&key);
+            if b.replica != old.replica
+                || b.generation != old.generation
+                || b.endpoint != old.endpoint
+                || b.group != old.group
+                || b.instance != old.instance
+                || b.routing_group != old.routing_group
+                || b.lobby != old.lobby
+                || b.release != old.release
+                || b.phase != old.phase
+                || b.includes_local != old.includes_local
+            {
+                return false;
             }
-        }
+            // A heartbeat can count this reservation's own connection during
+            // world load. It cannot grant an extra seat or prove our arrival.
+            view.policy
+                .allows_held(&self.request, &b.candidate(), now())
+        })
     }
 }
 
@@ -166,11 +116,19 @@ impl Proxy {
     pub(super) async fn assign(
         &self,
         mut request: RouteRequest,
-        source: Option<SocketAddr>,
-        failed: &[(String, u64)],
-        identity: Option<&Identity>,
-        action: Check,
+        attempt: Attempt<'_>,
     ) -> Result<Assignment<'_>, ProxyError> {
+        let Attempt {
+            id,
+            registration,
+            action,
+            source,
+            failed,
+            grant,
+        } = attempt;
+        let identity = registration.identity.as_ref();
+        let member = registration.member()?;
+        self.seats.settled(member.player).await?;
         let view = self.directory.snapshot();
         // Standalone directories can give a trusted instance a short replica
         // name. Managed directories already use the canonical instance ID.
@@ -184,7 +142,7 @@ impl Proxy {
 
         // Check the actual destination scope before routing. A restriction on
         // one group must neither spend a retry nor hide another allowed group.
-        // Never hold the local seat lock while consulting the sanction cache.
+        // Consult the sanction cache before asking the authority for a seat.
         let mut admitted = Vec::with_capacity(view.backends().len());
         let mut denial = None;
         for b in view.backends() {
@@ -219,55 +177,266 @@ impl Proxy {
         {
             return Err(error);
         }
-        let mut assigned = self
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut denial = None;
+        let pressure = self
+            .seats
+            .run(move |authority| authority.pressure(member.player))
+            .await
+            .map_err(|_| ProxyError::Backend)?;
         let candidates: Vec<_> = admitted
             .iter()
             .map(|b| {
-                let key = (b.replica.clone(), b.generation);
-                assigned.get(&key).copied().unwrap_or_default().candidate(b)
+                let mut replica = b.candidate();
+                pressure.apply(&mut replica, b.includes_local);
+                replica
             })
             .collect();
         let decision = view
             .policy
             .route(&request, &candidates, now(), &self.metrics.routing);
-        let Some(selected) = decision.selected else {
-            if decision
-                .rejected
+        let mut full = decision
+            .rejected
+            .iter()
+            .any(|entry| entry.reason == Rejection::Full);
+        let ranked = decision.selected.iter().chain(
+            decision
+                .alternatives
                 .iter()
-                .any(|entry| entry.reason == Rejection::Full)
-            {
-                return Err(ProxyError::Full);
+                .map(|candidate| &candidate.target),
+        );
+        for (index, selected) in ranked.enumerate() {
+            if grant.is_some_and(|expected| expected != selected) {
+                continue;
             }
-            return Err(ProxyError::Backend);
-        };
-        let backend = admitted
-            .into_iter()
-            .find(|b| b.replica == selected.replica && b.generation == selected.generation)
-            .ok_or(ProxyError::Backend)?;
-        // Exactly this socket owns one unit of local pressure. Party size is a
-        // fit constraint. Only the admission authority can hold party seats.
-        assigned
-            .entry((selected.replica, selected.generation))
-            .or_default()
-            .pending += 1;
-        Ok(Assignment {
-            proxy: self,
-            gate: Gate::new(identity, Some(backend), action),
-            backend: backend.clone(),
-            request,
-            confirmed: false,
-        })
+            let backend = admitted
+                .iter()
+                .find(|b| b.replica == selected.replica && b.generation == selected.generation)
+                .ok_or(ProxyError::Backend)?;
+            // Subscribe before reserving. Keep the receiver through forwarding,
+            // configuration and play, so a revocation can't be lost at handoff.
+            let admission = if let Some(policy) = &self.policy {
+                let allowed = timeout(
+                    self.deadline() / 4,
+                    policy.subscribe(member.player.0, backend),
+                )
+                .await
+                .map_err(|_| ProxyError::Denied)?;
+                if !*allowed.borrow() || allowed.has_changed().is_err() {
+                    denial = Some(ProxyError::Denied);
+                    continue;
+                }
+                Some(allowed)
+            } else {
+                None
+            };
+            let gate = Gate::new(identity, Some(backend), action.clone());
+            gate.verify().await?;
+            // A newer directory or policy can have arrived during the access
+            // lookup. Managed control also rechecks inside the transaction.
+            let latest = self.directory.snapshot();
+            if latest.revision() != view.revision()
+                && (latest.policy_revision() != view.policy_revision()
+                    || !latest.backends().contains(backend))
+            {
+                tracing::debug!(
+                    revision = decision.revision,
+                    candidate = index,
+                    reason = "directory_changed",
+                    "Skipping routing candidate"
+                );
+                continue;
+            }
+            match self
+                .seats
+                .reserve(
+                    id,
+                    member,
+                    &request,
+                    backend,
+                    view.policy.clone(),
+                    grant.is_some(),
+                )
+                .await
+            {
+                Ok(seat) => {
+                    return Ok(Assignment {
+                        proxy: self,
+                        gate,
+                        backend: (*backend).clone(),
+                        request,
+                        seat,
+                        admission,
+                    });
+                }
+                Err(reason) => {
+                    tracing::debug!(revision = decision.revision, purpose = ?request.purpose,
+                        candidate = index, ?reason, "Routing reservation refused");
+                    match reason {
+                        SeatError::Full => full = true,
+                        SeatError::GlobalFull => return Err(ProxyError::Full),
+                        SeatError::Ineligible | SeatError::Stale | SeatError::Expired => {}
+                        _ => return Err(ProxyError::Backend),
+                    }
+                }
+            }
+        }
+        Err(denial.unwrap_or(if full {
+            ProxyError::Full
+        } else {
+            ProxyError::Backend
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MojangVerifier, Profile, ProxyConfig, StaticDirectory};
+    use crate::{
+        Admission, AdmissionPolicy, MojangVerifier, Profile, ProxyConfig, StaticDirectory,
+    };
+    use atoll_control::admission::Authority;
     use std::net::Ipv4Addr;
+    use tokio::sync::Notify;
+
+    fn login(registration: &Registration) -> Attempt<'_> {
+        Attempt {
+            id: RequestId::generate(),
+            registration,
+            action: Check::Login,
+            source: None,
+            failed: &[],
+            grant: None,
+        }
+    }
+
+    async fn listener(authority: Authority) -> anyhow::Result<Proxy> {
+        let lobbies =
+            ["a", "b"].map(|name| Backend::ready(name, 1, (Ipv4Addr::LOCALHOST, 25566).into(), 1));
+        Ok(Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(lobbies.into())?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(authority))
+    }
+
+    struct PausedAdmission {
+        started: Notify,
+        resume: Notify,
+        access: watch::Sender<bool>,
+    }
+
+    impl AdmissionPolicy for PausedAdmission {
+        fn subscribe<'a>(&'a self, _: Uuid, backend: &'a Backend) -> Admission<'a> {
+            Box::pin(async move {
+                if backend.replica == "a" {
+                    self.started.notify_one();
+                    self.resume.notified().await;
+                }
+                self.access.subscribe()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_raced_reservation_uses_the_next_ranked_candidate_once() -> anyhow::Result<()> {
+        let authority = Authority::standalone();
+        let gate = Arc::new(PausedAdmission {
+            started: Notify::new(),
+            resume: Notify::new(),
+            access: watch::channel(true).0,
+        });
+        let fast = listener(authority.clone()).await?;
+        let slow = listener(authority).await?.with_policy(gate.clone());
+        let first = fast.switches.register(&Profile::offline("First"))?;
+        let second = slow.switches.register(&Profile::offline("Second"))?;
+        let attempt = login(&second);
+        let id = attempt.id;
+        // Ranking sees two empty replicas. While policy is pending the other
+        // edge must still be able to reserve the first one.
+        let (fast_seat, slow_seat) = tokio::join!(
+            async {
+                gate.started.notified().await;
+                let seat = fast.assign(RouteRequest::default(), login(&first)).await;
+                gate.resume.notify_one();
+                seat
+            },
+            slow.assign(RouteRequest::default(), attempt)
+        );
+        let fast_seat = fast_seat?;
+        let slow_seat = slow_seat?;
+        assert_eq!(fast_seat.backend.replica, "a");
+        assert_eq!(slow_seat.backend.replica, "b");
+        let report = slow.metrics().render_prometheus();
+        assert!(report.contains("atoll_reservation_failures_full_total 1\n"));
+        drop(slow_seat);
+        assert!(
+            slow.assign(
+                RouteRequest::default(),
+                Attempt {
+                    id,
+                    ..login(&second)
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            slow.metrics()
+                .render_prometheus()
+                .contains("atoll_reservation_failures_replay_total 1\n")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grants_across_listeners_recheck_access_and_reclaim_only_the_named_seat()
+    -> anyhow::Result<()> {
+        let authority = Authority::standalone();
+        let first = listener(authority.clone()).await?;
+        let next = listener(authority.clone()).await?;
+        let profile = Profile::offline("Traveler");
+        let old = first.switches.register(&profile)?;
+        let mut original = first
+            .assign(
+                RouteRequest {
+                    instance: Some("b".into()),
+                    ..Default::default()
+                },
+                login(&old),
+            )
+            .await?;
+        original.seat.redeem().await?;
+        original.seat.entering();
+        original.seat.confirm(old.member()?.epoch).await?;
+        original.seat.established();
+        drop(original);
+        drop(old);
+
+        let registration = next.switches.register(&profile)?;
+        let player = registration.member()?.player;
+        let grant = authority
+            .grant(player)?
+            .ok_or_else(|| anyhow::anyhow!("no grant"))?;
+        assert_eq!(grant.replica, "b");
+        let attempt = || Attempt {
+            grant: Some(&grant),
+            ..login(&registration)
+        };
+        let mut request = RouteRequest {
+            purpose: Purpose::Reconnect,
+            excluded: vec!["b".into()],
+            ..Default::default()
+        };
+        assert!(next.assign(request.clone(), attempt()).await.is_err());
+        request.excluded.clear();
+        let recovered = next.assign(request, attempt()).await?;
+        assert_eq!(recovered.backend.replica, "b");
+        assert!(authority.grant(player)?.is_none());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn pending_local_seats_are_additive_even_before_a_full_heartbeat() -> anyhow::Result<()> {
@@ -283,20 +452,18 @@ mod tests {
             Arc::new(MojangVerifier::new()?),
         )
         .await?;
-        let first = proxy
-            .assign(RouteRequest::default(), None, &[], None, Check::Login)
-            .await?;
+        let a = proxy.switches.register(&Profile::offline("First"))?;
+        let b = proxy.switches.register(&Profile::offline("Second"))?;
+        let first = proxy.assign(RouteRequest::default(), login(&a)).await?;
         assert!(first.current());
         assert!(matches!(
-            proxy
-                .assign(RouteRequest::default(), None, &[], None, Check::Login)
-                .await,
+            proxy.assign(RouteRequest::default(), login(&b)).await,
             Err(ProxyError::Full)
         ));
         drop(first);
         assert!(
             proxy
-                .assign(RouteRequest::default(), None, &[], None, Check::Login)
+                .assign(RouteRequest::default(), login(&b))
                 .await
                 .is_ok()
         );
@@ -322,19 +489,20 @@ mod tests {
             ..Default::default()
         });
         let profile = Profile::offline("Waiting");
+        let registration = proxy.switches.register(&profile)?;
         let route = proxy.route_request(profile.id, "localhost", Purpose::Join);
         let (target, _) = proxy
-            .initial(&profile, Ipv4Addr::LOCALHOST.into(), None, route)
+            .initial(
+                &profile,
+                Ipv4Addr::LOCALHOST.into(),
+                &registration,
+                route,
+                None,
+            )
             .await?;
         assert!(target.server.is_none());
-        assert!(
-            proxy
-                .assigned
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
         let counters = proxy.metrics().render_prometheus();
+        assert!(counters.contains("atoll_reservation_held_seats 0"));
         assert!(counters.contains("atoll_routing_rejected_draining_total 2"));
         assert!(counters.contains("atoll_routing_no_destination_total 1"));
         Ok(())

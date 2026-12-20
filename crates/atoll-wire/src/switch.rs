@@ -67,6 +67,10 @@ pub enum ClientPacket<'a> {
     KnownPacks,
     /// Echoed challenge, in the specified phase.
     KeepAlive(i64),
+    /// Play-phase control traffic needed while the world is loading.
+    LoadReply,
+    /// The client explicitly acknowledged loading the current world.
+    PlayerLoaded,
     /// Public chat carrying last-seen metadata.
     Chat,
     /// A signed command or slash-prefixed chat that Pumpkin dispatches as a
@@ -314,10 +318,16 @@ impl ClientState {
         match (in_play, id) {
             (true, sb::play::CLIENT_INFORMATION) | (false, sb::config::CLIENT_INFORMATION) => {
                 self.update_settings(fields)?;
+                if in_play {
+                    return Ok(ClientPacket::LoadReply);
+                }
             }
             (true, sb::play::CUSTOM_PAYLOAD) => {
                 let payload = decode::<play::SCustomPayload>(packet)?;
                 self.update_payload(payload.channel, payload.data)?;
+                if matches!(payload.channel, "minecraft:brand" | REGISTER | UNREGISTER) {
+                    return Ok(ClientPacket::LoadReply);
+                }
             }
             (false, sb::config::CUSTOM_PAYLOAD) => {
                 let payload = decode::<config::SPluginMessage>(packet)?;
@@ -338,6 +348,17 @@ impl ClientState {
                     decode::<play::SKeepAlive>(packet)?.keep_alive_id,
                 ));
             }
+            (true, sb::play::PLAYER_LOADED) => {
+                exhausted(fields)?;
+                return Ok(ClientPacket::PlayerLoaded);
+            }
+            (
+                true,
+                sb::play::ACCEPT_TELEPORTATION
+                | sb::play::CHUNK_BATCH_RECEIVED
+                | sb::play::PONG
+                | sb::play::RESOURCE_PACK,
+            ) => return Ok(ClientPacket::LoadReply),
             (true, sb::play::CHAT_COMMAND) => {
                 return Ok(ClientPacket::Command(
                     decode::<play::SChatCommand>(packet)?.command,
@@ -455,6 +476,33 @@ mod tests {
             start_configuration()?,
         ] {
             assert!(valid_start(&packet).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_complete_player_loaded_acknowledges_the_world() -> Result<(), WireError> {
+        let mut state = ClientState::default();
+        let mut loaded = serverbound::player_loaded()?;
+        assert_eq!(state.observe(&loaded, true)?, ClientPacket::PlayerLoaded);
+        loaded.push(0);
+        assert!(state.observe(&loaded, true).is_err());
+        for reply in [
+            serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
+            serverbound::chunk_batch_received()?,
+            serverbound::pong(1)?,
+            registration(&["test:channel"], true, true)?,
+        ] {
+            assert_eq!(state.observe(&reply, true)?, ClientPacket::LoadReply);
+        }
+        for action in [
+            serverbound::move_player([1.0; 3], true)?,
+            encode(&play::SCustomPayload {
+                channel: "test:action",
+                data: b"action",
+            })?,
+        ] {
+            assert_eq!(state.observe(&action, true)?, ClientPacket::Other);
         }
         Ok(())
     }

@@ -108,6 +108,7 @@ pub struct Prepared<T> {
     pub observed: Value,
     pub(crate) sample: Option<Box<crate::HealthSample>>,
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
+    pub(crate) limits: Option<Box<crate::limits::PendingLimits>>,
     output: T,
     snapshot: Snapshot,
 }
@@ -122,6 +123,9 @@ impl<T: Clone> Prepared<T> {
             ));
         }
         let network = &s.desired.network;
+        if s.dirty || !s.pending.is_empty() || self.sample.is_some() || self.routing.is_some() {
+            crate::admission::invalidate(tx, network.id)?;
+        }
         if let Some(version) = s.index_version {
             let mut index = tx
                 .get(NETWORKS, &())?
@@ -150,6 +154,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(routing) = &self.routing {
             routing.commit(tx, network.id)?;
+        }
+        if let Some(limits) = &self.limits {
+            limits.commit(tx, network.id)?;
         }
         s.maps.commit(tx)?;
         Ok(self.output.clone())
@@ -244,6 +251,7 @@ impl Snapshot {
             }),
             sample: None,
             routing: None,
+            limits: None,
             impact,
             output,
             snapshot: self,
