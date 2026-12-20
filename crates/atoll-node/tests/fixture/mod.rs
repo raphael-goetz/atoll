@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport};
+use atoll_node::RuntimeLink;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 
@@ -80,29 +82,40 @@ fn settings() -> io::Result<u16> {
 /// Bind the rendered endpoint, signal readiness, and respond to test controls.
 pub(super) async fn server() -> io::Result<()> {
     let port = settings()?;
-    #[cfg(unix)]
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let mut link = RuntimeLink::register(port)
+        .await?
+        .ok_or_else(|| io::Error::other("no monitor"))?;
     if Path::new("../data/crash-always").try_exists()? {
         std::process::exit(42);
     }
-    writeln!(io::stdout().lock(), "ATOLL_READY")?;
-    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    let mut report = RuntimeReport {
+        phase: RuntimePhase::Ready,
+        connection_limit: link.requirements().connection_limit,
+        participant_limit: link.requirements().participant_limit,
+        connections: Some(0),
+        participants: Some(0),
+        ..Default::default()
+    };
+    report.metrics.tick_count = 2;
+    // Let the harness hold either prerequisite independently.
+    while Path::new("defer-bind").try_exists()? {
+        link.report(&report).await?;
+        report.metrics.tick_count += 1;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    if Path::new("defer-ready").try_exists()? {
+        writeln!(io::stdout().lock(), "ATOLL_READY")?;
+        fs::write("listening", [])?;
+        while Path::new("defer-ready").try_exists()? {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut flooded = false;
     loop {
         tokio::select! {
             result = listener.accept() => drop(result?),
-            _ = async {
-                #[cfg(unix)]
-                term.recv().await;
-                #[cfg(not(unix))]
-                let _ = tokio::signal::ctrl_c().await;
-            } => {
-                fs::File::create("term")?.sync_all()?;
-                if !Path::new("ignore-term").try_exists()? {
-                    return Ok(());
-                }
-            },
             _ = tick.tick() => {
                 // A failed test drops its temporary directory without stopping us.
                 if !Path::new("launch.json").try_exists()? {
@@ -110,6 +123,26 @@ pub(super) async fn server() -> io::Result<()> {
                 }
                 if Path::new("crash").try_exists()? || Path::new("../data/crash-always").try_exists()? {
                     std::process::exit(42);
+                }
+                report.metrics.tick_count += 1;
+                link.report(&report).await?;
+                if link.draining() {
+                    fs::File::create("term")?.sync_all()?;
+                    report.phase = RuntimePhase::Draining;
+                    if Path::new("ignore-term").try_exists()? {
+                        // A session never leaves and the runtime stalls during drain.
+                        report.metrics.players = 1;
+                        report.connections = Some(1);
+                        link.report(&report).await?;
+                        std::future::pending::<()>().await;
+                    }
+                    link.report(&report).await?;
+                    report.phase = RuntimePhase::Saving;
+                    link.report(&report).await?;
+                    report.phase = RuntimePhase::Stopped;
+                    report.outcome = Some(RuntimeOutcome::Discarded);
+                    link.report(&report).await?;
+                    return Ok(());
                 }
                 if !flooded && Path::new("flood").try_exists()? {
                     let bytes = [b'x'; 16 * 1024];

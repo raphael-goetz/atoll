@@ -594,6 +594,7 @@ async fn matching_key_does_not_authorize_an_untrusted_proxy_address() -> Result 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backend_refuses_missing_mismatched_and_forged_forwarding() -> Result {
     forwarded(async |server, _key| {
+        assert!(server.connect_java().is_err());
         let addr = server.local_addr();
         enum Reply {
             Unsolicited,
