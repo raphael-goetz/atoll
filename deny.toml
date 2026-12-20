@@ -21,9 +21,13 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    # Permissive data license used by webpki-root-certs (via Pumpkin auth); GPL-compatible.
+    "CDLA-Permissive-2.0",
     "GPL-3.0-only",
     "ISC",
     "MIT",
+    # File-level copyleft, explicitly GPL-compatible (MPL-2.0 section 3.3). Used by colored via Pumpkin.
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
 ]
