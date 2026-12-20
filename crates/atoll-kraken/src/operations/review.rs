@@ -78,12 +78,18 @@ impl Query for Submission {
             let frozen = publish::candidate(tx, cms.network, digest)?;
             let env = release::environment(tx, cms.network, &item.environment)?;
             publish::check_submission(tx, cms.network, &item, &frozen, &env)?;
+            cms.verify(&frozen.manifest)?;
             frozen
         } else {
             let rows = pending(tx, cms.network, item.id)?;
-            publish::submission(tx, cms.network, &item, self.expected, &rows)?
+            let proposal = publish::submission(tx, cms.network, &item, self.expected, &rows)?;
+            // This read operation proves no editing capability. The host may
+            // supply additional effective grants for the requesting principal.
+            cms.verify_draft(&proposal.manifest, item.kind, &|cap| {
+                cap == "content.read" || cms.binding_permissions.contains(cap)
+            })?;
+            proposal
         };
-        cms.verify(&candidate.manifest)?;
         Ok(Validation::from(&candidate))
     }
 }
@@ -146,7 +152,7 @@ pub(super) fn prepare_submission(
     let env = release::environment(tx, n, &item.environment)?;
     let rows = pending(tx, n, item.id)?;
     let proposal = publish::submission(tx, n, &item, item.edit_version, &rows)?;
-    cms.verify(&proposal.manifest)?;
+    cms.verify_draft(&proposal.manifest, item.kind, &|cap| cms.editor_allows(cap))?;
     // The new deployment and promotion draft IDs are minted on apply. Bind
     // their complete deterministic inputs, including the verified snapshot.
     let summary = Validation::from(&proposal);

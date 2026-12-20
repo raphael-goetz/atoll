@@ -542,7 +542,9 @@ impl<S: Storage> Kraken<S> {
             Ok((item, env, inputs, pending))
         })?;
         let proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
-        self.verify(&proposal.manifest)?;
+        self.verify_draft(&proposal.manifest, item.kind, &|capability| {
+            self.binding_permissions.contains(capability)
+        })?;
         self.store.write(|tx| {
             let before = draft(tx, network, item.id)?;
             let saved = submit(tx, network, &item, &proposal)?;
@@ -560,6 +562,58 @@ impl<S: Storage> Kraken<S> {
     }
 
     pub(crate) fn verify(&self, manifest: &ReleaseManifest) -> Result<()> {
+        // A reviewer or publisher inspects an immutable, previously authorized
+        // submission. The reviewer's permissions cannot authorize a draft.
+        self.verify_with(manifest, None, &|_, _| true)
+    }
+
+    pub(crate) fn verify_draft(
+        &self,
+        manifest: &ReleaseManifest,
+        kind: ReleaseKind,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
+        use crate::builtin::{FONT, GAME, ITEM, MENU, NPC};
+        if matches!(kind, ReleaseKind::Rollback(_))
+            || !manifest
+                .content
+                .values()
+                .any(|r| matches!(r.schema.as_str(), MENU | NPC | GAME))
+        {
+            return self.verify(manifest);
+        }
+        // Raw pins and transitive references can introduce interactions even
+        // without an explicit menu patch. Recheck every newly selected binding.
+        // A changed target can also change the effect of an inherited action.
+        // Reauthorize the whole interaction in that case. Icons and background
+        // fonts are presentation dependencies and cannot retarget clicks.
+        let mut inherited = HashSet::new();
+        let parent = manifest.parent.map(|id| self.release(id)).transpose()?;
+        if let Some(previous) = &parent {
+            let before = &previous.content;
+            for row in manifest.content.values() {
+                if matches!(row.schema.as_str(), MENU | NPC)
+                    && before.get(&row.id) == Some(row)
+                    && row.dependencies.iter().all(|edge| {
+                        matches!(edge.schema.as_str(), ITEM | FONT)
+                            || before.get(&edge.id) == manifest.content.get(&edge.id)
+                    })
+                {
+                    inherited.insert(row.id);
+                }
+            }
+        }
+        self.verify_with(manifest, parent.as_ref(), &|row, capability| {
+            kind != ReleaseKind::Changes || inherited.contains(&row.id) || allows(capability)
+        })
+    }
+
+    fn verify_with(
+        &self,
+        manifest: &ReleaseManifest,
+        parent: Option<&ReleaseManifest>,
+        allows: &dyn Fn(&RevisionMetadata, &str) -> bool,
+    ) -> Result<()> {
         let mut verified = HashSet::new();
         for address in manifest
             .outputs()
@@ -572,7 +626,40 @@ impl<S: Storage> Kraken<S> {
                     .map_err(atoll_store::Error::from)?;
             }
         }
-        Ok(())
+        let mut schemas = BTreeMap::new();
+        crate::builtin::validation::check_graph(&manifest.content, |row| {
+            let payload = self.payload(row.digest)?;
+            if crate::builtin::validation::supported(&row.schema) {
+                let key = (row.schema.clone(), row.schema_version);
+                let schema = match schemas.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(self.require_schema(&row.schema, row.schema_version)?)
+                    }
+                };
+                // Raw pins and promotions skip the authoring update path.
+                // Compare them with the deployed guest contract as well.
+                if row.schema == crate::builtin::GAME
+                    && let Some(previous) = parent.and_then(|m| m.content.get(&row.id))
+                    && previous != row
+                {
+                    self.check_game_update(previous, schema, &payload)?;
+                }
+                // Recheck the pinned vocabulary, including older revisions
+                // created before this family had built-in semantics.
+                let edges =
+                    crate::builtin::validation::local(schema, &payload, &|cap| allows(row, cap))
+                        .map_err(|problem| problem.api(row.id))?;
+                if !row.dependencies.starts_with(&edges) {
+                    return Err(crate::schema::field_error(
+                        row.id,
+                        "/schema",
+                        "save this revision with the current dependency checks",
+                    ));
+                }
+            }
+            Ok(payload)
+        })
     }
 
     /// Record a discussion or decision against an exact, still-current submission.

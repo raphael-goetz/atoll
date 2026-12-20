@@ -39,6 +39,15 @@ type Catalog = BTreeSet<(String, u32)>;
 pub(crate) const CATALOG: Table<NetworkId, Catalog> = Table::new("kraken.schema_index", 1);
 pub(crate) const BRIEFS: Table<(NetworkId, DraftId), Brief> = Table::new("kraken.briefs", 1);
 
+impl Kraken {
+    // Both capabilities are proven by the edit and review-request operations.
+    // Staff status alone never implies an additional binding capability.
+    fn editor_allows(&self, permission: &str) -> bool {
+        matches!(permission, "cms.write" | "content.read")
+            || self.binding_permissions.contains(permission)
+    }
+}
+
 /// Server-resolved caller. Delegation binds both the issuer and exact credential.
 #[derive(Clone, Copy)]
 pub struct Actor {

@@ -301,9 +301,22 @@ fn stage(
         return Err(conflict("content key is already in use"));
     }
     let def = schema(tx, n, &row.schema, row.schema_version)?;
+    // Only the trusted world importer can attest terrain and immutable map
+    // release evidence. An editor may retire or rename an imported record.
+    if row.schema == crate::builtin::MAP && !matches!(edit, Edit::Rename(_) | Edit::Tombstone) {
+        return Err(field_error(
+            id,
+            "/schema",
+            "import a verified world release",
+        ));
+    }
     let bytes = canonical_json(&payload).map_err(atoll_store::Error::from)?;
     let normalized = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
-    row.dependencies = def.validate(id, &normalized)?;
+    row.dependencies =
+        def.validate_as(id, &normalized, &|permission| cms.editor_allows(permission))?;
+    if let Some(head) = &head {
+        cms.check_game_update(head, &def, &normalized)?;
+    }
     row.digest = BlobId::digest(&bytes);
     if !row.tombstone {
         storage::check_dependencies(tx, n, &row, &rows)?;
