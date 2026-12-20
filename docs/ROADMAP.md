@@ -73,7 +73,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 41 | Blockbench import | `.bbmodel` to model IR with hierarchy, cubes, UVs, textures and animations; a reference model corpus imports; unsupported features are reported | 31 | ✅ |
 | 42 | Model baking | Bones become item models and atlases in the pack | 33, 41 | ✅ |
 | 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | 🔄 |
-| 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | ⬜ |
+| 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | 🔄 |
 | 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ⬜ |
 | 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 | ⬜ |
 | 47 | Sounds | Custom sound events, spatial and music regions, per-player playback | 33 | ⬜ |
@@ -123,7 +123,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ✅ |
-| 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | ⬜ |
+| 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | 🔄 |
 | 80 | Map diffs | Revision comparison overlays, thumbnails, share links | 79 | ⬜ |
 
 ## Phase 9: Moderation, support, community (M9 "safe and supported")
