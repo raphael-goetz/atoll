@@ -1,8 +1,10 @@
 use std::{fmt, str::FromStr};
 
+#[cfg(not(target_arch = "wasm32"))]
 use atoll_store::BlobId;
 use atoll_types::ContentId;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
 /// A human-readable lookup key such as `lobby:menu/navigator`.
@@ -99,6 +101,7 @@ pub struct Dependency {
 }
 
 /// One immutable save. The default type includes the canonical JSON payload.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContentRevision<P = Value> {
     /// Permanent identity.
@@ -126,8 +129,10 @@ pub struct ContentRevision<P = Value> {
 
 /// The table row and lightweight result of list and history queries.
 /// Use the revision's pin to load its payload.
+#[cfg(not(target_arch = "wasm32"))]
 pub type RevisionMetadata = ContentRevision<()>;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<P> ContentRevision<P> {
     /// Pin this save independently of later edits, renames or deletion.
     pub fn reference(&self) -> RevisionRef {
@@ -138,6 +143,7 @@ impl<P> ContentRevision<P> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RevisionMetadata {
     pub(crate) fn attach(self, payload: Value) -> ContentRevision {
         ContentRevision {

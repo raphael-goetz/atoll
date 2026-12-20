@@ -40,6 +40,7 @@ mod item;
 mod kick;
 mod kill;
 mod list;
+#[cfg(feature = "worldgen")]
 mod locate;
 mod loot;
 mod me;
@@ -49,6 +50,7 @@ mod pardon;
 mod pardonip;
 mod particle;
 mod perf;
+#[cfg(feature = "worldgen")]
 mod place;
 mod playsound;
 mod plugin;
@@ -62,8 +64,11 @@ mod reload;
 mod r#return;
 mod ride;
 mod rotate;
+#[cfg(feature = "world-write")]
 mod saveall;
+#[cfg(feature = "world-write")]
 mod saveoff;
+#[cfg(feature = "world-write")]
 mod saveon;
 mod say;
 mod schedule;
@@ -98,12 +103,29 @@ mod whitelist;
 pub(crate) use whitelist::kick_non_whitelisted_players;
 mod worldborder;
 
-#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn default_dispatcher(
     permission_manager: &PermissionManager,
     commands_config: &CommandsConfig,
 ) -> CommandDispatcher {
+    dispatcher_for(
+        permission_manager,
+        commands_config,
+        &Default::default(),
+        true,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn dispatcher_for(
+    permission_manager: &PermissionManager,
+    commands_config: &CommandsConfig,
+    level: &pumpkin_world::level::LevelOptions,
+    plugins: bool,
+) -> CommandDispatcher {
+    if !level.capabilities.commands {
+        return CommandDispatcher::new();
+    }
     let registry = &permission_manager.registry;
 
     register_permissions(registry);
@@ -125,15 +147,22 @@ pub fn default_dispatcher(
     kill::register(&mut dispatcher, registry);
     op::register(&mut dispatcher, registry);
     perf::register(&mut dispatcher, registry);
-    place::register(&mut dispatcher, registry);
+    #[cfg(feature = "worldgen")]
+    if level.missing_chunks == pumpkin_world::level::MissingChunkPolicy::Generate {
+        place::register(&mut dispatcher, registry);
+        locate::register(&mut dispatcher, registry);
+    }
     random::register(&mut dispatcher, registry);
     list::register(&mut dispatcher, registry);
-    locate::register(&mut dispatcher, registry);
     loot::register(&mut dispatcher, registry);
     seed::register(&mut dispatcher, registry);
-    saveall::register(&mut dispatcher, registry);
-    saveoff::register(&mut dispatcher, registry);
-    saveon::register(&mut dispatcher, registry);
+    #[cfg(feature = "world-write")]
+    {
+        // A host may disable terrain saves independently of player and metadata saves.
+        saveall::register(&mut dispatcher, registry);
+        saveoff::register(&mut dispatcher, registry);
+        saveon::register(&mut dispatcher, registry);
+    }
     setidletimeout::register(&mut dispatcher, registry);
     spreadplayers::register(&mut dispatcher, registry);
     stop::register(&mut dispatcher, registry);
@@ -193,8 +222,10 @@ pub fn default_dispatcher(
     raid::register(&mut dispatcher, registry);
     deop::register(&mut dispatcher, registry);
     kick::register(&mut dispatcher, registry);
-    plugin::register(&mut dispatcher, registry);
-    plugins::register(&mut dispatcher, registry);
+    if plugins {
+        plugin::register(&mut dispatcher, registry);
+        plugins::register(&mut dispatcher, registry);
+    }
     ban::register(&mut dispatcher, registry);
     banip::register(&mut dispatcher, registry);
     pardon::register(&mut dispatcher, registry);

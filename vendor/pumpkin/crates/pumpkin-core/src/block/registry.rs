@@ -62,9 +62,10 @@ use crate::block::blocks::mud::MudBlock;
 use crate::block::blocks::nether_portal::NetherPortalBlock;
 use crate::block::blocks::note::NoteBlock;
 use crate::block::blocks::nylium::NyliumBlock;
-use crate::block::blocks::piston::piston::PistonBlock;
-use crate::block::blocks::piston::piston_extension::PistonExtensionBlock;
-use crate::block::blocks::piston::piston_head::PistonHeadBlock;
+#[cfg(feature = "redstone")]
+use crate::block::blocks::piston::{
+    piston::PistonBlock, piston_extension::PistonExtensionBlock, piston_head::PistonHeadBlock,
+};
 use crate::block::blocks::plant::azalea::AzaleaBlock;
 use crate::block::blocks::plant::bamboo::BambooBlock;
 use crate::block::blocks::plant::bamboo_sapling::BambooSaplingBlock;
@@ -113,32 +114,21 @@ use crate::block::blocks::plant::weeping_vines::WeepingVinesBlock;
 use crate::block::blocks::plant::wither_rose::WitherRoseBlock;
 use crate::block::blocks::powder_snow::PowderSnowBlock;
 use crate::block::blocks::pumpkin::PumpkinBlock;
-use crate::block::blocks::redstone::bell::BellBlock;
-use crate::block::blocks::redstone::buttons::ButtonBlock;
-use crate::block::blocks::redstone::comparator::ComparatorBlock;
-use crate::block::blocks::redstone::copper_bulb::CopperBulbBlock;
-use crate::block::blocks::redstone::crafter::CrafterBlock;
-use crate::block::blocks::redstone::daylight_detector::DaylightDetectorBlock;
-use crate::block::blocks::redstone::dispenser::DispenserBlock;
-use crate::block::blocks::redstone::dropper::DropperBlock;
-use crate::block::blocks::redstone::lever::LeverBlock;
-use crate::block::blocks::redstone::lightning_rod::LightningRodBlock;
-use crate::block::blocks::redstone::observer::ObserverBlock;
-use crate::block::blocks::redstone::pressure_plate::plate::PressurePlateBlock;
-use crate::block::blocks::redstone::pressure_plate::weighted::WeightedPressurePlateBlock;
-use crate::block::blocks::redstone::rails::detector_rail::DetectorRailBlock;
-use crate::block::blocks::redstone::rails::powered_rail::PoweredRailBlock;
 use crate::block::blocks::redstone::rails::rail::RailBlock;
-use crate::block::blocks::redstone::redstone_block::RedstoneBlock;
-use crate::block::blocks::redstone::redstone_lamp::RedstoneLamp;
-use crate::block::blocks::redstone::redstone_ore::RedstoneOreBlock;
-use crate::block::blocks::redstone::redstone_torch::RedstoneTorchBlock;
-use crate::block::blocks::redstone::redstone_wire::RedstoneWireBlock;
-use crate::block::blocks::redstone::repeater::RepeaterBlock;
-use crate::block::blocks::redstone::sculk_sensor::SculkSensorBlock;
-use crate::block::blocks::redstone::target_block::TargetBlock;
-use crate::block::blocks::redstone::tripwire::TripwireBlock;
-use crate::block::blocks::redstone::tripwire_hook::TripwireHookBlock;
+#[cfg(feature = "redstone")]
+use crate::block::blocks::redstone::{
+    bell::BellBlock, buttons::ButtonBlock, comparator::ComparatorBlock,
+    copper_bulb::CopperBulbBlock, crafter::CrafterBlock, daylight_detector::DaylightDetectorBlock,
+    dispenser::DispenserBlock, dropper::DropperBlock, lever::LeverBlock,
+    lightning_rod::LightningRodBlock, observer::ObserverBlock,
+    pressure_plate::plate::PressurePlateBlock,
+    pressure_plate::weighted::WeightedPressurePlateBlock, rails::detector_rail::DetectorRailBlock,
+    rails::powered_rail::PoweredRailBlock, redstone_block::RedstoneBlock,
+    redstone_lamp::RedstoneLamp, redstone_ore::RedstoneOreBlock,
+    redstone_torch::RedstoneTorchBlock, redstone_wire::RedstoneWireBlock, repeater::RepeaterBlock,
+    sculk_sensor::SculkSensorBlock, target_block::TargetBlock, tripwire::TripwireBlock,
+    tripwire_hook::TripwireHookBlock,
+};
 use crate::block::blocks::scaffolding::ScaffoldingBlock;
 use crate::block::blocks::sculk::sculk_catalyst::SculkCatalystBlock;
 use crate::block::blocks::sculk::sculk_shrieker::SculkShriekerBlock;
@@ -170,8 +160,8 @@ use crate::block::blocks::vault::VaultBlock;
 use crate::block::blocks::vine::VineBlock;
 use crate::block::blocks::walls::WallBlock;
 use crate::block::blocks::wither_skull::WitherSkeletonSkullBlock;
-use crate::block::fluid::lava::FlowingLava;
-use crate::block::fluid::water::FlowingWater;
+#[cfg(feature = "fluids")]
+use crate::block::fluid::{lava::FlowingLava, water::FlowingWater};
 use crate::block::{
     BlockBehaviour, BlockHitResult, BlockMetadata, BonemealArgs, BounceOnArgs, FluidMetadata,
     GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
@@ -241,8 +231,14 @@ use crate::block::blocks::weathering_copper::{
 };
 
 #[must_use]
-#[expect(clippy::too_many_lines)]
 pub fn default_registry() -> Arc<BlockRegistry> {
+    registry_for(pumpkin_world::level::SubsystemCapabilities::default())
+}
+
+#[expect(clippy::too_many_lines)]
+pub(crate) fn registry_for(
+    capabilities: pumpkin_world::level::SubsystemCapabilities,
+) -> Arc<BlockRegistry> {
     let mut manager = BlockRegistry::default();
 
     // Blocks
@@ -378,8 +374,6 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(ComposterBlock);
     manager.register(CauldronBlock);
     manager.register(BeehiveBlock);
-    manager.register(PressurePlateBlock);
-    manager.register(WeightedPressurePlateBlock);
     manager.register(EndGatewayBlock);
     manager.register(EndPortalBlock);
     manager.register(SpawnerBlock);
@@ -430,57 +424,61 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(BubbleColumnBlock);
     manager.register(NetherrackBlock);
 
-    manager.register(FallingBlock);
+    if cfg!(feature = "block-ticks") && capabilities.block_ticks {
+        manager.register(FallingBlock);
+    }
 
     // Fire
     manager.register(SoulFireBlock);
     manager.register(FireBlock);
     manager.register(MagmaBlock);
 
-    // Redstone
-    manager.register(ButtonBlock);
-    manager.register(BellBlock);
-    manager.register(LeverBlock);
-    manager.register(LightningRodBlock);
-    manager.register(SculkSensorBlock);
     manager.register(MultifaceBlock);
     manager.register(SculkCatalystBlock);
     manager.register(SculkShriekerBlock);
-    manager.register(ObserverBlock);
-    manager.register(TripwireBlock);
-    manager.register(TripwireHookBlock);
-
-    // Piston
-    manager.register(PistonBlock);
-    manager.register(PistonExtensionBlock);
-    manager.register(PistonHeadBlock);
-
-    manager.register(RedstoneBlock);
-    manager.register(RedstoneLamp);
-    manager.register(RedstoneOreBlock);
-    manager.register(CopperBulbBlock);
-    manager.register(RedstoneTorchBlock);
-    manager.register(RedstoneWireBlock);
-    manager.register(RepeaterBlock);
-    manager.register(ComparatorBlock);
-    manager.register(CrafterBlock);
-    manager.register(TargetBlock);
     manager.register(BarrelBlock);
     manager.register(HopperBlock);
     manager.register(ShulkerBoxBlock);
-    manager.register(DropperBlock);
-    manager.register(DispenserBlock);
     manager.register(LadderBlock);
-    manager.register(DaylightDetectorBlock);
-
-    // Rails
     manager.register(RailBlock);
-    manager.register(DetectorRailBlock);
-    manager.register(PoweredRailBlock);
 
-    // Fluids
-    manager.register_fluid(FlowingWater);
-    manager.register_fluid(FlowingLava);
+    #[cfg(feature = "redstone")]
+    if capabilities.redstone {
+        manager.register(PressurePlateBlock);
+        manager.register(WeightedPressurePlateBlock);
+        manager.register(ButtonBlock);
+        manager.register(BellBlock);
+        manager.register(LeverBlock);
+        manager.register(LightningRodBlock);
+        manager.register(SculkSensorBlock);
+        manager.register(ObserverBlock);
+        manager.register(TripwireBlock);
+        manager.register(TripwireHookBlock);
+        manager.register(PistonBlock);
+        manager.register(PistonExtensionBlock);
+        manager.register(PistonHeadBlock);
+        manager.register(RedstoneBlock);
+        manager.register(RedstoneLamp);
+        manager.register(RedstoneOreBlock);
+        manager.register(CopperBulbBlock);
+        manager.register(RedstoneTorchBlock);
+        manager.register(RedstoneWireBlock);
+        manager.register(RepeaterBlock);
+        manager.register(ComparatorBlock);
+        manager.register(CrafterBlock);
+        manager.register(TargetBlock);
+        manager.register(DropperBlock);
+        manager.register(DispenserBlock);
+        manager.register(DaylightDetectorBlock);
+        manager.register(DetectorRailBlock);
+        manager.register(PoweredRailBlock);
+    }
+
+    #[cfg(feature = "fluids")]
+    if capabilities.fluids {
+        manager.register_fluid(FlowingWater);
+        manager.register_fluid(FlowingLava);
+    }
     Arc::new(manager)
 }
 
@@ -1629,6 +1627,9 @@ impl BlockRegistry {
         state: &BlockState,
         direction: BlockDirection,
     ) -> u8 {
+        if !cfg!(feature = "redstone") || !world.level.capabilities.redstone {
+            return 0;
+        }
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
             return pumpkin_block.get_weak_redstone_power(GetRedstonePowerArgs {
@@ -1650,6 +1651,9 @@ impl BlockRegistry {
         state: &BlockState,
         direction: BlockDirection,
     ) -> u8 {
+        if !cfg!(feature = "redstone") || !world.level.capabilities.redstone {
+            return 0;
+        }
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
             return pumpkin_block.get_strong_redstone_power(GetRedstonePowerArgs {

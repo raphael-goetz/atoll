@@ -38,7 +38,7 @@ fn try_lease(lease: File, shared: bool) -> Result<File, EngineError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "worldgen"))]
 mod tests {
     use std::{
         sync::{Arc, atomic::Ordering},
@@ -82,7 +82,7 @@ mod tests {
         )?);
         assert!(paths.logs.join("server.log").is_file());
         let budget = ExecutorBudget {
-            generation: 2_usize.try_into()?,
+            generation: 2,
             ..Default::default()
         }
         .for_server();

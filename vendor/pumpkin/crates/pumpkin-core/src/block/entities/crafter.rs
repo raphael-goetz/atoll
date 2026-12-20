@@ -100,6 +100,9 @@ impl BlockEntity for CrafterBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        if !world.level.capabilities.redstone {
+            return;
+        }
         let remaining = self.crafting_ticks_remaining.load(Ordering::Relaxed);
         if remaining > 0 {
             let next = remaining - 1;

@@ -1,6 +1,6 @@
 //! Ordered, already-expanded pack layers. Paths are ZIP member names, never host paths.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::{Value, json};
 
@@ -43,12 +43,13 @@ const CONFLICT: Problem = (
 
 #[cfg(test)]
 fn merge(files: &mut Files, overlays: &[Overlay]) -> Result<(), Diagnostic> {
-    merge_where(files, overlays, |_| true)
+    merge_where(files, overlays, &BTreeSet::new(), |_| true)
 }
 
 pub(super) fn merge_where(
     files: &mut Files,
     overlays: &[Overlay],
+    measured_fonts: &BTreeSet<String>,
     include: impl Fn(&str) -> bool,
 ) -> Result<(), Diagnostic> {
     let limits = Limits::default();
@@ -86,7 +87,14 @@ pub(super) fn merge_where(
                     .map(|data| serde_json::from_slice(data))
                     .transpose()
                     .map_err(|_| error(INVALID))?;
-                let value = merge_json(path, current, incoming, overlay.conflict).map_err(error)?;
+                // Generated mappings are authoritative. Allow disjoint imports,
+                // but never put them before measured providers or shadow a slot.
+                let policy = if measured_fonts.contains(path) {
+                    ConflictPolicy::Error
+                } else {
+                    overlay.conflict
+                };
+                let value = merge_json(path, current, incoming, policy).map_err(error)?;
                 canonical_json(&value)?
             } else {
                 if let Some(current) = prior

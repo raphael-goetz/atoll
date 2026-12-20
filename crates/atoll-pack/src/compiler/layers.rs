@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_content::{AssetRef, ContentId, ContentSet, Definition, Key};
+use atoll_content::{AssetHash, AssetRef, ContentId, ContentSet, Definition, Key, Severity};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Diagnostic, DiagnosticCode, Files,
+    Diagnostic, DiagnosticCode, Files, PackManifest, Target,
     render::{self, Renderer},
 };
 use crate::assets::TexturePurpose;
@@ -35,6 +35,110 @@ pub enum LayerAssets {
     /// bindings in the snapshot. Include `base` as a dependency for custom
     /// sprites. Declining a reskin leaves the base texture intact.
     Cosmetics(BTreeMap<Key, Key>),
+    /// Isolated opt-in shader resources. Never merged into the base ZIP.
+    Shaders(ShaderProfile),
+}
+
+/// A build worker's compatibility record for the exact bytes it has tested.
+/// There are no implicitly supported targets or built-in shader profiles.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShaderProfile {
+    /// Compile only for these client profiles.
+    pub tested_targets: BTreeSet<Target>,
+    /// Asset bindings, e.g. `minecraft:shaders/core/rendertype_text.vsh`.
+    pub files: BTreeMap<Key, AssetHash>,
+}
+
+fn shader_resource(path: &str) -> bool {
+    path.starts_with("shaders/") || path.starts_with("post_effect/")
+}
+
+// Check nested overlay directories too. A pack.mcmeta entry could otherwise
+// activate a second assets/ tree outside the normal resource hierarchy.
+pub(super) fn shader_file(path: &str) -> bool {
+    path.match_indices("assets/").any(|(index, prefix)| {
+        (index == 0 || path[..index].ends_with('/'))
+            && path[index + prefix.len()..]
+                .split_once('/')
+                .is_some_and(|(_, resource)| shader_resource(resource))
+    })
+}
+
+fn check_count(count: usize) -> Result<(), Diagnostic> {
+    if count > 31 {
+        return Err(invalid(
+            "/layers",
+            "At most 32 packs can be offered together",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn select<'a>(
+    layers: &'a [OptionalLayer],
+    target: Target,
+    warnings: &mut Vec<Diagnostic>,
+) -> Result<Vec<&'a OptionalLayer>, Diagnostic> {
+    check_count(layers.len())?;
+    let mut selected = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
+        if let LayerAssets::Shaders(profile) = &layer.assets
+            && !profile.tested_targets.contains(&target)
+        {
+            warnings.push(Diagnostic {
+                severity: Severity::Warning,
+                code: DiagnosticCode::UnsupportedFeature,
+                path: format!("/layers/{index}/assets"),
+                message: "Omitted shader layer without a test record for this target".into(),
+            });
+        } else {
+            selected.push(layer);
+        }
+    }
+    Ok(selected)
+}
+
+fn shader_path(key: &Key) -> String {
+    format!("assets/{}/{}", key.namespace(), key.path())
+}
+
+impl PackManifest {
+    pub(super) fn valid_shaders(&self, content: &ContentSet) -> bool {
+        if self.files.keys().any(|name| shader_file(name)) {
+            return false;
+        }
+        let mut found = 0;
+        for layer in &self.layers {
+            let Some(profile) = self.shader_profiles.get(&layer.delivery.name) else {
+                if layer.files.keys().any(|name| shader_file(name)) {
+                    return false;
+                }
+                continue;
+            };
+            found += 1;
+            if !profile.tested_targets.contains(&self.target.target)
+                || profile.files.is_empty()
+                || layer.files.len() != profile.files.len() + 1
+                || !layer
+                    .delivery
+                    .dependencies
+                    .iter()
+                    .any(|name| name == "base")
+                || profile.files.iter().any(|(key, hash)| {
+                    !shader_resource(key.path())
+                        || content.assets.get(key) != Some(hash)
+                        || layer
+                            .files
+                            .get(&shader_path(key))
+                            .is_none_or(|file| file.blake3.to_string() != hash.to_string())
+                })
+            {
+                return false;
+            }
+        }
+        found == self.shader_profiles.len()
+    }
 }
 
 /// A plain-text presentation that needs no downloaded models, glyphs or fonts.
@@ -98,12 +202,7 @@ pub(super) fn validate<'a>(
     layers: impl ExactSizeIterator<Item = (&'a str, &'a [String])>,
     fallbacks: &[VanillaFallback],
 ) -> Result<(), Diagnostic> {
-    if layers.len() > 31 {
-        return Err(invalid(
-            "/layers",
-            "At most 32 packs can be offered together",
-        ));
-    }
+    check_count(layers.len())?;
     let mut names = BTreeSet::from(["base"]);
     for (i, (name, dependencies)) in layers.enumerate() {
         if !(1..=64).contains(&name.len())
@@ -173,7 +272,7 @@ fn is_sound(path: &str) -> bool {
 impl Renderer<'_> {
     /// Keep the aggregate budget from the merged base, charging only additional
     /// resources. Moving audio does not charge those bytes twice.
-    pub(super) fn split(&mut self, layers: &[OptionalLayer]) -> Result<Vec<Files>, Diagnostic> {
+    pub(super) fn split(&mut self, layers: &[&OptionalLayer]) -> Result<Vec<Files>, Diagnostic> {
         let mut base = std::mem::take(&mut self.files);
         let mut count = base.len();
         let mut output = Vec::with_capacity(layers.len());
@@ -187,6 +286,15 @@ impl Renderer<'_> {
                 LayerAssets::Cosmetics(textures) => {
                     for (target, source) in textures {
                         let name = render::file(target.as_str(), "textures", ".png");
+                        if self.font_textures.contains_key(&name)
+                            || (base.contains_key("assets/atoll/font/space.json")
+                                && super::fonts::vanilla_font(&name))
+                        {
+                            return Err(invalid(
+                                &path,
+                                "Cosmetics cannot replace a measured bitmap",
+                            ));
+                        }
                         if target.namespace() != "minecraft"
                             && (!base.contains_key(&name)
                                 || !layer.dependencies.iter().any(|d| d == "base"))
@@ -215,6 +323,28 @@ impl Renderer<'_> {
                             _ => TexturePurpose::General,
                         };
                         self.write_texture(name, bytes, sidecar.as_ref(), &path, purpose)?;
+                    }
+                    count += self.files.len();
+                }
+                LayerAssets::Shaders(profile) => {
+                    if !layer.dependencies.iter().any(|name| name == "base") {
+                        return Err(invalid(&path, "Shader layers require the shader-free base"));
+                    }
+                    for (key, hash) in &profile.files {
+                        if !shader_resource(key.path())
+                            || self.content.assets.get(key) != Some(hash)
+                        {
+                            return Err(invalid(
+                                &path,
+                                "Expected a tested shader binding from this snapshot",
+                            ));
+                        }
+                        let asset = AssetRef {
+                            path: key.clone(),
+                            hash: hash.clone(),
+                        };
+                        let bytes = self.read(&asset, &path, DiagnosticCode::MissingAsset)?;
+                        self.put(shader_path(key), bytes, &path)?;
                     }
                     count += self.files.len();
                 }

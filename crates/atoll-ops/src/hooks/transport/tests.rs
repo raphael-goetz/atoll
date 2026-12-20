@@ -1,0 +1,164 @@
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use axum::{
+    Router,
+    http::{HeaderMap, StatusCode},
+    response::Redirect,
+    routing::post,
+};
+use tokio::net::TcpListener;
+
+use super::*;
+
+#[test]
+fn url_checks_cannot_be_bypassed_by_plaintext_or_noncanonical_hosts() {
+    let local = Ipv4Addr::LOCALHOST;
+    for raw in [
+        "ftp://example.invalid",
+        "https://user@example.invalid",
+        "https://example.invalid:0",
+        "https://example.invalid/#fragment",
+        "https://example.invalid/\n",
+        "http://example.invalid",
+        "http://[::]",
+    ] {
+        assert!(!validate_url(raw, true, true));
+    }
+    for raw in [
+        format!("http://{local}/"),
+        format!("http://[{}]/", Ipv6Addr::LOCALHOST),
+        "http://localhost:3000".into(),
+    ] {
+        assert!(!validate_url(&raw, false, false));
+        assert!(!validate_url(&raw, true, false));
+        assert!(!validate_url(&raw, false, true));
+        assert!(validate_url(&raw, true, true));
+    }
+    for raw in [
+        "https://localhost./".into(),
+        "https://test.localhost/".into(),
+        format!("https://{}/", u32::from(local)),
+        format!("https://{:#x}/", u32::from(local)),
+        format!("https://[{}]/", local.to_ipv6_mapped()),
+    ] {
+        assert!(!validate_url(&raw, false, false));
+        assert!(validate_url(&raw, true, false));
+    }
+    assert!(validate_url("https://example.invalid/hook", false, false));
+}
+
+#[test]
+fn private_literals_and_mixed_dns_answers_fail_closed() {
+    let good = SocketAddr::from(([8, 8, 8, 8], 443));
+    let good_v6 = SocketAddr::from(([0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111], 443));
+    assert_eq!(pin([], false, false), Err(Failure::Dns));
+    assert_eq!(pin([good_v6, good], false, false), Ok(Pinned(good_v6)));
+    assert_eq!(pin([good], true, true), Err(Failure::Denied));
+    let v4 = [
+        [0, 0, 0, 0],
+        [0, 0, 0, 1],
+        [10, 0, 0, 1],
+        [100, 100, 100, 200],
+        [127, 0, 0, 2],
+        [168, 63, 129, 16],
+        [169, 254, 1, 2],
+        [169, 254, 169, 254],
+        [172, 31, 0, 1],
+        [192, 168, 0, 1],
+        [198, 18, 0, 1],
+        [224, 0, 0, 1],
+        [255, 255, 255, 255],
+    ];
+    let v6 = [
+        [0; 8],
+        [0, 0, 0, 0, 0, 0, 0, 1],
+        [0xfc00, 0, 0, 0, 0, 0, 0, 1],
+        [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254],
+        [0xfe80, 0, 0, 0, 0, 0, 0, 1],
+        [0xff02, 0, 0, 0, 0, 0, 0, 1],
+        [0x64, 0xff9b, 0, 0, 0, 0, 0x7f00, 1],
+        [0x2002, 0x7f00, 1, 0, 0, 0, 0, 1],
+        [0x2001, 0, 0, 0, 0, 0, 0, 1],
+    ];
+    let blocked = v4
+        .into_iter()
+        .map(Ipv4Addr::from)
+        .flat_map(|ip| [IpAddr::V4(ip), IpAddr::V6(ip.to_ipv6_mapped())])
+        .chain(v6.into_iter().map(|ip| IpAddr::V6(ip.into())));
+    for address in blocked {
+        let destination = SocketAddr::new(address, 443);
+        let url = format!("https://{destination}/");
+        assert!(!validate_url(&url, false, false));
+        assert!(validate_url(&url, true, false));
+        assert_eq!(pin([destination], false, false), Err(Failure::Denied));
+        assert_eq!(pin([good, destination], false, false), Err(Failure::Denied));
+        assert_eq!(pin([destination], true, false), Ok(Pinned(destination)));
+    }
+}
+
+#[tokio::test]
+async fn pinned_resolver_returns_only_the_validated_address() {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 1234));
+    let pinned = pin([address], true, true).unwrap();
+    let name = "receiver.invalid".parse::<Name>().unwrap();
+    let resolved = pinned.resolve(name).await.unwrap().collect::<Vec<_>>();
+    assert_eq!(resolved, [address]);
+}
+
+#[tokio::test]
+async fn refuses_redirects_and_bounds_untrusted_receiver_diagnostics() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let visits = connections.clone();
+    let app = Router::new()
+        .route("/redirect", post(|| async { Redirect::temporary("/echo") }))
+        .route(
+            "/echo",
+            post(move |headers: HeaderMap| async move {
+                visits.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(headers["idempotency-key"], headers["x-atoll-event-id"]);
+                assert_eq!(headers["x-atoll-timestamp"], "123");
+                let reflected = headers["x-atoll-signature"].to_str().unwrap();
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!(
+                        "Too many requests {reflected} {} later",
+                        "busy ".repeat(500)
+                    ),
+                )
+            }),
+        );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let receiver = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let attempt = async |path: &str| {
+        send(
+            &format!("http://{address}/{path}"),
+            true,
+            true,
+            "event",
+            "123",
+            "reflected",
+            vec![],
+        )
+        .await
+    };
+    let result = attempt("redirect").await;
+    assert_eq!(result.status, Some(307));
+    assert_eq!(result.error.as_deref(), Some("redirect"));
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+    let result = attempt("echo").await;
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(result.status, Some(429));
+    assert_eq!(result.error.as_deref(), Some("http"));
+    assert!(result.excerpt.starts_with("Too many requests [redacted] "));
+    assert!(!result.excerpt.contains("reflected"));
+    assert!(!result.excerpt.contains("later"));
+    assert!(result.excerpt.len() <= EXCERPT_BYTES);
+    receiver.abort();
+}

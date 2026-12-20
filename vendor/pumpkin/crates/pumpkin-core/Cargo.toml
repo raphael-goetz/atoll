@@ -10,6 +10,19 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+default = ["worldgen", "world-write", "dynamic-light", "native-plugins", "plugin-watch", "mob-ai", "natural-spawning", "redstone", "block-ticks", "fluids"]
+worldgen = ["pumpkin-world/worldgen"]
+world-write = ["pumpkin-world/world-write"]
+dynamic-light = ["pumpkin-world/dynamic-light"]
+native-plugins = ["dep:libloading"]
+plugin-watch = ["dep:notify"]
+mob-ai = []
+natural-spawning = []
+redstone = []
+block-ticks = []
+fluids = []
+
 [dependencies]
 # pumpkin
 arc-swap.workspace = true
@@ -40,7 +53,7 @@ tokio = { workspace = true, features = [
 ] }
 thiserror.workspace = true
 futures.workspace = true
-notify.workspace = true
+notify = { workspace = true, optional = true }
 
 # config
 serde.workspace = true
@@ -87,7 +100,7 @@ tracing-subscriber.workspace = true
 time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
 
 # plugins
-libloading.workspace = true
+libloading = { workspace = true, optional = true }
 rustc-hash.workspace = true
 
 # Task handling

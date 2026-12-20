@@ -137,6 +137,36 @@ pub(super) fn builtins() -> Vec<Source> {
         audit_source(),
         super::sanctions::source(),
         Source {
+            name: "social",
+            tables: atoll_social::privacy::TABLES,
+            discover: |tx, who| {
+                atoll_social::privacy::discover(tx, who.subject.network, who.reference)
+            },
+            export: |tx, who, limits| {
+                atoll_social::privacy::export(tx, who.subject.network, who.reference, limits.now)
+            },
+            redact: |_, mut data| {
+                project(
+                    &mut data,
+                    &[
+                        "preferences",
+                        "friends",
+                        "blocked",
+                        "incoming",
+                        "outgoing",
+                        "party",
+                        "invites",
+                    ],
+                )?;
+                Ok(data)
+            },
+            erase: |tx, who, _, _| {
+                atoll_social::privacy::erase(tx, who.subject.network, who.reference)
+            },
+            preview: |tx, limits| atoll_social::privacy::preview(tx, limits.now),
+            retain: |tx, limits| atoll_social::privacy::retain(tx, limits.now),
+        },
+        Source {
             name: "kraken",
             tables: atoll_kraken::privacy::TABLES,
             discover: |tx, who| match who.account {

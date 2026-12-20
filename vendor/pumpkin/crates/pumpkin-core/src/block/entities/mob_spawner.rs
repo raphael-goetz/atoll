@@ -203,7 +203,8 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         return;
     };
 
-    if !world.level_info.load().game_rules.spawner_blocks_work
+    if !world.natural_spawning_enabled()
+        || !world.level_info.load().game_rules.spawner_blocks_work
         || !is_near_player(world, position, params.required_player_range)
     {
         return;

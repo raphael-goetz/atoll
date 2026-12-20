@@ -185,6 +185,62 @@ async fn remote_mcp_rechecks_audience_origin_scope_and_revocation_on_each_reques
     let tools = result["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "system_info");
+
+    let network = Scope::Network(atoll_types::NetworkId::generate());
+    let importer = approved(
+        &registry,
+        &staff,
+        "token.create",
+        json!({
+            "kind":"agent","label":"import","scope":network,
+            "capabilities":["content.read","content.import"],
+            "expires_at":Timestamp::now().checked_add(Duration::from_secs(300)).unwrap()
+        }),
+    )
+    .await;
+    let credential = importer["token"].as_str().unwrap();
+    let request = |message: Value| {
+        post(credential)
+            .header("x-atoll-scope", json!(network).to_string())
+            .header("mcp-protocol-version", VERSION)
+            .json(&message)
+    };
+    let snapshot = || blake3::hash(&std::fs::read(dir.path().join("atoll.redb")).unwrap());
+    let before = snapshot();
+    let scan = request(json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"kraken_import_octopus_plan","arguments":{}}
+    }));
+    let result = check(scan, StatusCode::OK, credential).await;
+    assert_eq!(result["result"]["isError"], true);
+    assert_eq!(before, snapshot());
+    let mut imports = Vec::new();
+    let mut params = json!({});
+    loop {
+        let catalog =
+            request(json!({"jsonrpc":"2.0","id":4,"method":"tools/list","params":params}));
+        let tools = check(catalog, StatusCode::OK, credential).await;
+        for tool in tools["result"]["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            if name.starts_with("kraken_import_octopus_") {
+                imports.push(name.to_owned());
+            }
+        }
+        let Some(cursor) = tools["result"]["nextCursor"].as_str() else {
+            break;
+        };
+        params = json!({"cursor":cursor});
+    }
+    assert_eq!(
+        imports,
+        [
+            "kraken_import_octopus_apply",
+            "kraken_import_octopus_plan",
+            "kraken_import_octopus_report",
+        ]
+    );
+    assert_ne!(before, snapshot());
+
     approved(
         &registry,
         &staff,

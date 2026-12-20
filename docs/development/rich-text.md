@@ -71,11 +71,13 @@ runtime value points to the placeholder that used it.
 
 Parse once with `Template::parse`, check the signature with `Template::validate`
 and render each viewer's values with `Template::render`. The output contains
-the component, plain text and the widest line's estimated pixel advance. Preview
-uses default-font ASCII advances, nine pixels for other scalars and an extra
-pixel per bold character. Translation and keybind identifiers stand in for
-client-local text. Custom fonts, the client's translations, key mappings and
-GUI scale can change the final fit.
+the component, plain text and the widest line's advance rounded up to pixels.
+`Template::render_with_width` also returns that advance in half-pixels.
+Both use the [measured default font](../../crates/atoll-content/data/README.md).
+Translation and keybind identifiers stand in for client-local text. Custom
+fonts, shaping, translations, key mappings and client settings can change the
+final fit. For measured overlays, [HUD layout](fonts-and-hud.md) resolves
+localized text on the server and draws named glyphs with release metrics.
 
 Use the JSON component on component-capable surfaces. Only request
 `Rendered::legacy()` for a string-only field such as the server version label.

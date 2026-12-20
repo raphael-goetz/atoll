@@ -18,7 +18,7 @@ use crate::{
     Registry, Risk, WriteServices,
 };
 
-const READ: &str = "content.read";
+pub(super) const READ: &str = "content.read";
 const EDIT: &str = "cms.write";
 const REVIEW: &str = "cms.review";
 const PUBLISH: &str = "content.publish";
@@ -31,7 +31,7 @@ fn denied() -> ApiError {
     )
 }
 
-fn service(ctx: &Context) -> Result<Kraken, ApiError> {
+pub(super) fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError> {
     let principal = &ctx.principal;
     if !matches!(
         principal.kind(),
@@ -39,19 +39,23 @@ fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     ) {
         return Err(denied());
     }
-    let network = principal
+    principal
         .scope
         .strip_prefix("network:")
         .ok_or_else(denied)?
         .parse()
-        .map_err(|_| denied())?;
+        .map_err(|_| denied())
+}
+
+pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
+    let network = network(ctx)?;
     Ok(Kraken::new(
         ctx.service::<WriteServices>()?.store.clone(),
         network,
     ))
 }
 
-fn actor(ctx: &Context) -> Result<Actor, ApiError> {
+pub(super) fn actor(ctx: &Context) -> Result<Actor, ApiError> {
     if ctx.service::<Grant>().is_ok() || !ctx.principal.allows(READ) {
         return Err(denied());
     }

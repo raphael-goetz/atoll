@@ -1,0 +1,175 @@
+# Kraken menus and NPCs
+
+The [interaction types](../../crates/atoll-kraken/src/builtin/interactions/mod.rs)
+describe inventory pages, skins and conversations. Both version 1 schemas use
+the [Kraken draft, review and release flow](kraken-operations.md). Rendering,
+player admission and spawning belong to the host. Replace the sample IDs
+and asset hash with real entries and a verified skin in the same network.
+
+## Menu
+
+Save this two-page game selector under `hub:games` with schema `atoll.menu`.
+The first page uses the `duel` route in the
+[network settings example](kraken-network.md). The second page sends the
+`retry` event declared by the [parkour game](kraken-games.md).
+
+```json
+{
+  "locales": {"network_default": "en", "required": ["en"]},
+  "pages": [
+    {
+      "title": {"translations": {"en": "Play together"}, "packaged": "Play together"},
+      "rows": 1,
+      "slots": [
+        {
+          "index": 4,
+          "item": "cnt_01J00000000000000000000006",
+          "label": {"translations": {"en": "Join a duel"}, "packaged": "Join a duel"},
+          "action": {
+            "kind": "transfer",
+            "network": "cnt_01J00000000000000000000008",
+            "route": "duel"
+          }
+        }
+      ]
+    },
+    {
+      "title": {"translations": {"en": "Solo challenges"}, "packaged": "Solo challenges"},
+      "rows": 1,
+      "slots": [
+        {
+          "index": 0,
+          "item": "cnt_01J00000000000000000000007",
+          "label": {"translations": {"en": "Try again"}, "packaged": "Try again"},
+          "action": {
+            "kind": "emit_event",
+            "game": "cnt_01J00000000000000000000009",
+            "event": "retry"
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+A menu opens at the first of 1–16 ordered pages. Each page has 1–6 rows of
+nine cells. Supply 1–54 icons with distinct zero-based indices inside the
+grid. Omit an icon's action for decoration. An optional `background` has a
+`font` content ID and a `glyph` name that must select a bitmap in that
+exact font revision. Page navigation is local to the inventory.
+
+## NPC
+
+Save this guide under `hub:guide` with schema `atoll.npc`. The first reply
+opens the menu above. The second continues the conversation.
+
+```json
+{
+  "locales": {"network_default": "en", "required": ["en"]},
+  "name": {"translations": {"en": "Harbor guide"}, "packaged": "Harbor guide"},
+  "skin": {
+    "path": "hub:skins/guide.png",
+    "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "dialogue": [
+    {
+      "id": "welcome",
+      "text": {
+        "translations": {"en": "Welcome, <player>! Ready to play?"},
+        "packaged": "Welcome, <player>! Ready to play?"
+      },
+      "choices": [
+        {
+          "label": {"translations": {"en": "Show games"}, "packaged": "Show games"},
+          "action": {"kind": "open_menu", "menu": "cnt_01J00000000000000000000010"}
+        },
+        {
+          "label": {"translations": {"en": "How do I start?"}, "packaged": "How do I start?"},
+          "next": "help"
+        }
+      ]
+    },
+    {
+      "id": "help",
+      "text": {
+        "translations": {"en": "Step on the gold plate to begin the course."},
+        "packaged": "Step on the gold plate to begin the course."
+      }
+    }
+  ]
+}
+```
+
+A skin uses the [asset reference format](../../crates/atoll-content/src/identity.rs)
+and a namespaced PNG path of at most 256 bytes. The asset pipeline verifies the
+image bytes. Optional `on_click` binds a direct interaction. Dialogue starts
+at the first node. Each of the 1–64 nodes has a unique ID and up to eight
+replies. Each reply either visits a child by ID or ends with one action.
+A leaf ends the conversation. The validator rejects cycles, shared children,
+missing links and orphan nodes.
+
+Both schemas reuse [viewer bindings, required locales and packaged fallback
+text](kraken-presentations.md). Titles, names and labels fit one line of
+64 UTF-16 units and 270 estimated pixels. Dialogue uses the message budget.
+Use a typed action for each click. Inline click tags are rejected in every
+translation and packaged variant.
+
+## Register and authorize bindings
+
+Before `Kraken::register_builtins(&catalog)`, configure
+`catalog.actions_mut()` in trusted host code. Generated schemas carry viewer
+types in `x-atoll-bindings` and the [action catalog](../../crates/atoll-kraken/src/builtin/interactions/action.rs)
+in `x-atoll-actions`. Changing the catalog needs a new schema version. An
+authored payload cannot supply a capability or register an operation.
+
+| Action kind | Destination fields | Default required capability |
+| --- | --- | --- |
+| `open_menu` | `menu` content ID | `menus.open` |
+| `emit_event` | `game` content ID and declared `event` | `games.emit` |
+| `give_kit` | `kit` content ID | `kits.give` |
+| `give_reward` | `reward` content ID | `rewards.give` |
+| `transfer` | `network` settings content ID and logical `route` | `routes.transfer` |
+| `run_operation` | `operation` registry name and `parameters` object | Individually registered, none by default |
+
+For each destination kind, the capability applies to all correctly typed
+destinations in the pinned graph until the first explicit registration for
+that kind. Use `set_permission(DestinationKind::OpenMenu, "cms.write")` to
+change the menu authoring capability. With `register_menu`, `register_event`,
+`register_kit`, `register_reward` or `register_route`, only listed destinations
+of that kind are allowed, each with its own capability. Register up to 256
+distinct targets per kind. Game events and routes must also exist in the
+selected game and network settings revisions.
+
+Only expose approved [registered operations](../adr/0005-operation-registry.md)
+with their actual capabilities and compatible parameter domains. For example,
+`register_operation("system.info", "system.read", Default::default())`
+permits `{"kind":"run_operation","operation":"system.info","parameters":{}}`.
+Register at most 256 operations with up to 16 required parameters each. A
+parameter is a boolean, a bounded signed 32-bit integer or a choice of 1–64
+literal identifiers. Omitted, extra, mistyped and out-of-range values fail
+at the parameter's JSON Pointer. Arbitrary command text and nested actions
+have no representation.
+
+Supply the authenticated author's effective permissions to
+[`validation::check`](../../crates/atoll-kraken/src/builtin/validation.rs).
+Use `Kraken::with_binding_permissions` on a request-scoped handle for
+direct Rust writes. A fresh handle grants no binding permissions. The
+standard [draft edit operations](kraken-operations.md) can establish
+`cms.write` and `content.read`. Other permissions require a trusted host
+to supply additional effective grants. For an unsubmitted draft,
+`kraken.draft.validate` proves only `content.read` in addition to those
+explicit grants. A reviewer can inspect an already authorized, frozen
+candidate without acquiring the author's binding permissions.
+
+Draft validation and submission check all actions on newly selected menus
+and NPCs, including those reached through other entries. Changing the pinned
+revision of a direct action target also rechecks every binding on the
+referring menu or NPC. For example, increasing a referenced reward requires
+authority for the menu that grants it. Changing only a menu icon or a
+background font leaves the interaction's authorization unchanged.
+
+Before acting on a click, check the player, session, current view and
+revision, then call `catalog.actions().authorize(&action, &allows)` with
+current authority. The host still applies the operation's own access,
+scope and approval checks. Publishing an interaction grants no rights.

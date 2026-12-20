@@ -1086,7 +1086,7 @@ impl TrialSpawner {
     #[must_use]
     pub fn can_spawn_in_level(&self, world: &World) -> bool {
         let level_info = world.level_info.load();
-        if !level_info.game_rules.spawner_blocks_work {
+        if !world.natural_spawning_enabled() || !level_info.game_rules.spawner_blocks_work {
             return false;
         }
         if self.override_peaceful_and_mob_spawn_rule {

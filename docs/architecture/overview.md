@@ -52,7 +52,7 @@ A domain authorizes changes to its own records. `atoll-store` supplies the share
 | --- | --- | --- |
 | Nodes, groups, templates, desired replicas and placements | `atoll-control` | The agent reconciles assignments for its own node and generation. |
 | Child processes, ports, resource use and observed health | `atoll-node` with reports from `atoll-server` | Control and routing use current observations. A heartbeat cannot allocate a seat. |
-| Authenticated connection, session ownership and admission | `atoll-proxy` holds the connection. `atoll-routing` coordinates ownership, queues, reservations and occupancy. | `atoll-social` manages friends, parties, blocks and visible presence. A presence lookup grants no seat. |
+| Authenticated connection, session ownership and admission | `atoll-proxy` holds the connection. `atoll-routing` coordinates ownership, queues, reservations and occupancy. | [`atoll-social`](../../crates/atoll-social/README.md) manages friends, parties, blocks and visible presence. A presence lookup grants no seat. |
 | Identities, capabilities, credentials, sessions and audit | `atoll-auth` | Callers receive scoped access. Revocation also stops affected event streams. |
 | Cases, evidence, sanctions, appeals and support conversations | `atoll-moderation` | Enforcement uses the effective restriction. Evidence reads require separate authority. Each data owner registers privacy handlers here. |
 | Authored schemas, revisions, reviews, game definitions and environment heads | `atoll-kraken` | Compilers consume frozen inputs. Servers and proxies cache authorized released snapshots. |

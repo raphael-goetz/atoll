@@ -1,18 +1,25 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
+#[cfg(feature = "plugin-watch")]
 use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
-use tracing::{debug, error, info, warn};
+#[cfg(any(feature = "plugin-watch", test))]
+use std::path::Path;
+#[cfg(feature = "plugin-watch")]
+use std::time::Duration;
+#[cfg(feature = "plugin-watch")]
+use tracing::debug;
+use tracing::error;
+#[cfg(any(feature = "plugin-watch", test))]
+use tracing::{info, warn};
 
-use super::{ManagerError, PLUGIN_DIR, PluginManager, loader::LoaderError};
+#[cfg(feature = "plugin-watch")]
+use super::PLUGIN_DIR;
+use super::{ManagerError, PluginManager, loader::LoaderError};
 use crate::server::Server;
 
 /// Plugin files a watcher event wrote, spelled as the directory scan spells them. The watcher
 /// reports absolute paths, and a record from the startup scan would not match one.
+#[cfg(feature = "plugin-watch")]
 pub(super) fn changed_plugin_files(event: &notify::Event) -> Vec<PathBuf> {
     // Windows reports a write as `ModifyKind::Any`
     if !matches!(
@@ -107,7 +114,16 @@ impl PluginManager {
             .retain(|path| path.exists());
     }
 
+    #[cfg(not(feature = "plugin-watch"))]
+    pub async fn start_watcher(
+        self: &Arc<Self>,
+        _server: &Arc<Server>,
+    ) -> Result<(), ManagerError> {
+        Err(LoaderError::RuntimeError("Plugin file watching was not compiled in".into()).into())
+    }
+
     /// Start watching the plugins directory for changes
+    #[cfg(feature = "plugin-watch")]
     pub async fn start_watcher(self: &Arc<Self>, server: &Arc<Server>) -> Result<(), ManagerError> {
         // Held until the task is stored, so two starts cannot both spawn a watcher
         let mut task_slot = self.hot_reload_task.write().await;
@@ -182,6 +198,7 @@ impl PluginManager {
     }
 
     /// Replace the plugin loaded from `path` with the file's current contents.
+    #[cfg(any(feature = "plugin-watch", test))]
     pub(super) async fn hot_reload(self: &Arc<Self>, server: &Arc<Server>, path: &Path) {
         // We need to find if this plugin is already loaded to unload it first
         let plugin_name = {
@@ -268,6 +285,7 @@ impl PluginManager {
     }
 
     /// Active plugins loaded through `owner`'s loaders, or through theirs, owners first.
+    #[cfg(any(feature = "plugin-watch", test))]
     pub(super) async fn loaded_through(&self, owner: &str) -> Vec<(String, PathBuf)> {
         let loaders = self.owned_loaders().await;
         let plugins = self

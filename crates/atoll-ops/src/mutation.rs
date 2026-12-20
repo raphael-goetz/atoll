@@ -71,6 +71,9 @@ pub trait Mutation: Operation {
     const HUMAN_CONFIRMATION: bool = false;
     /// Restrict committed event metadata to the acting principal.
     const PRIVATE_EVENTS: bool = false;
+    /// Omit the generic notification when a domain event already covers this
+    /// change and the acting subject must stay out of the durable event log.
+    const DOMAIN_EVENT_ONLY: bool = false;
     /// Restrict review summaries to the requester even for staff reviewers.
     const PRIVATE_REVIEW: bool = Self::PRIVATE_EVENTS;
 
@@ -566,13 +569,14 @@ impl WriteServices {
                 };
                 let output = encode(output)?;
                 self.audit.record(tx, &event)?;
-                // Privacy jobs already emit job.changed, which resolves the
-                // owner at delivery. Never copy a permanent player reference
-                // into a second event or broaden its audience to the scope.
-                if !matches!(
-                    O::NAME,
-                    crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
-                ) {
+                // Privacy jobs and social changes resolve the audience at
+                // delivery. Keep permanent player references out of the log.
+                if !O::DOMAIN_EVENT_ONLY
+                    && !matches!(
+                        O::NAME,
+                        crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
+                    )
+                {
                     tx.append(
                         Applied::TOPIC,
                         Applied {

@@ -12,10 +12,15 @@
 //! A [BlockRegistry] resolves permanent IDs and property sets for one world.
 //! [BlockChunk] keeps committed logical states and carriers together and
 //! supplies the shared encoder for chunk and block updates.
+//!
+//! [HudRegistry] joins published bitmap metrics and signed spaces with
+//! localized layer definitions. [HudRegistry::preview] produces the Java
+//! component and the same drawing instructions on native and WASM targets.
 
 mod actors;
 mod blocks;
 mod carrier;
+mod hud;
 mod identity;
 mod items;
 mod media;
@@ -28,6 +33,7 @@ pub use actors::*;
 pub use atoll_types::ContentId;
 pub use blocks::*;
 pub use carrier::*;
+pub use hud::*;
 pub use identity::*;
 pub use items::*;
 pub use media::*;

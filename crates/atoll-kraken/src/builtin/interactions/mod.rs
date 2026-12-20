@@ -1,0 +1,358 @@
+//! Authored menu and NPC interactions. Resolution only visits the pinned graph.
+
+mod action;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_content::{
+    AssetRef, Font, Glyph, GlyphRef,
+    rich_text::{Node, Part, Style, Template},
+};
+use atoll_types::ContentId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    FONT, ITEM, Limits, LocalePolicy, Localized, Problem, Types,
+    validation::{Targets, decode, name},
+};
+use crate::Dependency;
+pub use action::*;
+
+/// Paginated inventory menu.
+pub const MENU: &str = "atoll.menu";
+/// Non-player character with localized dialogue.
+pub const NPC: &str = "atoll.npc";
+
+/// A viewer can navigate the pages in authored order.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Menu {
+    /// Fallback policy shared by all pages.
+    pub locales: LocalePolicy,
+    /// The first page opens by default.
+    #[schemars(length(min = 1, max = 16))]
+    pub pages: Vec<MenuPage>,
+}
+
+/// A standard nine-column inventory.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MenuPage {
+    /// Localized inventory title.
+    pub title: Localized,
+    /// Number of nine-slot rows.
+    #[schemars(range(min = 1, max = 6))]
+    pub rows: u8,
+    /// Named bitmap in a versioned font.
+    pub background: Option<GlyphRef>,
+    /// Occupied cells in this page.
+    #[schemars(length(min = 1, max = 54))]
+    pub slots: Vec<MenuSlot>,
+}
+
+/// One displayed stack. A slot without an action is decorative.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MenuSlot {
+    /// Zero-based row-major index.
+    #[schemars(range(max = 53))]
+    pub index: u8,
+    /// Permanent identity of the item icon.
+    pub item: ContentId,
+    /// Localized text for the icon.
+    pub label: Localized,
+    /// Optional click binding.
+    pub action: Option<Action>,
+}
+
+/// A skin and an authored conversation. Placement and spawning belong to the host.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Npc {
+    /// Fallback policy shared by the nameplate and all dialogue.
+    pub locales: LocalePolicy,
+    /// Localized nameplate.
+    pub name: Localized,
+    /// Namespaced PNG path and expected digest.
+    pub skin: AssetRef,
+    /// Optional binding on direct interaction.
+    pub on_click: Option<Action>,
+    /// Dialogue tree, starting at the first node.
+    #[schemars(length(min = 1, max = 64))]
+    pub dialogue: Vec<DialogueNode>,
+}
+
+/// One turn in a conversation.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueNode {
+    /// Unique name local to the dialogue tree.
+    pub id: String,
+    /// Localized speech.
+    pub text: Localized,
+    /// A node with no choices ends the conversation.
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub choices: Vec<DialogueChoice>,
+}
+
+/// A reply either continues the dialogue or invokes one terminal action.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueChoice {
+    /// Reply shown to the viewer.
+    pub label: Localized,
+    /// ID of a child node, mutually exclusive with an action.
+    pub next: Option<String>,
+    /// Binding for a reply that finishes this branch.
+    pub action: Option<Action>,
+}
+
+const LABEL: Limits = Limits::new(1, 64, 270);
+
+// Ordinary rich text can suggest commands. Interaction surfaces instead
+// require every click to be an explicit, capability-checked action.
+fn has_click(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match &node.part {
+        Part::Span(Style::Click(_), _) => true,
+        Part::Span(_, children) => has_click(children),
+        _ => false,
+    })
+}
+
+struct Check<'a> {
+    locales: &'a LocalePolicy,
+    viewer: &'a Types,
+    actions: &'a ActionCatalog,
+    allows: &'a dyn Fn(&str) -> bool,
+    edges: Vec<Dependency>,
+}
+
+impl Check<'_> {
+    fn text(&self, field: &Localized, path: &str, limits: Limits) -> Result<(), Problem> {
+        field.compile(self.locales, self.viewer, path, limits)?;
+        let check = |markup: &str, source: String| {
+            if markup.trim().is_empty() {
+                return Err(Problem::new(source, "supply nonblank text"));
+            }
+            if markup.contains("<click:")
+                && has_click(
+                    Template::parse(markup)
+                        .map_err(|e| Problem::markup(&source, e))?
+                        .nodes(),
+                )
+            {
+                return Err(Problem::new(source, "use a typed action for interactions"));
+            }
+            Ok(())
+        };
+        check(&field.packaged, format!("{path}/packaged"))?;
+        for (locale, markup) in &field.translations {
+            check(markup, format!("{path}/translations/{locale}"))?;
+        }
+        Ok(())
+    }
+
+    fn action(&mut self, action: &Action, path: &str) -> Result<(), Problem> {
+        self.edges
+            .extend(self.actions.check(action, path, self.allows)?);
+        Ok(())
+    }
+}
+
+impl Menu {
+    pub(super) fn validate(
+        &self,
+        actions: &ActionCatalog,
+        viewer: &Types,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Dependency>, Problem> {
+        self.locales.validate()?;
+        if !(1..=16).contains(&self.pages.len()) {
+            return Err(Problem::new("/pages", "provide 1 to 16 pages"));
+        }
+        let mut check = Check {
+            locales: &self.locales,
+            actions,
+            viewer,
+            allows,
+            edges: Vec::new(),
+        };
+        for (i, page) in self.pages.iter().enumerate() {
+            let path = format!("/pages/{i}");
+            check.text(&page.title, &format!("{path}/title"), LABEL)?;
+            if !(1..=6).contains(&page.rows) {
+                return Err(Problem::new(format!("{path}/rows"), "provide 1 to 6 rows"));
+            }
+            if let Some(background) = &page.background {
+                if background.glyph.trim().is_empty() || background.glyph.len() > 128 {
+                    return Err(Problem::new(
+                        format!("{path}/background/glyph"),
+                        "use a named bitmap glyph",
+                    ));
+                }
+                check.edges.push(Dependency {
+                    id: background.font,
+                    schema: FONT.into(),
+                    path: format!("{path}/background/font"),
+                });
+            }
+            if !(1..=54).contains(&page.slots.len()) {
+                return Err(Problem::new(
+                    format!("{path}/slots"),
+                    "provide 1 to 54 slots",
+                ));
+            }
+            let mut occupied = BTreeSet::new();
+            for (j, slot) in page.slots.iter().enumerate() {
+                let path = format!("{path}/slots/{j}");
+                if slot.index >= page.rows * 9 || !occupied.insert(slot.index) {
+                    return Err(Problem::new(
+                        format!("{path}/index"),
+                        "select an unused slot on this page",
+                    ));
+                }
+                check.text(&slot.label, &format!("{path}/label"), LABEL)?;
+                check.edges.push(Dependency {
+                    id: slot.item,
+                    schema: ITEM.into(),
+                    path: format!("{path}/item"),
+                });
+                if let Some(action) = &slot.action {
+                    check.action(action, &format!("{path}/action"))?;
+                }
+            }
+        }
+        Ok(check.edges)
+    }
+
+    pub(super) fn check_resolved(&self, targets: &Targets) -> Result<(), Problem> {
+        for (i, page) in self.pages.iter().enumerate() {
+            if let Some(background) = &page.background
+                && !targets
+                    .get(&background.font)
+                    .and_then(|entry| decode::<Font>(&entry.payload).ok())
+                    .is_some_and(|font| {
+                        matches!(
+                            font.glyphs.get(&background.glyph),
+                            Some(Glyph::Bitmap { .. })
+                        )
+                    })
+            {
+                return Err(Problem::new(
+                    format!("/pages/{i}/background/glyph"),
+                    "select a bitmap from the pinned font",
+                ));
+            }
+            for (j, slot) in page.slots.iter().enumerate() {
+                if let Some(action) = &slot.action {
+                    action.check_resolved(targets, &format!("/pages/{i}/slots/{j}/action"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Npc {
+    pub(super) fn validate(
+        &self,
+        actions: &ActionCatalog,
+        viewer: &Types,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Dependency>, Problem> {
+        self.locales.validate()?;
+        let mut check = Check {
+            locales: &self.locales,
+            actions,
+            viewer,
+            allows,
+            edges: Vec::new(),
+        };
+        check.text(&self.name, "/name", LABEL)?;
+        if !self.skin.path.path().ends_with(".png") || self.skin.path.as_str().len() > 256 {
+            return Err(Problem::new(
+                "/skin/path",
+                "use a namespaced PNG path of at most 256 bytes",
+            ));
+        }
+        if let Some(action) = &self.on_click {
+            check.action(action, "/on_click")?;
+        }
+        if !(1..=64).contains(&self.dialogue.len()) {
+            return Err(Problem::new("/dialogue", "provide 1 to 64 dialogue nodes"));
+        }
+        let mut ids = BTreeMap::new();
+        for (i, node) in self.dialogue.iter().enumerate() {
+            if !name(&node.id) || ids.insert(&node.id, i).is_some() {
+                return Err(Problem::new(
+                    format!("/dialogue/{i}/id"),
+                    "supply a unique dialogue node name",
+                ));
+            }
+        }
+        // Every node except the root must have exactly one incoming edge.
+        let mut seen = BTreeSet::from([0]);
+        let mut pending = vec![0];
+        while let Some(i) = pending.pop() {
+            let node = &self.dialogue[i];
+            let path = format!("/dialogue/{i}");
+            check.text(&node.text, &format!("{path}/text"), Limits::MESSAGE)?;
+            if node.choices.len() > 8 {
+                return Err(Problem::new(
+                    format!("{path}/choices"),
+                    "offer at most 8 replies",
+                ));
+            }
+            for (j, reply) in node.choices.iter().enumerate() {
+                let path = format!("{path}/choices/{j}");
+                check.text(&reply.label, &format!("{path}/label"), LABEL)?;
+                match (&reply.next, &reply.action) {
+                    (Some(next), None) => {
+                        let child = ids.get(next).copied().ok_or_else(|| {
+                            Problem::new(format!("{path}/next"), "select a dialogue node")
+                        })?;
+                        if !seen.insert(child) {
+                            return Err(Problem::new(
+                                format!("{path}/next"),
+                                "select a child without a parent or cycle",
+                            ));
+                        }
+                        pending.push(child);
+                    }
+                    (None, Some(action)) => check.action(action, &format!("{path}/action"))?,
+                    _ => {
+                        return Err(Problem::new(
+                            format!("{path}/action"),
+                            "supply either a next node or one action",
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(i) = (0..self.dialogue.len()).find(|i| !seen.contains(i)) {
+            return Err(Problem::new(
+                format!("/dialogue/{i}/id"),
+                "link this node from the opening conversation",
+            ));
+        }
+        Ok(check.edges)
+    }
+
+    pub(super) fn check_resolved(&self, targets: &Targets) -> Result<(), Problem> {
+        if let Some(action) = &self.on_click {
+            action.check_resolved(targets, "/on_click")?;
+        }
+        for (i, node) in self.dialogue.iter().enumerate() {
+            for (j, reply) in node.choices.iter().enumerate() {
+                if let Some(action) = &reply.action {
+                    action.check_resolved(targets, &format!("/dialogue/{i}/choices/{j}/action"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

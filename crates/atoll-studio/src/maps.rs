@@ -12,6 +12,7 @@ mod viewport;
 
 use std::{collections::BTreeMap, rc::Rc};
 
+use atoll_client::Client;
 use atoll_mapview::stream::Source;
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{Button, EmptyKind, EmptyState, Glyph, Icon, TextField, TextKind};
@@ -84,19 +85,25 @@ impl Selection {
     fn input(&self) -> Value {
         json!({"map":self.map, "branch":self.branch, "revision":self.revision})
     }
+
+    async fn head(&self, client: &Client) -> Result<Metadata, ApiError> {
+        Ok(client
+            .read(
+                "map.metadata",
+                &json!({"map":self.map, "branch":self.branch}),
+            )
+            .await?
+            .output)
+    }
 }
 
 fn allowed(session: Session, operation: &str) -> bool {
     session.catalog.read().iter().any(|op| op.name == operation)
 }
 
-async fn records(session: Session, archived: bool) -> Result<Vec<Record>, ApiError> {
-    let mut records: Vec<Record> = control::list(
-        &(session.client)(),
-        "map.list",
-        json!({"include_archived":archived}),
-    )
-    .await?;
+async fn records(client: &Client, archived: bool) -> Result<Vec<Record>, ApiError> {
+    let mut records: Vec<Record> =
+        control::list(client, "map.list", json!({"include_archived":archived})).await?;
     records.sort_by(|a, b| (&a.category, &a.name, &a.id).cmp(&(&b.category, &b.name, &b.id)));
     Ok(records)
 }
@@ -116,7 +123,7 @@ pub(super) fn Maps(network: Option<String>) -> Element {
     let mut limit = use_signal(|| 8usize);
     let mut refresh = use_signal(|| 0u64);
     let mut library = use_resource(move || async move {
-        records(session, archived())
+        records(&(session.client)(), archived())
             .await
             .map_err(|e| failure(session, e))
     });
@@ -255,9 +262,8 @@ struct Page {
     report: Option<Rc<Report>>,
 }
 
-async fn read_page(session: Session, selection: Selection) -> Result<Rc<Page>, ApiError> {
-    let client = (session.client)();
-    let record = records(session, true)
+async fn read_page(client: &Client, selection: &Selection) -> Result<Rc<Page>, ApiError> {
+    let record = records(client, true)
         .await?
         .into_iter()
         .find(|r| r.id == selection.map)
@@ -267,45 +273,57 @@ async fn read_page(session: Session, selection: Selection) -> Result<Rc<Page>, A
                 "This map is unavailable in the selected network.",
             )
         })?;
-    let head: Metadata = client
-        .read(
-            "map.metadata",
-            &json!({"map":selection.map, "branch":selection.branch}),
-        )
-        .await?
-        .output;
+    let head = selection.head(client).await?;
     // A branch may move while a reviewer has a camera link. Never overlay
     // today's spawns on a historical mesh or allow a stale write.
     let metadata = (head.revision == selection.revision).then(|| Rc::new(head.metadata));
-    let status = client
-        .read::<Report>(
-            "tiles.status",
-            &json!({"map":selection.map, "revision":selection.revision}),
-        )
-        .await;
-    let report = match status {
-        Ok(result) => {
-            let data = result.output;
-            if data.renderer != 1
-                || data.revision != selection.revision
-                || !digest(&data.report)
-                || data.tiles.iter().any(|tile| !tile.valid())
-            {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidInput,
-                    "Unsupported or mismatched map preview.",
-                ));
-            }
-            Some(Rc::new(data))
-        }
-        Err(e) if e.code == ErrorCode::NotFound && metadata.is_some() => None,
-        Err(e) => return Err(e),
-    };
-    Ok(Rc::new(Page {
+    Page {
         record,
         metadata,
-        report,
-    }))
+        report: None,
+    }
+    .with_preview(client, selection)
+    .await
+}
+
+impl Page {
+    // Render completion can race an edit on another client. Refresh only
+    // the pinned preview, keeping the editor and its original base alive.
+    async fn with_preview(
+        &self,
+        client: &Client,
+        selection: &Selection,
+    ) -> Result<Rc<Self>, ApiError> {
+        let status = client
+            .read::<Report>(
+                "tiles.status",
+                &json!({"map":selection.map, "revision":selection.revision}),
+            )
+            .await;
+        let report = match status {
+            Ok(result) => {
+                let data = result.output;
+                if data.renderer != 1
+                    || data.revision != selection.revision
+                    || !digest(&data.report)
+                    || data.tiles.iter().any(|tile| !tile.valid())
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidInput,
+                        "Unsupported or mismatched map preview.",
+                    ));
+                }
+                Some(Rc::new(data))
+            }
+            Err(e) if e.code == ErrorCode::NotFound && self.metadata.is_some() => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Rc::new(Page {
+            record: self.record.clone(),
+            metadata: self.metadata.clone(),
+            report,
+        }))
+    }
 }
 
 fn digest(id: &str) -> bool {
@@ -347,11 +365,13 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     let mut page = use_resource(move || {
         let target = target.clone();
         async move {
-            read_page(session, target)
+            read_page(&(session.client)(), &target)
                 .await
                 .map_err(|e| failure(session, e))
         }
     });
+    let mut refreshing = use_signal(|| false);
+    let mut refresh_error = use_signal(|| None::<String>);
     if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
         return rsx! { p { role:"alert", "This revision is unavailable. This scope requires maps.read." } };
     }
@@ -369,6 +389,27 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     };
     let current = page_data.metadata.is_some();
     let editable = current && !page_data.record.archived;
+    let refresh = {
+        let selection = selection.clone();
+        let data = page_data.clone();
+        move |_| {
+            if *refreshing.peek() {
+                return;
+            }
+            refreshing.set(true);
+            refresh_error.set(None);
+            let client = (session.client)();
+            let selection = selection.clone();
+            let data = data.clone();
+            spawn(async move {
+                match data.with_preview(&client, &selection).await {
+                    Ok(updated) => page.set(Some(Ok(updated))),
+                    Err(err) => refresh_error.set(Some(failure(session, err))),
+                }
+                refreshing.set(false);
+            });
+        }
+    };
     rsx! {
         section { class:"ui-stack map-page", aria_label:"Map revision",
             div { class:"ui-row map-title",
@@ -384,8 +425,10 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                 p { role:"status", "The branch has moved. This historical preview is read only. Current markers are hidden." }
             }
             render::Status { selection:selection.clone(), report:page_data.report.clone(),
-                writable:editable && allowed(session,"map.render"), on_refresh:move |_| page.restart() }
-            viewport::Viewer { selection, link, page:page_data, writable:editable && (allowed(session,"map.markers") || allowed(session,"map.render")) }
+                writable:editable && allowed(session,"map.render"), on_refresh:refresh }
+            if refreshing() { p { role:"status", "Refreshing preview…" } }
+            if let Some(message) = refresh_error() { p { role:"alert", "Preview refresh failed. {message}" } }
+            viewport::Viewer { selection, link, page:page_data, writable:editable && allowed(session, markers::OPERATION) }
         }
     }
 }
