@@ -14,6 +14,7 @@ mod icons;
 mod overlay;
 mod palette;
 mod panes;
+mod sections;
 mod shell;
 mod state;
 mod theme;
@@ -26,6 +27,7 @@ pub use icons::*;
 pub use overlay::*;
 pub use palette::*;
 pub use panes::*;
+pub use sections::*;
 pub use shell::*;
 pub use state::*;
 pub use theme::*;
@@ -63,6 +65,7 @@ pub fn stylesheet() -> String {
         controls::CSS,
         data::CSS,
         panes::CSS,
+        &sections::stylesheet(),
     ]
     .join("\n")
 }

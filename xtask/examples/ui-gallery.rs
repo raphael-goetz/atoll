@@ -221,6 +221,7 @@ fn Catalog() -> Element {
                         }
                     }
                 }
+                SectionsGallery {}
                 p { class:"ui-caption", "Static examples with fictional data. Application actions are inactive." }
             }
         }
