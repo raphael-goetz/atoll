@@ -1,4 +1,350 @@
-//! Kraken CMS schemas, revisions, drafts, reviews, immutable releases, environments and
-//! distribution. The planned `client` feature delivers snapshots to servers and proxies.
+//! Network-scoped storage for authored Kraken schemas and revisions (step 61).
 //!
-//! Roadmap steps 61–68.
+//! A [Kraken] handle operates on one network in the control process. Give it
+//! an already-open store. Calls are synchronous and belong on a blocking worker
+//! in async services. The caller must authorize the operation and its scope.
+//! These are authoring heads. A draft or release can pin a [RevisionRef]
+//! independently of the current head.
+//!
+//! ```
+//! use atoll_kraken::{Kraken, Schema};
+//! use atoll_store::Store;
+//! use atoll_types::NetworkId;
+//! use serde_json::json;
+//!
+//! # let dir = tempfile::tempdir()?;
+//! # let store = Store::open(dir.path())?;
+//! let cms = Kraken::new(store, NetworkId::generate());
+//! cms.register_schema(Schema::new("message", 1, json!({"type": "string"})))?;
+//! let greeting = cms.create("hub:greeting".parse()?, "message", 1, json!("Hello"))?;
+//! let pin = greeting.reference();
+//! cms.update(pin.id, pin.revision, 1, json!("Welcome"))?;
+//! assert_eq!(cms.get(pin.id, Some(pin.revision))?, Some(greeting));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! ## Storage layout
+//!
+//! All tables use version 1 of the `atoll-store` JSON encoding. Every key
+//! starts with the network ID. The remaining key components are listed below.
+//!
+//! | Table | Key after network | Value |
+//! | --- | --- | --- |
+//! | `kraken.schemas` | schema ID, version | immutable [Schema] |
+//! | `kraken.keys` | exact current [ContentKey] | permanent content ID |
+//! | `kraken.heads` | content ID | latest per-item revision number |
+//! | `kraken.revisions` | content ID, revision | append-only [RevisionMetadata] |
+//! | `kraken.members` | [ListFilter], optional content ID | previous/next live IDs, with a null ID for the list header |
+//! | `kraken.blobs` | optional payload digest | next retained digest, with a null key component for the first digest |
+//!
+//! Each payload is a blob at the BLAKE3 digest of its [canonical_json] bytes.
+//! This sorts object keys recursively, preserves arrays and strings, removes
+//! insignificant whitespace and normalizes numbers, including signed zero.
+//! The digest excludes identity, schema and other metadata. Stage bytes before
+//! the transaction. An aborted write may leave an unreferenced blob. Include
+//! [Kraken::retained_blobs] from every network and all in-flight writes in
+//! the roots for any blob collection, with a grace period covering commit.
+//!
+//! Each registration or save commits with one durable outbox event. Topics
+//! are `kraken.schema.registered` and `kraken.content.{created,updated,renamed,deleted}`.
+//! Events identify the network, schema and schema version. Content events
+//! also carry the ID, revision and digest, without payload bytes.
+
+mod canonical;
+mod index;
+mod model;
+mod schema;
+mod storage;
+
+use std::collections::HashSet;
+
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTransaction};
+use atoll_types::{ApiError, ContentId, Cursor, ErrorCode, NetworkId, Page};
+use serde_json::{Value, json};
+
+pub use canonical::canonical_json;
+pub use index::ListFilter;
+pub use model::{
+    ContentKey, ContentRevision, Dependency, InvalidKey, RevisionMetadata, RevisionRef,
+};
+pub use schema::{EditorMetadata, FieldHint, Schema};
+
+use schema::invalid;
+use storage::{Change, KEYS, SCHEMAS};
+
+/// An operation result with a typed error code and redacted diagnostic details.
+pub type Result<T> = std::result::Result<T, ApiError>;
+
+/// The largest permitted list or history page.
+pub const MAX_PAGE_SIZE: usize = 100;
+
+/// A cloneable handle to the authored content of exactly one network.
+#[derive(Clone)]
+pub struct Kraken<S = Store> {
+    store: S,
+    network: NetworkId,
+}
+
+impl<S: Storage> Kraken<S> {
+    /// Bind operations to this network, including schema lookups and references.
+    pub fn new(store: S, network: NetworkId) -> Self {
+        Self { store, network }
+    }
+
+    /// Check a self-contained schema and reserve its version permanently.
+    /// A duplicate version is a conflict, even before its first use.
+    pub fn register_schema(&self, schema: Schema) -> Result<()> {
+        schema.check()?;
+        let key = (self.network, schema.id.clone(), schema.version);
+        self.store.write(|tx| {
+            tx.put(SCHEMAS, &key, &schema, Some(0))?;
+            tx.append(
+                "kraken.schema.registered",
+                json!({
+                    "network": self.network, "schema": schema.id, "schema_version": schema.version,
+                }),
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Read one exact definition, including versions used only in history.
+    pub fn schema(&self, id: &str, version: u32) -> Result<Option<Schema>> {
+        let key = (self.network, id.to_owned(), version);
+        Ok(self
+            .store
+            .read(|tx| tx.get(SCHEMAS, &key))?
+            .map(|row| row.value))
+    }
+
+    /// Mint a permanent ID and save revision one under a unique network key.
+    pub fn create(
+        &self,
+        key: ContentKey,
+        schema: &str,
+        schema_version: u32,
+        payload: Value,
+    ) -> Result<ContentRevision> {
+        let schema = self.require_schema(schema, schema_version)?;
+        self.save(ContentId::generate(), key, None, schema, payload)
+    }
+
+    /// Replace a payload at the expected head. A version upgrade must have a
+    /// declared migration from the current version. Supply the migrated value.
+    pub fn update(
+        &self,
+        id: ContentId,
+        expected_revision: u64,
+        schema_version: u32,
+        payload: Value,
+    ) -> Result<ContentRevision> {
+        let current = self.current(id, expected_revision)?;
+        let schema = self.require_schema(&current.schema, schema_version)?;
+        if current.schema_version != schema.version
+            && !schema.migrations.contains_key(&current.schema_version)
+        {
+            return Err(invalid(
+                "select a schema with a migration from the current version",
+            ));
+        }
+        self.save(id, current.key, Some(expected_revision), schema, payload)
+    }
+
+    /// Save a new key and release the old key atomically. References keep the
+    /// same ID and historical revisions keep their original keys.
+    pub fn rename(
+        &self,
+        id: ContentId,
+        expected_revision: u64,
+        key: ContentKey,
+    ) -> Result<ContentRevision> {
+        let mut current = self.current(id, expected_revision)?;
+        if current.key == key {
+            return Err(invalid("choose a different content key"));
+        }
+        let old = std::mem::replace(&mut current.key, key);
+        self.retain_payload(current, Change::Renamed(old))
+    }
+
+    /// Permanently retire an identity and its final key. Exact reads still
+    /// resolve it. Live lists omit it and new payloads cannot reference it.
+    pub fn delete(&self, id: ContentId, expected_revision: u64) -> Result<ContentRevision> {
+        let mut current = self.current(id, expected_revision)?;
+        current.tombstone = true;
+        self.retain_payload(current, Change::Deleted)
+    }
+
+    /// Resolve a permanent ID at the given revision, or the latest with `None`.
+    pub fn get(&self, id: ContentId, revision: Option<u64>) -> Result<Option<ContentRevision>> {
+        let row = self
+            .store
+            .read(|tx| storage::lookup(tx, self.network, id, revision))?;
+        self.hydrate(row)
+    }
+
+    /// Resolve the **current** key to an ID, then load that ID's requested
+    /// revision in the same snapshot. Its historical key may be different.
+    pub fn get_by_key(
+        &self,
+        key: &ContentKey,
+        revision: Option<u64>,
+    ) -> Result<Option<ContentRevision>> {
+        let row = self.store.read(|tx| {
+            let Some(id) = tx.get(KEYS, &(self.network, key.clone()))? else {
+                return Ok(None);
+            };
+            storage::lookup(tx, self.network, id.value, revision)
+        })?;
+        self.hydrate(row)
+    }
+
+    /// List live heads in order of joining this exact schema or namespace.
+    /// Pass 1 to [MAX_PAGE_SIZE] and reuse the cursor only in the same scope.
+    /// Restart pagination after a membership change invalidates a cursor.
+    pub fn list(
+        &self,
+        filter: &ListFilter,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<RevisionMetadata>> {
+        check_limit(limit)?;
+        let valid = match filter {
+            ListFilter::Schema(id) => schema::valid_id(id),
+            ListFilter::Namespace(ns) => model::valid_component(ns),
+        };
+        if !valid {
+            return Err(invalid("provide an exact schema ID or namespace"));
+        }
+        Ok(self
+            .store
+            .read(|tx| storage::list(tx, self.network, filter, limit, cursor))?)
+    }
+
+    /// List saves newest first, including renames and retirement. The cursor
+    /// continues towards older saves even if newer ones have since arrived.
+    pub fn history(
+        &self,
+        id: ContentId,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<RevisionMetadata>> {
+        check_limit(limit)?;
+        Ok(self
+            .store
+            .read(|tx| storage::history(tx, self.network, id, limit, cursor))?)
+    }
+
+    /// Gather this network's payload digests for maintenance, including all
+    /// historical and retired content. Run off the request path. Union these
+    /// roots with the other networks, domains and in-flight publications
+    /// before running [atoll_store::BlobStore::gc] on a shared store.
+    pub fn retained_blobs(&self) -> Result<HashSet<BlobId>> {
+        Ok(self
+            .store
+            .read(|tx| storage::retained_blobs(tx, self.network))?)
+    }
+
+    fn require_schema(&self, id: &str, version: u32) -> Result<Schema> {
+        self.schema(id, version)?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken schema version"))
+    }
+
+    fn current(&self, id: ContentId, expected: u64) -> Result<RevisionMetadata> {
+        let entry = self
+            .store
+            .read(|tx| storage::lookup(tx, self.network, id, None))?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown content ID"))?;
+        storage::check_expected(expected, entry.revision)?;
+        if entry.tombstone {
+            return Err(ApiError::new(ErrorCode::Conflict, "content is retired"));
+        }
+        Ok(entry)
+    }
+
+    fn save(
+        &self,
+        id: ContentId,
+        key: ContentKey,
+        parent: Option<u64>,
+        schema: Schema,
+        payload: Value,
+    ) -> Result<ContentRevision> {
+        // Validate the exact value that readers will decode, including number
+        // normalization and serde_json's nesting limit. No writer is held here.
+        let bytes = canonical_json(&payload).map_err(|_| invalid("cannot encode payload"))?;
+        let payload =
+            serde_json::from_slice(&bytes).map_err(|_| invalid("cannot decode payload"))?;
+        let dependencies = schema.validate(id, &payload)?;
+        let digest = self
+            .store
+            .blobs()
+            .put(&bytes)
+            .map_err(atoll_store::Error::from)?;
+        let entry = RevisionMetadata {
+            id,
+            key,
+            revision: next_revision(parent.unwrap_or(0))?,
+            schema: schema.id,
+            schema_version: schema.version,
+            parent,
+            payload: (),
+            dependencies,
+            digest,
+            tombstone: false,
+        };
+        let change = if parent.is_some() {
+            Change::Updated
+        } else {
+            Change::Created
+        };
+        self.commit(entry, payload, change)
+    }
+
+    fn retain_payload(
+        &self,
+        mut entry: RevisionMetadata,
+        change: Change,
+    ) -> Result<ContentRevision> {
+        entry.parent = Some(entry.revision);
+        entry.revision = next_revision(entry.revision)?;
+        let payload = self.payload(entry.digest)?;
+        self.commit(entry, payload, change)
+    }
+
+    fn commit(
+        &self,
+        entry: RevisionMetadata,
+        payload: Value,
+        change: Change,
+    ) -> Result<ContentRevision> {
+        self.store
+            .write(|tx| storage::append(tx, self.network, &entry, change))?;
+        Ok(entry.attach(payload))
+    }
+
+    fn payload(&self, digest: BlobId) -> atoll_store::Result<Value> {
+        Ok(serde_json::from_slice(&self.store.blobs().get(digest)?)?)
+    }
+
+    fn hydrate(&self, row: Option<RevisionMetadata>) -> Result<Option<ContentRevision>> {
+        row.map(|entry| {
+            let payload = self.payload(entry.digest)?;
+            Ok(entry.attach(payload))
+        })
+        .transpose()
+    }
+}
+
+fn next_revision(current: u64) -> Result<u64> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| ApiError::new(ErrorCode::Internal, "revision exhausted"))
+}
+
+fn check_limit(limit: usize) -> Result<()> {
+    if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+        return Err(invalid("page size must be between 1 and 100"));
+    }
+    Ok(())
+}

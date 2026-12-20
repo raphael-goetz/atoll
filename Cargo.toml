@@ -31,13 +31,16 @@ unwrap_used = "deny"
 
 [workspace.dependencies]
 # Shared foundations. Each runtime selects its own Tokio features.
+atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-store = { path = "crates/atoll-store" }
 atoll-ops = { path = "crates/atoll-ops" }
 atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
 blake3 = "1.8.9"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
+jsonschema = { version = "0.60.2", default-features = false }
 redb = "5.0.1"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -46,6 +49,7 @@ serde_path_to_error = "0.1.20"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 ulid = { version = "3.0.0", default-features = false }
@@ -65,7 +69,11 @@ wasmtime = { version = "51.0.2", default-features = false, features = ["componen
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgl", "webgpu", "wgsl"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
-# Reserved for atoll-wire and atoll-pumpkin starting in step 7.
+# Runtime and protocol adapters.
+atoll-pumpkin = { path = "crates/atoll-pumpkin" }
+atoll-wire = { path = "crates/atoll-wire" }
+
+# Only atoll-wire and atoll-pumpkin may import Pumpkin directly.
 pumpkin = { path = "vendor/pumpkin/crates/pumpkin" }
 pumpkin-auth = { path = "vendor/pumpkin/crates/pumpkin-auth" }
 pumpkin-codecs = { path = "vendor/pumpkin/crates/pumpkin-codecs" }
@@ -75,8 +83,8 @@ pumpkin-core = { path = "vendor/pumpkin/crates/pumpkin-core" }
 pumpkin-data = { path = "vendor/pumpkin/crates/pumpkin-data" }
 pumpkin-inventory = { path = "vendor/pumpkin/crates/pumpkin-inventory" }
 pumpkin-nbt = { path = "vendor/pumpkin/crates/pumpkin-nbt" }
-pumpkin-protocol = { path = "vendor/pumpkin/crates/pumpkin-protocol" }
-pumpkin-util = { path = "vendor/pumpkin/crates/pumpkin-util" }
+pumpkin-protocol = { path = "vendor/pumpkin/crates/pumpkin-protocol", default-features = false }
+pumpkin-util = { path = "vendor/pumpkin/crates/pumpkin-util", default-features = false }
 pumpkin-world = { path = "vendor/pumpkin/crates/pumpkin-world" }
 
 [profile.dev]

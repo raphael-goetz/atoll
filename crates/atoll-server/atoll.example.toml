@@ -1,0 +1,12 @@
+[server]
+# Defaults to the user's .atoll/server directory. Override with --data-dir.
+# data_dir = "instance"
+# Omit bind_address for IPv4 loopback. Set it to a numeric interface address to expose the server.
+port = 25565
+max_players = 20
+motd = "Atoll | Void"
+online_mode = true
+# Choose "void" or "flat" when creating a world. Existing worlds retain their terrain.
+world = "void"
+view_distance = 6
+simulation_distance = 4
