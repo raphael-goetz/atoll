@@ -81,6 +81,15 @@ pub struct GetSchema {
     version: u32,
 }
 
+impl From<&Schema> for GetSchema {
+    fn from(definition: &Schema) -> Self {
+        Self {
+            schema: definition.id.clone(),
+            version: definition.version,
+        }
+    }
+}
+
 impl Query for ListSchemas {
     type Output = Page<GetSchema>;
     fn query(

@@ -12,7 +12,9 @@ use crate::{
 };
 
 /// Per-target separation of duties. Each account counts at most once.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub struct ReviewPolicy {
     /// Minimum number of distinct approvals. Zero allows solo publication.
     pub required_approvals: u16,
@@ -21,7 +23,7 @@ pub struct ReviewPolicy {
 }
 
 /// Constraints enforced again under the publication transaction.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EnvironmentSettings {
     /// Target profile supported by the environment.
     pub target: String,
@@ -42,7 +44,7 @@ impl Default for EnvironmentSettings {
 }
 
 /// One independent deployment head in this network.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Environment {
     /// Stable network-local name.
     pub name: String,

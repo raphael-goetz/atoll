@@ -10,6 +10,7 @@ mod read;
 mod review;
 mod rollout;
 mod search;
+mod studio;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +33,7 @@ pub use read::*;
 pub use review::*;
 pub use rollout::*;
 pub use search::*;
+pub use studio::*;
 
 type Catalog = BTreeSet<(String, u32)>;
 pub(crate) const CATALOG: Table<NetworkId, Catalog> = Table::new("kraken.schema_index", 1);

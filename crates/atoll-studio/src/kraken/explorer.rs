@@ -1,0 +1,575 @@
+//! Combine only pins deployed to the selected destination with its own
+//! outstanding proposals. A network-wide authoring head can differ from both.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+use atoll_types::{ApiError, ErrorCode};
+use atoll_ui::{
+    Badge, Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, Select, Skeleton,
+    TextField, TextKind, Tree, TreeGroup, TreeItem,
+};
+use dioxus::prelude::*;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::{Cms, ENVIRONMENTS, View};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Filters {
+    search: String,
+    schema: String,
+    status: String,
+    author: String,
+    selected: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Pin {
+    id: String,
+    key: String,
+    revision: u64,
+    schema: String,
+    schema_version: u32,
+    dependencies: Vec<Edge>,
+    tombstone: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Edge {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct Proposal {
+    draft_id: String,
+    name: String,
+    status: Value,
+    author: String,
+    agent: Option<String>,
+    source_release: Option<String>,
+    changes: Vec<Pin>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Entry {
+    pin: Pin,
+    author: String,
+    status: &'static str,
+    draft: String,
+    name: String,
+    delegated: bool,
+}
+
+impl Entry {
+    fn item(&self) -> TreeItem {
+        let detail = if self.draft.is_empty() {
+            format!("Published · r{}", self.pin.revision)
+        } else if self.pin.tombstone {
+            "Retirement proposed".into()
+        } else {
+            format!("{} · {}", self.status, self.name)
+        };
+        TreeItem {
+            id: format!("{}:{}", self.pin.id, self.draft),
+            label: self.pin.key.clone(),
+            detail,
+        }
+    }
+
+    fn matches(&self, filter: &Filters, query: &str, keys: &BTreeMap<String, String>) -> bool {
+        (filter.status.is_empty() || self.status == filter.status)
+            && (filter.author.is_empty() || self.author == filter.author)
+            && ([&self.pin.key, &self.pin.id, &self.name, &self.pin.schema]
+                .iter()
+                .any(|value| value.to_lowercase().contains(query))
+                || self.pin.dependencies.iter().any(|edge| {
+                    edge.id.to_lowercase().contains(query)
+                        || keys
+                            .get(&edge.id)
+                            .is_some_and(|key| key.to_lowercase().contains(query))
+                }))
+    }
+
+    fn edit(&self) -> View {
+        if self.pin.tombstone || self.delegated {
+            return View::Review {
+                draft: self.draft.clone(),
+            };
+        }
+        View::Entry {
+            schema: self.pin.schema.clone(),
+            version: self.pin.schema_version,
+            id: self.pin.id.clone(),
+            draft: self.draft.clone(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct Catalog {
+    versions: BTreeMap<String, BTreeSet<u32>>,
+    entries: Vec<Entry>,
+    keys: BTreeMap<String, String>,
+    drafts: Vec<Choice>,
+    generation: u64,
+}
+
+fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
+    serde_json::from_value(v).map_err(|_| {
+        ApiError::new(
+            ErrorCode::Internal,
+            "Kraken returned incomplete content metadata. Refresh the explorer.",
+        )
+    })
+}
+
+impl Catalog {
+    async fn load(cms: Cms) -> Result<Self, ApiError> {
+        let mut catalog = Self::default();
+        for row in cms.pages("schema.list", json!({})).await? {
+            let schema: String = decode(row["schema"].clone())?;
+            catalog
+                .versions
+                .entry(schema)
+                .or_default()
+                .insert(decode(row["version"].clone())?);
+        }
+        let target = json!({"environment":cms.env});
+        let env = cms.read("environment.get", target.clone()).await?;
+        catalog.generation = decode(env["generation"].clone())?;
+        let live: BTreeMap<String, Pin> = if let Some(release) = env["active"].as_str() {
+            let snapshot = cms
+                .read("release.get", json!({"release_id":release}))
+                .await?;
+            decode(snapshot["content"].clone())?
+        } else {
+            BTreeMap::new()
+        };
+        let mut authors = BTreeMap::new();
+        for proposal in cms.pages("draft.list", target).await? {
+            let proposal: Proposal = decode(proposal)?;
+            let status = match proposal.status.as_str() {
+                Some("editing") => "Draft",
+                Some("in_review") => "In review",
+                Some("changes_requested") => "Changes requested",
+                Some("approved") => "Approved",
+                _ if proposal.status.get("published").is_some() => {
+                    for change in proposal.changes {
+                        authors.insert((change.id, change.revision), proposal.author.clone());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if proposal.agent.is_none() && proposal.source_release.is_none() && status == "Draft" {
+                catalog.drafts.push(Choice::new(
+                    &proposal.draft_id,
+                    format!("{} · {}", proposal.name, proposal.draft_id),
+                ));
+            }
+            for pin in proposal.changes {
+                catalog.entries.push(Entry {
+                    pin,
+                    author: proposal.author.clone(),
+                    status,
+                    draft: proposal.draft_id.clone(),
+                    name: proposal.name.clone(),
+                    delegated: proposal.agent.is_some(),
+                });
+            }
+        }
+        // A promotion reuses pins and does not create revisions of its own.
+        // Attribute a pin only to an exact published edit, never to the
+        // operator who promoted it or to an unpublished lookalike.
+        for source in ENVIRONMENTS.into_iter().filter(|&e| e != cms.env) {
+            if live
+                .values()
+                .all(|pin| authors.contains_key(&(pin.id.clone(), pin.revision)))
+            {
+                break;
+            }
+            for proposal in cms
+                .pages("draft.list", json!({"environment":source}))
+                .await?
+            {
+                if proposal["status"]["published"].is_string() {
+                    let proposal: Proposal = decode(proposal)?;
+                    for pin in proposal.changes {
+                        if live.get(&pin.id) == Some(&pin) {
+                            authors.insert((pin.id, pin.revision), proposal.author.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for (id, pin) in live {
+            let author = authors.remove(&(id, pin.revision)).unwrap_or_default();
+            catalog.entries.push(Entry {
+                pin,
+                author,
+                status: "Published",
+                draft: String::new(),
+                name: String::new(),
+                delegated: false,
+            });
+        }
+        catalog
+            .entries
+            .sort_by(|a, b| (&a.pin.key, &a.draft).cmp(&(&b.pin.key, &b.draft)));
+        for row in &catalog.entries {
+            catalog.keys.insert(row.pin.id.clone(), row.pin.key.clone());
+        }
+        Ok(catalog)
+    }
+
+    fn groups(&self, filters: &Filters) -> Vec<TreeGroup> {
+        let term = filters.search.trim().to_lowercase();
+        let mut matches = BTreeMap::<&str, Vec<TreeItem>>::new();
+        for entry in &self.entries {
+            if entry.matches(filters, &term, &self.keys) {
+                matches
+                    .entry(&entry.pin.schema)
+                    .or_default()
+                    .push(entry.item());
+            }
+        }
+        self.versions
+            .iter()
+            .filter_map(|(schema, versions)| {
+                if !filters.schema.is_empty() && *schema != filters.schema {
+                    return None;
+                }
+                let children = matches.remove(schema.as_str()).unwrap_or_default();
+                if children.is_empty()
+                    && (!filters.status.is_empty()
+                        || !filters.author.is_empty()
+                        || !schema.to_lowercase().contains(&term))
+                {
+                    return None;
+                }
+                let version = versions.last()?;
+                Some(TreeGroup {
+                    item: TreeItem {
+                        id: format!("schema:{schema}"),
+                        label: schema.clone(),
+                        detail: format!("v{version} · {}", children.len()),
+                    },
+                    children,
+                })
+            })
+            .collect()
+    }
+}
+
+#[component]
+pub(super) fn Explorer() -> Element {
+    let cms = use_context::<Cms>();
+    let mut list = use_resource(move || async move { Catalog::load(cms).await.map(Rc::new) });
+    let mut installing = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<Result<String, String>>);
+    let mut registered = use_context::<Signal<Option<(String, u32)>>>();
+    let mut filters = use_context::<Signal<Filters>>();
+    use_effect(move || {
+        if let Some((schema, version)) = registered.write().take() {
+            filters.set(Filters {
+                selected: format!("schema:{schema}"),
+                ..Filters::default()
+            });
+            receipt.set(Some(Ok(format!("Registered {schema} · Version {version}"))));
+        }
+    });
+    let install = move |_| {
+        if installing() {
+            return;
+        }
+        installing.set(true);
+        spawn(async move {
+            let result = cms.write("schema.install_builtins", json!({})).await;
+            receipt.set(Some(match result {
+                Ok(_) => {
+                    list.restart();
+                    Ok("Presentation schemas are installed across this network.".into())
+                }
+                Err(error) => Err(error.message),
+            }));
+            installing.set(false);
+        });
+    };
+    let value = list.read();
+    rsx! {
+        section { class: "k-stack", aria_label: "Content explorer",
+            div { class: "k-row k-heading",
+                h2 { "Content explorer" }
+                Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| list.restart() }
+                if cms.can("schema.install_builtins") {
+                    Button { label: "Install presentation schemas", disabled: !cms.connected(),
+                        pending: installing().then(|| "Installing".to_owned()), on_press: install }
+                }
+                Button { label: "New schema", icon: Glyph::Plus, variant: ButtonVariant::Primary,
+                    on_press: move |_| cms.go(View::Designer { schema: String::new(), version: 0 }) }
+            }
+            match receipt() {
+                Some(Ok(message)) => rsx! {
+                    div { class: "k-row",
+                        p { role: "status", "{message}" }
+                        Button { label: "Dismiss", variant: ButtonVariant::Quiet, on_press: move |_| receipt.set(None) }
+                    }
+                },
+                Some(Err(message)) => rsx! { p { class: "k-error", role: "alert", "{message}" } },
+                None => rsx! {},
+            }
+            match value.as_ref() {
+                None => rsx! {
+                    div { class: "k-panel k-stack", aria_busy: "true",
+                        p { role: "status", "Loading schemas and entries…" }
+                        for _ in 0..5 { Skeleton {} }
+                    }
+                },
+                Some(Err(e)) => rsx! {
+                    EmptyState { title: "Cannot open the explorer", kind: EmptyKind::Unavailable,
+                        guidance: e.message.clone(),
+                        action: rsx! { Button { label: "Retry", on_press: move |_| list.restart() } }
+                    }
+                },
+                Some(Ok(data)) if data.versions.is_empty() => rsx! {
+                    div { class: "k-panel",
+                        EmptyState { title: "No schemas yet", kind: EmptyKind::FirstUse,
+                            guidance: "Design a schema or install messages, sidebars, tab lists, MOTDs and server listings for this network." }
+                    }
+                },
+                Some(Ok(data)) => rsx! { Library { data: data.clone() } },
+            }
+        }
+    }
+}
+
+#[component]
+fn Library(data: Rc<Catalog>) -> Element {
+    let cms = use_context::<Cms>();
+    let mut filters = use_context::<Signal<Filters>>();
+    let f = filters();
+    let groups = data.groups(&f);
+    let count = groups.iter().map(|g| g.children.len()).sum::<usize>();
+    let current = groups
+        .iter()
+        .flat_map(|group| std::iter::once(&group.item).chain(&group.children))
+        .find(|row| row.id == f.selected)
+        .or_else(|| groups.first().map(|g| &g.item));
+    let selected = current.map(|row| row.id.clone()).unwrap_or_default();
+    let authors: BTreeSet<_> = data
+        .entries
+        .iter()
+        .map(|row| &row.author)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let statuses = [
+        "Draft",
+        "In review",
+        "Changes requested",
+        "Approved",
+        "Published",
+    ];
+    let activate = {
+        let data = data.clone();
+        move |selection: String| {
+            if let Some(schema) = selection.strip_prefix("schema:") {
+                if let Some(version) = data.versions.get(schema).and_then(|v| v.last()) {
+                    cms.go(View::Designer {
+                        schema: schema.into(),
+                        version: *version,
+                    });
+                }
+            } else if let Some(entry) = data.entries.iter().find(|row| row.item().id == selection) {
+                cms.go(entry.edit());
+            }
+        }
+    };
+    rsx! {
+        div { class: "k-filters",
+            TextField { id: "kr-find", label: "Search content", icon: Glyph::Search, kind: TextKind::Search,
+                placeholder: "Key, type, draft or dependency", value: f.search, clearable: true,
+                on_edit: move |v| filters.write().search = v }
+            Select { id: "kr-family", label: "Type", value: f.schema,
+                options: std::iter::once(Choice::new("", "All schemas"))
+                    .chain(data.versions.keys().map(|id| Choice::new(id, id))).collect(),
+                on_select: move |v| filters.write().schema = v }
+            Select { id: "kr-status", label: "Status", value: f.status,
+                options: std::iter::once(Choice::new("", "All states"))
+                    .chain(statuses.into_iter().map(|s| Choice::new(s,s))).collect(),
+                on_select: move |v| filters.write().status = v }
+            Select { id: "kr-author", label: "Author", value: f.author,
+                options: std::iter::once(Choice::new("", "All authors"))
+                    .chain(authors.into_iter().map(|s| Choice::new(s,s))).collect(),
+                on_select: move |v| filters.write().author = v }
+        }
+        div { class: "k-split",
+            section { class: "k-panel k-stack",
+                div { class: "k-row k-heading",
+                    h3 { "Schemas and entries" }
+                    span { class: "ui-caption", role: "status", "{count} entries · Generation {data.generation}" }
+                }
+                if groups.is_empty() {
+                    EmptyState { kind: EmptyKind::NoMatches, title: "No matching content",
+                        guidance: "Try a different entry key or clear the filters.",
+                        action: rsx! { Button { label: "Clear filters", on_press: move |_| filters.set(Filters::default()) } }
+                    }
+                } else {
+                    Tree { id: "kr-tree", label: "Schemas and entries", groups, selected: selected.clone(),
+                        on_select: move |id| filters.write().selected = id, on_activate: activate }
+                    p { class: "ui-caption", "Use the arrow keys to navigate. Press Enter to open the selection." }
+                }
+            }
+            if let Some(schema) = selected.strip_prefix("schema:") {
+                if let Some(versions) = data.versions.get(schema) {
+                    Family { key: "{schema}", schema: schema.to_owned(), versions: versions.clone(), drafts: data.drafts.clone() }
+                }
+            } else if let Some(row) = data.entries.iter().find(|row| row.item().id == selected) {
+                Details { key: "{selected}", row: row.clone(), drafts: data.drafts.clone() }
+            }
+        }
+    }
+}
+
+#[component]
+fn DraftTarget(drafts: Vec<Choice>, mut selected: Signal<String>) -> Element {
+    let options = std::iter::once(Choice::new("", "New draft"))
+        .chain(drafts)
+        .collect();
+    rsx! {
+        Select { id: "kr-draft-target", label: "Save into", options, value: selected(),
+            hint: "Only the original author can edit an existing draft.",
+            on_select: move |s| selected.set(s) }
+    }
+}
+
+#[component]
+fn Family(schema: String, versions: BTreeSet<u32>, drafts: Vec<Choice>) -> Element {
+    let cms = use_context::<Cms>();
+    let latest = versions.last().copied().unwrap_or_default();
+    let mut version = use_signal(|| latest);
+    let family = schema.clone();
+    let selected = use_signal(String::new);
+    rsx! {
+        aside { class: "k-panel k-stack",
+            span { class: "ui-eyebrow", "Schema" }
+            h3 { "{schema}" }
+            Select { id: "kr-version", label: "Version", value: version().to_string(),
+                options: versions.into_iter().rev().map(|v| Choice::new(v.to_string(), format!("Version {v}"))).collect(),
+                on_select: move |value: String| { if let Ok(v) = value.parse() { version.set(v); } } }
+            if !drafts.is_empty() && cms.can("draft.add") {
+                DraftTarget { drafts, selected }
+            }
+            div { class: "k-row",
+                if cms.can("draft.add") {
+                    Button { label: "Create entry", icon: Glyph::Plus,
+                        on_press: move |_| cms.go(View::Entry { schema: family.clone(), version: version(), id: String::new(), draft: selected() }) }
+                }
+                Button { label: "Evolve schema", on_press: move |_| cms.go(View::Designer { schema: schema.clone(), version: version() }) }
+            }
+            p { class: "ui-caption", "Schema versions are shared across this network. Drafts apply to the selected environment." }
+        }
+    }
+}
+
+#[component]
+fn Details(row: Entry, drafts: Vec<Choice>) -> Element {
+    let cms = use_context::<Cms>();
+    let edit = row.edit();
+    let draft = row.draft.clone();
+    let review = matches!(edit, View::Review { .. });
+    let selected = use_signal(String::new);
+    rsx! {
+        aside { class: "k-panel k-stack",
+            div { class: "k-row",
+                Badge { label: row.status }
+                if row.delegated { Badge { label: "Agent proposal" } }
+            }
+            h3 { "{row.pin.key}" }
+            p { "{row.pin.schema} v{row.pin.schema_version} · Revision {row.pin.revision}" }
+            code { "{row.pin.id}" }
+            if !row.author.is_empty() { p { "Author " code { "{row.author}" } } }
+            if !draft.is_empty() { p { "Draft · {row.name}" } }
+            if !row.pin.dependencies.is_empty() {
+                details {
+                    summary { "References ({row.pin.dependencies.len()})" }
+                    for edge in &row.pin.dependencies { p { code { "{edge.id}" } } }
+                }
+            }
+            if draft.is_empty() {
+                p { class: "ui-caption", "Edits start from the latest network revision. The published pin stays live until release." }
+                if !drafts.is_empty() && cms.can("draft.patch") {
+                    DraftTarget { drafts, selected }
+                }
+            }
+            div { class: "k-row",
+                if !review {
+                    Button { label: "Open entry", on_press: move |_| {
+                        let mut view = edit.clone();
+                        if let View::Entry { draft, .. } = &mut view && draft.is_empty() {
+                            *draft = selected();
+                        }
+                        cms.go(view);
+                    } }
+                }
+                if !draft.is_empty() {
+                    Button { label: "Review draft", on_press: move |_| cms.go(View::Review { draft: draft.clone() }) }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_combines_dependency_type_lifecycle_and_authorship() {
+        let catalog = Catalog {
+            versions: BTreeMap::from([
+                ("game.menu".into(), BTreeSet::from([1, 2])),
+                ("game.icon".into(), BTreeSet::from([1])),
+            ]),
+            entries: vec![Entry {
+                pin: Pin {
+                    id: "menu".into(),
+                    key: "hub:menu".into(),
+                    revision: 1,
+                    schema: "game.menu".into(),
+                    schema_version: 2,
+                    dependencies: vec![Edge { id: "icon".into() }],
+                    tombstone: false,
+                },
+                author: "author".into(),
+                status: "In review",
+                draft: "draft".into(),
+                name: "Buttons".into(),
+                delegated: false,
+            }],
+            keys: BTreeMap::from([("icon".into(), "hub:badge".into())]),
+            ..Catalog::default()
+        };
+        let mut f = Filters {
+            search: "BADGE".into(),
+            schema: "game.menu".into(),
+            author: "author".into(),
+            status: "In review".into(),
+            selected: String::new(),
+        };
+        let groups = catalog.groups(&f);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].children[0].label, "hub:menu");
+        f.author = "someone else".into();
+        assert!(catalog.groups(&f).is_empty());
+        f.author.clear();
+        f.status = "Published".into();
+        assert!(catalog.groups(&f).is_empty());
+        f.status.clear();
+        f.schema = "game.icon".into();
+        assert!(catalog.groups(&f).is_empty());
+        assert_eq!(catalog.groups(&Filters::default()).len(), 2);
+    }
+}

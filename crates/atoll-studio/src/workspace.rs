@@ -73,6 +73,14 @@ fn destinations(
             count: None,
         },
     ];
+    if catalog.iter().any(|op| op.name == "kraken.schema.list") {
+        links.push(Destination {
+            name: "Kraken CMS".into(),
+            href: Route::kraken(network).to_string(),
+            icon: Glyph::Files,
+            count: None,
+        });
+    }
     if catalog.iter().any(|op| op.name == "map.list") {
         links.push(Destination {
             name: "Maps".into(),
@@ -160,15 +168,17 @@ pub(super) fn Workspace(
         signing_out,
     });
     let nav = use_navigator();
+    let guard = crate::kraken::use_guard();
     let navigate = use_callback(move |path: String| {
         if let Ok(route) = path.parse::<Route>() {
-            nav.push(route);
+            guard.open(route);
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
+        Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         _ => (
             "Operations console",
             Route::operations(network, String::new()),
@@ -180,6 +190,10 @@ pub(super) fn Workspace(
         Vec::new()
     };
     let mut scope = session.scope();
+    if let Route::Kraken { environment, .. } = &route {
+        scope.environment =
+            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev")).into();
+    }
     scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
@@ -241,7 +255,7 @@ pub(super) fn Workspace(
         if switcher() {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
                 switcher.set(false);
-                if id != network { nav.push(route.with_network(id)); }
+                if id != network { guard.open(route.with_network(id)); }
             } }
         }
     }

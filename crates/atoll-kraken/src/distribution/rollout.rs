@@ -94,8 +94,8 @@ pub(crate) struct Policy {
 
 pub(crate) type Scope = (NetworkId, String);
 pub(crate) const POLICY: Table<Scope, Policy> = Table::new("kraken.distribution", 1);
-const STATUS: Table<(Scope, String), ConsumerStatus> = Table::new("kraken.consumers", 1);
-const CONSUMERS: Table<Scope, BTreeSet<String>> = Table::new("kraken.consumer_index", 1);
+pub(crate) const STATUS: Table<(Scope, String), ConsumerStatus> = Table::new("kraken.consumers", 1);
+pub(crate) const CONSUMERS: Table<Scope, BTreeSet<String>> = Table::new("kraken.consumer_index", 1);
 
 pub(super) struct Window {
     pub(super) desired: u64,

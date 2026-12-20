@@ -7,10 +7,12 @@ use dioxus::prelude::*;
 mod choices;
 mod fields;
 mod tabs;
+mod tree;
 
 pub use choices::*;
 pub use fields::*;
 pub use tabs::*;
+pub use tree::*;
 
 #[cfg(feature = "gallery")]
 mod gallery;

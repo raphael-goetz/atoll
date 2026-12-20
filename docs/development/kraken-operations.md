@@ -7,6 +7,7 @@ installation, namespace-only and group scopes. REST uses
 `atoll ops call kraken.draft.create`. MCP exposes `kraken_draft_create`.
 All three use the [same contracts](../../crates/atoll-ops/src/kraken.rs).
 The complete schemas are in [OpenAPI](../api/openapi.json).
+For the browser workflow, see [Kraken in Studio](kraken-studio.md).
 
 ## Access and setup
 
@@ -17,7 +18,11 @@ publication credentials in a trusted staff session.
 | Operations under `kraken.` | Additional grant | Effect |
 | --- | --- | --- |
 | `schema.install_builtins` | `cms.review` and staff | Install five default v1 presentation schemas atomically. Identical versions are safe to repeat. Conflicting catalogs fail. |
+| `schema.register` | `cms.review` and staff | Register one immutable custom version after rechecking every live entry in the family. |
 | `schema.list`, `schema.get`, `schema.describe` | None | List versions, fetch a schema or inspect its editor hints, bindings and references. |
+| `schema.check` | None | Validate a proposed schema and page through field diagnostics for its live authoring heads. |
+| `environment.get`, `draft.list` | None | Inspect an environment’s settings and head or list its draft states and changed entry metadata. |
+| `consumer.list` | `cms.review` | Inspect assignments, download, staging, activation and the last public rejection reason. |
 | `entry.search`, `entry.get`, `entry.history` | None | Inspect authored saves, including exact historical revisions. |
 | `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. |
 | `draft.get`, `draft.entry`, `draft.diff`, `draft.preview`, `draft.validate`, `review.list` | None | Inspect authorship, changes, bindings, resolved dependencies, votes and discussion. |
@@ -47,12 +52,48 @@ Revoke the old grant and credential when narrowing access. A distribution
 grant alone does not revoke previous management rights or plan access.
 
 For a new network, a staff member can plan and apply
-`kraken.schema.install_builtins` with `{}`. For custom bindings or types,
-install the versioned schema through the [Kraken API](../../crates/atoll-kraken/src/lib.rs).
+`kraken.schema.install_builtins` with `{}`. Built-in presentation, item and
+block families have dedicated installers.
 For a store created before the schema index, run
 `cms.rebuild_schema_index().await?` once per network during upgrade. It reads
 the registration outbox through a fixed sequence and verifies the stored
 versions. Keep the full outbox for this upgrade.
+
+## Register a custom schema
+
+Use the same definition for `kraken.schema.check` and `kraken.schema.register`.
+For example, the following operation input defines a quest with a required title.
+
+```json
+{
+  "schema": {
+    "id": "game.quest",
+    "version": 1,
+    "json_schema": {
+      "type": "object",
+      "properties": {"title": {"type": "string"}},
+      "required": ["title"]
+    }
+  }
+}
+```
+
+The registry exposes `POST /v1/operations/kraken.schema.register`,
+`atoll ops call kraken.schema.register` and the MCP tool
+`kraken_schema_register`. Execution requires an interactive staff identity.
+Delegated credentials can check a proposed definition. To register it, plan
+and apply with the same input and retain the apply idempotency key for retries.
+The receipt identifies the family and version and is valid input to
+`kraken.schema.get`. A separate attempt to reserve the same version conflicts.
+
+The compatibility read is paginated. Registration checks the complete family
+again at commit. Each head is checked independently against the current
+dependency graph, including references and cycles. This does not simulate
+migrating multiple entries together. An incompatible entry yields its ID,
+key and failing field path when available. The catalog update, audit,
+outbox event and receipt commit together. Schema registration has no draft
+stage. Entry edits still go through draft review and publication. Registration
+does not migrate existing entries or move an environment head.
 
 ## Draft a translation
 

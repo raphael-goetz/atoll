@@ -3,11 +3,6 @@
 //! Owners supply authorized data, route destinations and operation handlers.
 //! Prefer stable, document-unique IDs and keep drafts keyed by [`Scope`].
 
-#![allow(
-    clippy::useless_format,
-    reason = "Dioxus generates format! for interpolated RSX text and attributes"
-)]
-
 mod controls;
 mod data;
 mod icons;
@@ -61,6 +56,7 @@ pub fn stylesheet() -> String {
         palette::CSS,
         shell::CSS,
         controls::CSS,
+        controls::TREE_CSS,
         data::CSS,
         panes::CSS,
     ]

@@ -10558,6 +10558,134 @@
         "title": "Array_of_Job",
         "type": "array"
       },
+      "kraken.consumer.list.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A deployment progress page for one destination.",
+        "properties": {
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "ListConsumers",
+        "type": "object"
+      },
+      "kraken.consumer.list.Output": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "Delivery": {
+            "description": "Independent high water marks. An absent acknowledgement is never a zero.\nExpose the public reason, excluding diagnostic details and trace information.",
+            "properties": {
+              "active": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "consumer": {
+                "type": "string"
+              },
+              "desired": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "downloaded": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rejected": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "staged": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "consumer",
+              "desired",
+              "downloaded",
+              "staged",
+              "active",
+              "rejected",
+              "reason"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.consumer.list.Output/$defs/Delivery"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.consumer.list.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "kraken.draft.add.Input": {
         "$defs": {
           "ContentKey": {
@@ -11649,6 +11777,291 @@
           "blocked"
         ],
         "title": "Details",
+        "type": "object"
+      },
+      "kraken.draft.list.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Proposals targeting the requested environment, newest identities first.",
+        "properties": {
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "ListDrafts",
+        "type": "object"
+      },
+      "kraken.draft.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ChangedEntry": {
+            "description": "Compact immutable pin without payload, dependencies or private metadata.",
+            "properties": {
+              "dependencies": {
+                "items": {
+                  "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/Dependency"
+                },
+                "type": "array"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ContentId"
+              },
+              "key": {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ContentKey"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schema": {
+                "type": "string"
+              },
+              "schema_version": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tombstone": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "schema",
+              "schema_version",
+              "revision",
+              "digest",
+              "tombstone",
+              "dependencies"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ContentKey": {
+            "description": "A human-readable lookup key such as `lobby:menu/navigator`.\n\nThe namespace and each slash-separated path component consist of lowercase\nASCII letters, digits, dots, underscores or hyphens. Empty components and\nthe special components `.` and `..` are forbidden.",
+            "type": "string"
+          },
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "Dependency": {
+            "description": "A typed edge in an authored revision. A release resolves it to a specific pin.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ContentId",
+                "description": "Permanent ID of the referenced content in the same network."
+              },
+              "path": {
+                "description": "JSON Pointer to this occurrence in the payload, including any array index.",
+                "type": "string"
+              },
+              "schema": {
+                "description": "Required schema family of the target.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "id",
+              "schema"
+            ],
+            "type": "object"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DraftStatus": {
+            "description": "State of the most recent submission. Publication also checks live settings\nand generation, which may have changed since this state was recorded.",
+            "oneOf": [
+              {
+                "const": "editing",
+                "description": "Editable, with no current candidate.",
+                "type": "string"
+              },
+              {
+                "const": "in_review",
+                "description": "Submitted, awaiting the required approvals.",
+                "type": "string"
+              },
+              {
+                "const": "changes_requested",
+                "description": "One or more reviewers requested changes.",
+                "type": "string"
+              },
+              {
+                "const": "approved",
+                "description": "All gates on this submission passed at the last review.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Terminal. The enclosed ID is also the durable retry receipt.",
+                "properties": {
+                  "published": {
+                    "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ReleaseId"
+                  }
+                },
+                "required": [
+                  "published"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "discarded",
+                "description": "Terminal. The original edits and discussion are retained for audit.",
+                "type": "string"
+              }
+            ]
+          },
+          "Proposal": {
+            "description": "Searchable metadata only. Read a payload or discussion separately.",
+            "properties": {
+              "agent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/TokenId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "author": {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/AccountId"
+              },
+              "candidate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "changes": {
+                "items": {
+                  "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ChangedEntry"
+                },
+                "type": "array"
+              },
+              "draft_id": {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/DraftId"
+              },
+              "edit_version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "entry_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "environment": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "source_release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/DraftStatus"
+              }
+            },
+            "required": [
+              "draft_id",
+              "environment",
+              "author",
+              "agent",
+              "edit_version",
+              "status",
+              "candidate",
+              "entry_id",
+              "name",
+              "source_release",
+              "changes"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/Proposal"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.draft.list.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
         "type": "object"
       },
       "kraken.draft.patch.Input": {
@@ -13179,6 +13592,119 @@
           "next_cursor"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "kraken.environment.get.Input": {
+        "additionalProperties": false,
+        "description": "Settings and active release of an exact environment.",
+        "properties": {
+          "environment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "GetEnvironment",
+        "type": "object"
+      },
+      "kraken.environment.get.Output": {
+        "$defs": {
+          "EnvironmentSettings": {
+            "description": "Constraints enforced again under the publication transaction.",
+            "properties": {
+              "capabilities": {
+                "description": "Capabilities available on the target runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "review": {
+                "$ref": "#/components/schemas/kraken.environment.get.Output/$defs/ReviewPolicy",
+                "description": "Review gate for edits, promotions and rollbacks."
+              },
+              "target": {
+                "description": "Target profile supported by the environment.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "capabilities",
+              "review"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReviewPolicy": {
+            "description": "Per-target separation of duties. Each account counts at most once.",
+            "properties": {
+              "exclude_author": {
+                "description": "Neither the proposing account nor the original author may approve.",
+                "type": "boolean"
+              },
+              "required_approvals": {
+                "description": "Minimum number of distinct approvals. Zero allows solo publication.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "required_approvals",
+              "exclude_author"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "One independent deployment head in this network.",
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.environment.get.Output/$defs/ReleaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The release at this generation, absent only at generation zero."
+          },
+          "generation": {
+            "description": "Zero before first publication. Each successful publication adds one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Stable network-local name.",
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/kraken.environment.get.Output/$defs/EnvironmentSettings",
+            "description": "Current policy and runtime capabilities."
+          },
+          "settings_version": {
+            "description": "Monotonic configuration revision, independent of publications.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "generation",
+          "active",
+          "settings_version",
+          "settings"
+        ],
+        "title": "Environment",
         "type": "object"
       },
       "kraken.history.audit.Input": {
@@ -16081,6 +16607,311 @@
         "title": "RolloutState",
         "type": "object"
       },
+      "kraken.schema.check.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "EditorMetadata": {
+            "description": "Presentation metadata pinned to a schema version.",
+            "properties": {
+              "fields": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/kraken.schema.check.Input/$defs/FieldHint"
+                },
+                "default": {},
+                "description": "Field guidance keyed by payload JSON Pointer.",
+                "type": "object"
+              },
+              "groups": {
+                "default": [],
+                "description": "Group labels in display order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "default": "",
+                "description": "Human-readable name of the type.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "FieldHint": {
+            "description": "Editor guidance for one field, separate from validation constraints.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Optional editor group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hint": {
+                "default": null,
+                "description": "Help text shown alongside the field.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "default": "",
+                "description": "Display name.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "Schema": {
+            "description": "An immutable, network-local definition of one version of a content type.",
+            "properties": {
+              "editor": {
+                "$ref": "#/components/schemas/kraken.schema.check.Input/$defs/EditorMetadata",
+                "default": {
+                  "fields": {},
+                  "groups": [],
+                  "label": ""
+                },
+                "description": "Editor labels, groups and per-field hints."
+              },
+              "id": {
+                "description": "Stable family name, common to every version.",
+                "type": "string"
+              },
+              "json_schema": {
+                "description": "Self-contained JSON Schema. Local `$ref`s are supported."
+              },
+              "migrations": {
+                "additionalProperties": false,
+                "default": {},
+                "description": "Source version to migration identifier for explicitly supported upgrades.\nThe caller provides the migrated payload. Kraken validates the result.",
+                "patternProperties": {
+                  "^\\d+$": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "references": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Exact JSON Pointer to required target schema family. Each present field\ncontains a ContentId string or an array of ContentId strings. Use the JSON\nSchema's `required` keyword to make a field mandatory.",
+                "type": "object"
+              },
+              "version": {
+                "description": "Positive version within the family.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "json_schema"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Validate a proposed version and page through its compatibility with\ncurrent, live authoring heads. No registration or migration is performed.",
+        "properties": {
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "limit": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "schema": {
+            "$ref": "#/components/schemas/kraken.schema.check.Input/$defs/Schema"
+          }
+        },
+        "required": [
+          "schema"
+        ],
+        "title": "CheckSchema",
+        "type": "object"
+      },
+      "kraken.schema.check.Output": {
+        "$defs": {
+          "ApiError": {
+            "description": "Shared failure response for every operation surface.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/ErrorCode",
+                "description": "Stable category for programmatic handling."
+              },
+              "details": {
+                "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+                "properties": {
+                  "field_paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "guidance": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "trace_id": {
+                    "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/OperationId"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "A human-readable explanation safe to disclose to the caller.",
+                "type": "string"
+              },
+              "retryable": {
+                "description": "Whether retrying the same request may succeed.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          },
+          "CompatibilityCheck": {
+            "description": "One checked entry and its first field diagnostic, if any.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/ContentId"
+              },
+              "issue": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/ApiError"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "key": {
+                "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/ContentKey"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "issue"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ContentKey": {
+            "description": "A human-readable lookup key such as `lobby:menu/navigator`.\n\nThe namespace and each slash-separated path component consist of lowercase\nASCII letters, digits, dots, underscores or hyphens. Empty components and\nthe special components `.` and `..` are forbidden.",
+            "type": "string"
+          },
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/CompatibilityCheck"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.schema.check.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "kraken.schema.describe.Input": {
         "$defs": {
           "GetSchema": {
@@ -16485,6 +17316,148 @@
           "next_cursor"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "kraken.schema.register.Input": {
+        "$defs": {
+          "EditorMetadata": {
+            "description": "Presentation metadata pinned to a schema version.",
+            "properties": {
+              "fields": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/kraken.schema.register.Input/$defs/FieldHint"
+                },
+                "default": {},
+                "description": "Field guidance keyed by payload JSON Pointer.",
+                "type": "object"
+              },
+              "groups": {
+                "default": [],
+                "description": "Group labels in display order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "default": "",
+                "description": "Human-readable name of the type.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "FieldHint": {
+            "description": "Editor guidance for one field, separate from validation constraints.",
+            "properties": {
+              "group": {
+                "default": null,
+                "description": "Optional editor group.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hint": {
+                "default": null,
+                "description": "Help text shown alongside the field.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "default": "",
+                "description": "Display name.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "Schema": {
+            "description": "An immutable, network-local definition of one version of a content type.",
+            "properties": {
+              "editor": {
+                "$ref": "#/components/schemas/kraken.schema.register.Input/$defs/EditorMetadata",
+                "default": {
+                  "fields": {},
+                  "groups": [],
+                  "label": ""
+                },
+                "description": "Editor labels, groups and per-field hints."
+              },
+              "id": {
+                "description": "Stable family name, common to every version.",
+                "type": "string"
+              },
+              "json_schema": {
+                "description": "Self-contained JSON Schema. Local `$ref`s are supported."
+              },
+              "migrations": {
+                "additionalProperties": false,
+                "default": {},
+                "description": "Source version to migration identifier for explicitly supported upgrades.\nThe caller provides the migrated payload. Kraken validates the result.",
+                "patternProperties": {
+                  "^\\d+$": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "references": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Exact JSON Pointer to required target schema family. Each present field\ncontains a ContentId string or an array of ContentId strings. Use the JSON\nSchema's `required` keyword to make a field mandatory.",
+                "type": "object"
+              },
+              "version": {
+                "description": "Positive version within the family.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "json_schema"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Register one immutable custom definition without migrating existing pins.",
+        "properties": {
+          "schema": {
+            "$ref": "#/components/schemas/kraken.schema.register.Input/$defs/Schema"
+          }
+        },
+        "required": [
+          "schema"
+        ],
+        "title": "RegisterSchema",
+        "type": "object"
+      },
+      "kraken.schema.register.Output": {
+        "additionalProperties": false,
+        "description": "Exact lookup key for a schema or its editor description.",
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "version"
+        ],
+        "title": "GetSchema",
         "type": "object"
       },
       "map.access.get.Input": {
@@ -37792,6 +38765,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/kraken.consumer.list": {
+      "post": {
+        "description": "Inspect each consumer's assigned and acknowledged generations and last rejection",
+        "operationId": "kraken.consumer.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.consumer.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.consumer.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect each consumer's assigned and acknowledged generations and last rejection",
+        "x-capability": "cms.review",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/kraken.draft.add": {
       "post": {
         "description": "Stage a new entry against a registered schema and return its ID",
@@ -38433,6 +39492,92 @@
           }
         ],
         "summary": "Inspect attribution, assumptions, questions, target and review status",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.draft.list": {
+      "post": {
+        "description": "List proposals, authors, changed entries and review states in one environment",
+        "operationId": "kraken.draft.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.draft.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.draft.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List proposals, authors, changed entries and review states in one environment",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -39380,6 +40525,92 @@
           }
         ],
         "summary": "Search visible entries by type, key, text and referenced ID",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.environment.get": {
+      "post": {
+        "description": "Inspect a deployment head, runtime profile and review policy",
+        "operationId": "kraken.environment.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.environment.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.environment.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect a deployment head, runtime profile and review policy",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -41372,6 +42603,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/kraken.schema.check": {
+      "post": {
+        "description": "Check a proposed definition against existing entries without registering it",
+        "operationId": "kraken.schema.check",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.schema.check.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.schema.check.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Check a proposed definition against existing entries without registering it",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/kraken.schema.describe": {
       "post": {
         "description": "Describe editor fields, bindings, migrations and typed references",
@@ -41748,6 +43065,136 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.schema.register": {
+      "post": {
+        "description": "Register an immutable custom schema version as staff after checking all live entries",
+        "operationId": "kraken.schema.register",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.schema.register.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/kraken.schema.register.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Register an immutable custom schema version as staff after checking all live entries",
+        "x-capability": "cms.review",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
