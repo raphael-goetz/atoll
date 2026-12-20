@@ -1,0 +1,221 @@
+/* Atoll Studio · derived from tokens.json (DTCG 2025.10). Edit JSON first. */
+:root {
+  --chat-black: #000000;
+  --chat-dark-blue: #0000AA;
+  --chat-dark-green: #00AA00;
+  --chat-dark-aqua: #00AAAA;
+  --chat-dark-red: #AA0000;
+  --chat-dark-purple: #AA00AA;
+  --chat-gold: #FFAA00;
+  --chat-gray: #AAAAAA;
+  --chat-dark-gray: #555555;
+  --chat-blue: #5555FF;
+  --chat-green: #55FF55;
+  --chat-aqua: #55FFFF;
+  --chat-red: #FF5555;
+  --chat-light-purple: #FF55FF;
+  --chat-yellow: #FFFF55;
+  --chat-white: #FFFFFF;
+
+  --art-dusk: #514197;
+  --art-haze: #8C78DC;
+  --art-cloud: #C9B7FF;
+  --art-foam: #F2EAFF;
+  --art-sun: #FFDC74;
+  --art-glow: #FFA978;
+  --art-rock: #322A59;
+  --art-basalt: #211E3F;
+  --art-depth: #17152C;
+  --art-pine: #216269;
+  --art-leaf: #40AE91;
+  --art-mint: #86E3AE;
+  --art-water: #52BEF5;
+  --art-spray: #A2F2FF;
+  --art-sea: #4260AC;
+  --art-sand: #FFBC7A;
+
+  --font-display: "Space Grotesk", "Avenir Next", system-ui, sans-serif;
+  --font-ui: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", "Consolas", monospace;
+
+  --type-display: 700 3rem/1.16666667 var(--font-display);
+  --tracking-display: -0.09375rem;
+  --type-metric: 600 2rem/1.25 var(--font-display);
+  --tracking-metric: -0.05rem;
+  --type-title: 700 1.75rem/1.28571429 var(--font-display);
+  --tracking-title: -0.04375rem;
+  --type-heading: 600 1.25rem/1.4 var(--font-display);
+  --tracking-heading: -0.025rem;
+  --type-subhead: 600 1rem/1.5 var(--font-ui);
+  --tracking-subhead: -0.0125rem;
+  --type-lead: 400 1rem/1.5 var(--font-ui);
+  --tracking-lead: 0rem;
+  --type-body: 400 0.875rem/1.42857143 var(--font-ui);
+  --tracking-body: 0rem;
+  --type-label: 600 0.875rem/1.42857143 var(--font-ui);
+  --tracking-label: 0rem;
+  --type-code: 400 0.8125rem/1.53846154 var(--font-mono);
+  --tracking-code: 0rem;
+  --type-caption: 500 0.75rem/1.33333333 var(--font-ui);
+  --tracking-caption: 0rem;
+  --type-eyebrow: 600 0.75rem/1.33333333 var(--font-mono);
+  --tracking-eyebrow: 0.0625rem;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --space-half: 2px;
+  --space-1h: 6px;
+
+  --radius-sm: 4px;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-dialog: 16px;
+  --radius-pill: 999px;
+
+  --stroke-hairline: 1px;
+  --stroke-focus: 2px;
+  --stroke-offset: 2px;
+
+  --size-sm: 32px;
+  --size-md: 36px;
+  --size-lg: 44px;
+
+  --icon-inline: 16px;
+  --icon-nav: 20px;
+  --icon-feature: 24px;
+
+  --layout-sidebar: 224px;
+  --layout-rail: 64px;
+  --layout-drawer: 288px;
+  --layout-bar: 60px;
+  --layout-main: 1600px;
+  --layout-inspector: 320px;
+  --layout-copilot: 384px;
+  --layout-palette: 640px;
+  --layout-toolbar: 44px;
+  --layout-timeline: 240px;
+
+  --breakpoint-tablet: 768px;
+  --breakpoint-desktop: 1200px;
+
+  --layer-base: 0;
+  --layer-sticky: 10;
+  --layer-popover: 20;
+  --layer-scrim: 30;
+  --layer-dialog: 40;
+  --layer-toast: 50;
+
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  --motion-none: 0ms;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --chart-stroke: 2.5;
+  --chart-spark: 1.75;
+  --chart-area-start: 0.26;
+  --chart-area-end: 0;
+}
+
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #111018;
+  --surface: #1B1A25;
+  --raised: #262435;
+  --selected: #372B50;
+  --text: #F6F5FC;
+  --muted: #B5B2C9;
+  --accent: #C5ACFF;
+  --action: #FFDB66;
+  --action-hover: #FFE590;
+  --action-pressed: #F2C34E;
+  --on-action: #241B08;
+  --border: #363347;
+  --edge: #827D9C;
+  --success: #70E2B1;
+  --success-soft: #17382F;
+  --warning: #FFC180;
+  --warning-soft: #402D21;
+  --danger: #FF99A8;
+  --danger-soft: #462431;
+  --info: #8FCBFF;
+  --info-soft: #1E334C;
+  --series-1: #B098FF;
+  --series-2: #56D6D1;
+  --series-3: #F7A4DC;
+  --series-4: #9CCAFD;
+  --series-5: #EFD080;
+  --series-6: #C0D87E;
+  --focus: var(--accent);
+  --action-edge: var(--action);
+  --scrim: rgb(12 9 27 / 0.68);
+  --rarity-common: var(--text);
+  --rarity-uncommon: var(--success);
+  --rarity-rare: var(--info);
+  --rarity-epic: var(--accent);
+  --rarity-legendary: var(--warning);
+  --rarity-mythic: var(--danger);
+  --shadow-menu: 0px 8px 24px -4px rgb(12 9 27 / 0.42);
+  --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.6);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #F6F5FA;
+  --surface: #FFFFFF;
+  --raised: #EFEDF6;
+  --selected: #E9E1FF;
+  --text: #1D1A2C;
+  --muted: #57536B;
+  --accent: #5E36AE;
+  --action: #FFDB66;
+  --action-hover: #FFE590;
+  --action-pressed: #F2C34E;
+  --on-action: #241B08;
+  --border: #DCD9E7;
+  --edge: #77728D;
+  --success: #086244;
+  --success-soft: #D9F6EB;
+  --warning: #87440D;
+  --warning-soft: #FFF0D7;
+  --danger: #AB2342;
+  --danger-soft: #FFE5EB;
+  --info: #195893;
+  --info-soft: #DFEFFF;
+  --series-1: #7451C2;
+  --series-2: #007A78;
+  --series-3: #AA427F;
+  --series-4: #236AAC;
+  --series-5: #976812;
+  --series-6: #52770F;
+  --focus: var(--accent);
+  --action-edge: var(--on-action);
+  --scrim: rgb(12 9 27 / 0.44);
+  --rarity-common: var(--text);
+  --rarity-uncommon: var(--success);
+  --rarity-rare: var(--info);
+  --rarity-epic: var(--accent);
+  --rarity-legendary: var(--warning);
+  --rarity-mythic: var(--danger);
+  --shadow-menu: 0px 8px 24px -4px rgb(12 9 27 / 0.16);
+  --shadow-dialog: 0px 20px 64px -12px rgb(12 9 27 / 0.24);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: var(--motion-none);
+    --motion-base: var(--motion-none);
+    --motion-slow: var(--motion-none);
+  }
+}
