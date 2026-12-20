@@ -1,15 +1,25 @@
 {
   "archives": {
     "java-26.4.1": {
-      "sha1": "71975695a9156ef5340a7f08d8acb2c043c658e7",
-      "blake3": "2ce35a1bd00d5d97c12204dd78dacf390adc37fe10990a1adc739d82cd6c941b"
+      "sha1": "fde550999c4b2c3159759cfa06b801f4649a3df2",
+      "blake3": "6f621f3f8ab201dfb71f472ca88c18f409a5ba76db8d20ba7a1683bf86442826"
     },
     "java-1.21.4": {
-      "sha1": "764a51dfe80bdf096d2c957ba96366d9c8e2b1b9",
-      "blake3": "d242fc123b6ad2876c7e93dafd93739c0eeb9b48604590697b6fc531f66009c5"
+      "sha1": "81e1de682656e3900621d9a49f8faeed67e4a842",
+      "blake3": "7d3a8ac82fd8405c767f6351aabcbf392a4a1b485694505f7c4a0a04488a7258"
     }
   },
   "shared": {
+    "assets/atoll/font/space.json": {
+      "providers": [{"type":"space","advances":{
+        "\ue000":0.5,"\ue001":1.0,"\ue002":2.0,"\ue003":4.0,"\ue004":8.0,
+        "\ue005":16.0,"\ue006":32.0,"\ue007":64.0,"\ue008":128.0,"\ue009":256.0,
+        "\ue00a":512.0,"\ue00b":1024.0,"\ue00c":2048.0,"\ue00d":4096.0,"\ue00e":8192.0,
+        "\ue010":-0.5,"\ue011":-1.0,"\ue012":-2.0,"\ue013":-4.0,"\ue014":-8.0,
+        "\ue015":-16.0,"\ue016":-32.0,"\ue017":-64.0,"\ue018":-128.0,"\ue019":-256.0,
+        "\ue01a":-512.0,"\ue01b":-1024.0,"\ue01c":-2048.0,"\ue01d":-4096.0,"\ue01e":-8192.0
+      }}]
+    },
     "assets/demo/font/hud.json": {
       "providers": [
         {"type":"bitmap","file":"demo:font/bell.png","ascent":7,"height":8,"chars":["\ue001"]},

@@ -16,3 +16,16 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+image.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen.workspace = true
+
+[[test]]
+name = "hud_parity"
+harness = false

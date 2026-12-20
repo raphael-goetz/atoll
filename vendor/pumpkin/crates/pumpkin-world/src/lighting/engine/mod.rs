@@ -1,28 +1,35 @@
 //! Worldgen light pass. Runtime restitch is [`crate::lighting::DynamicLightEngine`].
 
 use crate::chunk::ChunkData;
-use crate::chunk::format::LightContainer;
 use crate::chunk_system::Chunk;
 use crate::chunk_system::generation_cache::Cache;
-use crate::generation::height_limit::HeightLimitView;
-use crate::generation::proto_chunk::GenerationCache;
 use crate::lighting::chunk_access::{ChunkCursor, VerticalInChunk, vertical_in};
 use crate::lighting::occlusion;
 use pumpkin_config::lighting::LightingEngineConfig;
-use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
+use pumpkin_data::{BlockDirection, BlockState};
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::math::vector3::Vector3;
-use std::collections::VecDeque;
+
+#[cfg(feature = "dynamic-light")]
+use {
+    crate::chunk::format::LightContainer,
+    crate::generation::{height_limit::HeightLimitView, proto_chunk::GenerationCache},
+    pumpkin_data::BlockStateId,
+    pumpkin_util::math::vector3::Vector3,
+    std::collections::VecDeque,
+};
 
 pub use crate::lighting::provider::{BlockLightProvider, LightProvider, SkyLightProvider};
 
+#[cfg(feature = "dynamic-light")]
 mod block;
+#[cfg(feature = "dynamic-light")]
 mod sky;
-#[cfg(test)]
+#[cfg(all(test, feature = "dynamic-light"))]
 mod tests;
 
 /// `false` when the section is absent and the write cannot land.
 #[inline]
+#[cfg(feature = "dynamic-light")]
 fn set_light_in(
     sections: &mut [LightContainer],
     idx: usize,
@@ -95,6 +102,7 @@ pub fn proto_light<P: LightProvider>(chunk: &crate::ProtoChunk, pos: &BlockPos) 
 }
 
 /// One block of the flood: where it sits in the world and in its chunk's sections.
+#[cfg(feature = "dynamic-light")]
 #[derive(Clone, Copy)]
 struct LightCell {
     y: i32,
@@ -105,6 +113,7 @@ struct LightCell {
     local_z: usize,
 }
 
+#[cfg(feature = "dynamic-light")]
 impl LightCell {
     /// Y relative to the chunk bottom, as `ProtoChunk` indexes it.
     #[inline]
@@ -114,6 +123,7 @@ impl LightCell {
 }
 
 /// The popped cell, positioned in the world and in the cache so a step can be taken from it.
+#[cfg(feature = "dynamic-light")]
 #[derive(Clone, Copy)]
 struct Source {
     x: i32,
@@ -127,6 +137,7 @@ struct Source {
 }
 
 /// One neighbour of a [`Source`], already resolved to its chunk in the cache.
+#[cfg(feature = "dynamic-light")]
 #[derive(Clone, Copy)]
 struct Neighbor {
     x: i32,
@@ -135,6 +146,7 @@ struct Neighbor {
     chunk_idx: usize,
 }
 
+#[cfg(feature = "dynamic-light")]
 impl Source {
     /// One step, or `None` when it leaves the cache. Only the stepped axis is tested.
     #[inline]
@@ -235,6 +247,7 @@ impl Source {
 }
 
 /// The 3x3 cache's extent, constant for one [`LightPropagator::propagate`] drain.
+#[cfg(feature = "dynamic-light")]
 #[derive(Clone, Copy)]
 struct CacheBounds {
     min_y: i32,
@@ -242,6 +255,7 @@ struct CacheBounds {
     size: i32,
 }
 
+#[cfg(feature = "dynamic-light")]
 #[derive(Clone, Copy)]
 pub struct PropagationEntry {
     pos: BlockPos,
@@ -250,11 +264,13 @@ pub struct PropagationEntry {
     skip_direction: Option<BlockDirection>,
 }
 
+#[cfg(feature = "dynamic-light")]
 pub struct LightPropagator<P: LightProvider> {
     pub(crate) queue: VecDeque<PropagationEntry>,
     _marker: std::marker::PhantomData<P>,
 }
 
+#[cfg(feature = "dynamic-light")]
 impl<P: LightProvider> LightPropagator<P> {
     #[must_use]
     pub fn new() -> Self {
@@ -424,20 +440,25 @@ impl<P: LightProvider> LightPropagator<P> {
     }
 }
 
+#[cfg(feature = "dynamic-light")]
 pub type BlockLightPropagator = LightPropagator<BlockLightProvider>;
+#[cfg(feature = "dynamic-light")]
 pub type SkyLightPropagator = LightPropagator<SkyLightProvider>;
 
+#[cfg(feature = "dynamic-light")]
 impl<P: LightProvider> Default for LightPropagator<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "dynamic-light")]
 pub struct LightEngine {
     block_light: BlockLightPropagator,
     sky_light: SkyLightPropagator,
 }
 
+#[cfg(feature = "dynamic-light")]
 impl LightEngine {
     #[must_use]
     pub fn new() -> Self {
@@ -482,7 +503,29 @@ impl LightEngine {
         let center = cache.get_center_chunk_mut();
         center.sky_light_height = crate::lighting::SkyLightHeight::compute_from_proto(center).raw();
     }
+}
 
+/// Static lighting is installed once by the chunk scheduler.
+#[cfg(not(feature = "dynamic-light"))]
+pub struct LightEngine;
+
+#[cfg(not(feature = "dynamic-light"))]
+impl LightEngine {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+
+    pub fn initialize_light(
+        &mut self,
+        _cache: &mut Cache,
+        _config: &LightingEngineConfig,
+        _has_skylight: bool,
+    ) {
+    }
+}
+
+impl LightEngine {
     /// Whether a block change can move any light. Vanilla
     /// `LightEngine.hasDifferentLightProperties`.
     #[inline]

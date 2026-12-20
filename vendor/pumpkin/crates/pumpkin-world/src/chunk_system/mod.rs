@@ -23,6 +23,7 @@ pub mod chunk_listener;
 pub mod chunk_loading;
 pub mod chunk_state;
 pub mod dag;
+#[cfg(feature = "worldgen")]
 pub mod generation;
 pub mod generation_cache;
 pub mod schedule;
@@ -37,6 +38,7 @@ pub use chunk_listener::ChunkListener;
 pub use chunk_loading::ChunkLoading;
 pub use chunk_state::{Chunk, StagedChunkEnum};
 pub use dag::DAG;
+#[cfg(feature = "worldgen")]
 pub use generation::generate_single_chunk;
 pub use generation_cache::Cache;
 pub use schedule::GenerationSchedule;

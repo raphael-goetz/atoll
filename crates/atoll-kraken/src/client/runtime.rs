@@ -50,6 +50,7 @@ pub struct Compiler {
     definitions: HashMap<String, HashMap<u32, Arc<Definition>>>,
     required: BTreeMap<ContentId, String>,
     packs: BTreeMap<Uuid, String>,
+    pub(crate) gameplay_schemas: BTreeMap<String, crate::Schema>,
 }
 
 impl Default for Compiler {
@@ -74,6 +75,7 @@ impl Compiler {
             definitions: HashMap::new(),
             required: BTreeMap::new(),
             packs: BTreeMap::new(),
+            gameplay_schemas: BTreeMap::new(),
         }
     }
 
@@ -250,6 +252,23 @@ impl Compiler {
                 ));
             }
         }
+        if !self.gameplay_schemas.is_empty() {
+            // Validate consumer bindings against the local catalog, including
+            // dependencies whose selected revision changed independently.
+            crate::builtin::validation::check_graph(&snapshot.entries, |row| {
+                if let Some(schema) = self.gameplay_schemas.get(&row.schema)
+                    && row.schema_version == schema.version
+                    && schema.validate(row.id, &row.payload)? != row.dependencies
+                {
+                    return Err(field_error(
+                        row.id,
+                        "/schema",
+                        "incomplete gameplay projection",
+                    ));
+                }
+                Ok(row.payload.clone())
+            })?;
+        }
         let mut slots = HashMap::<ContentId, Slot>::with_capacity(snapshot.entries.len());
         if let Some(view) = previous {
             for (&id, slot) in view.slots.iter() {
@@ -262,7 +281,26 @@ impl Compiler {
         }
         for (&id, row) in &snapshot.entries {
             let slot = slots.entry(id).or_default();
-            slot.after = Some(self.compile(row, &snapshot.artifacts, slot)?);
+            let entry = self.compile(row, &snapshot.artifacts, slot)?;
+            if let Some(pin) = entry.game_pack() {
+                let expected = pin
+                    .to_string()
+                    .parse::<BlobId>()
+                    .map_err(|_| field_error(id, "/pack", "invalid game pack digest"))?;
+                if !self
+                    .packs
+                    .values()
+                    .filter_map(|name| snapshot.artifacts.get(name))
+                    .any(|digest| *digest == expected)
+                {
+                    return Err(field_error(
+                        id,
+                        "/pack",
+                        "the pinned game pack must be in the required release packs",
+                    ));
+                }
+            }
+            slot.after = Some(entry);
         }
         let has_visuals = slots.values().any(|s| {
             s.after
@@ -316,6 +354,15 @@ struct Entry {
     definition: Arc<Definition>,
     digest: BlobId,
     dependencies: Vec<ContentId>,
+}
+
+impl Entry {
+    fn game_pack(&self) -> Option<&atoll_content::AssetHash> {
+        self.value
+            .downcast_ref::<crate::builtin::Game>()?
+            .pack
+            .as_ref()
+    }
 }
 
 #[derive(Default)]
@@ -412,6 +459,9 @@ fn group(
             let slot = &slots[&id];
             changed |= !matches!((&slot.before, &slot.after), (Some(old), Some(new)) if Arc::ptr_eq(old, new));
             for entry in slot.before.iter().chain(&slot.after) {
+                // A game can require a pack without referencing a visual
+                // definition. It still needs application before the next match.
+                visual |= entry.game_pack().is_some();
                 match entry.definition.boundary {
                     Boundary::Live => (),
                     Boundary::NextMatch => time = time.max(Timing::NextMatch),
@@ -850,7 +900,10 @@ mod tests {
         };
         let mut bytes = HashMap::new();
         let mut outputs = Vec::new();
-        if rows.iter().any(|r| r.schema == "model") {
+        if rows
+            .iter()
+            .any(|r| matches!(r.schema.as_str(), "model" | crate::builtin::GAME))
+        {
             outputs.extend(["art", "sounds"]);
         }
         if rows.iter().any(|r| r.schema == "score") {
@@ -865,6 +918,69 @@ mod tests {
         snapshot.seal()?;
         snapshot.verify()?;
         compiler.prepare(&snapshot, &caps(), bytes, runtime.view().as_ref())
+    }
+
+    #[test]
+    fn a_game_pack_requires_the_exact_offer_before_the_next_match() -> Result<()> {
+        use crate::builtin::{BindingCatalog, GAME, Game, MAP};
+
+        let doc = include_str!("../../../../docs/development/kraken-games.md");
+        let example = |n| {
+            let source = doc
+                .split("```json\n")
+                .nth(n)
+                .unwrap()
+                .split("```")
+                .next()
+                .unwrap();
+            serde_json::from_str::<Value>(source).unwrap()
+        };
+        let game_id = ContentId::generate();
+        let map_id = ContentId::generate();
+        let rows = |pack: BlobId| {
+            let mut game = row(game_id, GAME, 1, Some((map_id, MAP)));
+            game.payload = example(1);
+            game.payload["map"]["id"] = json!(map_id);
+            game.payload["pack"] = json!(pack);
+            game.dependencies[0].path = "/map/id".into();
+            game.digest = BlobId::digest(&canonical_json(&game.payload).unwrap());
+            let mut map = row(map_id, MAP, 1, None);
+            map.payload = example(3);
+            map.payload["pack"] = json!(pack);
+            map.digest = BlobId::digest(&canonical_json(&map.payload).unwrap());
+            [game, map]
+        };
+        let mut compiler = Compiler::default();
+        compiler.register_builtins(&BindingCatalog::default())?;
+        let mut runtime = Runtime::default();
+        let packed = rows(BlobId::digest(b"art-1"));
+        let error = plan(&compiler, &runtime, 1, &packed).err().unwrap();
+        assert_eq!(error.details["path"], "/pack");
+        compiler.require_pack("art", ART)?;
+        // The sound artifact is in the snapshot but is not a required pack.
+        let wrong = rows(BlobId::digest(b"sounds-1"));
+        let error = plan(&compiler, &runtime, 1, &wrong).err().unwrap();
+        assert_eq!(error.details["path"], "/pack");
+        runtime.stage(plan(&compiler, &runtime, 1, &packed)?)?;
+        assert!(
+            !runtime
+                .activate(1, 1, Boundary::NextMatch, &caps())?
+                .complete
+        );
+        assert!(runtime.view().unwrap().get::<Game>(game_id).is_none());
+        let mut receipt = runtime.offer(SESSION).unwrap();
+        receipt.applied(SESSION, receipt.release(), ART)?;
+        assert!(!runtime.activate_packs(1, 2, &receipt, &caps())?.complete);
+        assert!(runtime.view().unwrap().get::<Game>(game_id).is_none());
+        assert!(
+            runtime
+                .activate(1, 3, Boundary::NextMatch, &caps())?
+                .complete
+        );
+        let view = runtime.view().unwrap();
+        assert!(view.ready_for(SESSION, &receipt));
+        assert_eq!(view.match_pins(game_id)?.map.id, map_id);
+        Ok(())
     }
 
     #[test]

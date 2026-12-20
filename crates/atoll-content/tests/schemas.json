@@ -1372,9 +1372,10 @@
             "type": "object",
             "properties": {
               "advance": {
-                "description": "Horizontal advance in pixels.",
+                "description": "Legacy author hint. The compiler always measures the image.",
                 "type": "integer",
                 "format": "uint16",
+                "default": 0,
                 "maximum": 65535,
                 "minimum": 0
               },
@@ -1406,8 +1407,7 @@
               "kind",
               "source",
               "ascent",
-              "height",
-              "advance"
+              "height"
             ]
           },
           {
@@ -1529,21 +1529,124 @@
         ]
       },
       "Hud": {
-        "description": "Heads-up display drawn back to front.",
+        "description": "Ordered canvas, in unscaled font pixels. Existing glyph-only documents\nuse an action bar and a 182-pixel canvas.",
         "type": "object",
         "properties": {
-          "layers": {
-            "description": "Ordered images and spacing glyphs.",
+          "duration_ticks": {
+            "description": "Lifetime of a notice in simulation ticks. Absent for persistent lines.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1
+          },
+          "elements": {
+            "description": "Independently anchored groups drawn over those layers.",
             "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/HudElement"
+            },
+            "maxItems": 256
+          },
+          "layers": {
+            "description": "Absolute glyph layers drawn first, back to front.",
+            "type": "array",
+            "default": [],
             "items": {
               "$ref": "#/$defs/HudLayer"
             },
+            "maxItems": 256
+          },
+          "surface": {
+            "description": "Destination for all layers.",
+            "$ref": "#/$defs/HudSurface",
+            "default": "action_bar"
+          },
+          "width": {
+            "description": "Reported line advance, independent of the widths of its overlays.",
+            "type": "integer",
+            "format": "uint16",
+            "default": 182,
+            "maximum": 4096,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "properties": {
+              "layers": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "layers"
+            ]
+          },
+          {
+            "properties": {
+              "elements": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "elements"
+            ]
+          }
+        ]
+      },
+      "HudAnchor": {
+        "description": "Which edge of a measured run aligns with the same edge of the canvas.",
+        "oneOf": [
+          {
+            "description": "Start at the left edge.",
+            "type": "string",
+            "const": "left"
+          },
+          {
+            "description": "Center the run, rounding towards the left on a tie.",
+            "type": "string",
+            "const": "center"
+          },
+          {
+            "description": "End at the right edge.",
+            "type": "string",
+            "const": "right"
+          }
+        ]
+      },
+      "HudElement": {
+        "description": "A single group. Relative spacing applies inside the group only.",
+        "type": "object",
+        "properties": {
+          "anchor": {
+            "description": "Horizontal alignment after localization and substitution.",
+            "$ref": "#/$defs/HudAnchor",
+            "default": "left"
+          },
+          "parts": {
+            "description": "Ordered sequence to measure and draw as one unit.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/HudPart"
+            },
+            "maxItems": 256,
             "minItems": 1
+          },
+          "x": {
+            "description": "Adjustment to the aligned position, positive right.",
+            "type": "integer",
+            "format": "int16",
+            "default": 0,
+            "maximum": 32767,
+            "minimum": -32768
           }
         },
         "additionalProperties": false,
         "required": [
-          "layers"
+          "parts"
         ]
       },
       "HudLayer": {
@@ -1562,7 +1665,7 @@
             "minimum": -32768
           },
           "y": {
-            "description": "Vertical pixel offset.",
+            "description": "Vertical pixel offset, positive down.",
             "type": "integer",
             "format": "int16",
             "maximum": 32767,
@@ -1574,6 +1677,198 @@
           "glyph",
           "x",
           "y"
+        ]
+      },
+      "HudNumber": {
+        "description": "An integer known at publication or supplied per viewer.",
+        "anyOf": [
+          {
+            "description": "Signed decimal value.",
+            "type": "integer",
+            "format": "int64"
+          },
+          {
+            "description": "Name of an integer in the viewer's rich text bindings.",
+            "type": "string"
+          }
+        ]
+      },
+      "HudPart": {
+        "description": "Atomic content in a measured group.",
+        "oneOf": [
+          {
+            "description": "One line of bounded rich text. Every locale uses the same typed slots.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "text"
+              },
+              "packaged": {
+                "description": "Markup to use if neither the locale nor its language matches.",
+                "type": "string"
+              },
+              "translations": {
+                "description": "Canonical language or locale tags to alternative markup.",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "maxProperties": 64
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "packaged"
+            ]
+          },
+          {
+            "description": "A named bitmap or authored signed space.",
+            "type": "object",
+            "properties": {
+              "glyph": {
+                "description": "Stable reference resolved before emission.",
+                "$ref": "#/$defs/GlyphRef"
+              },
+              "kind": {
+                "type": "string",
+                "const": "icon"
+              },
+              "y": {
+                "description": "Baseline displacement in pixels, positive down.",
+                "type": "integer",
+                "format": "int16",
+                "default": 0,
+                "maximum": 32767,
+                "minimum": -32768
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "glyph"
+            ]
+          },
+          {
+            "description": "A row of bitmap cells. The filled fraction is value divided by maximum.",
+            "type": "object",
+            "properties": {
+              "empty": {
+                "description": "Bitmap used for the remaining cells.",
+                "$ref": "#/$defs/GlyphRef"
+              },
+              "filled": {
+                "description": "Bitmap used for each completed cell.",
+                "$ref": "#/$defs/GlyphRef"
+              },
+              "kind": {
+                "type": "string",
+                "const": "bar"
+              },
+              "maximum": {
+                "description": "Positive denominator.",
+                "$ref": "#/$defs/HudNumber"
+              },
+              "segments": {
+                "description": "Number of cells.",
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 128,
+                "minimum": 1
+              },
+              "value": {
+                "description": "Current amount, between zero and maximum.",
+                "$ref": "#/$defs/HudNumber"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "filled",
+              "empty",
+              "segments",
+              "value",
+              "maximum"
+            ]
+          },
+          {
+            "description": "A signed decimal integer in the vanilla font.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "number"
+              },
+              "value": {
+                "description": "Literal or viewer binding.",
+                "$ref": "#/$defs/HudNumber"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "description": "Move the cursor in either direction without painting.",
+            "type": "object",
+            "properties": {
+              "advance": {
+                "description": "Signed pixel count.",
+                "type": "integer",
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768
+              },
+              "kind": {
+                "type": "string",
+                "const": "space"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "advance"
+            ]
+          }
+        ]
+      },
+      "HudSurface": {
+        "description": "Destination for a single localized component. Titles and subtitles are\nindependent lines. One sidebar component represents one display row.",
+        "oneOf": [
+          {
+            "description": "Ordinary action bar.",
+            "type": "string",
+            "const": "action_bar"
+          },
+          {
+            "description": "Title of a boss bar.",
+            "type": "string",
+            "const": "boss_bar"
+          },
+          {
+            "description": "Large title line.",
+            "type": "string",
+            "const": "title"
+          },
+          {
+            "description": "Smaller second title line.",
+            "type": "string",
+            "const": "subtitle"
+          },
+          {
+            "description": "One scoreboard sidebar line.",
+            "type": "string",
+            "const": "sidebar"
+          },
+          {
+            "description": "Temporary action bar overlay with a positive lifetime.",
+            "type": "string",
+            "const": "notice"
+          }
         ]
       },
       "Item": {

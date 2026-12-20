@@ -943,8 +943,9 @@ async fn delegated_map_changes_respect_scope_and_live_agent_policy() {
         .registry
         .descriptors(&reader.principal)
         .map(|d| d.name)
-        .filter(|name| name.starts_with("map."))
+        .filter(|name| name.starts_with("map.") || name.starts_with("kraken.import."))
         .collect();
+    // The reduced delegation can discover map reads, but no import operations.
     assert_eq!(
         visible,
         [

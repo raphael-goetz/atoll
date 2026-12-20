@@ -27,7 +27,7 @@ pub use snapshot::*;
 pub use validation::*;
 pub use workspace::*;
 
-use atoll_store::{BlobError, Store};
+use atoll_store::{BlobError, BlobId, Store};
 use atoll_types::{ApiError, ErrorCode};
 use std::io;
 
@@ -60,6 +60,14 @@ pub enum WorldError {
     /// Stale head, occupied lease, invalid generation or concurrent edit.
     #[error("map state changed or workspace is in use")]
     Conflict,
+    /// The caller can read the branch, but edited an older manifest.
+    #[error("map revision changed to {current}")]
+    StaleRevision {
+        /// Manifest on which the draft was based.
+        expected: BlobId,
+        /// Current manifest at the time the edit was rejected.
+        current: BlobId,
+    },
     /// A container, dependency or field broke an invariant.
     #[error("{path}: {reason}")]
     Invalid {
@@ -117,7 +125,14 @@ impl From<atoll_store::Error> for WorldError {
     fn from(error: atoll_store::Error) -> Self {
         match &error {
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::Forbidden => Self::Forbidden,
-            atoll_store::Error::Rejected(e) if e.code == ErrorCode::Conflict => Self::Conflict,
+            atoll_store::Error::Rejected(e) if e.code == ErrorCode::Conflict => {
+                // A failed standalone commit crossed the store's rollback boundary.
+                let revision = |name: &str| e.details[name].as_str()?.parse().ok();
+                match (revision("expected_revision"), revision("current_revision")) {
+                    (Some(expected), Some(current)) => Self::StaleRevision { expected, current },
+                    _ => Self::Conflict,
+                }
+            }
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::NotFound => Self::NotFound,
             atoll_store::Error::Conflict { .. } => Self::Conflict,
             _ => Self::Store(error),
@@ -132,6 +147,19 @@ impl From<WorldError> for ApiError {
             WorldError::NotFound => Self::new(ErrorCode::NotFound, "Map resource not found"),
             WorldError::Conflict => {
                 Self::new(ErrorCode::Conflict, "Map changed or workspace is in use")
+            }
+            WorldError::StaleRevision { expected, current } => {
+                let mut error = Self::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "The map branch has moved to revision {current}. Reload it before saving."
+                    ),
+                );
+                error.details = serde_json::json!({
+                    "expected_revision": expected,
+                    "current_revision": current,
+                });
+                error
             }
             WorldError::Store(e) => e.into(),
             WorldError::Invalid { reason, .. } => Self::new(ErrorCode::InvalidInput, reason),

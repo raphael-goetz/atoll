@@ -127,9 +127,15 @@ async fn next(events: &mut impl EventStream) -> Event {
 
 pub(super) async fn atomic_recovery<S: Storage>(open: impl Fn() -> Result<S>) -> Result<()> {
     let store = open()?;
+    let data = store.data_dir().to_owned();
+    assert!(data.is_absolute());
+    fs::write(data.join("consumer-state"), b"local")?;
     assert!(matches!(publish(&store, true), Err(Error::Rejected(_))));
     drop(store);
     let store = open()?;
+    assert_eq!(store.data_dir(), data);
+    assert_eq!(fs::read(store.data_dir().join("consumer-state"))?, b"local");
+    assert!(store.blobs().get(BlobId::digest(b"local")).is_err());
     store.read(|tx| {
         assert!(tx.get(COUNT, "ready")?.is_none());
         assert!(tx.get(AUDIT, &1)?.is_none());

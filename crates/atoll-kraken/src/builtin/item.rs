@@ -1,16 +1,12 @@
 use std::collections::BTreeMap;
 
-use atoll_content::{AssetHash, ContentId, ContentSet, Item, Key, SCHEMA_VERSION};
+use atoll_content::{AssetHash, ContentId, ContentSet, Item, Key};
 use atoll_store::Storage;
-use schemars::schema_for;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{Dependency, Kraken, Result, RevisionMetadata, Schema, schema::field_error};
-
-/// Custom item family. The payload is an [Item]. Kraken supplies the permanent
-/// ID, current key and schema version independently of the payload.
-pub const ITEM: &str = "atoll.item";
+use super::ITEM;
+use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 pub(super) fn dependencies(id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
     let item = Item::deserialize(payload)
@@ -24,9 +20,7 @@ impl<S: Storage> Kraken<S> {
     /// and sound references require registered `atoll.font` and `atoll.sound`
     /// families with the matching content payloads.
     pub fn register_items(&self) -> Result<()> {
-        let mut schema = Schema::new(ITEM, SCHEMA_VERSION, schema_for!(Item).into());
-        schema.editor.label = "Custom item".into();
-        self.install_schemas(&[schema], true)
+        self.install_schemas(&[super::item_schema()], true)
     }
 
     /// Read item definitions and their dependencies from the trusted graph

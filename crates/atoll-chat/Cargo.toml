@@ -1,0 +1,25 @@
+[package]
+name = "atoll-chat"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aho-corasick.workspace = true
+atoll-moderation.workspace = true
+atoll-store.workspace = true
+atoll-types.workspace = true
+blake3.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

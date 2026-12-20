@@ -1,9 +1,10 @@
 use atoll_types::{ApiError, ContentId, ErrorCode};
 
 use super::{
-    BindingCatalog, CompiledMessage, CompiledSidebar, MESSAGE, MOTD, Message, Motd, Problem,
-    Rendered, SERVER_LIST, SIDEBAR, ServerList, Sidebar, SidebarPreview, TAB_LIST, TabList,
-    VERSION, Values,
+    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD, ITEM, KIT, Kit,
+    MAP, MENU, MESSAGE, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NetworkSettings,
+    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, ServerList, Sidebar,
+    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -12,15 +13,17 @@ use crate::{
 };
 
 impl Compiler {
-    /// Allow the five presentation types at the live boundary. Install the
+    /// Stage policy and presentation changes live, gameplay at the next match,
+    /// and pack-dependent content after pack acceptance. Install the
     /// bindings this consumer actually provides. Staging and offline recovery
     /// reject revisions that refer to unavailable or differently typed data.
     pub fn register_builtins(&mut self, catalog: &BindingCatalog) -> Result<()> {
-        if [MESSAGE, SIDEBAR, TAB_LIST, MOTD, SERVER_LIST]
+        let schemas = catalog.schemas();
+        if schemas
             .iter()
-            .any(|id| self.registered(id, VERSION))
+            .any(|schema| self.registered(&schema.id, schema.version))
         {
-            return Err(conflict("presentation schema version already registered"));
+            return Err(conflict("built-in schema version already registered"));
         }
         self.register_with(MESSAGE, VERSION, Boundary::Live, |entry: Message| {
             entry.compile().map_err(Problem::error)
@@ -43,11 +46,46 @@ impl Compiler {
             VERSION,
             Boundary::Live,
             move |entry: ServerList| entry.compile(&public).map_err(Problem::error),
-        )
+        )?;
+        self.register::<NetworkSettings>(NETWORK_SETTINGS, VERSION, Boundary::Live)?;
+        self.register::<Game>(GAME, VERSION, Boundary::NextMatch)?;
+        self.register::<Map>(MAP, VERSION, Boundary::NextMatch)?;
+        self.register::<Kit>(KIT, VERSION, Boundary::NextMatch)?;
+        self.register::<Reward>(REWARD, VERSION, Boundary::NextMatch)?;
+        self.register::<Menu>(MENU, VERSION, Boundary::Live)?;
+        self.register::<Npc>(NPC, VERSION, Boundary::Live)?;
+        self.register::<atoll_content::Item>(ITEM, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Hud>(HUD, VERSION, Boundary::PackReady)?;
+        self.gameplay_schemas = schemas
+            .into_iter()
+            .filter(|schema| super::validation::supported(&schema.id))
+            .map(|schema| (schema.id.clone(), schema))
+            .collect();
+        Ok(())
     }
 }
 
 impl View {
+    /// Freeze one match from the already validated, effective dependency set.
+    /// Keep a clone of this view for the lifetime of the match.
+    pub fn match_pins(&self, id: ContentId) -> Result<super::MatchPins> {
+        let absent = || ApiError::new(ErrorCode::NotFound, "game absent from this view");
+        let game = self.get::<Game>(id).ok_or_else(absent)?;
+        let pin = self.revision(id).ok_or_else(absent)?;
+        let release = self.release_for(id).ok_or_else(absent)?;
+        let map = self
+            .get::<Map>(game.map.id)
+            .ok_or_else(|| Problem::new("/map/id", "missing map projection").api(id))?;
+        super::MatchPins::collect(pin, game, map, |edge| {
+            self.revision(edge.id)
+                .filter(|_| self.release_for(edge.id) == Some(release))
+                .map(|pin| pin.revision)
+        })
+        .map_err(|error| error.api(id))
+    }
+
     /// Resolve a localized message directly from this immutable view. Record
     /// [Self::revision] alongside a rendered explanation to retain its terms.
     pub fn message(&self, id: ContentId, locale: &str, values: &Values) -> Result<Rendered> {

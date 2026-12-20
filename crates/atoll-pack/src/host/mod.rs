@@ -9,7 +9,7 @@ mod delivery;
 
 use std::collections::{BTreeSet, HashSet};
 
-use atoll_content::{BlockRegistry, ItemRegistry};
+use atoll_content::{BlockRegistry, HudRegistry, ItemRegistry};
 use atoll_store::{
     BlobError, BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
 };
@@ -284,6 +284,17 @@ impl PackHost {
     ) -> Result<BlockRegistry, HostError> {
         let (manifest, registry) = self.registry(scope, release, target)?;
         Ok(manifest.block_registry(&registry)?)
+    }
+
+    /// Resolve fonts and HUDs only from a published, verified build in this scope.
+    pub fn hud_registry(
+        &self,
+        scope: &str,
+        release: ReleaseId,
+        target: Target,
+    ) -> Result<HudRegistry, HostError> {
+        let (manifest, registry) = self.registry(scope, release, target)?;
+        Ok(manifest.hud_registry(&registry)?)
     }
 
     fn registry(

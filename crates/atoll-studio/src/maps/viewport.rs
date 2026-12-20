@@ -140,7 +140,7 @@ pub(super) fn Viewer(
     let [loaded, wanted, failed, limited] = (view.progress)();
     let current = (view.camera)();
     let save_target = selection.clone();
-    let on_saved = move |revision| {
+    let on_open_revision = move |revision| {
         let next = Selection {
             revision,
             ..save_target.clone()
@@ -197,8 +197,7 @@ pub(super) fn Viewer(
                 }
                 if let Some(metadata) = &page.metadata {
                     markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
-                        can_save:allowed(session,"map.markers"), map:selection.map, branch:selection.branch, revision:selection.revision,
-                        on_saved, on_preview:move |value|preview.set(Some(Rc::new(value))),
+                        selection, on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
                         on_locate:move |(dimension,target)| {
                             let mut camera = (view.camera)();
                             camera.target = target;

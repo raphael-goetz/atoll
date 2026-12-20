@@ -442,6 +442,25 @@ impl Authenticator {
         self.authenticate_for(credential, kind, scope, false)
     }
 
+    /// Check the same audience, expiry, generation and grants for a write-free
+    /// scan. Do not refresh credential usage or extend the session lifetime.
+    pub fn authenticate_snapshot(
+        &self,
+        credential: &str,
+        kind: PrincipalKind,
+        scope: Option<Scope>,
+    ) -> Result<Principal, ApiError> {
+        validate_scope(scope.as_ref())?;
+        self.store
+            .read(|tx| {
+                let row = resolve(tx, credential, kind)?;
+                Ok(row
+                    .value
+                    .principal(&self.store, tx, scope, Timestamp::now(), false)?)
+            })
+            .map_err(|e| self.failure("auth.authenticate", OperationId::generate(), e.into()))
+    }
+
     fn authenticate_for(
         &self,
         credential: &str,

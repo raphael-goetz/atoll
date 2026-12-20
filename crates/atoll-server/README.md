@@ -21,6 +21,10 @@ default. Set `bind_address` to a numeric interface address to change the bind.
 Use `online_mode = false` only for isolated tests where clients are trusted.
 A server list ping needs no account or internet access.
 
+- `--distro lobby`, `arena`, `build`, `survival` or `dev` selects versioned
+  defaults. A named profile can start without the implicit `atoll.toml`.
+  Explicit TOML fields override the profile. See the [capability matrix,
+  specialized builds and live reload guide](../../docs/architecture/distros.md).
 - `--port` overrides `port`. With port zero the OS selects a port and the
   startup log reports it.
 - `--data-dir` overrides `data_dir`. The default is `.atoll/server` under the
@@ -153,7 +157,7 @@ from the instance's writable paths.
 | `mode` | What happens to changes |
 |---|---|
 | `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
-| `"read-only"` | The server reads from `source` and uses temporary storage under `data_dir`. Players can change the live world. Changes are discarded. Omit `directory` and `writer_generation`. |
+| `"read-only"` | The server reads from `source` and uses temporary storage under `data_dir`. Omit `source` with `missing_chunks = "empty"` for a disposable void. Players can change the live world. Changes are discarded. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
 To run a match on a published arena, replace the example's storage table.
@@ -230,11 +234,14 @@ and await `wait()` to verify teardown. The [sibling test](../atoll-testkit/tests
 joins two engines with `Bot::connect_embedded` and checks a broadcast on one
 after the other fails its final save.
 
-Use `[server.workers]` to set positive thread counts for `simulation`, `compute`,
-`generation` and `chunk_io`. Each defaults to one. The dedicated ticker, chunk
+Use `[server.workers]` to set positive thread counts for `simulation`, `compute`
+and `chunk_io`. Set `generation` to a positive count for generated terrain
+or zero for `empty` or `reject`. In the full binary without a named profile,
+each enabled pool defaults to one worker. The dedicated ticker, chunk
 scheduler and host Tokio runtime are separate. Set `command_capacity` in
 `[server]` to bound the pre-tick queue (default 256). In `[server.capabilities]`,
-`chunk_saving`, `daylight_cycle` and `weather_cycle` all default to true.
+`chunk_saving`, `daylight_cycle` and `weather_cycle` default to true for
+an unnamed writable world in that binary.
 Disabling chunk saving still permits world metadata and player saves. With
 this setting, persistent worlds refuse explicit checkpoints and report
 discarded terrain on drain. No checkpoint manifest advances.

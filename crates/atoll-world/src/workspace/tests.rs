@@ -153,7 +153,9 @@ fn writer_and_metadata_races_have_one_winner_and_stale_owner_is_fenced() -> Resu
     });
     assert!(matches!(
         (a, b),
-        (Ok(_), Err(WorldError::Conflict)) | (Err(WorldError::Conflict), Ok(_))
+        (Ok(winner), Err(WorldError::StaleRevision { expected, current }))
+            | (Err(WorldError::StaleRevision { expected, current }), Ok(winner))
+            if expected == first.id() && current == winner
     ));
     assert_eq!(maps.metadata(first.id())?.players.max, 1);
     Ok(())

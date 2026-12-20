@@ -132,12 +132,23 @@ impl GoalRegistry {
 /// Owns registrations and completes lifecycle callbacks outside the registry lock.
 #[derive(Default)]
 pub struct GoalSelector {
+    disabled: bool,
     registry: Mutex<GoalRegistry>,
     execution: Mutex<()>,
 }
 
 impl GoalSelector {
+    pub(crate) fn for_host(enabled: bool) -> Self {
+        Self {
+            disabled: !enabled,
+            ..Self::default()
+        }
+    }
+
     pub fn add_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
+        if !cfg!(feature = "mob-ai") || self.disabled {
+            return;
+        }
         let goal = PrioritizedGoal::new(TypeId::of::<G>(), priority, goal);
         Arc::make_mut(&mut Self::lock(self).goals).push(Arc::new(RegisteredGoal {
             type_id: goal.type_id,

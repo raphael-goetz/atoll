@@ -66,6 +66,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.audit", &["audit.read"]);
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
+    add("duty.social", &["social.inspect", "social.moderate"]);
     add(
         "builder",
         &["maps.read", "maps.write", "content.read", "content.write"],
@@ -97,6 +98,9 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "maps.read",
             "maps.write",
             "maps.release",
+            "webhooks.read",
+            "webhooks.manage",
+            "webhooks.replay",
         ],
     );
 
@@ -109,6 +113,8 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     capabilities.extend(
         [
             "ops.production",
+            "content.import",
+            "webhooks.private",
             "auth.agent_policy",
             "moderation.permanent",
             "audit.export",
@@ -165,6 +171,7 @@ pub(crate) fn validate_new(state: &impl ReadTransaction, role: &Role) -> Result<
     if role.name.len() > 64
         || !role.name.split('-').all(valid_segment)
         || role.capabilities.len() > 256
+        || role.capabilities.contains("webhooks.private")
         || !role.capabilities.iter().all(|grant| valid_grant(grant))
     {
         return Err(ApiError::new(
@@ -200,6 +207,9 @@ pub(crate) fn grants(
         }
         let role = role(state, &assignment.role)?;
         effective.extend(role.capabilities.into_iter().filter(|grant| {
+            if grant == "webhooks.private" {
+                return !scoped && assignment.role == "owner";
+            }
             !(scoped && (grant.starts_with("auth.") || grant.starts_with("audit.")))
         }));
     }
@@ -224,7 +234,10 @@ mod tests {
         assert!(has("admin", "auth.admin"));
         assert!(has("admin", "audit.read"));
         assert!(!has("admin", "audit.export"));
+        assert!(has("admin", "webhooks.manage"));
+        assert!(!has("viewer", "webhooks.read"));
         for &name in BUILTINS.keys() {
+            assert_eq!(has(name, "webhooks.private"), name == "owner");
             assert_eq!(has(name, "ops.production"), name == "owner");
             assert!(
                 BUILTINS[name]

@@ -31,7 +31,13 @@ fn pool(name: &'static str, threads: usize) -> io::Result<Arc<ThreadPool>> {
 
 type Pools = (Arc<ThreadPool>, Arc<ThreadPool>, ChunkExecutors);
 
-pub(super) fn build(budget: Option<ExecutorBudget>) -> io::Result<Pools> {
+pub(super) fn build(budget: Option<ExecutorBudget>, generate: bool) -> io::Result<Pools> {
+    if generate && !cfg!(feature = "worldgen") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "worldgen is not compiled in",
+        ));
+    }
     let Some(budget) = budget else {
         // Keep the standalone server's sizing and process-wide chunk I/O defaults.
         let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
@@ -45,14 +51,16 @@ pub(super) fn build(budget: Option<ExecutorBudget>) -> io::Result<Pools> {
     let compute = pool("Compute", budget.compute.get())?;
     let chunks = ChunkExecutors {
         compute: Some(compute.clone()),
-        generation: Some(pool("ChunkGen", budget.generation.get())?),
+        generation: generate
+            .then(|| pool("ChunkGen", budget.generation.get()))
+            .transpose()?,
         chunk_io: Some(pool("ChunkIO", budget.chunk_io.get())?),
     };
     Ok((simulation, compute, chunks))
 }
 
 impl Server {
-    /// Actual pool sizes, or `None` when using standalone per-level and global pools.
+    /// Actual pool sizes, or `None` for standalone pools or a disabled generator.
     #[must_use]
     pub fn executor_budget(&self) -> Option<ExecutorBudget> {
         let chunks = &self.level_options.executors;
@@ -77,11 +85,15 @@ mod tests {
             generation: NonZeroUsize::MIN,
             chunk_io: NonZeroUsize::MIN,
         };
-        let (simulation, compute, chunks) = build(Some(first))?;
-        let (_, _, other) = build(Some(ExecutorBudget {
-            chunk_io: NonZeroUsize::new(2).unwrap(),
-            ..first
-        }))?;
+        let (simulation, compute, chunks) = build(Some(first), true)?;
+        let (_, _, other) = build(
+            Some(ExecutorBudget {
+                chunk_io: NonZeroUsize::new(2).unwrap(),
+                ..first
+            }),
+            false,
+        )?;
+        assert!(other.generation.is_none());
         assert_eq!(simulation.current_num_threads(), 1);
         assert_eq!(compute.current_num_threads(), 1);
         assert!(Arc::ptr_eq(chunks.compute.as_ref().unwrap(), &compute));

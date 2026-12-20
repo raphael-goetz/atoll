@@ -4,8 +4,9 @@
 use atoll_ops::Context;
 use atoll_store::{ReadTransaction, Storage, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, Timestamp,
+    ApiError, GroupId, Timestamp,
     players::{Destination, Profile, Session, SessionEpoch, SessionTarget},
+    social::{Activity, SessionEvent},
 };
 
 use super::{LIVE, PENDING, SESSIONS, Subject, operations::network, record, resolve, upsert};
@@ -132,7 +133,30 @@ fn start(
         ended_at: None,
     };
     tx.put(LIVE, &subject, &session, None)?;
+    social(
+        tx,
+        subject,
+        SessionEvent::Connected {
+            epoch: session.epoch,
+            server: session.destination.backend,
+        },
+        now,
+    )?;
     Ok(PlayerSession { subject, session })
+}
+
+fn social(
+    tx: &mut WriteTx,
+    subject: Subject,
+    event: SessionEvent,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    let player = tx
+        .get(super::PROFILES, &subject)?
+        .ok_or_else(stale)?
+        .value
+        .reference;
+    atoll_social::session(tx, subject.network, player, event, now)
 }
 
 impl Authenticator {
@@ -180,9 +204,64 @@ impl Authenticator {
         self.store
             .write(|tx| {
                 let active = current(tx, subject, epoch)?;
-                archive(tx, subject, active, Timestamp::now())?;
+                let now = Timestamp::now();
+                archive(tx, subject, active, now)?;
                 tx.delete(LIVE, &subject, None)?;
+                social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
                 record(tx, subject, "player.disconnect")?;
+                Ok(())
+            })
+            .map_err(Into::into)
+    }
+
+    /// Classify the destination from a trusted runtime observation. Start a
+    /// new sequence at one after each login or transfer. Never infer activity
+    /// from the world name or a player-supplied command.
+    pub fn player_activity(
+        &self,
+        session: &PlayerSession,
+        sequence: u64,
+        activity: Activity,
+        group: Option<GroupId>,
+    ) -> Result<(), ApiError> {
+        let subject = session.subject;
+        let epoch = session.session.epoch;
+        self.store
+            .write(|tx| {
+                current(tx, subject, epoch)?;
+                let event = SessionEvent::Activity {
+                    epoch,
+                    sequence,
+                    activity,
+                    group,
+                };
+                social(tx, subject, event, Timestamp::now())?;
+                super::audit_proxy(tx, subject, "player.activity")?;
+                Ok(())
+            })
+            .map_err(Into::into)
+    }
+
+    /// Bind network-keyed moderation selectors to this exact verified epoch.
+    /// Supply the complete set from the proxy's authenticated peer. A move
+    /// requires a fresh binding. The social projection never exposes it.
+    pub fn bind_social_peer(
+        &self,
+        session: &PlayerSession,
+        selectors: std::collections::BTreeSet<atoll_types::moderation::AddressRange>,
+    ) -> Result<(), ApiError> {
+        let subject = session.subject;
+        let epoch = session.session.epoch;
+        self.store
+            .write(|tx| {
+                current(tx, subject, epoch)?;
+                let player = tx
+                    .get(super::PROFILES, &subject)?
+                    .ok_or_else(stale)?
+                    .value
+                    .reference;
+                atoll_social::bind_peer(tx, subject.network, player, epoch, selectors)?;
+                super::audit_proxy(tx, subject, "player.social_peer")?;
                 Ok(())
             })
             .map_err(Into::into)
@@ -245,6 +324,53 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn social_activity_follows_only_the_confirmed_session() {
+        use atoll_types::social::Category;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let first = login(&auth, subject);
+        let id = auth
+            .player_context(&first)
+            .unwrap()
+            .principal
+            .id
+            .parse()
+            .unwrap();
+        let status = || {
+            auth.store
+                .read(|tx| {
+                    Ok(atoll_social::overview(tx, subject.network, id, Timestamp::now())?.presence)
+                })
+                .unwrap()
+        };
+        assert!(status().online);
+        assert_eq!(status().destination, None);
+        auth.player_activity(&first, 1, Activity::Lobby, None)
+            .unwrap();
+        assert_eq!(status().destination, Some(Category::Lobby));
+        let moved = auth
+            .player_transfer(&first, first.session().destination.clone())
+            .unwrap();
+        assert!(
+            auth.player_activity(&first, 2, Activity::Queue, None)
+                .is_err()
+        );
+        assert_eq!(status().destination, None);
+        auth.player_activity(&moved, 1, Activity::ActiveGame, None)
+            .unwrap();
+        assert_eq!(status().destination, Some(Category::Game));
+        auth.player_disconnect(subject, moved.session().epoch)
+            .unwrap();
+        assert!(!status().online);
+        assert!(
+            auth.player_activity(&moved, 2, Activity::Lobby, None)
+                .is_err()
+        );
     }
 
     #[test]

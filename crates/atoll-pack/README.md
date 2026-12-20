@@ -48,7 +48,13 @@ Each dependency names a distinct earlier layer. Empty layers are rejected.
   together. Changing the audio leaves unrelated ZIPs cacheable.
 - `LayerAssets::Cosmetics` maps Java texture IDs such as `demo:item/bell` to
   alternate PNG bindings in the snapshot. Include `base` as a dependency for
-  custom sprites. Their original textures stay in the base.
+  custom sprites. Their original textures stay in the base. Measured glyphs
+  must retain their original texture in every layer.
+- `LayerAssets::Shaders` takes a `ShaderProfile`. Pin each shader asset key
+  and hash from the frozen snapshot and list the targets tested with those
+  bytes. Include `base` as a dependency. The compiler omits untested shader
+  layers with a warning and rejects shaders in ordinary overlays. No profile
+  is enabled by default. Keep other layers independent of this optional ZIP.
 - `CompileOptions::fallbacks` associates each optional logical content ID with
   a layer name, a vanilla material key and a plain label. A viewer lacking
   that layer keeps the logical ID and actions. The runtime must resolve the
@@ -67,7 +73,7 @@ Use the previous manifest's `allocations` for the same target. The compiler
 keeps selectors reserved across renames and deletions. The manifest's
 `item_carriers` maps active item IDs to vanilla materials. The private
 registry stores the compiled `item_patches` alongside the source and retained
-selectors. Compiler revision 4 verifies these bindings on load. Rebuild older
+selectors. Compiler revision 5 verifies these bindings on load. Rebuild older
 releases with their retained allocations before using the item registry.
 
 An item can reference a Java model or a Blockbench project. The compiler
@@ -101,6 +107,15 @@ both blocks and items, or `PackHost::block_registry` for a published build.
 Pass `PackSession::base_usable(release)` to the chunk encoder after activation.
 See the [world and hook contract](../../docs/development/custom-blocks.md)
 for supported shapes, vanilla substitutions and migration from earlier builds.
+
+## Fonts and HUDs
+
+The compiler reserves private-use characters by font ID and local name,
+including retired names. The manifest and private registry store the active
+bitmaps' measured `glyph_advances` and the optional layers' `shader_profiles`.
+Use `PackManifest::hud_registry` with verified private registry bytes, or
+`PackHost::hud_registry` for a published release. Keep the same registry
+for [layout and preview](../../docs/development/fonts-and-hud.md).
 
 ## Publish and fetch
 

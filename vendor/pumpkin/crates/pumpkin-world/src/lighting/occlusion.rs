@@ -149,6 +149,7 @@ fn faces_of(state_id: BlockStateId) -> Faces {
 /// Whether `face` of `state_id` alone covers the whole face.
 #[inline]
 #[must_use]
+#[cfg(any(test, feature = "dynamic-light"))]
 pub fn face_occludes(state_id: BlockStateId, face: BlockDirection) -> bool {
     faces_of(state_id).full(face)
 }
@@ -156,6 +157,7 @@ pub fn face_occludes(state_id: BlockStateId, face: BlockDirection) -> bool {
 /// Whether any face of `state_id` can take part in occluding light.
 #[inline]
 #[must_use]
+#[cfg(feature = "dynamic-light")]
 pub fn has_occluding_face(state_id: BlockStateId) -> bool {
     faces_of(state_id).0 != 0
 }

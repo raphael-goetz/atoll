@@ -15,7 +15,7 @@ use super::{
 use crate::{
     AuditEvent, Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
     WriteServices, encode,
-    mutation::{digest, inspect},
+    mutation::{VerifiedReview, digest, inspect},
     plans::verify_consent,
 };
 
@@ -51,6 +51,8 @@ pub trait JobOperation: Operation<Output = JobRef> {
     const PRIVATE_REVIEW: bool = true;
     /// Require staff confirmation in addition to risk-derived policies.
     const HUMAN_CONFIRMATION: bool = false;
+    /// Additional grants protecting the accepted work and its staff review.
+    const RELATED_GRANTS: &'static [&'static str] = &[];
 
     /// Inspect domain preconditions and disclose the intended effects. Repeated
     /// inside both admission and publication transactions.
@@ -108,6 +110,13 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
     const PRIVATE_REVIEW: bool = O::PRIVATE_REVIEW;
     const HUMAN_CONFIRMATION: bool = O::HUMAN_CONFIRMATION;
     const PRIVATE_EVENTS: bool = true;
+
+    fn related_grants(_: &O::Input, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(O::RELATED_GRANTS
+            .iter()
+            .map(|grant| (*grant).into())
+            .collect())
+    }
 
     fn normalized_input(input: &O::Input, _: &Value) -> Result<Value, ApiError> {
         encode(input)
@@ -302,6 +311,9 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             return Err(ApiError::new(ErrorCode::Forbidden, "Job authority changed"));
         }
         ctx.principal.authorize(O::CAPABILITY, None)?;
+        for grant in O::RELATED_GRANTS {
+            ctx.principal.authorize(grant, None)?;
+        }
         ctx.request_id = record.request_id;
         ctx = ctx.with_service(JobRef { job_id: id });
         let mut stage = store
@@ -313,6 +325,9 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
         let step = self.0.step(&ctx, &input, stage.checkpoint.take())?;
         claim.update(store, |record, tx| {
             ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
+            for grant in O::RELATED_GRANTS {
+                ctx.principal.authorize(grant, Some(tx))?;
+            }
             if JobOwner::from(&ctx.principal) != record.owner {
                 return Err(ApiError::new(ErrorCode::Forbidden, "Job authority changed"));
             }
@@ -347,6 +362,25 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                         O::CAPABILITY,
                         &preview.impact,
                     )?;
+                    // The pending review was consumed on admission. Recheck
+                    // its related grants against the durable staff proof too.
+                    if let Some(id) = &reviewer {
+                        for grant in O::RELATED_GRANTS {
+                            verify_consent(
+                                &ctx,
+                                tx,
+                                stage.plan_id,
+                                &stage.digest,
+                                grant,
+                                &preview.impact,
+                            )?;
+                        }
+                        ctx = ctx.with_service(VerifiedReview {
+                            reviewer: id.clone(),
+                            grants: Self::related_grants(&input, tx)?,
+                        });
+                    }
+                    ctx.committing = Some((stage.plan_id, stage.digest.clone()));
                     let result = self.0.publish(&ctx, &input, ready, tx)?;
                     ctx.service::<WriteServices>()?.audit.record(
                         tx,
@@ -436,6 +470,22 @@ impl Registry {
     /// Run a lightweight control-host worker until shutdown. More workers may
     /// share this store. Dropping the task leaves a bounded recoverable lease.
     pub async fn run_jobs(
+        self: Arc<Self>,
+        store: Store,
+        restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
+    ) -> Result<(), ApiError> {
+        if let Some(audit) = self.webhook_audit.clone() {
+            // Network waits must never hold up a publication or another job.
+            tokio::try_join!(
+                crate::hooks::run(store.clone(), audit),
+                self.job_loop(store, restore)
+            )?;
+            return Ok(());
+        }
+        self.job_loop(store, restore).await
+    }
+
+    async fn job_loop(
         self: Arc<Self>,
         store: Store,
         restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,

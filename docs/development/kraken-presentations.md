@@ -16,10 +16,12 @@ Use the [rich-text guide](rich-text.md) for tag syntax and escaping.
 
 ## Author and preview
 
-`Kraken::register_builtins(&catalog)` installs all five definitions atomically.
+`Kraken::register_builtins(&catalog)` installs these five definitions together
+with the [network, gameplay and pack schemas](kraken-gameplay.md) atomically.
 Repeating the call with identical definitions is safe. A conflicting definition
-leaves every schema unchanged. `BindingCatalog::schemas()` exposes the same
-self-contained JSON Schemas to an editor. The `x-atoll-bindings` annotation
+leaves every schema unchanged. `BindingCatalog::schemas()` exposes the full
+set of self-contained editor schemas. Use `presentation_schemas()` for just
+these five. The `x-atoll-bindings` annotation
 pins the allowed signatures per schema, even across control-process restarts.
 Registration is an administrative operation. A new catalog for an already
 registered network needs a new schema version and migration.
