@@ -18,6 +18,7 @@ type Rows = TableDefinition<'static, &'static [u8], (u64, &'static [u8])>;
 #[derive(Clone)]
 pub struct Store {
     db: Arc<Database>,
+    data: Arc<Path>,
     blobs: BlobStore,
     commits: watch::Sender<()>,
 }
@@ -29,6 +30,9 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let data = path.as_ref();
         std::fs::create_dir_all(data)?;
+        // Resolve once so the database, blobs and outbox keys keep the same
+        // root even when the host was configured with a relative path.
+        let data: Arc<Path> = data.canonicalize()?.into();
         let db = Database::builder()
             .set_cache_size(32 * 1024 * 1024)
             .create(data.join("atoll.redb"))?;
@@ -38,7 +42,8 @@ impl Store {
         tx.commit()?;
         Ok(Self {
             db: Arc::new(db),
-            blobs: BlobStore::open(data)?,
+            blobs: BlobStore::open(&data)?,
+            data,
             commits: watch::channel(()).0,
         })
     }
@@ -57,6 +62,10 @@ impl Storage for Store {
     type Reader = Snapshot;
     type Writer = WriteTx;
     type Events = Subscription;
+
+    fn data_dir(&self) -> &Path {
+        &self.data
+    }
 
     fn read<T>(&self, f: impl FnOnce(&Snapshot) -> Result<T>) -> Result<T> {
         f(&Snapshot(self.db.begin_read()?))

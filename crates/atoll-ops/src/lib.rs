@@ -10,6 +10,7 @@ pub mod auth;
 mod blocks;
 mod context;
 pub mod control;
+mod hooks;
 mod items;
 pub mod jobs;
 mod kraken;
@@ -159,6 +160,7 @@ pub struct Registry {
     tools: BTreeMap<String, &'static str>,
     workers: BTreeMap<&'static str, jobs::Worker>,
     maintenance: Vec<jobs::Maintenance>,
+    webhook_audit: Option<Arc<dyn AuditSink>>,
 }
 
 impl Registry {
@@ -175,6 +177,7 @@ impl Registry {
             started: Instant::now(),
         })?;
         jobs::register(&mut registry)?;
+        hooks::register(&mut registry)?;
         maps::register(&mut registry)?;
         packs::register(&mut registry)?;
         items::register(&mut registry)?;

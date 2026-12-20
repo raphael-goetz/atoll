@@ -362,6 +362,13 @@ The [client](../../crates/atoll-client/src/events.rs) acknowledges
 delivery, reconnects with bounded exponential backoff and resumes from the
 last cursor returned by `recv`. Consumers own durable progress across restarts.
 
+## Receive signed webhooks
+
+Plan and apply `webhook.create` in the source scope, save the one-time signing
+secret and use `webhook.test` to check the receiver. Inspect attempts with
+`webhook.history`. See [webhook delivery](../architecture/webhooks.md) for
+the Rust verification example, key rotation, retry limits and audited replay.
+
 ## Use the CLI or Rust client
 
 Set `ATOLL_SERVER` to the API origin and supply `ATOLL_TOKEN` or

@@ -440,6 +440,22 @@ impl Registry {
         store: Store,
         restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
     ) -> Result<(), ApiError> {
+        if let Some(audit) = self.webhook_audit.clone() {
+            // Network waits must never hold up a publication or another job.
+            tokio::try_join!(
+                crate::hooks::run(store.clone(), audit),
+                self.job_loop(store, restore)
+            )?;
+            return Ok(());
+        }
+        self.job_loop(store, restore).await
+    }
+
+    async fn job_loop(
+        self: Arc<Self>,
+        store: Store,
+        restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
+    ) -> Result<(), ApiError> {
         let restore = Arc::new(restore);
         let mut next = tokio::time::Instant::now();
         loop {
