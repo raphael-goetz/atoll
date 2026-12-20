@@ -4,6 +4,7 @@ mod bootstrap;
 mod friendly;
 mod remote;
 mod serve;
+mod studio;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};

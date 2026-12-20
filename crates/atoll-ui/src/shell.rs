@@ -41,17 +41,33 @@ pub enum ShellAction {
     Activity,
 }
 
+/// Optional client-side router for shell links. Modified clicks retain native
+/// behavior, including opening a destination in a new tab.
+#[derive(Clone, Copy)]
+pub struct ShellNavigation(pub EventHandler<String>);
+
 #[component]
 fn NavLink(link: Destination, current: String, on_follow: EventHandler<()>) -> Element {
+    let navigate = try_consume_context::<ShellNavigation>();
     let selected = current == link.href;
     let name = match &link.count {
         Some(count) => format!("{}, {count}", link.name),
         None => link.name.clone(),
     };
     rsx! {
-        a { class: "ui-nav-link", href: link.href, aria_current: selected.then_some("page"),
+        a { class: "ui-nav-link", href: link.href.clone(), aria_current: selected.then_some("page"),
             aria_label: name, title: link.name.clone(),
-            onclick: move |_| on_follow.call(()),
+            onclick: move |event| {
+                if event.modifiers().is_empty()
+                    && event.trigger_button() == Some(dioxus_elements::input_data::MouseButton::Primary)
+                {
+                    if let Some(ShellNavigation(handler)) = navigate {
+                        event.prevent_default();
+                        handler.call(link.href.clone());
+                    }
+                    on_follow.call(());
+                }
+            },
             Icon { glyph: link.icon, size: 20 }
             span { class: "ui-nav-name", "{link.name}" }
             if let Some(count) = link.count { span { class: "ui-nav-count", Badge { label: count } } }
@@ -162,8 +178,10 @@ pub fn TopBar(
     on_menu: EventHandler<()>,
     on_search: EventHandler<()>,
     on_action: EventHandler<ShellAction>,
+    tools: Option<Element>,
 ) -> Element {
     let connected = connection.is_connected();
+    let tools = tools.unwrap_or_else(|| rsx! { Actions { on_action, connected } });
     rsx! {
         header { class: "ui-bar",
             span { class: "ui-desktop-toggle",
@@ -204,10 +222,10 @@ pub fn TopBar(
                 Icon { glyph: Glyph::Search }
                 span { "Search" } kbd { "⌘ / Ctrl K" }
             }
-            div { class: "ui-bar-extra", Actions { on_action, connected } }
+            div { class: "ui-bar-extra", {tools.clone()} }
             details { class: "ui-bar-more", onkeydown: dismiss_menu,
                 summary { aria_label: "More actions", Icon { glyph: Glyph::More } }
-                div { class: "ui-top-menu", Actions { on_action, connected } }
+                div { class: "ui-top-menu", {tools} }
             }
         }
     }
@@ -232,6 +250,7 @@ pub fn AppShell(
     #[props(default)] editor: bool,
     #[props(default)] initially_collapsed: bool,
     actions: Option<Element>,
+    tools: Option<Element>,
     children: Element,
 ) -> Element {
     let mut collapsed = use_signal(|| initially_collapsed);
@@ -266,7 +285,7 @@ pub fn AppShell(
                 }
             }
             div { class: "ui-workspace",
-                TopBar { key: "{route}", scope, connection, ancestors, current: title.clone(), collapsed: collapsed(),
+                TopBar { key: "{route}", scope, connection, ancestors, current: title.clone(), collapsed: collapsed(), tools,
                     on_collapse: move |_| collapsed.toggle(), on_menu: move |_| menu.set(true),
                     on_search: move |_| palette.set(true), on_action }
                 main { class: "ui-main", "data-editor": "{editor}",

@@ -25,6 +25,84 @@ proxy differs from the listener. Serve Studio and the API on the same origin.
 The host ignores forwarding headers for login throttling. With `--json`,
 the readiness line contains the bound port and a TLS boolean.
 
+## Open Studio
+
+From the repository root, build the bundle, bootstrap the owner **once**
+while the control process is stopped, then start the host.
+
+```sh
+cargo xtask studio
+cargo run -p atoll -- auth bootstrap
+cargo run -p atoll -- api serve --origin http://localhost:8080
+```
+
+Open [Studio on localhost](http://localhost:8080/) and sign in with the
+default handle `owner` and the password you entered at the hidden prompt.
+For an existing installation skip bootstrap. To isolate a test installation,
+pass the same `--data-dir` to bootstrap and serve. The sign-in page always
+includes first-run instructions. The anonymous API does not expose whether an
+owner exists. Account creation stays outside Studio.
+
+The [Rust builder](../../xtask/src/studio.rs) checks the token
+projection and builds `atoll-studio` for `wasm32-unknown-unknown` in release
+mode. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
+into `~/.cargo/bin` when needed. The generated self-starting ES module,
+interpreter modules, CSS and WASM have content-hashed filenames. No separate
+JavaScript runtime or development server is needed.
+
+The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
+working directory at startup. Rebuild and restart after changes. Pass
+`--studio-dir <directory>` to load a different bundle. With no default bundle
+the development host continues to serve the API alone. For a self-contained
+executable, build in this order and distribute the resulting `atoll` binary.
+
+```sh
+cargo xtask studio
+cargo build --locked --release -p atoll --features embed-studio
+```
+
+An embedded host serves its compiled assets from any working directory.
+An explicit `--studio-dir` overrides them. Use the same `atoll api serve`
+arguments as above. Serve the root, route links, assets and `/v1` on the
+configured origin. Allow WebSocket upgrades through any terminating proxy.
+The host sends a revalidating index, immutable hashed assets and a policy
+allowing same-origin scripts and WebAssembly compilation without inline
+scripts or JavaScript string evaluation.
+
+### Verify the live view
+
+1. On **Overview**, check control uptime, build, operation count, stream
+   status and the UTC update time. The activity table shows committed
+   operations by outbox cursor, including replay. It keeps 50 rows and
+   follows up to eight authorized mutations at once, listed above the table.
+2. Pause updates. In **Operations**, choose `role.create` on a disposable
+   installation. Supply a new role name and a JSON array of grants such as
+   `["system.read"]`. Try **Dry run**, then **Plan change**. Inspect the
+   network, environment (the current API host), resources, effects, expiry
+   and digest. Cancel to leave the store unchanged, or explicitly apply to
+   create the role. Return to Overview and resume to see the committed row.
+3. Stop the host. Once refresh or reconnect fails, the last confirmed
+   readings stay visible with a stale indication. Restart the same host
+   and retry. A revoked or expired session returns to sign-in.
+4. Use **This installation** to select a known network ID. This requests
+   a new scoped catalog, discards pending reviews and reopens subscriptions.
+   The route carries only the operation name and optional network ID.
+   Player queries require an exact network scope and the appropriate grants.
+   With both `player.lookup` and `player.sessions`, look up a player by
+   current name. Studio follows the returned reference, refreshing the last
+   confirmed session every 15 seconds until you pause or leave Overview.
+   The current registry has no network directory, aggregate player count,
+   server groups or tick samples. Studio leaves those readings unavailable.
+5. Check keyboard navigation, the command palette, light and dark themes,
+   reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
+   session on the host. Reload to verify that the cookie no longer grants
+   access.
+
+Run `cargo test -p atoll --features embed-studio --test studio` after
+building the bundle to exercise both serving paths on a temporary listener,
+including the browser login exchange. The default test uses a small fixture
+for directory serving so native tests can run before a browser build.
+
 ## Authenticate
 
 Use one identity per request. A delegated API credential goes in the

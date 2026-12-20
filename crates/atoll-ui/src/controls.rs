@@ -88,11 +88,15 @@ pub fn Button(
     let square = icon_only && icon.is_some();
     let mut tooltip_dismissed = use_signal(|| false);
     let mut activated_width = use_signal(|| None::<String>);
-    let held_width = if busy && !square {
-        activated_width()
-    } else {
-        None
-    };
+    // A namespaced property uses CSSOM under a strict CSP. Omit the
+    // attribute entirely until a pending button has a measured width.
+    let mut sizing = Vec::new();
+    if busy
+        && !square
+        && let Some(width) = activated_width()
+    {
+        sizing.push(Attribute::new("inline-size", width, Some("style"), false));
+    }
     let name = pending.as_deref().unwrap_or(&label);
     let leading = if busy {
         Some(Glyph::Clock)
@@ -110,7 +114,6 @@ pub fn Button(
             "data-variant": variant.token(),
             "data-square": square.then_some("true"),
             "data-tip-dismissed": (square && tooltip_dismissed()).then_some("true"),
-            style: held_width,
             disabled,
             aria_label: square.then_some(name),
             aria_pressed: pressed.map(|v| v.to_string()),
@@ -139,6 +142,7 @@ pub fn Button(
                     tooltip_dismissed.set(true);
                 }
             },
+            ..sizing,
             if let Some(glyph) = leading { Icon { glyph } }
             if !square {
                 span { class: "ui-btn-text",
@@ -167,7 +171,7 @@ fn button_width(_event: &MouseEvent) -> Option<String> {
             .ok()?;
         let button = target.closest("button").ok()??;
         let width = button.get_bounding_client_rect().width();
-        Some(format!("inline-size:{width}px"))
+        Some(format!("{width}px"))
     }
     #[cfg(not(target_arch = "wasm32"))]
     None

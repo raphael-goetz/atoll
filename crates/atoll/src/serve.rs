@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::net::TcpListener;
 use url::Url;
 
-use crate::{bootstrap, invalid};
+use crate::{bootstrap, invalid, studio};
 
 pub(super) fn command() -> Command {
     Command::new("api")
@@ -34,6 +34,10 @@ pub(super) fn command() -> Command {
                         .value_parser(value_parser!(SocketAddr)),
                 )
                 .arg(arg!(--origin <ORIGIN> "Trusted browser origin (defaults to the listener origin)"))
+                .arg(
+                    arg!(--"studio-dir" <PATH> "Serve this Studio bundle instead of the embedded bundle or target/studio")
+                        .value_parser(value_parser!(PathBuf)),
+                )
                 .arg(
                     arg!(--"tls-cert" <PATH> "PEM certificate chain")
                         .value_parser(value_parser!(PathBuf))
@@ -109,10 +113,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
             .map_or(&format!("{scheme}://{address}"), String::as_str),
         tls.is_some(),
     )?;
-    let service = Api::new(registry, bootstrap::open_store(args)?)
-        .with_origin(browser_origin)
-        .router()
-        .into_make_service_with_connect_info::<SocketAddr>();
+    let service = studio::router(
+        Api::new(registry, bootstrap::open_store(args)?),
+        browser_origin,
+        args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path),
+    )?
+    .into_make_service_with_connect_info::<SocketAddr>();
     // Let launchers discover a kernel-assigned port without parsing log output.
     {
         let mut out = io::stdout().lock();
