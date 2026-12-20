@@ -189,6 +189,7 @@ const FAMILIES: &[Family] = &[
         Glyph::Terminal,
         PanesGallery,
     ),
+    Family("comms", "Support & moderation", Glyph::Shield, CommsGallery),
     Family("sections", "Page sections", Glyph::Map, SectionsGallery),
     Family("icons", "Icon set", Glyph::Box, IconGallery),
 ];
