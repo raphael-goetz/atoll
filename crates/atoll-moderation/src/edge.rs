@@ -22,9 +22,12 @@ use crate::{
 };
 
 const PROGRESS: Table<NetworkId, Progress> = Table::new("moderation.edge.progress", 1);
-const SUBJECT: Table<(NetworkId, u64), PlayerRef> = Table::new("moderation.edge.subject", 1);
-const POLICY: Table<(NetworkId, PlayerRef), Projection> = Table::new("moderation.edge.policy", 1);
-const DELIVERED: Table<(NetworkId, SanctionId), ()> = Table::new("moderation.edge.delivered", 1);
+pub(crate) const SUBJECT: Table<(NetworkId, u64), PlayerRef> =
+    Table::new("moderation.edge.subject", 1);
+pub(crate) const POLICY: Table<(NetworkId, PlayerRef), Projection> =
+    Table::new("moderation.edge.policy", 1);
+pub(crate) const DELIVERED: Table<(NetworkId, SanctionId), ()> =
+    Table::new("moderation.edge.delivered", 1);
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 struct Progress {
@@ -32,6 +35,8 @@ struct Progress {
     required: u64,
     verified_at: Option<Timestamp>,
     subjects: u64,
+    #[serde(default)]
+    retired: u64,
 }
 
 /// Whether the last durable view is caught up and fresh.
@@ -75,7 +80,7 @@ impl EdgeCache {
     /// Reopen a dedicated local store. A restart cannot extend freshness or
     /// claim synchronization without a fresh authority read.
     pub fn open(store: Store, network: NetworkId, freshness: Duration) -> Result<Self, ApiError> {
-        let (version, progress, policies) = store.read(|tx| {
+        let (version, progress, policies, consumed) = store.write(|tx| {
             let (version, progress) = tx
                 .get(PROGRESS, &network)?
                 .map(|r| (r.version, r.value))
@@ -86,9 +91,27 @@ impl EdgeCache {
                 let entry = tx.get(POLICY, &(network, subject))?.ok_or_else(gap)?.value;
                 policies.insert(subject, entry);
             }
-            Ok((version, progress, policies))
+            validate_snapshot(&policies, progress.cursor, progress.retired)?;
+            // Older caches kept delivery claims after revocation. They can
+            // never be needed again once their projection has been replaced.
+            let live = notices(policies.values());
+            let mut consumed = BTreeSet::new();
+            let mut stale = Vec::new();
+            tx.visit(DELIVERED, |(owner, id), _| {
+                if owner == network {
+                    if live.contains(&id) {
+                        consumed.insert(id);
+                    } else {
+                        stale.push(id);
+                    }
+                }
+                Ok(())
+            })?;
+            for id in stale {
+                tx.delete(DELIVERED, &(network, id), None)?;
+            }
+            Ok((version, progress, policies, consumed))
         })?;
-        validate_snapshot(&policies, progress.cursor)?;
         let mut edge = Self {
             store,
             network,
@@ -98,7 +121,7 @@ impl EdgeCache {
             connected: false,
             policies: BTreeMap::new(),
             ranges: BTreeMap::new(),
-            consumed: BTreeSet::new(),
+            consumed,
         };
         edge.update_index(policies);
         Ok(edge)
@@ -133,18 +156,25 @@ impl EdgeCache {
         }
     }
 
-    /// Install a complete view, rejecting rollback or a missing subject.
+    /// Install a complete view, rejecting rollback or an unaccounted absence.
     /// Successful installation is durable before any in-memory policy changes.
     pub fn install(&mut self, snapshot: Snapshot) -> Result<(), ApiError> {
         if snapshot.network != self.network || snapshot.head < self.progress.required {
             return Err(gap());
         }
+        let mut missing = 0u64;
         if self.policies.iter().any(|(subject, old)| {
-            snapshot.policies.get(subject).is_none_or(|new| {
+            if let Some(new) = snapshot.policies.get(subject) {
                 new.revision < old.revision
                     || (new.revision == old.revision && new.restrictions != old.restrictions)
-            })
-        }) || validate_snapshot(&snapshot.policies, snapshot.head).is_err()
+            } else {
+                // The old view was already checked against its cursor.
+                missing += old.revision;
+                false
+            }
+        }) || snapshot.retired < self.progress.retired
+            || (missing != 0 && snapshot.retired - self.progress.retired <= missing)
+            || validate_snapshot(&snapshot.policies, snapshot.head, snapshot.retired).is_err()
         {
             // Even a broken transfer tells us a later committed view exists.
             return self.record_gap(snapshot.head);
@@ -154,6 +184,7 @@ impl EdgeCache {
             snapshot.head,
             snapshot.head,
             Some(snapshot.as_of),
+            Some(snapshot.retired),
         )
     }
 
@@ -194,12 +225,12 @@ impl EdgeCache {
         if cursor == self.cursor() && cursor < page.head {
             return self.record_gap(page.head);
         }
-        self.commit(updates, cursor, page.head, Some(page.as_of))
+        self.commit(updates, cursor, page.head, Some(page.as_of), None)
     }
 
     fn record_gap(&mut self, head: u64) -> Result<(), ApiError> {
         self.connected = false;
-        self.commit(BTreeMap::new(), self.cursor(), head, None)?;
+        self.commit(BTreeMap::new(), self.cursor(), head, None, None)?;
         Err(gap())
     }
 
@@ -236,6 +267,7 @@ impl EdgeCache {
         cursor: u64,
         head: u64,
         as_of: Option<Timestamp>,
+        replacement: Option<u64>,
     ) -> Result<(), ApiError> {
         let network = self.network;
         // Even a failed local write leaves evidence that a newer policy
@@ -244,14 +276,40 @@ impl EdgeCache {
         self.progress.required = self.progress.required.max(head);
         let mut next = self.progress;
         next.cursor = cursor;
+        let mut obsolete = if let Some(retired) = replacement {
+            next.subjects = 0;
+            next.retired = retired;
+            self.consumed.clone()
+        } else {
+            notices(
+                updates
+                    .keys()
+                    .filter_map(|subject| self.policies.get(subject)),
+            )
+        };
+        for id in notices(updates.values()) {
+            obsolete.remove(&id);
+        }
         let caught_up = cursor == next.required && as_of.is_some();
         if caught_up {
             next.verified_at = next.verified_at.max(as_of);
         }
         let version = self.store.write(|tx| {
+            if replacement.is_some() {
+                for subject in self.policies.keys().filter(|s| !updates.contains_key(s)) {
+                    tx.delete(POLICY, &(network, *subject), None)?;
+                }
+                for index in updates.len() as u64..self.progress.subjects {
+                    tx.delete(SUBJECT, &(network, index), None)?;
+                }
+            }
+            for &id in &obsolete {
+                tx.delete(DELIVERED, &(network, id), None)?;
+            }
             for (&subject, projection) in &updates {
-                if !self.policies.contains_key(&subject) {
-                    tx.put(SUBJECT, &(network, next.subjects), &subject, Some(0))?;
+                if replacement.is_some() || !self.policies.contains_key(&subject) {
+                    let expected = replacement.is_none().then_some(0);
+                    tx.put(SUBJECT, &(network, next.subjects), &subject, expected)?;
                     next.subjects = next.subjects.checked_add(1).ok_or_else(gap)?;
                 }
                 tx.put(POLICY, &(network, subject), projection, None)?;
@@ -261,6 +319,13 @@ impl EdgeCache {
         self.progress = next;
         self.version = version;
         self.connected = caught_up;
+        for id in obsolete {
+            self.consumed.remove(&id);
+        }
+        if replacement.is_some() {
+            self.policies.clear();
+            self.ranges.clear();
+        }
         self.update_index(updates);
         Ok(())
     }
@@ -360,11 +425,20 @@ impl EdgeCache {
     }
 }
 
+fn notices<'a>(policies: impl Iterator<Item = &'a Projection>) -> BTreeSet<SanctionId> {
+    policies
+        .flat_map(|projection| &projection.restrictions)
+        .filter(|r| matches!(r.kind, SanctionKind::Warn | SanctionKind::Kick { .. }))
+        .map(|r| r.id)
+        .collect()
+}
+
 fn validate_snapshot(
     policies: &BTreeMap<PlayerRef, Projection>,
     head: u64,
+    retired: u64,
 ) -> Result<(), ApiError> {
-    let mut total = 0u64;
+    let mut total = retired;
     for (subject, projection) in policies {
         if projection.revision == 0
             || projection
@@ -376,7 +450,7 @@ fn validate_snapshot(
         }
         total = total.checked_add(projection.revision).ok_or_else(gap)?;
     }
-    // Each authority commit advances exactly one subject by one revision.
+    // Every cursor represents a live revision, a retired revision or a reset.
     if total != head {
         return Err(gap());
     }

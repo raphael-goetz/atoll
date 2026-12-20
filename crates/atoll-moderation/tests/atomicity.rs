@@ -36,6 +36,18 @@ impl<T> FailAfter<'_, T> {
 }
 
 impl<T: ReadTransaction> ReadTransaction for FailAfter<'_, T> {
+    fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        visit: impl FnMut(K::Owned, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        K::Owned: DeserializeOwned,
+    {
+        // Like get, a scan stages no writes and consumes no fault slot.
+        self.tx.visit(table, visit)
+    }
+
     fn outbox_tail(&self) -> Result<u64> {
         self.tx.outbox_tail()
     }
@@ -79,6 +91,24 @@ impl<T: WriteTransaction> WriteTransaction for FailAfter<'_, T> {
         let sequence = self.tx.append(topic, payload)?;
         self.staged(sequence)
     }
+}
+
+#[test]
+fn visits_see_staged_writes_and_leave_the_fault_counter_unchanged() -> Result<()> {
+    const ROWS: Table<u64, u64> = Table::new("test.staged", 1);
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    store.write(|tx| {
+        let mut fault = FailAfter { tx, remaining: 2 };
+        fault.put(ROWS, &1, &7, Some(0))?;
+        let rows = fault.scan(ROWS)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].0, rows[0].1.value), (1, 7));
+        let rejected = fault.visit(ROWS, |_, _| Err(Error::Exhausted));
+        assert!(matches!(rejected, Err(Error::Exhausted)));
+        assert_eq!(fault.remaining, 1);
+        Ok(())
+    })
 }
 
 #[test]

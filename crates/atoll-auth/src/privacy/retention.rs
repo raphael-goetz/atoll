@@ -13,7 +13,7 @@ use atoll_types::{ApiError, OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Registry, files, unavailable};
+use super::{Registry, files, sanctions, unavailable};
 use crate::{audit, invalid, preview};
 
 const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
@@ -111,6 +111,35 @@ impl Retention {
                 None => Disposition::Ordinary,
             },
         )
+    }
+
+    pub(super) fn grounds(
+        &self,
+        source: &str,
+        record: &impl Serialize,
+    ) -> Result<Option<Grounds>, ApiError> {
+        Ok(self
+            .holds
+            .get(&(source.to_owned(), key(record)?.to_string()))
+            .filter(|hold| hold.active(self.now))
+            .map(|hold| hold.exception.reason))
+    }
+
+    // A shortened or revoked restriction can end before the original
+    // exception deadline. Finish the review alongside the owner's deletion.
+    pub(super) fn complete(
+        &self,
+        tx: &mut WriteTx,
+        source: &str,
+        record: &impl Serialize,
+    ) -> Result<(), ApiError> {
+        if !self.holds.is_empty() {
+            let index = (source.to_owned(), key(record)?.to_string());
+            if self.holds.contains_key(&index) {
+                tx.delete(HOLDS, &index, None)?;
+            }
+        }
+        Ok(())
     }
 
     /// Defer an eligible deletion, recording grounds and a mandatory review.
@@ -216,7 +245,19 @@ pub(super) fn review(
             }
             json!(version)
         }
-        Change::Release { id } => json!([version, hold(tx, *id, now)?.1.version]),
+        Change::Release { id } => {
+            let (index, current) = hold(tx, *id, now)?;
+            if index.0 == sanctions::NAME
+                && atoll_moderation::privacy::requires_enforcement(tx, now, |decision| {
+                    Ok(key(&sanctions::enforcement(decision))?.to_string() == index.1)
+                })?
+            {
+                return Err(invalid(
+                    "End the restriction before releasing its enforcement hold",
+                ));
+            }
+            json!([version, current.version])
+        }
         Change::Renew { id, review_at, .. } => {
             let (_, current) = hold(tx, *id, now)?;
             if *review_at <= now

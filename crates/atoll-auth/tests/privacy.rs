@@ -13,13 +13,15 @@ use atoll_auth::{
     registry,
 };
 use atoll_kraken::{DraftId, Kraken, ReviewDecision};
+use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
     AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
     jobs::{Job, JobRef, State},
 };
 use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store};
 use atoll_types::{
-    ApiError, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
+    ApiError, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
+    moderation::{Check, CheckContext, Explanation},
     players::{Destination, PlayerRef, Profile},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -171,6 +173,19 @@ fn apply(plan: &Plan, input: Value) -> Call {
     }
 }
 
+fn unpack(bytes: &[u8]) -> (Value, String) {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(zip.len(), 2);
+    let data = serde_json::from_reader(zip.by_name("data.json").unwrap()).unwrap();
+    let mut readme = String::new();
+    zip.by_name("README.txt")
+        .unwrap()
+        .read_to_string(&mut readme)
+        .unwrap();
+    assert!(!readme.trim().is_empty());
+    (data, readme)
+}
+
 struct Fixture {
     owner: Issued,
     owner_password: String,
@@ -310,15 +325,7 @@ impl Fixture {
         let blobs = host.store.blobs();
         blobs.private_exports().unwrap().verify(id).unwrap();
         assert!(blobs.get(id).is_err());
-        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(zip.len(), 2);
-        let data: Value = serde_json::from_reader(zip.by_name("data.json").unwrap()).unwrap();
-        let mut readme = String::new();
-        zip.by_name("README.txt")
-            .unwrap()
-            .read_to_string(&mut readme)
-            .unwrap();
-        assert!(!readme.trim().is_empty());
+        let (data, readme) = unpack(&bytes);
         assert_eq!(data["locale"], locale);
         let sections = &data["sections"];
         assert!(
@@ -383,6 +390,181 @@ impl Fixture {
         }
         readme
     }
+}
+
+#[tokio::test]
+async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let staff = host.staff(&f.owner, Some(network));
+    let admin = host.staff(&f.owner, None);
+    let player = host.linked(&f.account, network);
+    let policy = NetworkPolicy {
+        staff: [(f.owner.account_id, RoleLimits::network(2, 3600))].into(),
+        bindings: [(f.other, f.owner.account_id)].into(),
+    };
+    host.store
+        .write(|tx| Ok(configure(tx, network, &policy, 0)?))
+        .unwrap();
+    let case = CaseId::generate();
+    let unrelated = PlayerRef::generate();
+    let start = Timestamp::now();
+    let end = start.checked_add(Duration::from_secs(600)).unwrap();
+    for (subject, kind, case_id, expires_at) in [
+        (f.reference, "ban", case, Some(end)),
+        (unrelated, "warn", CaseId::generate(), None),
+    ] {
+        host.change(
+            &staff,
+            "sanction.issue",
+            json!({
+                "subject": subject, "expected_revision": 0, "kind": kind, "scope": "network",
+                "case_id": case_id, "starts_at": start, "expires_at": expires_at,
+                "explanation": Explanation::plain("private-explanation"),
+                "reason": "staff-rationale"
+            }),
+        )
+        .await;
+    }
+    let other = json!({"subject": unrelated});
+    let original = host
+        .read(&staff, "sanction.list", other.clone())
+        .await
+        .unwrap();
+    assert_eq!(original["items"][0]["original"]["kind"], "warn");
+    let job: JobRef =
+        serde_json::from_value(host.change(&player, "privacy.export", json!({})).await).unwrap();
+    host.finish(&player, job).await;
+    let download = host
+        .read(&player, "privacy.download", json!(job))
+        .await
+        .unwrap();
+    let bytes = STANDARD
+        .decode(download["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let (data, readme) = unpack(&bytes);
+    let rows = data["sections"]["sanctions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "ban");
+    for field in [
+        "issuer",
+        "requested_by",
+        "confirmed_by",
+        "reason",
+        "explanation",
+        "case_id",
+        "address",
+        "address_exemptions",
+    ] {
+        assert!(rows[0].get(field).is_none());
+    }
+    let encoded = data.to_string();
+    for marker in [
+        "private-explanation",
+        "staff-rationale",
+        &case.to_string(),
+        &unrelated.to_string(),
+        &f.owner.account_id.to_string(),
+    ] {
+        assert!(!encoded.contains(marker) && !readme.contains(marker));
+    }
+
+    let request = json!({"reference": f.reference, "reason": "subject_request"});
+    let erase: JobRef =
+        serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
+    host.finish(&staff, erase).await;
+    assert!(host.auth.player_context(&f.game).is_err());
+    assert!(
+        host.read(&staff, "player.lookup", json!({"name":"OwnProfile"}))
+            .await
+            .is_err()
+    );
+    let report = host
+        .read(&admin, "privacy.retention.preview", json!({}))
+        .await
+        .unwrap();
+    let holds: Vec<_> = report["protected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|hold| hold["source"] == "sanctions")
+        .collect();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0]["reason"], "active_case");
+    assert_eq!(holds[0]["until"], json!(end));
+    let review: Timestamp = serde_json::from_value(holds[0]["review_at"].clone()).unwrap();
+    assert!(Timestamp::now() < review && review <= end);
+    let release = json!({"release": {"id": holds[0]["id"]}});
+    assert!(matches!(
+        host.plan(&admin, "privacy.retention.change", &release).await,
+        Err(error) if error.code == ErrorCode::InvalidInput
+    ));
+
+    let before_expiry = end.checked_sub(Duration::from_secs(120)).unwrap();
+    host.registry
+        .run_maintenance(&host.store, before_expiry)
+        .unwrap();
+    // A verified return under a new name must still resolve to the protected
+    // enforcement identity, even after the former profile and links are gone.
+    host.auth
+        .player_login(
+            f.game.subject(),
+            Profile {
+                name: "Returning".into(),
+                skin: None,
+            },
+            f.game.session().destination.clone(),
+        )
+        .unwrap();
+    let returned = host
+        .read(&staff, "player.lookup", json!({"name":"Returning"}))
+        .await
+        .unwrap();
+    assert_eq!(returned, json!(f.reference));
+    let check = json!({"context": CheckContext::new(f.reference, Check::Login)});
+    let denial = host
+        .read(&staff, "sanction.preview", check.clone())
+        .await
+        .unwrap();
+    assert_eq!(denial["allowed"], false);
+    assert_eq!(denial["effects"][0]["kind"], "ban");
+    let subject = json!({"subject": f.reference});
+    let held = host
+        .read(&staff, "sanction.list", subject.clone())
+        .await
+        .unwrap();
+    assert_eq!(held["items"][0]["original"]["kind"], "ban");
+
+    host.registry.run_maintenance(&host.store, end).unwrap();
+    let after = host.read(&staff, "sanction.list", subject).await.unwrap();
+    assert_eq!(after["items"], json!([]));
+    assert_eq!(
+        host.read(&staff, "player.lookup", json!({"name":"Returning"}))
+            .await
+            .unwrap(),
+        returned
+    );
+    assert_eq!(
+        host.read(&staff, "sanction.preview", check).await.unwrap()["allowed"],
+        true
+    );
+    assert_eq!(
+        host.read(&staff, "sanction.list", other).await.unwrap(),
+        original
+    );
+    let report = host
+        .read(&admin, "privacy.retention.preview", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        !report["protected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hold| hold["source"] == "sanctions")
+    );
 }
 
 #[tokio::test]

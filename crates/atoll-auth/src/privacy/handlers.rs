@@ -135,6 +135,7 @@ pub(super) fn builtins() -> Vec<Source> {
             retain: |tx, limits| agent::privacy::retain(tx, limits.now),
         },
         audit_source(),
+        super::sanctions::source(),
         Source {
             name: "kraken",
             tables: atoll_kraken::privacy::TABLES,

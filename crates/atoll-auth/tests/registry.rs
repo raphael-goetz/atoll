@@ -945,7 +945,17 @@ async fn delegated_map_changes_respect_scope_and_live_agent_policy() {
         .map(|d| d.name)
         .filter(|name| name.starts_with("map."))
         .collect();
-    assert_eq!(visible, ["map.list", "map.metadata"]);
+    assert_eq!(
+        visible,
+        [
+            "map.candidate.get",
+            "map.list",
+            "map.metadata",
+            "map.metadata.validate",
+            "map.release.get",
+            "map.release.list",
+        ]
+    );
     let denied = f.plan(&reader, "map.rename", &rename).await;
     assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
     let view = f

@@ -11,6 +11,8 @@ use atoll_types::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod privacy;
+
 const TOPIC: &str = "moderation.policy.changed";
 const HEAD: Table<NetworkId, u64> = Table::new("moderation.head", 1);
 const SUBJECT_COUNT: Table<NetworkId, u64> = Table::new("moderation.subject_count", 1);
@@ -62,6 +64,10 @@ pub struct Snapshot {
     pub network: NetworkId,
     /// Resume strictly after this cursor.
     pub head: u64,
+    /// Revisions and reset cursors retired by privacy compaction. No subject
+    /// identifiers are needed to verify the remaining projection counts.
+    #[serde(default)]
+    pub retired: u64,
     /// Start of the authority read.
     pub as_of: Timestamp,
     /// Includes the last revision even for players without active restrictions.
@@ -229,6 +235,7 @@ impl Feed {
             Ok(Snapshot {
                 network,
                 head: head(tx, network)?,
+                retired: privacy::compaction(tx, network)?.retired,
                 as_of,
                 policies,
             })
@@ -236,7 +243,9 @@ impl Feed {
     }
 
     /// Fetch at most 128 changes strictly after a persisted cursor. Poll this
-    /// on idle connections before the edge's freshness deadline.
+    /// on idle connections before the edge's freshness deadline. A cursor
+    /// predating privacy compaction returns [ErrorCode::Conflict]. Install a
+    /// fresh [Self::snapshot] before resuming delivery.
     pub fn deltas(&self, after: u64) -> Result<Page, ApiError> {
         Ok(self.read_page(after)?.0)
     }
@@ -288,6 +297,7 @@ pub struct Subscription {
 
 impl Subscription {
     /// Wait for a nonempty page. Cancelling the wait does not skip changes.
+    /// On [ErrorCode::Conflict], reconcile and subscribe at the new cursor.
     /// The outbox tail and page share a snapshot, closing the read/listen race.
     pub async fn recv(&mut self) -> Result<Page, ApiError> {
         loop {
@@ -357,6 +367,172 @@ mod tests {
             publish(tx, network, term.subject, 1, vec![term])?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn erasure_replaces_durable_edges_without_replaying_forgotten_subjects() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let network = NetworkId::generate();
+        let store = Store::open(dir.path())?;
+        let feed = Feed::new(store.clone(), network);
+        let local = Store::open(dir.path().join("edge"))?;
+        let mut edge = EdgeCache::open(local.clone(), network, WINDOW)?;
+        let erased = PlayerRef::generate();
+        let other = PlayerRef::generate();
+        let notice = term(erased, SanctionKind::Warn);
+        let notice_id = notice.id;
+        let mut ban = term(other, SanctionKind::Ban);
+        ban.address = Some(AddressRange {
+            ipv6: false,
+            prefix: 24,
+            token: [24; 32],
+        });
+        ban.address_exemptions.insert(erased);
+        issue(&store, network, notice)?;
+        issue(&store, network, ban)?;
+        let old = feed.snapshot()?;
+        let stale_page = feed.deltas(0)?;
+        edge.install(old.clone())?;
+        let live = CheckContext::new(erased, Check::Live);
+        assert_eq!(edge.check(&live, Timestamp::now())?.policy.effects.len(), 1);
+        let claim = (network, notice_id);
+        assert!(
+            local
+                .read(|tx| tx.get(crate::edge::DELIVERED, &claim))?
+                .is_some()
+        );
+
+        let purge = |tx: &mut atoll_store::WriteTx| {
+            privacy::purge(tx, network, &[notice_id].into(), &[erased].into())
+        };
+        let aborted = store.write(|tx| {
+            purge(tx)?;
+            Err::<(), _>(gap().into())
+        });
+        assert!(aborted.is_err());
+        assert_eq!(feed.snapshot()?.head, old.head);
+        assert_eq!(feed.deltas(0)?.changes.len(), 2);
+        store.write(|tx| Ok(purge(tx)?))?;
+        let reset = feed.snapshot()?;
+        assert_eq!(reset.policies.len(), 1);
+        assert_eq!(reset.policies[&other].revision, 2);
+        assert!(
+            reset.policies[&other].restrictions[0]
+                .address_exemptions
+                .is_empty()
+        );
+        assert!(feed.deltas(0).is_err());
+        assert!(feed.deltas(old.head).is_err());
+        assert!(store.read(|tx| tx.scan(JOURNAL))?.is_empty());
+        store.write(|tx| Ok(purge(tx)?))?;
+        assert_eq!(feed.snapshot()?.head, reset.head);
+
+        // Reset metadata cannot authorize dropping a still-live ban.
+        let mut incomplete = reset.clone();
+        incomplete.policies.remove(&other);
+        assert!(edge.install(incomplete).is_err());
+        edge.reconcile(&feed)?;
+        assert_eq!(edge.cursor(), reset.head);
+        assert!(edge.install(old).is_err());
+        edge.apply(stale_page.clone())?;
+        let login = CheckContext::new(other, Check::Login);
+        assert!(!edge.check(&login, Timestamp::now())?.policy.allowed);
+        drop(edge);
+        local.read(|tx| {
+            assert!(tx.get(crate::edge::DELIVERED, &claim)?.is_none());
+            assert!(tx.get(crate::edge::POLICY, &(network, erased))?.is_none());
+            assert_eq!(tx.scan(crate::edge::SUBJECT)?.len(), 1);
+            assert_eq!(
+                tx.get(crate::edge::SUBJECT, &(network, 0))?.unwrap().value,
+                other
+            );
+            Ok(())
+        })?;
+        drop(local);
+        let mut edge = EdgeCache::open(Store::open(dir.path().join("edge"))?, network, WINDOW)?;
+        edge.apply(stale_page)?;
+        assert!(
+            edge.check(&live, Timestamp::now())?
+                .policy
+                .effects
+                .is_empty()
+        );
+        assert!(!edge.check(&login, Timestamp::now())?.policy.allowed);
+        let next = PlayerRef::generate();
+        issue(&store, network, term(next, SanctionKind::Ban))?;
+        edge.apply(feed.deltas(reset.head)?)?;
+        assert_eq!(edge.cursor(), reset.head + 1);
+        assert_eq!(feed.snapshot()?.policies.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_retention_scrubs_replay_but_keeps_live_revision_fences() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let network = NetworkId::generate();
+        let store = Store::open(dir.path())?;
+        let feed = Feed::new(store.clone(), network);
+        let player = PlayerRef::generate();
+        let exempt = PlayerRef::generate();
+        let notice = term(player, SanctionKind::Warn);
+        let mut ban = term(player, SanctionKind::Ban);
+        let now = Timestamp::now();
+        ban.starts_at = now.checked_add(WINDOW).unwrap();
+        let expiry = ban.starts_at.checked_add(WINDOW).unwrap();
+        ban.expires_at = Some(expiry);
+        ban.address = Some(AddressRange {
+            ipv6: false,
+            prefix: 16,
+            token: [16; 32],
+        });
+        ban.address_exemptions.insert(exempt);
+        let standing = |at| store.read(|tx| Ok(privacy::has_restriction(tx, network, player, at)?));
+        issue(&store, network, notice.clone())?;
+        assert!(!standing(now)?);
+        store.write(|tx| {
+            publish(tx, network, player, 2, vec![notice.clone(), ban.clone()])?;
+            Ok(())
+        })?;
+        assert!(standing(now)?);
+        assert!(!standing(expiry)?);
+        let local = Store::open(dir.path().join("edge"))?;
+        let mut edge = EdgeCache::open(local.clone(), network, WINDOW)?;
+        edge.reconcile(&feed)?;
+        let live = CheckContext::new(player, Check::Live);
+        assert_eq!(edge.check(&live, now)?.policy.effects.len(), 1);
+        store.write(|tx| {
+            privacy::purge(tx, network, &[notice.id].into(), &[exempt, player].into())?;
+            Ok(())
+        })?;
+        let replay = feed.deltas(0)?;
+        assert_eq!(replay.changes.len(), 3);
+        assert!(replay.changes[0].projection.restrictions.is_empty());
+        for change in &replay.changes[1..] {
+            let terms = &change.projection.restrictions;
+            assert_eq!(terms.len(), 1);
+            assert_eq!(terms[0].id, ban.id);
+            assert!(terms[0].address_exemptions.is_empty());
+        }
+        edge.apply(replay)?;
+        assert_eq!(edge.cursor(), 3);
+        assert!(local.read(|tx| tx.scan(crate::edge::DELIVERED))?.is_empty());
+        assert!(!edge.check(&live, ban.starts_at)?.policy.allowed);
+        store.write(|tx| {
+            privacy::purge(tx, network, &[ban.id].into(), &BTreeSet::new())?;
+            Ok(())
+        })?;
+        edge.reconcile(&feed)?;
+        assert!(edge.check(&live, ban.starts_at)?.policy.allowed);
+        let last = feed.snapshot()?;
+        assert_eq!(last.retired, 0);
+        assert_eq!(last.policies[&player].revision, 4);
+        assert!(last.policies[&player].restrictions.is_empty());
+        assert!(
+            store
+                .read(|tx| Ok(restrictions(tx, network, exempt)?))?
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[tokio::test]

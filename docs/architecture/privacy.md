@@ -2,8 +2,8 @@
 
 Step 90A uses the existing operation registry, embedded database and job runner.
 The control host installs the checked inventory in `atoll_auth::registry()`.
-The implementation lives in `crates/atoll-auth/src/privacy/` while the moderation
-domain is being built. The public operation contracts live in
+The registry lives in `crates/atoll-auth/src/privacy/`. Domain owners provide
+their own storage handlers. The public operation contracts live in
 `crates/atoll-ops/src/privacy.rs`. See [the security decision](../adr/0013-security-and-privacy.md),
 [MD-046–050](../requirements/moderation.md) and [PL-025–026](../requirements/platform.md).
 
@@ -89,6 +89,39 @@ the current authority before serving a restored snapshot. Full backup
 execution and restore verification belong to roadmap step 97. Restoring an
 older database alone also restores its outdated privacy state.
 
+## Sanctions and enforcement
+
+The [sanctions owner](../../crates/atoll-moderation/src/decisions/privacy.rs)
+covers network policies, decisions, issue indexes, enforcement projections,
+the journal and its edge replicas. An export includes the subject's unexpired
+actions and dates, plus any recent requester or reviewer roles of a verified
+staff account. It excludes reasons, explanations, case and actor identifiers,
+address selectors and staff exemptions. Erasure removes eligible decisions,
+withdraws directory bindings and exemptions, and replaces the erased staff
+account's attribution on other decisions with an unlinked identifier.
+
+An active or scheduled ban, mute or confinement survives erasure under an
+`active_case` exception. Review it within 30 days or by its earlier deadline.
+An open-ended restriction requires ongoing review. End the restriction via
+the moderation workflow before releasing its enforcement hold. A reduction
+or reversal brings deferred deletion forward to the next sweep after the
+restriction ends. Case owners can separately call `Retention::protect` for
+`sanctions` with the `(NetworkId, SanctionId)` key. That hold still requires
+its own release or expiry, even if the restriction ends. A closed case on
+hold retains its subject index until the final protected decision is removed.
+
+To prevent a fresh profile from bypassing a restriction, moderation keeps a
+network-scoped lookup from a digest of the verified game identity to its
+enforcement reference. Treat this lookup as personal data. A verified return
+while enforcement is required reuses the reference and consumes the lookup.
+Otherwise the sweep removes it when enforcement ends. Ordinary retention
+uses the `audit` period after the later of the last decision and effective
+end, or after the last decision for a reversal. For a warning or kick with
+no expiry, the start counts as its end. Live restrictions never age out.
+
+The authority scrubs replay data in the deletion transaction. A disconnected
+edge still has its previous copy until it [reconciles](../../crates/atoll-moderation/README.md#integrate-a-trusted-edge).
+
 ## Kraken attribution and content retention
 
 The [Kraken history guide](../development/kraken-history.md) describes the
@@ -139,7 +172,7 @@ Times are UTC. Ordinary records expire at the exact cutoff.
 | `private_messages` | 7 days | Private-channel capture, independently of collection consent |
 | `evidence` | 180 days | Preserved case evidence |
 | `staff_notes` | 90 days | Case and support notes |
-| `audit` | 365 days | Staff audit and Kraken activity |
+| `audit` | 365 days | Staff audit, ended sanctions and Kraken activity |
 | `export_hours` | 24 hours | Authenticated downloads |
 | `annotations` | 30 days | Derived model output |
 | `history` | 90 days | Closed player sessions and identity history |
@@ -170,7 +203,8 @@ free text and archive bodies out of logs, diagnostics and metric labels.
 ## Register a data owner
 
 The built-in inventory covers player tables and indexes, accounts and
-passwords, interactive and delegated credentials, audit rows, Kraken drafts,
+passwords, interactive and delegated credentials, audit rows, sanctions and
+their enforcement replicas, Kraken drafts,
 briefs, release and mutation history, rollout attribution, privacy files
 and expiry metadata, and operation
 plans, receipts and jobs. Declare each new table in the owning domain,
@@ -179,8 +213,8 @@ registration. The host can extend the inventory before it installs auth.
 
 ```rust
 let mut privacy = atoll_auth::privacy::Registry::default();
-privacy.require(sanctions::PLAYER_TABLES);
-privacy.register(sanctions::privacy_source());
+privacy.require(evidence::PLAYER_TABLES);
+privacy.register(evidence::privacy_source());
 atoll_auth::register_with_privacy(&mut operations, privacy)?;
 ```
 
@@ -202,8 +236,7 @@ owners. Use a single source for records that share a lifecycle.
 4. Add a synthetic multi-party export, interrupted job, erasure and cutoff
    test. Exercise owner-specific denials without copying real records.
 
-Sanctions should project the player's effective restrictions and protect
-required case records. Chat and support should separate private capture
+Chat and support should separate private capture
 from ordinary messages and redact other participants. Evidence should own
 its case references, preserved bytes and integrity metadata separately
 from the ordinary buffer. AI owners should remove annotations, search indexes

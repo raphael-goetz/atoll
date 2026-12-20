@@ -86,9 +86,11 @@ fn startup_requires_every_catalogued_store_and_rejects_duplicate_owners() {
     inventory.register(fixture());
     assert_eq!(inventory.check(), Err(RegistrationError::PrivacyCoverage));
 
-    let mut missing = Registry::default();
-    missing.sources.retain(|source| source.name != "kraken");
-    assert_eq!(missing.check(), Err(RegistrationError::PrivacyCoverage));
+    for owner in ["kraken", "sanctions"] {
+        let mut missing = Registry::default();
+        missing.sources.retain(|source| source.name != owner);
+        assert_eq!(missing.check(), Err(RegistrationError::PrivacyCoverage));
+    }
 }
 
 async fn administer(

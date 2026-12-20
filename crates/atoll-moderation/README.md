@@ -74,8 +74,14 @@ subject projection, network journal entry, outbox notification, redacted
 audit row and receipt together. A failed audit rolls back the decision.
 The general outbox wake-up carries only network and cursor. Treat histories,
 review plans, range tokens and enforcement storage as restricted data.
-Case workflows, retention jobs and cross-machine delivery belong to later
-integration work.
+Case workflows and cross-machine delivery belong to later integration work.
+
+The [privacy registry](../../docs/architecture/privacy.md#sanctions-and-enforcement)
+uses the [moderation owner](src/decisions/privacy.rs) for redacted exports,
+erasure, review exceptions and scheduled retention. Purged decisions leave
+empty history positions so existing pagination cursors remain valid. Once
+an erased subject has no protected decisions, their personal index can go
+away. Network positions contain no remaining link to them.
 
 ## Integrate a trusted edge
 
@@ -87,7 +93,10 @@ integration work.
    waits for a nonempty page and replays at most 128 consecutive changes.
    Each change replaces one subject's entire projection. Apply the page
    before acknowledging the durable cache cursor. If delivery fails, discard
-   the stream and restart from the cache's cursor.
+   the stream and restart from the cache's cursor. Privacy compaction can
+   invalidate a previous cursor. On a conflict, call `EdgeCache::reconcile`
+   to install a fresh snapshot, then subscribe again at `cache.cursor()`.
+   A disconnected replica purges its old copy on successful reconciliation.
 3. Reconcile periodically on idle links before the freshness deadline.
    A page includes the authority's head and observation time. An empty
    `deltas` response proves freshness only through that head. Never advance

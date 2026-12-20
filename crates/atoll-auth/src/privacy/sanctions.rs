@@ -1,0 +1,130 @@
+//! Map moderation's decision lifecycle to the installation's review queue.
+
+use atoll_moderation::privacy::{self as owner, Key, Protection};
+use atoll_ops::privacy::Grounds;
+use atoll_types::ApiError;
+use serde_json::Value;
+
+use super::{
+    Disposition, Retention, Source, Target, handlers::project_rows, retention::days, unavailable,
+};
+
+pub(super) const NAME: &str = "sanctions";
+
+fn subject(who: Target) -> owner::Subject {
+    owner::Subject {
+        network: who.subject.network,
+        player: who.subject.player,
+        reference: who.reference,
+        account: who.account,
+    }
+}
+
+// A case officer can preserve a decision independently of enforcement.
+// Neither the end of a ban nor a review of the case may release both holds.
+pub(super) fn enforcement(key: Key) -> (&'static str, Key) {
+    ("enforcement", key)
+}
+
+fn protection(limits: &Retention, key: Key) -> Result<Protection, ApiError> {
+    let case = limits.disposition(NAME, &key)?;
+    if case == Disposition::Protected {
+        return Ok(Protection::Held);
+    }
+    let binding = enforcement(key);
+    Ok(match limits.disposition(NAME, &binding)? {
+        Disposition::Ordinary if case == Disposition::Ordinary => Protection::Ordinary,
+        Disposition::Ordinary | Disposition::Purge => Protection::Pending,
+        Disposition::Protected if limits.grounds(NAME, &binding)? == Some(Grounds::ActiveCase) => {
+            Protection::Pending
+        }
+        Disposition::Protected => Protection::Held,
+    })
+}
+
+#[test]
+fn independent_case_preservation_outlives_the_enforcement_deadline() -> atoll_store::Result<()> {
+    use atoll_store::{Storage, Store};
+    use atoll_types::{NetworkId, Timestamp, moderation::SanctionId};
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let key = (NetworkId::generate(), SanctionId::generate());
+    let now = Timestamp::now();
+    let end = now.checked_add(days(1)).unwrap();
+    let review = now.checked_add(days(2)).unwrap();
+    store.write(|tx| {
+        let limits = Retention::load(tx, now)?;
+        limits.protect(
+            tx,
+            NAME,
+            &enforcement(key),
+            Grounds::ActiveCase,
+            end,
+            Some(end),
+        )?;
+        let limits = Retention::load(tx, now)?;
+        assert!(protection(&limits, key)? == Protection::Pending);
+        limits.protect(tx, NAME, &key, Grounds::ActiveCase, review, None)?;
+        let limits = Retention::load(tx, end)?;
+        assert!(protection(&limits, key)? == Protection::Held);
+        Ok(())
+    })
+}
+
+pub(super) fn source() -> Source {
+    Source {
+        name: NAME,
+        tables: owner::TABLES.as_slice(),
+        discover: |tx, who| owner::discover(tx, subject(who)),
+        export: |tx, who, limits| {
+            let rows = owner::export(
+                tx,
+                subject(who),
+                limits.now,
+                limits.cutoff(limits.policy.audit)?,
+            )?;
+            Ok((!rows.is_empty()).then_some(Value::Array(rows)))
+        },
+        redact: |_, rows| {
+            project_rows(
+                rows,
+                &["role", "kind", "starts_at", "expires_at", "decided_at"],
+            )
+        },
+        erase: |tx, who, limits, _| {
+            let outcome =
+                owner::erase(tx, subject(who), limits.now, |key| protection(limits, key))?;
+            for (key, until) in outcome.deferred {
+                let binding = enforcement(key);
+                if limits.disposition(NAME, &binding)? == Disposition::Protected {
+                    continue;
+                }
+                let next = limits.now.checked_add(days(30)).ok_or_else(unavailable)?;
+                let review = until.map_or(next, |end| end.min(next));
+                limits.protect(tx, NAME, &binding, Grounds::ActiveCase, review, until)?;
+            }
+            for key in outcome.removed {
+                limits.complete(tx, NAME, &key)?;
+                limits.complete(tx, NAME, &enforcement(key))?;
+            }
+            Ok(())
+        },
+        preview: |tx, limits| {
+            owner::preview(tx, limits.now, limits.cutoff(limits.policy.audit)?, |key| {
+                protection(limits, key)
+            })
+        },
+        retain: |tx, limits| {
+            let removed =
+                owner::retain(tx, limits.now, limits.cutoff(limits.policy.audit)?, |key| {
+                    protection(limits, key)
+                })?;
+            for key in &removed {
+                limits.complete(tx, NAME, key)?;
+                limits.complete(tx, NAME, &enforcement(*key))?;
+            }
+            Ok(removed.len())
+        },
+    }
+}

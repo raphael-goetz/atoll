@@ -174,7 +174,11 @@ fn upsert(
     } else {
         // Use all 128 bits of entropy. A public reference must not encode a
         // creation time or be computable from a known UUID and network.
-        let reference = PlayerRef::from_ulid(u128::from_be_bytes(random()?).into());
+        let reference =
+            match atoll_moderation::privacy::resume_reference(tx, network, subject.player, now)? {
+                Some(held) => held,
+                None => PlayerRef::from_ulid(u128::from_be_bytes(random()?).into()),
+            };
         tx.put(REFERENCES, &(network, reference), &subject.player, Some(0))?;
         PlayerRecord {
             reference,

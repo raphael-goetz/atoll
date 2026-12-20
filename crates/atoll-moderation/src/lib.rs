@@ -7,3 +7,4 @@ pub mod decisions;
 pub mod edge;
 pub mod feed;
 pub mod policy;
+pub use decisions::privacy;

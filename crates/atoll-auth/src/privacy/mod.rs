@@ -9,6 +9,7 @@
 mod files;
 mod handlers;
 mod retention;
+mod sanctions;
 
 use std::collections::BTreeSet;
 
@@ -71,6 +72,7 @@ impl Default for Registry {
             accounts::privacy::TABLES,
             agent::privacy::TABLES,
             &[audit::ROWS.name],
+            atoll_moderation::privacy::TABLES.as_slice(),
             atoll_kraken::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,

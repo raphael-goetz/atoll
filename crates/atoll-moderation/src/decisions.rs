@@ -18,13 +18,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{feed, policy};
 
+pub mod privacy;
+
 const POLICY: Table<NetworkId, NetworkPolicy> = Table::new("moderation.policy", 1);
 const RECORDS: Table<(NetworkId, SanctionId), Sanction> = Table::new("moderation.sanctions", 1);
 // One append-only issue index per network and per subject. Positions do not
 // shift under concurrent decisions. Reductions and reversals never re-index.
 type Index = (NetworkId, Option<PlayerRef>);
 const COUNT: Table<Index, u64> = Table::new("moderation.count", 1);
-const INDEX: Table<(Index, u64), SanctionId> = Table::new("moderation.index", 1);
+// Some(id) has the original JSON representation. A deliberate null preserves
+// the cursor position of a purged decision without hiding a missing row.
+const INDEX: Table<(Index, u64), Option<SanctionId>> = Table::new("moderation.index", 1);
 
 /// Additional limits on a staff role. These ceilings cannot grant a capability.
 #[derive(Clone, Serialize, Deserialize)]
@@ -342,7 +346,7 @@ pub fn commit(
             tx.put(RECORDS, &(network, id), &sanction, Some(0))?;
             for key in [(network, None), (network, Some(subject))] {
                 let position = next(count(tx, key)?)?;
-                tx.put(INDEX, &(key, position), &id, Some(0))?;
+                tx.put(INDEX, &(key, position), &Some(id), Some(0))?;
                 tx.put(COUNT, &key, &position, None)?;
             }
             projection.push(review.terms);
@@ -382,10 +386,13 @@ fn page(
     let stop = after.saturating_add(32).min(total);
     let mut items = vec![];
     for offset in after..stop {
-        let id = tx
+        let Some(id) = tx
             .get(INDEX, &(key, offset + 1))?
             .ok_or_else(missing)?
-            .value;
+            .value
+        else {
+            continue;
+        };
         let mut sanction = record(tx, key.0, id)?;
         if matches(&sanction) {
             // Secondary-match exemptions are enforcement metadata. A case

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 argon2.workspace = true
 atoll-kraken.workspace = true
+atoll-moderation.workspace = true
 atoll-ops.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
