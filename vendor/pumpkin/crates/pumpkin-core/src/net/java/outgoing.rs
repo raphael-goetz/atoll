@@ -149,7 +149,12 @@ impl ChunkBatchPacket {
 #[derive(Clone, Copy)]
 pub(super) enum PacketGroup {
     Single,
-    Bundle { observed: bool },
+    /// Includes the length prefix and negotiated compression. The connection
+    /// still encrypts its own copy after assembling the outbound batch.
+    Preframed,
+    Bundle {
+        observed: bool,
+    },
 }
 
 pub(super) enum OutgoingPacket {
@@ -235,6 +240,23 @@ impl OutgoingPacket {
     pub(super) fn with_chunk_batch(mut self, batch: ChunkBatchPacket) -> Self {
         if let Self::Data { chunk_batch, .. } = &mut self {
             *chunk_batch = Some(batch);
+        }
+        self
+    }
+
+    /// Preserve the original packet body for event handlers and keep charging
+    /// the uncompressed payload against the connection's queue limit.
+    pub(super) fn with_cached_frame(mut self, frame: Option<Bytes>) -> Self {
+        if let Some(frame) = frame
+            && let Self::Data {
+                data,
+                group,
+                transform: None,
+                ..
+            } = &mut self
+        {
+            *data = frame;
+            *group = PacketGroup::Preframed;
         }
         self
     }
@@ -446,6 +468,10 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     let mut frame = Vec::new();
     let mut frame_err = None;
     for packet in batch {
+        if matches!(packet.group, PacketGroup::Preframed) {
+            frame.extend_from_slice(&packet.data);
+            continue;
+        }
         if let Err(err) = writer.frame_packet(&packet.data, &mut frame) {
             frame_err = Some(err);
             break;
@@ -467,9 +493,10 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     ),
     tokio::task::JoinError,
 > {
-    let needs_offload = packet_batch
-        .iter()
-        .any(|packet| writer.is_compressing_packet(&packet.data));
+    let needs_offload = packet_batch.iter().any(|packet| {
+        !matches!(packet.group, PacketGroup::Preframed)
+            && writer.is_compressing_packet(&packet.data)
+    });
 
     if needs_offload {
         tokio::task::spawn_blocking(move || {

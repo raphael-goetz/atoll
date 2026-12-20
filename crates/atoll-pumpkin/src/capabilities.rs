@@ -161,6 +161,7 @@ mod tests {
             let mob = entity.get_mob().ok_or("expected a mob")?.get_mob_entity();
             assert_eq!(mob.goals_selector.is_empty(), !enabled);
             assert_eq!(mob.is_no_ai(), !enabled);
+            mob.server_ai_step(entity.get_mob().ok_or("expected a mob")?, entity.as_ref());
             drop(entity);
 
             // Cross a complete tick with a real player in the simulation area.
@@ -198,6 +199,11 @@ mod tests {
             assert_eq!(after > before, enabled);
             assert_eq!((can_spawn, countdown), (enabled, enabled));
             assert_eq!((block, fluid), (enabled, enabled));
+            let work = engine.subsystem_work();
+            assert_eq!(work.generation_jobs > 0, persistent);
+            assert_eq!(work.mob_ai_steps > 0, enabled);
+            assert_eq!(work.spawn_censuses > 0, enabled);
+            assert_eq!(work.comparator_passes > 0, enabled);
             player.disconnect().await?;
             engine.shutdown().await?;
         }

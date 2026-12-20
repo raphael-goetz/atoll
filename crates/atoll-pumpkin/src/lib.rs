@@ -6,6 +6,8 @@ mod checkpoint;
 mod config;
 mod distro;
 mod instance;
+mod lighting;
+mod lobby;
 mod settings;
 mod storage;
 mod tick;
@@ -36,6 +38,7 @@ pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
+pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
@@ -116,13 +119,27 @@ impl Engine {
         let root = path::absolute(&config.data_dir)?;
         let mut paths = ServerPaths::under(&root);
         let storage_config = config.storage.clone();
-        let storage =
-            Arc::new(tokio::task::spawn_blocking(move || storage_config.open(&root)).await??);
+        let lobby = config.lobby;
+        let storage = Arc::new(
+            tokio::task::spawn_blocking(move || {
+                if let Some(policy) = lobby {
+                    storage_config.open_static(&root, policy.spawn)
+                } else {
+                    storage_config.open(&root)
+                }
+            })
+            .await??,
+        );
         paths.world.clone_from(&storage.root);
         let capabilities = config.capabilities.for_level();
         let (ticks, hooks) = tick::Ticks::new(config.command_capacity)?;
-        world::prepare(&paths.world, &basic, config.world)?;
-        let prepared = PreparedServer::new(
+        let prepare = if lobby.is_some() {
+            PreparedServer::new_read_only
+        } else {
+            world::prepare(&paths.world, &basic, config.world)?;
+            PreparedServer::new
+        };
+        let mut prepared = prepare(
             PumpkinConfig {
                 basic,
                 advanced,
@@ -137,6 +154,9 @@ impl Engine {
             Vec::new(),
         )?
         .with_storage(storage.policy.clone(), config.storage.missing_chunks.into());
+        if let Some(policy) = lobby {
+            prepared = prepared.with_static_world(policy.for_level());
+        }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
         let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
             .await

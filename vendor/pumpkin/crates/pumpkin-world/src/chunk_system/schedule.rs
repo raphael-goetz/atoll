@@ -102,6 +102,7 @@ pub struct GenerationSchedule {
     #[cfg(feature = "worldgen")]
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
+    static_world: bool,
     lighting_config: LightingEngineConfig,
     last_unload: std::time::Instant,
     generation_pool: Option<Arc<rayon::ThreadPool>>,
@@ -109,6 +110,9 @@ pub struct GenerationSchedule {
 
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
+        if self.static_world {
+            chunk.section.freeze();
+        }
         let previous = self.public_chunk_map.insert(pos, chunk);
         if previous.is_none() {
             self.loaded_chunk_changes
@@ -220,6 +224,7 @@ impl GenerationSchedule {
                     send_chunk,
                     listener,
                     chunk_map: HashMap::default(),
+                    static_world: level_sched.static_world.is_some(),
                     lighting_config,
                     last_unload: std::time::Instant::now(),
                     generation_pool,
@@ -1904,6 +1909,7 @@ impl GenerationSchedule {
                         let level = level.clone();
 
                         pool.spawn(move || {
+                            level.work.generation_jobs.fetch_add(1, Relaxed);
                             let result = crate::chunk_system::worker_logic::run_generation(
                                 pos, cache, stage, &level,
                             );

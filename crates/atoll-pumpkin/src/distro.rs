@@ -13,7 +13,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Distro {
-    /// Static hub with a disposable world.
+    /// Static hub with immutable terrain.
     Lobby,
     /// Disposable match world.
     Arena,
@@ -58,6 +58,7 @@ impl Distro {
         let two = NonZeroUsize::MIN.saturating_add(1);
         EngineConfig {
             distro: Some(self),
+            lobby: (self == Self::Lobby).then(crate::LobbyConfig::default),
             world: if persistent {
                 WorldKind::Flat
             } else {
@@ -168,7 +169,7 @@ impl EngineConfig {
                 missing.into_iter().collect::<Vec<_>>().join(", "),
             ));
         }
-        Ok(())
+        self.validate_lobby()
     }
 
     /// Capabilities actually enabled for this assignment, using manifest identifiers.

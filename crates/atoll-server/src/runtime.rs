@@ -95,6 +95,26 @@ fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequire
     }
 }
 
+// The optional content store opens before the engine. Resolve the already
+// provisioned cache before allowing it to open a writable database.
+fn check_content_location(server: &EngineConfig) -> Result<()> {
+    if server.distro == Some(Distro::Lobby)
+        && let Some(source) = &server.storage.source
+    {
+        let snapshot = source.canonicalize().context("missing lobby snapshot")?;
+        let cache = server
+            .data_dir
+            .join("kraken-cache-v1")
+            .canonicalize()
+            .context("missing provisioned content cache")?;
+        ensure!(
+            !cache.starts_with(&snapshot) && !snapshot.starts_with(&cache),
+            "lobby snapshot and content cache must be disjoint"
+        );
+    }
+    Ok(())
+}
+
 async fn serve(
     args: Args,
     link: &mut RuntimeLink,
@@ -115,6 +135,9 @@ async fn serve(
     report.connection_limit = required.connection_limit;
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required)?;
+    if content.is_some() {
+        check_content_location(&server)?;
+    }
     let active = content::load(
         content,
         &server.data_dir,
@@ -239,6 +262,21 @@ mod tests {
         config.storage.directory = Some("world".into());
         config.workers.generation = 1;
         config
+    }
+
+    #[test]
+    fn managed_lobby_separates_the_content_cache_from_the_snapshot() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut server = Distro::Lobby.settings();
+        server.data_dir = root.path().join("instance");
+        let cache = server.data_dir.join("kraken-cache-v1");
+        std::fs::create_dir_all(&cache)?;
+        server.storage.source = Some(server.data_dir.clone());
+        assert!(check_content_location(&server).is_err());
+        let snapshot = root.path().join("published");
+        std::fs::create_dir(&snapshot)?;
+        server.storage.source = Some(snapshot);
+        check_content_location(&server)
     }
 
     #[test]

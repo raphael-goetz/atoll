@@ -31,6 +31,7 @@
 //! ```
 
 mod session;
+mod terrain;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -58,6 +59,9 @@ pub struct BotOptions {
     pub protocol: i32,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
+    /// Include decoded chunk coordinates and the original packet in the event stream.
+    /// Off for load tests so idle bots do not retain terrain.
+    pub observe_chunks: bool,
 }
 
 impl Default for BotOptions {
@@ -66,6 +70,7 @@ impl Default for BotOptions {
             name: "AtollBot".into(),
             protocol: PROTOCOL_VERSION,
             connect_timeout: Duration::from_secs(10),
+            observe_chunks: false,
         }
     }
 }
@@ -133,6 +138,15 @@ pub enum BotEvent {
     SystemMessage(String),
     /// The client finished receiving and acknowledged a batch of terrain.
     ChunkBatchFinished,
+    /// A complete terrain and lighting packet, when requested in the bot options.
+    Chunk {
+        /// Chunk coordinates in the dimension.
+        position: [i32; 2],
+        /// Packet ID and payload, without framing or compression.
+        packet: std::sync::Arc<[u8]>,
+    },
+    /// The server processed block actions up through this sequence number.
+    BlockAck(i32),
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.
@@ -174,6 +188,7 @@ pub struct Bot {
     compression: Option<usize>,
     entity_id: watch::Receiver<i32>,
     position: watch::Receiver<[f64; 3]>,
+    first_batch: watch::Receiver<Option<std::time::Instant>>,
     actions: mpsc::Sender<Action>,
     events: broadcast::Receiver<BotEvent>,
     task: JoinHandle<Result<(), BotError>>,
@@ -247,6 +262,23 @@ impl Bot {
     /// Read the buffered event stream directly. A slow reader receives a lag error.
     pub fn events(&mut self) -> &mut broadcast::Receiver<BotEvent> {
         &mut self.events
+    }
+
+    /// Socket task timestamp of the first batch, even when it preceded the login teleport.
+    pub async fn first_batch_at(
+        &mut self,
+        limit: Duration,
+    ) -> Result<std::time::Instant, BotError> {
+        timeout(limit, async {
+            let observed = self
+                .first_batch
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| BotError::Closed)?;
+            observed.ok_or(BotError::Closed)
+        })
+        .await
+        .map_err(|_| BotError::Timeout(limit))?
     }
 
     /// Consume events through the first match, using a single deadline for the whole wait.

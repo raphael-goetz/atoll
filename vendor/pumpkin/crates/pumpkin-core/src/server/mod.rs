@@ -159,6 +159,8 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    pub(crate) static_configuration:
+        std::sync::OnceLock<crate::net::java::login::known_packs::StaticConfiguration>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -294,7 +296,21 @@ impl Server {
 
         let block_registry = super::block::registry::registry_for(level_options.capabilities);
 
-        let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
+        // A static host supplies an absent upper layer. Keep the actual source
+        // exclusively on the read side of the managed region and metadata APIs.
+        let metadata = if level_options.static_world.is_some() {
+            match level_options.storage.base() {
+                Some(base) => AnvilLevelInfo.read_world_info(base),
+                None => Ok(LevelData::default_with_preset(
+                    basic_config.seed,
+                    "minecraft:flat",
+                )),
+            }
+        } else {
+            AnvilLevelInfo.read_world_info(&world_path)
+        };
+        let level_info = match metadata {
+            Ok(info) if level_options.static_world.is_some() => info,
             Ok(mut level_info) => {
                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
                 let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
@@ -352,10 +368,22 @@ impl Server {
         };
 
         let mut level_info = level_info;
+        if let Some(settings) = level_options.static_world {
+            let [x, y, z] = settings.spawn;
+            level_info.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_string();
+            level_info.spawn_x = x;
+            level_info.spawn_y = y;
+            level_info.spawn_z = z;
+            level_info.spawn_yaw = 0.0;
+            level_info.spawn_pitch = 0.0;
+            level_info.day_time = i64::from(settings.time);
+        }
         if basic_config.hardcore {
             level_info.difficulty = Difficulty::Hard;
             level_info.difficulty_locked = true;
-            if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
+            if level_options.static_world.is_none()
+                && let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path)
+            {
                 error!("Failed to persist hardcore difficulty fix: {err}");
             }
         }
@@ -432,6 +460,7 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            static_configuration: std::sync::OnceLock::new(),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -558,6 +587,15 @@ impl Server {
             dimension_definitions,
             &server.dimensions,
         )?;
+
+        if server.level_options.static_world.is_some() {
+            // Static hosts pin registries until restart. Finish preparation before
+            // admitting clients so the first connection never blocks on a cache fill.
+            let config =
+                crate::net::java::login::known_packs::StaticConfiguration::prepare(&server)
+                    .map_err(|error| WorldInfoError::SerializationError(error.to_string()))?;
+            server.static_configuration.get_or_init(|| config);
+        }
 
         let mut worlds_vec: Vec<Arc<World>> = Vec::new();
         for dim in &server.dimensions {
@@ -1071,6 +1109,9 @@ impl Server {
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
+        if self.level_options.static_world.is_some() {
+            return Ok(());
+        }
         let _save = self
             .metadata_save
             .lock()
@@ -1143,8 +1184,8 @@ impl Server {
         &self,
         publish: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        if !cfg!(feature = "world-write") {
-            return Err("Persistence is not compiled in".into());
+        if !cfg!(feature = "world-write") || self.level_options.static_world.is_some() {
+            return Err("Persistence is unavailable for this instance".into());
         }
         let _writes = self.player_data_storage.writes.lock().await;
         self.management_hub.broadcast_server_saving();
@@ -1230,6 +1271,9 @@ impl Server {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
+        if self.level_options.static_world.is_some() {
+            return Some((respawn_world, None));
+        }
         let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
             return Some((respawn_world, None));
         };
@@ -1276,18 +1320,22 @@ impl Server {
         let player = Arc::new(player);
         // Joining already sends play packets, which must reach `PacketSentEvent` for translation.
         player.client.set_player(player.clone());
-        let player_clone = player.clone();
-        self.spawn_task(async move {
-            let properties = player_clone.gameprofile.properties.load().clone();
-            if let Some(mut skin) = Player::fetch_skin(&properties).await {
-                if skin.skin_id == "Standard_Custom" {
-                    let skin_id = format!("pumpkin:{}", player_clone.gameprofile.id);
-                    skin.skin_id.clone_from(&skin_id);
-                    skin.full_id = skin_id;
+        if self.level_options.static_world.is_none()
+            || self.advanced_config.networking.bedrock.enabled
+        {
+            let player_clone = player.clone();
+            self.spawn_task(async move {
+                let properties = player_clone.gameprofile.properties.load().clone();
+                if let Some(mut skin) = Player::fetch_skin(&properties).await {
+                    if skin.skin_id == "Standard_Custom" {
+                        let skin_id = format!("pumpkin:{}", player_clone.gameprofile.id);
+                        skin.skin_id.clone_from(&skin_id);
+                        skin.full_id = skin_id;
+                    }
+                    player_clone.bedrock_skin.store(Arc::new(skin));
                 }
-                player_clone.bedrock_skin.store(Arc::new(skin));
-            }
-        });
+            });
+        }
         {
             let mut advancements = player
                 .advancements
@@ -1319,7 +1367,9 @@ impl Server {
                     return None;
                 }
                 Some({
-                    if player.client.should_persist_player_data() {
+                    if self.level_options.static_world.is_none()
+                        && player.client.should_persist_player_data()
+                    {
                         let mut user_cache = self
                             .data
                             .user_cache
@@ -1633,7 +1683,7 @@ impl Server {
             }
             world.release_references();
         }
-        if !cfg!(feature = "world-write") {
+        if !cfg!(feature = "world-write") || self.level_options.static_world.is_some() {
             return result;
         }
         let map_manager = self.map_manager.clone();

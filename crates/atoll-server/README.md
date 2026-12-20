@@ -32,7 +32,8 @@ A server list ping needs no account or internet access.
   Use a separate writable directory outside the checkout for each instance.
 - `world` selects `"void"` or `"flat"` when creating a world. An existing
   world's generator takes precedence. Access lists and the user cache live
-  under `data_dir/data/` even when the map is read-only.
+  under `data_dir/data/`. Lobby only reads existing access lists and skips
+  the user cache.
 - Ctrl-C and, on Unix, SIGTERM close admission immediately. Set
   `drain_grace_seconds` in `[server]` to let connected players leave before
   the server disconnects them (default 0). The server then logs the save or
@@ -157,7 +158,7 @@ from the instance's writable paths.
 | `mode` | What happens to changes |
 |---|---|
 | `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
-| `"read-only"` | The server reads from `source` and uses temporary storage under `data_dir`. Omit `source` with `missing_chunks = "empty"` for a disposable void. Players can change the live world. Changes are discarded. Omit `directory` and `writer_generation`. |
+| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens no temporary world. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
 To run a match on a published arena, replace the example's storage table.
