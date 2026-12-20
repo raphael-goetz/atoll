@@ -77,6 +77,8 @@ pub fn stylesheet() -> String {
         data::TABLE_CSS,
         data::CHART_CSS,
         panes::CSS,
+        panes::EDITOR_CSS,
+        panes::SPLIT_CSS,
     ]
     .join("\n")
 }
