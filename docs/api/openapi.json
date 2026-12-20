@@ -4277,6 +4277,61 @@
               }
             ]
           },
+          "RuntimeOutcome": {
+            "description": "Final engine acknowledgement, retained with its process generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The coordinated checkpoint was committed and verified.",
+                "properties": {
+                  "saved": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "digest": {
+                        "description": "BLAKE3 digest of the published checkpoint.",
+                        "type": "string"
+                      },
+                      "generation": {
+                        "description": "World writer generation, independent of the assignment generation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "saved"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "discarded",
+                "description": "The world policy explicitly discarded changes.",
+                "type": "string"
+              },
+              {
+                "const": "startup_failed",
+                "description": "Content, world or initial tick checks failed.",
+                "type": "string"
+              },
+              {
+                "const": "engine_failed",
+                "description": "The running engine stopped abnormally.",
+                "type": "string"
+              },
+              {
+                "const": "save_failed",
+                "description": "The required final checkpoint could not be verified.",
+                "type": "string"
+              }
+            ]
+          },
           "TemplateId": {
             "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -4302,6 +4357,17 @@
               "node_id": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/NodeId",
                 "description": "Reporting or assigned host."
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/RuntimeOutcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Final engine acknowledgement, absent when no receipt was delivered."
               },
               "phase": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/Phase",
@@ -11964,6 +12030,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "runtime": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/RuntimeReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last authenticated child report, retained for diagnostics after link loss.\nOnly a live, ready process can provide routable capacity."
               }
             },
             "required": [
@@ -11991,6 +12068,329 @@
           "NodeId": {
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RuntimeMetrics": {
+            "additionalProperties": false,
+            "description": "Fixed-size observation of one game instance, suitable for bounded node history.\n\nTick measurements describe the last completed tick. Counters start from zero\nwith each process generation. Process measurements are shared by all engines\nwhen several engines are embedded in one process.",
+            "properties": {
+              "command_ns": {
+                "description": "Pre-tick command work in nanoseconds, including content work.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "command_queue_depth": {
+                "description": "Commands waiting for the next tick.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "content_ns": {
+                "description": "Content callbacks within the command batch, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cpu_time_ms": {
+                "description": "Accumulated process CPU time across threads in milliseconds. Zero if unavailable.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_event_ns": {
+                "description": "Tick-end callbacks in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "entities": {
+                "description": "Loaded non-player entities across dimensions.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "loaded_chunks": {
+                "description": "Loaded terrain chunks across dimensions.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed_deadlines": {
+                "description": "Cumulative number of ticks that missed their deadline.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outbound_queue_bytes": {
+                "description": "Queued Java payload bytes, including packets waiting on slow writers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Non-spectating players from the same observation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pending_chunks": {
+                "description": "Chunk deliveries waiting across players. Absent if a sender was busy.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "players": {
+                "description": "Network players, excluding simulated players.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rss_bytes": {
+                "description": "Process resident memory in bytes. Zero if unavailable.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scheduling_delay_ns": {
+                "description": "Delay from the scheduled tick start in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "simulation_ns": {
+                "description": "Simulation work in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_count": {
+                "description": "Completed simulation ticks.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_ns": {
+                "description": "Whole tick through the final callbacks, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tps_milli": {
+                "description": "Thousandths of a tick per second over the last 20 completion intervals.\nZero until two ticks have completed or when the ticker has stalled.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tick_count",
+              "tps_milli",
+              "tick_ns",
+              "command_ns",
+              "content_ns",
+              "simulation_ns",
+              "end_event_ns",
+              "scheduling_delay_ns",
+              "missed_deadlines",
+              "command_queue_depth",
+              "players",
+              "participants",
+              "entities",
+              "loaded_chunks",
+              "pending_chunks",
+              "outbound_queue_bytes",
+              "rss_bytes",
+              "cpu_time_ms"
+            ],
+            "type": "object"
+          },
+          "RuntimeOutcome": {
+            "description": "Final engine acknowledgement, retained with its process generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The coordinated checkpoint was committed and verified.",
+                "properties": {
+                  "saved": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "digest": {
+                        "description": "BLAKE3 digest of the published checkpoint.",
+                        "type": "string"
+                      },
+                      "generation": {
+                        "description": "World writer generation, independent of the assignment generation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "saved"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "discarded",
+                "description": "The world policy explicitly discarded changes.",
+                "type": "string"
+              },
+              {
+                "const": "startup_failed",
+                "description": "Content, world or initial tick checks failed.",
+                "type": "string"
+              },
+              {
+                "const": "engine_failed",
+                "description": "The running engine stopped abnormally.",
+                "type": "string"
+              },
+              {
+                "const": "save_failed",
+                "description": "The required final checkpoint could not be verified.",
+                "type": "string"
+              }
+            ]
+          },
+          "RuntimePhase": {
+            "description": "Phase observed inside the child, distinct from the node's process state.",
+            "oneOf": [
+              {
+                "const": "preparing",
+                "description": "Registered and still starting.",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "description": "Initial ticks completed and accepting new work.",
+                "type": "string"
+              },
+              {
+                "const": "serving",
+                "description": "Currently serving players.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "New admissions have been closed.",
+                "type": "string"
+              },
+              {
+                "const": "saving",
+                "description": "Finishing world and player writes or discarding ephemeral changes.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Engine teardown complete. The monitor confirms process exit separately.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Startup, execution or shutdown failed.",
+                "type": "string"
+              }
+            ]
+          },
+          "RuntimeReport": {
+            "additionalProperties": false,
+            "description": "One observation on an authenticated, generation-specific runtime link.",
+            "properties": {
+              "capabilities": {
+                "description": "Subsystems available in the running engine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "connection_limit": {
+                "description": "Maximum simultaneous connections advertised to routing.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "connections": {
+                "description": "Connected players including spectators. Missing means unknown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "metrics": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/RuntimeMetrics",
+                "description": "Fixed-size sample for this instance."
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/RuntimeOutcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Present exactly in the stopped and failed phases."
+              },
+              "participant_limit": {
+                "description": "Maximum simultaneous participants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Confirmed participants. Zero is distinct from unknown occupancy.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "phase": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/RuntimePhase",
+                "description": "Latest engine acknowledgement."
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Effective content publication, if one is active."
+              }
+            },
+            "required": [
+              "phase",
+              "metrics",
+              "capabilities",
+              "release",
+              "connection_limit",
+              "participant_limit",
+              "connections",
+              "participants",
+              "outcome"
+            ],
+            "type": "object"
           },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
@@ -12061,6 +12461,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "runtime": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/RuntimeReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last authenticated child report, retained for diagnostics after link loss.\nOnly a live, ready process can provide routable capacity."
               }
             },
             "required": [
@@ -12086,6 +12497,324 @@
           "NodeId": {
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RuntimeMetrics": {
+            "additionalProperties": false,
+            "description": "Fixed-size observation of one game instance, suitable for bounded node history.\n\nTick measurements describe the last completed tick. Counters start from zero\nwith each process generation. Process measurements are shared by all engines\nwhen several engines are embedded in one process.",
+            "properties": {
+              "command_ns": {
+                "description": "Pre-tick command work in nanoseconds, including content work.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "command_queue_depth": {
+                "description": "Commands waiting for the next tick.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "content_ns": {
+                "description": "Content callbacks within the command batch, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cpu_time_ms": {
+                "description": "Accumulated process CPU time across threads in milliseconds. Zero if unavailable.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_event_ns": {
+                "description": "Tick-end callbacks in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "entities": {
+                "description": "Loaded non-player entities across dimensions.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "loaded_chunks": {
+                "description": "Loaded terrain chunks across dimensions.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed_deadlines": {
+                "description": "Cumulative number of ticks that missed their deadline.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outbound_queue_bytes": {
+                "description": "Queued Java payload bytes, including packets waiting on slow writers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Non-spectating players from the same observation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pending_chunks": {
+                "description": "Chunk deliveries waiting across players. Absent if a sender was busy.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "players": {
+                "description": "Network players, excluding simulated players.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rss_bytes": {
+                "description": "Process resident memory in bytes. Zero if unavailable.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scheduling_delay_ns": {
+                "description": "Delay from the scheduled tick start in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "simulation_ns": {
+                "description": "Simulation work in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_count": {
+                "description": "Completed simulation ticks.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_ns": {
+                "description": "Whole tick through the final callbacks, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tps_milli": {
+                "description": "Thousandths of a tick per second over the last 20 completion intervals.\nZero until two ticks have completed or when the ticker has stalled.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tick_count",
+              "tps_milli",
+              "tick_ns",
+              "command_ns",
+              "content_ns",
+              "simulation_ns",
+              "end_event_ns",
+              "scheduling_delay_ns",
+              "missed_deadlines",
+              "command_queue_depth",
+              "players",
+              "participants",
+              "entities",
+              "loaded_chunks",
+              "outbound_queue_bytes",
+              "rss_bytes",
+              "cpu_time_ms"
+            ],
+            "type": "object"
+          },
+          "RuntimeOutcome": {
+            "description": "Final engine acknowledgement, retained with its process generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The coordinated checkpoint was committed and verified.",
+                "properties": {
+                  "saved": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "digest": {
+                        "description": "BLAKE3 digest of the published checkpoint.",
+                        "type": "string"
+                      },
+                      "generation": {
+                        "description": "World writer generation, independent of the assignment generation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "saved"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "discarded",
+                "description": "The world policy explicitly discarded changes.",
+                "type": "string"
+              },
+              {
+                "const": "startup_failed",
+                "description": "Content, world or initial tick checks failed.",
+                "type": "string"
+              },
+              {
+                "const": "engine_failed",
+                "description": "The running engine stopped abnormally.",
+                "type": "string"
+              },
+              {
+                "const": "save_failed",
+                "description": "The required final checkpoint could not be verified.",
+                "type": "string"
+              }
+            ]
+          },
+          "RuntimePhase": {
+            "description": "Phase observed inside the child, distinct from the node's process state.",
+            "oneOf": [
+              {
+                "const": "preparing",
+                "description": "Registered and still starting.",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "description": "Initial ticks completed and accepting new work.",
+                "type": "string"
+              },
+              {
+                "const": "serving",
+                "description": "Currently serving players.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "New admissions have been closed.",
+                "type": "string"
+              },
+              {
+                "const": "saving",
+                "description": "Finishing world and player writes or discarding ephemeral changes.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Engine teardown complete. The monitor confirms process exit separately.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Startup, execution or shutdown failed.",
+                "type": "string"
+              }
+            ]
+          },
+          "RuntimeReport": {
+            "additionalProperties": false,
+            "description": "One observation on an authenticated, generation-specific runtime link.",
+            "properties": {
+              "capabilities": {
+                "description": "Subsystems available in the running engine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "connection_limit": {
+                "description": "Maximum simultaneous connections advertised to routing.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "connections": {
+                "description": "Connected players including spectators. Missing means unknown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "metrics": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/RuntimeMetrics",
+                "description": "Fixed-size sample for this instance."
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/RuntimeOutcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Present exactly in the stopped and failed phases."
+              },
+              "participant_limit": {
+                "description": "Maximum simultaneous participants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "participants": {
+                "description": "Confirmed participants. Zero is distinct from unknown occupancy.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "phase": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/RuntimePhase",
+                "description": "Latest engine acknowledgement."
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Effective content publication, if one is active."
+              }
+            },
+            "required": [
+              "phase",
+              "metrics",
+              "capabilities",
+              "connection_limit",
+              "participant_limit"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -12751,6 +13480,61 @@
                 "type": "string"
               }
             ]
+          },
+          "RuntimeOutcome": {
+            "description": "Final engine acknowledgement, retained with its process generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The coordinated checkpoint was committed and verified.",
+                "properties": {
+                  "saved": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "digest": {
+                        "description": "BLAKE3 digest of the published checkpoint.",
+                        "type": "string"
+                      },
+                      "generation": {
+                        "description": "World writer generation, independent of the assignment generation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "saved"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "discarded",
+                "description": "The world policy explicitly discarded changes.",
+                "type": "string"
+              },
+              {
+                "const": "startup_failed",
+                "description": "Content, world or initial tick checks failed.",
+                "type": "string"
+              },
+              {
+                "const": "engine_failed",
+                "description": "The running engine stopped abnormally.",
+                "type": "string"
+              },
+              {
+                "const": "save_failed",
+                "description": "The required final checkpoint could not be verified.",
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -12784,6 +13568,17 @@
           "node_id": {
             "$ref": "#/components/schemas/node.report.Input/$defs/NodeId",
             "description": "Must be bound to the calling node credential."
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.report.Input/$defs/RuntimeOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Final engine acknowledgement, if received before process exit."
           },
           "phase": {
             "$ref": "#/components/schemas/node.report.Input/$defs/Phase",
@@ -12871,6 +13666,61 @@
               }
             ]
           },
+          "RuntimeOutcome": {
+            "description": "Final engine acknowledgement, retained with its process generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The coordinated checkpoint was committed and verified.",
+                "properties": {
+                  "saved": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "digest": {
+                        "description": "BLAKE3 digest of the published checkpoint.",
+                        "type": "string"
+                      },
+                      "generation": {
+                        "description": "World writer generation, independent of the assignment generation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "saved"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "discarded",
+                "description": "The world policy explicitly discarded changes.",
+                "type": "string"
+              },
+              {
+                "const": "startup_failed",
+                "description": "Content, world or initial tick checks failed.",
+                "type": "string"
+              },
+              {
+                "const": "engine_failed",
+                "description": "The running engine stopped abnormally.",
+                "type": "string"
+              },
+              {
+                "const": "save_failed",
+                "description": "The required final checkpoint could not be verified.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
@@ -12892,6 +13742,17 @@
           "node_id": {
             "$ref": "#/components/schemas/node.report.Output/$defs/NodeId",
             "description": "Reporting or assigned host."
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.report.Output/$defs/RuntimeOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Final engine acknowledgement, absent when no receipt was delivered."
           },
           "phase": {
             "$ref": "#/components/schemas/node.report.Output/$defs/Phase",
