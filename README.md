@@ -6,9 +6,9 @@ Atoll is a Rust game maker for Minecraft Java Edition servers and networks.
 The goal is for a small team to run a lobby and a game on one affordable machine, with embedded storage and no required paid services.
 Teams will be able to add nodes when they outgrow that machine.
 
-The [workspace](Cargo.lock) currently builds dependency-free stubs. The four
-binaries support only `--version`. Running a network with `atoll up` is the
-milestone for [step 20](docs/ROADMAP.md).
+Try `cargo run -p atoll -- system info` to call the first [registered operation](docs/architecture/operations.md).
+Use `atoll ops list` to inspect its schemas or `atoll mcp` to serve tools over stdio.
+Running a network with `atoll up` is the milestone for [step 20](docs/ROADMAP.md).
 
 ## Start here
 
@@ -43,7 +43,7 @@ selects stable Rust, rustfmt, Clippy and both WebAssembly targets. The
 [workspace](Cargo.toml) requires Rust 1.97 or newer. Keep an existing
 `CARGO_TARGET_DIR` so Cargo can reuse build artifacts.
 
-Start with one crate to save disk space. These commands build the CLI stub,
+Start with one crate to save disk space. These commands build the CLI,
 print its version, run its tests and try the [xtask alias](.cargo/config.toml).
 
 ```sh
