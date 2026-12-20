@@ -11,7 +11,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 1 | Research and requirements | Research on Pumpkin, the CMS, routing, cloud cost, content, maps, moderation, AI and gameplay is distilled into `docs/requirements/` with numbered MUST/SHOULD/COULD items | — | ✅ |
-| 2 | Style guide and design tokens | `docs/style-guide/`, `design/tokens.json`, `design/tokens.css` and `design/specimen.html` exist, inspired by the o7studios design, with WCAG AA contrast listed | — | ✅ |
+| 2 | Style guide and design tokens | `docs/style-guide/`, `design/tokens.json`, `design/tokens.css` and `design/specimen.html` exist in a pixel game-studio style, with WCAG AA contrast listed | — | ✅ |
 | 3 | Vision, principles, glossary | `docs/vision.md` states mission, personas, non-goals and cost targets; `docs/glossary.md` defines every domain term | 1 | ✅ |
 | 4 | Architecture and ADRs | `docs/architecture/overview.md` covers topology, data flows and the crate map; ADRs record stack, Pumpkin strategy, storage, API, extension model and licensing | 1 | ✅ |
 | 5 | Workspace skeleton | Every crate in `docs/architecture/crate-map.md` exists and `cargo check --workspace` passes; toolchain, lints, disk-friendly profiles, `AGENTS.md`, `README.md` | 4 | ✅ |
@@ -153,5 +153,5 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 96 | Studio copilot | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades, optional container and Kubernetes/Agones drivers | 60 | ⬜ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ⬜ |
-| 99 | Acceptance and cost report | A HeldenInsel-scale demo network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
+| 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
 | 100 | v0.1 and org readiness | Licensing confirmed, governance, CONTRIBUTING, SECURITY, launch checklist | 99 | ⬜ |
