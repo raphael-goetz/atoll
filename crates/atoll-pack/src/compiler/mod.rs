@@ -4,6 +4,9 @@
 //! the resulting [`PackManifest::allocations`] for the next build of that target.
 //! An error never returns a partial pack. The registration data stays outside
 //! the ZIP, so gameplay-only changes do not force a new client download.
+//! To split sound files and their catalogs or add alternative texture sets,
+//! supply [`CompileOptions::layers`] in stack order. [`CompiledPack::verify`]
+//! checks the entire set, including its registry and vanilla fallbacks.
 //!
 //! Model dependencies use Java resource locations. For example, `demo:item/coin`
 //! looks up `demo:textures/item/coin.png` in [`ContentSet::assets`]. The folder
@@ -29,8 +32,8 @@
 //!     let mut options = CompileOptions::new(Target::Java26_4_1);
 //!     options.previous = last.map(|manifest| &manifest.allocations);
 //!     let pack = compile(set, blobs, options)?;
-//!     pack.manifest.verify(&pack.zip, &pack.registry)?;
-//!     // Store both artifacts before publishing the verified manifest.
+//!     pack.verify()?;
+//!     // Stage the verified ZIPs and registry before publishing the manifest.
 //!     Ok(pack.manifest)
 //! }
 //! ```
@@ -38,6 +41,7 @@
 mod allocation;
 mod archive;
 mod carriers;
+mod layers;
 mod models;
 mod overlay;
 mod render;
@@ -52,12 +56,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use allocation::Allocations;
-pub use archive::{Artifact, CompiledPack, PackManifest};
+pub use archive::{Artifact, CompiledPack, LayerManifest, PackLayer, PackManifest};
 pub use carriers::carrier_state;
+pub use layers::{LayerAssets, OptionalLayer, VanillaFallback};
 pub use overlay::{ConflictPolicy, Overlay};
 
 /// Supported compiler targets. This enum does not affect protocol negotiation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Target {
     /// Pinned Java release.
     #[serde(rename = "java-26.4.1")]
@@ -94,7 +99,7 @@ pub struct TargetProfile {
     pub saddle_slot: bool,
     /// Maximum total uncompressed bytes, also used to bound imported overlays.
     pub max_bytes: u64,
-    /// Maximum number of entries in one archive.
+    /// Maximum number of entries across the complete stack.
     pub max_files: usize,
     /// Maximum number of model dependencies along one path.
     pub max_model_depth: usize,
@@ -145,6 +150,12 @@ pub struct CompileOptions<'a> {
     pub pools: Option<&'a CarrierPools>,
     /// In-memory base packs, in precedence order.
     pub overlays: &'a [Overlay],
+    /// Require successful application of the base pack before activation.
+    pub required: bool,
+    /// Optional packs, in low-to-high priority order after the base.
+    pub layers: &'a [OptionalLayer],
+    /// Vanilla presentation for content associated with optional packs.
+    pub fallbacks: &'a [VanillaFallback],
     /// Whether unsupported optional item components should block the build.
     pub unsupported: Severity,
 }
@@ -157,6 +168,9 @@ impl CompileOptions<'_> {
             previous: None,
             pools: None,
             overlays: &[],
+            required: true,
+            layers: &[],
+            fallbacks: &[],
             unsupported: Severity::Error,
         }
     }
@@ -213,6 +227,8 @@ pub enum DiagnosticCode {
     OverlayConflict,
     /// Unsafe path or invalid imported data.
     InvalidOverlay,
+    /// Invalid pack ordering, asset selection or vanilla representation.
+    InvalidLayer,
     /// An output exceeds a profile limit.
     LimitExceeded,
     /// Encoding or archive I/O failed.
@@ -283,14 +299,20 @@ pub fn compile(
     options: CompileOptions<'_>,
 ) -> Result<CompiledPack, CompileError> {
     let profile = options.target.profile();
+    layers::validate(
+        content,
+        options.required,
+        options
+            .layers
+            .iter()
+            .map(|layer| (layer.name.as_str(), layer.dependencies.as_slice())),
+        options.fallbacks,
+    )?;
     let plan = allocation::plan(content, &options, &profile)?;
     let mut warnings = allocation::capabilities(content, &profile, options.unsupported)?;
     let mut output = render::Renderer::new(content, blobs, &profile, plan);
     output.generate()?;
     output.merge(options.overlays)?;
-    warnings.extend(output.warnings);
-    let render::Renderer {
-        files, plan, rigs, ..
-    } = output;
-    archive::package(content, files, profile, plan.allocations, rigs, warnings).map_err(Into::into)
+    warnings.append(&mut output.warnings);
+    archive::package(output, &options, warnings).map_err(Into::into)
 }

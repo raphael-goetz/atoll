@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_content::{AssetHash, AssetRef, ContentId, Severity};
+use atoll_content::{AssetHash, AssetRef, ContentId, Key, Severity};
 use atoll_model::{
-    BakeError, BakedDisplay, ImportError, Model, RigNode, RuntimeDisplay, RuntimeRig, Texture,
-    TextureSource, bake, import_bbmodel,
+    BakeError, BakedDisplay, Bone, ImportError, Model, RigNode, RuntimeDisplay, RuntimeRig,
+    Texture, TextureSource, bake, import_bbmodel,
 };
 use atoll_store::BlobId;
 use serde_json::json;
@@ -58,6 +58,55 @@ fn bake_error(pointer: &str, error: BakeError) -> Diagnostic {
         ),
     };
     Diagnostic::error(code, format!("{pointer}{path}"), reason)
+}
+
+// A stack has no display entities to carry per-bone transforms. Flatten
+// translations before baking so every cube uses the same item origin.
+fn flatten_item(model: &mut Model, pointer: &str) -> Result<(), Diagnostic> {
+    let origin = if model.meta.model_format.as_deref() == Some("java_block") {
+        [-8.; 3] // The baker centers geometry at [8, 8, 8].
+    } else {
+        [0.; 3]
+    };
+    let mut frames = Vec::with_capacity(model.bones.len());
+    let mut cubes = Vec::new();
+    for (index, bone) in model.bones.drain(..).enumerate() {
+        // The importer guarantees parent-first order.
+        let (parent, visible) = bone.parent.map_or((origin, true), |i| frames[i]);
+        let pivot: [f64; 3] = std::array::from_fn(|i| parent[i] + bone.pivot[i]);
+        let visible = visible && bone.visibility && bone.export;
+        frames.push((pivot, visible));
+        if !visible {
+            continue;
+        }
+        if bone.rotation != [0.; 3] {
+            return Err(Diagnostic::error(
+                DiagnosticCode::UnsupportedFeature,
+                format!("{pointer}/bones/{index}/rotation"),
+                "Bake group rotations into individual cubes before exporting a static item",
+            ));
+        }
+        for mut cube in bone.cubes {
+            for point in [&mut cube.from, &mut cube.to, &mut cube.origin] {
+                for (value, offset) in point.iter_mut().zip(pivot) {
+                    *value += offset;
+                }
+            }
+            cubes.push(cube);
+        }
+    }
+    model.bones.push(Bone {
+        uuid: None,
+        name: String::new(),
+        parent: None,
+        pivot: [0.; 3],
+        rotation: [0.; 3],
+        visibility: true,
+        export: true,
+        cubes,
+        locators: Vec::new(),
+    });
+    Ok(())
 }
 
 impl Renderer<'_> {
@@ -201,16 +250,20 @@ impl Renderer<'_> {
         Ok(resource)
     }
 
-    pub(super) fn rig(
+    pub(super) fn blockbench(
         &mut self,
         owner: ContentId,
+        item_selector: Option<&Key>,
         source: &AssetRef,
         bindings: &BTreeMap<String, AssetRef>,
         bytes: &[u8],
         path: &str,
     ) -> Result<(), Diagnostic> {
         let pointer = format!("{path}/model");
-        let (model, mut sprites) = self.import_rig(source, bindings, bytes, path)?;
+        let (mut model, mut sprites) = self.import_rig(source, bindings, bytes, path)?;
+        if item_selector.is_some() {
+            flatten_item(&mut model, &pointer)?;
+        }
         let baked = bake(&model, self.profile.bake).map_err(|e| bake_error(&pointer, e))?;
         self.warnings
             .extend(baked.diagnostics.into_iter().map(|d| Diagnostic {
@@ -219,6 +272,23 @@ impl Renderer<'_> {
                 path: format!("{pointer}{}", d.path),
                 message: d.code.to_string(),
             }));
+
+        if let Some(selector) = item_selector {
+            let mut nodes = baked.nodes.into_iter();
+            let Some(part) = nodes
+                .next()
+                .and_then(|node| node.display)
+                .filter(|part| nodes.as_slice().is_empty() && part.compensation == 1.)
+            else {
+                return Err(Diagnostic::error(
+                    DiagnosticCode::UnsupportedFeature,
+                    &pointer,
+                    "A static item needs visible geometry that fits one model without display transforms",
+                ));
+            };
+            let resource = self.geometry(part, &mut sprites, &pointer)?;
+            return self.item(selector.as_str(), &resource, &pointer);
+        }
 
         let mut nodes = Vec::with_capacity(baked.nodes.len());
         for RigNode {

@@ -1,0 +1,237 @@
+//! Restores can only select existing pins. No build callback or operational
+//! data store is reachable from this path.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_store::{ReadTransaction, Storage, WriteTransaction};
+use atoll_types::{AccountId, ContentId, NetworkId, OperationId, ReleaseId};
+use serde_json::json;
+
+use crate::{
+    Compatibility, Draft, Kraken, ReleaseKind, ReleaseManifest, Result, draft, graph,
+    history::{self, Attribution, Reason},
+    publish,
+    release::{conflict, environment, release},
+    schema::{field_error, invalid},
+    storage,
+};
+
+/// The server has no guarantee that a reader for a superseded schema version
+/// remains installed. Never treat a forward migration as a runtime downgrade.
+pub(crate) fn compatible(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    proposed: &ReleaseManifest,
+    current: &ReleaseManifest,
+) -> Result<()> {
+    graph::validate_graph(&proposed.content)?;
+    for (&id, pin) in &proposed.content {
+        if let Some(now) = current.content.get(&id)
+            && (pin.schema != now.schema || pin.schema_version != now.schema_version)
+        {
+            let mut error = field_error(
+                id,
+                "/schema_version",
+                "restore would change the deployed schema version, migrate the payload in a draft",
+            );
+            error.details["current"] = json!(now.schema_version);
+            error.details["retained"] = json!(pin.schema_version);
+            error.details["schema"] = json!(pin.schema);
+            return Err(error);
+        }
+        if pin.tombstone
+            || pin.id != id
+            || storage::lookup(tx, network, id, Some(pin.revision))?.as_ref() != Some(pin)
+            || tx
+                .get(
+                    storage::SCHEMAS,
+                    &(network, pin.schema.clone(), pin.schema_version),
+                )?
+                .is_none()
+        {
+            return Err(field_error(
+                id,
+                "/revision",
+                "restore requires the exact retained revision and schema",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn open(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    source: ReleaseId,
+    entries: Option<&BTreeSet<ContentId>>,
+    author: AccountId,
+) -> Result<Draft> {
+    let source = release(tx, network, source)?;
+    let mut item = draft::open(
+        tx,
+        network,
+        &source.environment,
+        "Restore",
+        author,
+        None,
+        ReleaseKind::Rollback(source.release),
+    )?;
+    if let Some(entries) = entries {
+        if entries.is_empty() {
+            return Err(invalid(
+                "select at least one entry or restore the complete release",
+            ));
+        }
+        for &id in entries {
+            let row = source.content.get(&id).ok_or_else(|| {
+                field_error(
+                    id,
+                    "/revision",
+                    "select an entry present in the retained release",
+                )
+            })?;
+            item.changes.insert(id, Some(row.reference()));
+        }
+    }
+    Ok(item)
+}
+
+/// A rollback with explicit pins is a locked partial restore. Resolve the
+/// remainder exclusively from the inspected deployment, never authoring heads.
+pub(crate) fn snapshot(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+) -> Result<ReleaseManifest> {
+    let ReleaseKind::Rollback(source) = item.kind else {
+        return Err(invalid("select a restore draft"));
+    };
+    let mut restored = release(tx, network, source)?;
+    let env = environment(tx, network, &item.environment)?;
+    let current = release(
+        tx,
+        network,
+        env.active.ok_or_else(|| conflict("no active release"))?,
+    )?;
+    if restored.environment != env.name || restored.generation >= current.generation {
+        return Err(invalid("select an earlier release of this environment"));
+    }
+    if !item.changes.is_empty() {
+        if item.base != env.active {
+            return Err(conflict(
+                "deployment changed, select the restore entries again",
+            ));
+        }
+        let mut content = current.content.clone();
+        for (&id, &pin) in &item.changes {
+            let row = restored
+                .content
+                .get(&id)
+                .filter(|row| Some(row.reference()) == pin)
+                .ok_or_else(|| {
+                    field_error(id, "/revision", "select a pin from the source release")
+                })?;
+            content.insert(id, row.clone());
+        }
+        if content == current.content {
+            return Err(conflict("selected pins are already active"));
+        }
+        // Compiled outputs belong to the entire graph. Only reuse them when
+        // the resulting graph is exactly the one that produced those bytes.
+        if content != restored.content {
+            if [&current, &restored]
+                .iter()
+                .any(|m| !m.artifacts.is_empty() || m.compatibility != Compatibility::default())
+            {
+                return Err(invalid(
+                    "a partial restore cannot reuse a different graph's build, restore the complete release",
+                ));
+            }
+            restored.content = content;
+            restored.digest = publish::hash((
+                "kraken.snapshot.v1",
+                &restored.content,
+                &restored.artifacts,
+                &restored.compatibility,
+            ))?;
+        }
+    }
+    compatible(tx, network, &restored, &current)?;
+    env.check(&restored.compatibility)?;
+    Ok(restored)
+}
+
+impl<S: Storage> Kraken<S> {
+    /// Propose exact historical entries on the current deployment. Submit,
+    /// review and publish like [Self::rollback]. No authoring head changes,
+    /// including when a historical pin belongs to a retired identity.
+    pub fn restore_entries(
+        &self,
+        source: ReleaseId,
+        entries: &BTreeSet<ContentId>,
+        author: AccountId,
+    ) -> Result<Draft> {
+        Ok(self.store.write(|tx| {
+            let item = open(tx, self.network, source, Some(entries), author)?;
+            snapshot(tx, self.network, &item)?;
+            draft::insert(tx, self.network, &item)?;
+            history::record(
+                tx,
+                self.network,
+                self.attribution.by(author),
+                "kraken.release.restore",
+                &item.id,
+                &(),
+                &item,
+            )?;
+            Ok(item)
+        })?)
+    }
+}
+
+/// Called only by the guard that authenticated and deduplicated the triggering
+/// rejection, verified the baseline bytes and rechecked the policy in this writer.
+/// Record a distinct policy decision. Never manufacture human review votes.
+pub(crate) fn automatic(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    failed: &ReleaseManifest,
+    baseline: &ReleaseManifest,
+    actor: AccountId,
+    rejections: usize,
+    correlation: OperationId,
+) -> Result<ReleaseManifest> {
+    let env = environment(tx, network, &failed.environment)?;
+    if rejections == 0
+        || failed.parent != Some(baseline.release)
+        || env.active != Some(failed.release)
+        || env.generation != failed.generation
+        || failed.environment != baseline.environment
+    {
+        return Err(conflict(
+            "automatic recovery requires the failed head and its exact parent",
+        ));
+    }
+    let item = open(tx, network, baseline.release, None, actor)?;
+    let candidate = publish::submission(tx, network, &item, 0, &BTreeMap::new())?;
+    if candidate.manifest.digest != baseline.digest {
+        return Err(conflict("recovery baseline changed"));
+    }
+    draft::insert(tx, network, &item)?;
+    let saved = publish::submit(tx, network, &item, &candidate)?;
+    publish::deploy(tx, network, saved, &candidate, actor, Some(rejections))?;
+    let mut who = Attribution::system();
+    who.correlation = Some(correlation);
+    who.reason = Reason::RejectionThreshold(rejections);
+    who.approvals.insert(actor);
+    history::record(
+        tx,
+        network,
+        who,
+        "kraken.rollout.rollback",
+        &failed.environment,
+        &failed,
+        &candidate.manifest,
+    )?;
+    Ok(candidate.manifest)
+}

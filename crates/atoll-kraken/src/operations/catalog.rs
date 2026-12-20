@@ -47,6 +47,7 @@ impl<S: Storage> Kraken<S> {
         }
 
         let store = self.store.clone();
+        let attribution = self.attribution.clone();
         let added = spawn_blocking(move || {
             // Schema rows are immutable. Verify them before taking the writer,
             // then merge with registrations committed during replay.
@@ -68,11 +69,20 @@ impl<S: Storage> Kraken<S> {
                     .get(CATALOG, &network)?
                     .map(|r| r.value)
                     .unwrap_or_default();
-                let before = catalog.len();
+                let before = catalog.clone();
                 catalog.extend(found);
-                let added = catalog.len() - before;
+                let added = catalog.len() - before.len();
                 if added > 0 {
                     tx.put(CATALOG, &network, &catalog, None)?;
+                    crate::history::record(
+                        tx,
+                        network,
+                        attribution,
+                        "kraken.schema.reindex",
+                        &network,
+                        &before,
+                        &catalog,
+                    )?;
                 }
                 Ok(added)
             })

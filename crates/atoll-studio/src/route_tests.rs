@@ -1,0 +1,269 @@
+//! Exercise a fresh router, session gate and asynchronous reads for each URL.
+//! The HTTP host tests separately verify that each path serves the bundle.
+#![cfg(test)]
+
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    rc::Rc,
+    time::Duration,
+};
+
+use atoll_api::{Api, Limits};
+use atoll_auth::Authenticator;
+use atoll_store::{Storage, Store};
+use atoll_types::{OperationId, TokenId};
+use dioxus_history::{History, MemoryHistory};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, time::timeout};
+
+use super::*;
+
+async fn open(client: &Client, path: &str, expected: &[&str]) {
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    let loaded = timeout(Duration::from_secs(8), async {
+        loop {
+            let html = dioxus::ssr::render(&dom);
+            if expected.iter().all(|text| html.contains(text)) {
+                break;
+            }
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    })
+    .await;
+    if loaded.is_err() {
+        let html = dioxus::ssr::render(&dom);
+        let missing: Vec<_> = expected
+            .iter()
+            .filter(|text| !html.contains(**text))
+            .collect();
+        panic!("direct load of {path} did not render {missing:?}");
+    }
+}
+
+async fn change(client: &Client, name: &str, input: Value) -> Value {
+    let plan = client.plan(name, &input).await.unwrap();
+    client
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>(name, &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output
+}
+
+async fn sample_network(client: &Client, store: &Store) -> NetworkId {
+    let capacity = json!({"cpu_millis":1000,"memory_mib":1024});
+    let network = change(
+        client,
+        "network.create",
+        json!({"name":"lagoon","budget":capacity}),
+    )
+    .await;
+    let id: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    change(
+        client,
+        "environment.create",
+        json!({"network_id":id,"name":"preview"}),
+    )
+    .await;
+    change(
+        client,
+        "node.register",
+        json!({
+            "network_id":id,"name":"local","credential_id":TokenId::generate(),
+            "capacity":capacity,"ports":[{"first":27000,"last":27001}]
+        }),
+    )
+    .await;
+    let template = change(
+        client,
+        "template.create",
+        json!({"network_id":id,"name":"hub"}),
+    )
+    .await;
+    change(
+        client,
+        "template.publish",
+        json!({
+            "network_id":id, "template_id":template["id"],
+            "manifest":{
+                "runtime_digest":store.blobs().put(b"runtime").unwrap(),
+                "configuration":store.blobs().put(b"config").unwrap(),
+                "protocol":779,"distro":"lobby","capacity":{"players":20},
+                "resources":{"steady":capacity,"startup":capacity}
+            }
+        }),
+    )
+    .await;
+    change(
+        client,
+        "group.create",
+        json!({
+            "network_id":id,"name":"harbor","environment":"preview","kind":"lobby",
+            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+        }),
+    )
+    .await;
+    id
+}
+
+async fn serve(store: &Store, limits: Limits) -> (Client, tokio::task::JoinHandle<()>) {
+    let auth = Authenticator::new(store.clone());
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password).unwrap();
+    let token = auth.login("owner", &password, "fixture").unwrap().token;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let api = Api::new(atoll_auth::registry().unwrap(), store.clone())
+        .with_origin(base.clone())
+        .with_limits(limits)
+        .with_authenticator(auth);
+    let svc = api
+        .router()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, svc).await.unwrap() });
+    let client = Client::new(&base).unwrap();
+    open(
+        &client,
+        "/operations/player.lookup",
+        &["Sign in", "auth bootstrap"],
+    )
+    .await;
+    (client.cookie(token), server)
+}
+
+#[tokio::test]
+async fn request_limit_preserves_the_link_and_explains_the_wait() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(
+        &store,
+        Limits {
+            requests_per_minute: 0,
+            ..Limits::default()
+        },
+    )
+    .await;
+    open(
+        &client,
+        "/operations/player.lookup",
+        &["Waiting for a request slot", "retry automatically"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn fresh_loads_use_the_requested_route_and_exact_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let catalog = client.discover().await.unwrap();
+    let topics = live::topics(&catalog);
+    assert!(topics.iter().any(|name| name == "group.scale"));
+    let jobs: Vec<_> = catalog
+        .into_iter()
+        .filter(|op| op.name == "job.cancel")
+        .collect();
+    assert!(live::topics(&jobs).is_empty());
+    open(
+        &client,
+        "/operations/player.lookup",
+        &["Operations console", "No networks yet", "Create a network"],
+    )
+    .await;
+    open(&client, "/overview", &["Server groups", "No networks yet"]).await;
+    let id = sample_network(&client, &store).await;
+    let lookup = "/operations/player.lookup".parse::<Route>().unwrap();
+    assert_eq!(
+        lookup.with_network(Some(id)),
+        Route::operations(Some(id), "player.lookup".into())
+    );
+    for network in [None, Some(id)] {
+        let query = network
+            .map(|id| format!("?network={id}"))
+            .unwrap_or_default();
+        for path in ["/", "/index.html", "/overview"] {
+            open(
+                &client,
+                &format!("{path}{query}"),
+                &["Network overview", "harbor", "1 Assigned", "lagoon"],
+            )
+            .await;
+        }
+        for path in ["/operations", "/operations/system.info"] {
+            open(
+                &client,
+                &format!("{path}{query}"),
+                &["Operations console", "No input required.", "Run query"],
+            )
+            .await;
+        }
+        let lookup = if network.is_some() {
+            ["Operations console", "players.read", "Run query", "lagoon"]
+        } else {
+            [
+                "Operations console",
+                "Choose a network",
+                "required-network",
+                "lagoon",
+            ]
+        };
+        open(
+            &client,
+            &format!("/operations/player.lookup{query}"),
+            &lookup,
+        )
+        .await;
+        open(
+            &client,
+            &format!("/operations/unknown-name{query}"),
+            &["Operations console", "Operation not found"],
+        )
+        .await;
+    }
+    open(
+        &client,
+        "/operations/player.lookup?network=invalid",
+        &["Unknown network ID"],
+    )
+    .await;
+
+    // A grant for just one network is invisible to installation discovery.
+    // An operator can still enter the ID and see its authorized name.
+    let password = OperationId::generate().to_string();
+    let account = change(
+        &client,
+        "account.create",
+        json!({"handle":"scoped","display_name":"Scoped","password":password}),
+    )
+    .await;
+    change(
+        &client,
+        "role.assign",
+        json!({"account_id":account,"role":"owner","scope":Scope::Network(id)}),
+    )
+    .await;
+    let session = Authenticator::new(store.clone())
+        .login("scoped", &password, "fixture")
+        .unwrap();
+    let restricted = client.cookie(session.token);
+    open(
+        &restricted,
+        "/operations/player.lookup",
+        &["Choose a network", "Enter network ID"],
+    )
+    .await;
+    open(
+        &restricted,
+        &format!("/operations/player.lookup?network={id}"),
+        &["lagoon", "players.read", "Run query"],
+    )
+    .await;
+    server.abort();
+}

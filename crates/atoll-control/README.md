@@ -94,6 +94,11 @@ release outputs. The published `capacity` defines the limits for `players`,
 `matches`, `exclusive_rounds` and named `custom` counters. Both group and runtime
 assertions must match these limits.
 
+The local runtime advertises `capacity.players` as its connection limit,
+including spectators. Set `capacity.custom.participants` for a separate
+gameplay limit. It defaults to the connection limit. Occupancy can be zero
+or unknown. A zero connection limit advertises no seats.
+
 ## Deploy a reviewed map
 
 Use [map template publication](src/maps.rs) to append a template revision.
@@ -105,6 +110,8 @@ Set `sources` to an array of allowed map variants. Each entry has a `map` ID
 and a `selector` such as `{"channel":"production"}` or `{"release":"<release ID>"}`.
 Set `roster.players` to the required player count, `roster.teams` to counts by
 team ID and `roster.capabilities` to subsystems available on the target distro.
+The roster must fit both the connection and participant limits. The node
+must report the capabilities required by its assigned map and template.
 The [world resolver](../atoll-world/src/allocation.rs) selects the smallest
 compatible release that fits these requirements and the template's runtime,
 game, pack and registry pins. Call `map.template.get` with `network_id`,
@@ -120,8 +127,9 @@ until the node confirms exit. A restart gets a fresh generation and selection.
 
 For these assignments the trusted host calls `MapStore::prepare_instance`
 with the assigned instance ID, generation and a `MapRuntime` adapter before
-reporting `ready`. The control plane rejects early reports. The adapter owns
-the private world and must finish loading each spawn. The in-memory adapter
+reporting `ready`. A ready heartbeat requires both a valid, accepting runtime
+report and a verified map pin for this generation. The adapter owns the
+private world and must finish loading each spawn. The in-memory adapter
 exercises this contract in [the allocation test](tests/maps.rs). Engine mounting
 is a separate integration.
 
@@ -184,12 +192,26 @@ as the Rust wire types. Authenticate as the node on both operations.
    and retry policy allows, control atomically assigns a fresh generation
    on the same host and port. The new `restarts` count and `observed_at`
    timestamp preserve backoff across reconnects. An operator reconciliation
-   after terminal failure resets the count.
+   after terminal failure resets the count. The terminal transition retains
+   the runtime's `outcome` when available. A saved outcome includes the
+   verified checkpoint digest and the world writer generation, which can
+   differ from the process generation. A forced exit without a receipt
+   provides no evidence of a successful save.
 5. To move a replica, cordon its source, drain and confirm exit, then reconcile
    its group. A replacement reuses a retired logical replica with a higher
    generation. The network, group and published manifest remain unchanged.
    Explicit shutdown leaves the group's policy intact. Scale down to reduce
    the desired count permanently.
+
+For routing, combine the current `instance.list` entry and `node.health`
+history with [`Instance::routable_runtime`](src/health.rs). This checks
+the latest sample for the assigned node, an active run instruction and
+matching generation, a ready or allocated lifecycle, a reachable endpoint
+and an authenticated engine report with known, available capacity. The
+sample must follow the latest transition and expires after 30 seconds.
+The [runtime report](src/runtime.rs) includes the effective release,
+capabilities, occupancy and bounded engine metrics. Routing still owns
+reservations and admission.
 
 The [fake-node acceptance tests](../atoll-ops/tests/control.rs) exercise
 restart, concurrent plans, node isolation and migration through the registry.

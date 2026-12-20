@@ -141,6 +141,9 @@ pub struct InstancePin {
     /// Exact immutable world.
     #[schemars(with = "String")]
     pub revision: BlobId,
+    /// Requirements from the selected world, independent of later channel moves.
+    #[serde(default)]
+    pub capabilities: BTreeSet<String>,
     /// False until restore and every spawn load have succeeded.
     pub ready: bool,
     #[schemars(skip)]
@@ -347,6 +350,7 @@ impl MapStore {
             map: resolved.map,
             release: resolved.release,
             revision: resolved.revision,
+            capabilities: resolved.capabilities.clone(),
             ready: false,
             scope: resolved.scope.clone(),
         };

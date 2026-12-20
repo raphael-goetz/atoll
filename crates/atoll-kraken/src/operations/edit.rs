@@ -6,7 +6,8 @@ use crate::{
 };
 
 type Proposed = BTreeMap<ContentId, RevisionMetadata>;
-const PROPOSALS: Table<(NetworkId, DraftId), Proposed> = Table::new("kraken.proposals", 1);
+pub(crate) const PROPOSALS: Table<(NetworkId, DraftId), Proposed> =
+    Table::new("kraken.proposals", 1);
 
 pub(crate) fn pending(tx: &impl ReadTransaction, n: NetworkId, id: DraftId) -> Result<Proposed> {
     Ok(tx
@@ -46,8 +47,13 @@ pub(super) fn selected(
     if let Some(row) = pending(tx, n, item.id)?.remove(&id) {
         return Ok(row);
     }
+    // A collected provisional pin can now be an unrelated authored save.
+    if item.status == DraftStatus::Discarded {
+        return Err(missing());
+    }
     let base = match item.kind {
         ReleaseKind::Changes => item.base,
+        ReleaseKind::Rollback(_) if !item.changes.is_empty() => item.base,
         ReleaseKind::Rollback(source) | ReleaseKind::Promotion(source) => Some(source),
     };
     let revision = if let Some(pin) = item.changes.get(&id) {
@@ -286,6 +292,7 @@ fn stage(
             "limit the content key to 256 bytes",
         ));
     }
+    crate::builtin::check_key(&row)?;
     if tx
         .get(storage::KEYS, &(n, row.key.clone()))?
         .is_some_and(|r| r.value != id)
@@ -323,5 +330,6 @@ fn stage(
             entry_id: Some(id),
             ..DraftSummary::from(&after)
         })
-    }))
+    })
+    .tracking(history::Resource::Draft(draft_id)))
 }

@@ -6,7 +6,7 @@ use atoll_types::{Cursor, Page};
 // continuation cannot silently skip entries after a rename or a text edit.
 pub(crate) const SEARCH_VERSION: Table<NetworkId, ()> = Table::new("kraken.search_version", 1);
 
-fn limit(value: Option<usize>) -> Result<usize> {
+pub(super) fn limit(value: Option<usize>) -> Result<usize> {
     let n = value.unwrap_or(10);
     if !(1..=32).contains(&n) {
         return Err(invalid("choose a page size from 1 to 32"));
@@ -14,13 +14,16 @@ fn limit(value: Option<usize>) -> Result<usize> {
     Ok(n)
 }
 
-fn binding(data: impl Serialize) -> Result<BlobId> {
+pub(super) fn binding(data: impl Serialize) -> Result<BlobId> {
     Ok(BlobId::digest(
         &serde_json::to_vec(&data).map_err(atoll_store::Error::from)?,
     ))
 }
 
-fn decode<T: DeserializeOwned + Default>(cursor: Option<&Cursor>, key: BlobId) -> Result<T> {
+pub(super) fn decode<T: DeserializeOwned + Default>(
+    cursor: Option<&Cursor>,
+    key: BlobId,
+) -> Result<T> {
     let Some(cursor) = cursor else {
         return Ok(T::default());
     };
@@ -32,7 +35,7 @@ fn decode<T: DeserializeOwned + Default>(cursor: Option<&Cursor>, key: BlobId) -
     Ok(position)
 }
 
-fn encode(key: BlobId, pos: impl Serialize) -> Result<Cursor> {
+pub(super) fn encode(key: BlobId, pos: impl Serialize) -> Result<Cursor> {
     Ok(Cursor::new(
         serde_json::to_string(&(key, pos)).map_err(atoll_store::Error::from)?,
     ))
@@ -381,6 +384,7 @@ impl Change for InstallBuiltins {
             Ok(Installed {
                 added: added.clone(),
             })
-        }))
+        })
+        .tracking(history::Resource::Catalog))
     }
 }

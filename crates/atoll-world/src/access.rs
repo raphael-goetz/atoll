@@ -241,6 +241,22 @@ impl MapStore {
         })
     }
 
+    /// Resolve a branch and authorize the entire revision in the caller's
+    /// transaction, including jobs that publish derived artifacts.
+    pub fn authorize_branch(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        map: MapId,
+        branch: &str,
+        actor: &str,
+        action: MapAction,
+    ) -> Result<BlobId> {
+        let revision = catalog::record(tx, scope, map)?.value.revision(branch)?;
+        self.authorize_map(tx, scope, map, actor, action, revision)?;
+        Ok(revision)
+    }
+
     /// Resolve and authorize a complete branch document in one snapshot.
     pub fn read_metadata(
         &self,
@@ -250,8 +266,7 @@ impl MapStore {
         branch: &str,
     ) -> Result<(BlobId, MapMetadata)> {
         Ok(self.store.read(|tx| {
-            let revision = catalog::record(tx, scope, map)?.value.revision(branch)?;
-            self.authorize_map(tx, scope, map, actor, MapAction::Read, revision)?;
+            let revision = self.authorize_branch(tx, scope, map, branch, actor, MapAction::Read)?;
             Ok((revision, self.metadata(revision)?))
         })?)
     }

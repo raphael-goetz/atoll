@@ -1,15 +1,78 @@
 use dioxus::prelude::*;
 
-use crate::{Button, ButtonVariant, Glyph};
+use crate::{Button, ButtonVariant, Glyph, Icon};
 
 /// Whole Studio palette. Can also be scoped to an individual preview.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
-    /// Default, including before a preference has been set.
+    /// Fallback palette for fixed previews.
     #[default]
     Dark,
     /// Explicit light palette.
     Light,
+}
+
+/// A persistent choice, independent of the current desktop color scheme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    /// Let the generated media query follow the operating system.
+    #[default]
+    System,
+    /// Always use the light palette.
+    Light,
+    /// Always use the dark palette.
+    Dark,
+}
+
+impl ThemePreference {
+    /// Stable preference value for form controls and storage.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// Missing and unrecognized preferences follow the operating system.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
+/// Compact native picker for the sign-in header and workspace tools. The
+/// accessible name works in both layouts without document-wide control IDs.
+#[component]
+pub fn ThemePicker(
+    preference: ThemePreference,
+    on_change: EventHandler<ThemePreference>,
+) -> Element {
+    let glyph = match preference {
+        ThemePreference::System => Glyph::Settings,
+        ThemePreference::Light => Glyph::Sun,
+        ThemePreference::Dark => Glyph::Moon,
+    };
+    rsx! {
+        span { class: "ui-theme-picker",
+            Icon { glyph }
+            select {
+                aria_label: "Theme", title: "Theme", value: preference.name(),
+                onchange: move |event| on_change.call(ThemePreference::from_name(&event.value())),
+                for (choice, label) in [
+                    (ThemePreference::System, "System"),
+                    (ThemePreference::Light, "Light"),
+                    (ThemePreference::Dark, "Dark"),
+                ] {
+                    option { value: choice.name(), selected: choice == preference, "{label}" }
+                }
+            }
+            Icon { glyph: Glyph::ChevronDown }
+        }
+    }
 }
 
 impl Theme {
@@ -102,6 +165,17 @@ pub fn UiRoot(#[props(default)] theme: Theme, children: Element) -> Element {
 pub(crate) const CSS: &str = r#"
 :root, [data-theme="dark"] { --ui-brand: var(--action) }
 [data-theme="light"] { --ui-brand: var(--accent) }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) { --ui-brand: var(--accent) }
+}
+.ui-theme-picker { position:relative; display:inline-flex; align-items:center; max-inline-size:100%; margin-inline-start:auto }
+.ui-theme-picker > svg { position:absolute; pointer-events:none; inset-inline-start:var(--space-2) }
+.ui-theme-picker > svg:last-child { inset-inline:auto var(--space-2) }
+.ui .ui-theme-picker select { appearance:none; min-block-size:max(var(--size-md),var(--ui-target));
+  padding-inline:calc(var(--space-4) + var(--icon-inline)); background:var(--surface);
+  border:1px solid transparent; border-radius:var(--radius-control);
+  font:var(--type-label); letter-spacing:var(--tracking-label) }
+.ui .ui-theme-picker select:hover { background:var(--raised) }
 body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui, .ui *, .ui *::before, .ui *::after { box-sizing: border-box }
 /* A grid or flex item must not inherit its minimum from a table, SVG or
@@ -161,3 +235,35 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
   .ui svg[aria-hidden=true]:not(.ui-icon,.ui-mark) :is(polyline,line,path) { stroke: CanvasText }
 }
 "#;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn PickerFixture(preference: ThemePreference) -> Element {
+        rsx! { ThemePicker { preference, on_change: |_| {} } }
+    }
+
+    #[test]
+    fn picker_retains_the_preference_even_when_the_desktop_palette_changes() {
+        assert_eq!(ThemePreference::default(), ThemePreference::System);
+        assert_eq!(ThemePreference::from_name(""), ThemePreference::System);
+        assert_eq!(
+            ThemePreference::from_name("invalid"),
+            ThemePreference::System
+        );
+        for preference in [
+            ThemePreference::System,
+            ThemePreference::Light,
+            ThemePreference::Dark,
+        ] {
+            assert_eq!(ThemePreference::from_name(preference.name()), preference);
+            let html = dioxus::ssr::render_element(rsx! { PickerFixture { preference } });
+            assert!(html.contains("aria-label=\"Theme\""));
+            assert_eq!(html.matches("<option").count(), 3);
+            assert_eq!(html.matches("selected=true").count(), 1);
+            assert!(html.contains(&format!("value=\"{}\" selected=true", preference.name())));
+        }
+    }
+}

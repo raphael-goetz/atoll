@@ -1,5 +1,8 @@
 //! Atoll's dedicated Java Edition server process.
 
+mod content;
+mod runtime;
+
 use std::{fs, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
@@ -26,26 +29,27 @@ struct Args {
 #[derive(Deserialize)]
 struct Config {
     server: EngineConfig,
+    content: Option<content::Content>,
 }
 
 impl Args {
-    fn settings(self) -> Result<EngineConfig> {
+    fn settings(self) -> Result<Config> {
         let text =
             fs::read_to_string(&self.config).context("could not read server configuration")?;
         // A TOML diagnostic can echo an invalid address or a misplaced credential.
-        let Config { mut server } = toml::from_str(&text).map_err(|error| {
+        let mut settings: Config = toml::from_str(&text).map_err(|error| {
             anyhow::anyhow!(
                 "invalid server configuration at byte range {:?}",
                 error.span()
             )
         })?;
         if let Some(path) = self.data_dir {
-            server.data_dir = path;
+            settings.server.data_dir = path;
         }
         if let Some(port) = self.port {
-            server.port = port;
+            settings.server.port = port;
         }
-        Ok(server)
+        Ok(settings)
     }
 }
 
@@ -62,19 +66,6 @@ fn init_tracing() -> Result<()> {
 async fn main() -> Result<()> {
     let args = Args::parse();
     init_tracing()?;
-    let config = args.settings()?;
-    let grace = Duration::from_secs(u64::from(config.drain_grace_seconds));
-    if let Some(forwarding) = &config.forwarding {
-        info!(
-            trusted_peer_count = forwarding.trusted_proxies.len(),
-            "Requiring Velocity modern forwarding for all logins"
-        );
-    } else if !config.online_mode {
-        tracing::warn!(
-            "OFFLINE MODE accepts unauthenticated direct logins. Use only in isolated tests"
-        );
-    }
-
     #[cfg(unix)]
     let signal = {
         use tokio::signal::unix::{SignalKind, signal};
@@ -91,6 +82,13 @@ async fn main() -> Result<()> {
     #[cfg(not(unix))]
     let signal = tokio::signal::ctrl_c();
 
+    if let Some(link) = atoll_node::RuntimeLink::register(args.port.unwrap_or_default()).await? {
+        return runtime::run(args, link, signal).await;
+    }
+
+    let config = args.settings()?.server;
+    log_auth(&config);
+    let grace = Duration::from_secs(u64::from(config.drain_grace_seconds));
     let mut engine = Engine::start(config).await.context("starting server")?;
     info!(port = engine.local_addr().port(), "Java listener ready");
     tokio::select! {
@@ -104,6 +102,19 @@ async fn main() -> Result<()> {
     }
     info!("Server stopped");
     Ok(())
+}
+
+fn log_auth(config: &EngineConfig) {
+    if let Some(forwarding) = &config.forwarding {
+        info!(
+            trusted_peer_count = forwarding.trusted_proxies.len(),
+            "Requiring Velocity modern forwarding for all logins"
+        );
+    } else if !config.online_mode {
+        tracing::warn!(
+            "OFFLINE MODE accepts unauthenticated direct logins. Use only in isolated tests"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -125,7 +136,7 @@ mod tests {
             "--port".as_ref(),
             "0".as_ref(),
         ])?;
-        let settings = args.settings()?;
+        let settings = args.settings()?.server;
         assert_eq!(settings.data_dir, directory.path());
         assert_eq!(settings.port, 0);
         assert!(settings.bind_address.is_loopback());

@@ -3,9 +3,12 @@
 //! No request can set its own authority, author or review identity.
 
 mod catalog;
+mod diff;
 mod edit;
+mod history;
 mod read;
 mod review;
+mod rollout;
 mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,10 +24,13 @@ use crate::{
     draft, release, schema::invalid, storage,
 };
 
+pub use diff::*;
 pub use edit::*;
-pub(crate) use edit::{materialize, pending};
+pub(crate) use edit::{PROPOSALS, materialize, pending};
+pub use history::*;
 pub use read::*;
 pub use review::*;
+pub use rollout::*;
 pub use search::*;
 
 type Catalog = BTreeSet<(String, u32)>;
@@ -96,15 +102,11 @@ pub struct Prepared<T> {
     pub observed: Value,
     /// Authorized public effects for review.
     pub impact: Impact,
+    resource: Option<history::Resource>,
     apply: Box<Commit<T>>,
 }
 
 impl<T> Prepared<T> {
-    /// Stage the decision without starting a nested transaction.
-    pub fn commit(&self, tx: &mut WriteTx) -> Result<T> {
-        (self.apply)(tx)
-    }
-
     fn new(
         observed: Value,
         impact: Impact,
@@ -113,6 +115,7 @@ impl<T> Prepared<T> {
         Self {
             observed,
             impact,
+            resource: None,
             apply: Box::new(apply),
         }
     }
@@ -215,6 +218,7 @@ impl Change for CreateDraft {
         )?;
         let env = release::environment(tx, n, &self.environment)?;
         let brief = self.brief.clone();
+        let id = item.id;
         let impact = impact(
             &env.name,
             json!({"create": self.name, "base": item.base, "agent": actor.agent}),
@@ -223,7 +227,8 @@ impl Change for CreateDraft {
             draft::insert(tx, n, &item)?;
             tx.put(BRIEFS, &(n, item.id), &brief, Some(0))?;
             Ok(DraftSummary::from(&item))
-        }))
+        })
+        .tracking(history::Resource::Draft(id)))
     }
 }
 
@@ -253,6 +258,7 @@ impl Change for DiscardDraft {
         Ok(Prepared::new(json!(item), impact, move |tx| {
             tx.put(draft::DRAFTS, &(n, closed.id), &closed, None)?;
             Ok(DraftSummary::from(&closed))
-        }))
+        })
+        .tracking(history::Resource::Draft(self.draft_id)))
     }
 }

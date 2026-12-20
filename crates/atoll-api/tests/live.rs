@@ -914,7 +914,7 @@ async fn rate_and_live_concurrency_are_per_subject() {
     })
     .await;
     let _stream = host.owner.events(Increment::NAME, 0).await.unwrap();
-    let error = host.owner.discover().await.unwrap_err();
+    let error = host.owner.discover_page(None).await.unwrap_err();
     assert!(error.retryable);
     assert_eq!(error.code, ErrorCode::RateLimited);
     let quota = Host::new(Limits {
@@ -922,9 +922,10 @@ async fn rate_and_live_concurrency_are_per_subject() {
         ..Default::default()
     })
     .await;
-    quota.owner.discover().await.unwrap();
+    // One HTTP request consumes one token. Full discovery can span many pages.
+    quota.owner.discover_page(None).await.unwrap();
     assert_eq!(
-        quota.owner.discover().await.unwrap_err().code,
+        quota.owner.discover_page(None).await.unwrap_err().code,
         ErrorCode::RateLimited
     );
 }

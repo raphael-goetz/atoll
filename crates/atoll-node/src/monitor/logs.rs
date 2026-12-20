@@ -49,7 +49,6 @@ impl Log {
 
 #[derive(Default)]
 pub(super) struct Capture {
-    pub(super) ready: AtomicBool,
     pub(super) rotations: AtomicU64,
     pub(super) error: AtomicBool,
 }
@@ -65,13 +64,9 @@ impl Capture {
         let mut log = Some(Log::new(directory.join(name), limit)?);
         let state = self.clone();
         thread::Builder::new().spawn(move || {
-            // Retain a small overlap so a marker split across reads is seen.
-            // Even a single line without a newline uses constant memory.
-            const OVERLAP: usize = b"Java listener ready".len() - 1;
-            let mut buf = [0; 8192 + OVERLAP];
-            let mut prefix = 0;
+            let mut buf = [0; 8192];
             loop {
-                let count = match pipe.read(&mut buf[prefix..prefix + 8192]) {
+                let count = match pipe.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -80,19 +75,11 @@ impl Capture {
                         break;
                     }
                 };
-                let end = prefix + count;
                 if let Some(writer) = &mut log
-                    && writer.append(&buf[prefix..end], &state.rotations).is_err()
+                    && writer.append(&buf[..count], &state.rotations).is_err()
                 {
                     state.error.store(true, Relaxed);
                     log = None;
-                }
-                if !state.ready.load(Relaxed) {
-                    if has_marker(&buf[..end]) {
-                        state.ready.store(true, Relaxed);
-                    }
-                    prefix = OVERLAP.min(end);
-                    buf.copy_within(end - prefix..end, 0);
                 }
             }
         })
@@ -112,12 +99,6 @@ impl Capture {
     }
 }
 
-fn has_marker(bytes: &[u8]) -> bool {
-    [b"Java listener ready".as_slice(), b"ATOLL_READY"]
-        .iter()
-        .any(|marker| bytes.windows(marker.len()).any(|window| window == *marker))
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -125,14 +106,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marker_crosses_read_and_rotation_boundaries() -> io::Result<()> {
+    fn log_bytes_cross_read_and_rotation_boundaries() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let capture = Arc::new(Capture::default());
         let mut data = vec![b'x'; 8190];
         data.extend_from_slice(b"Java listener ready");
         let reader = capture.spawn(directory.path(), "out", 1024, Cursor::new(data))?;
         reader.join().map_err(|_| io::Error::other("reader"))?;
-        assert!(capture.ready.load(Relaxed));
         assert!(!capture.error.load(Relaxed));
         assert_eq!(capture.rotations.load(Relaxed), 8);
         assert_eq!(fs::metadata(directory.path().join("out.1"))?.len(), 1024);

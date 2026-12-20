@@ -244,3 +244,33 @@ impl Template {
         Ok(())
     }
 }
+
+/// Canonicalize a bounded Java client locale such as `de_at` to an authored tag like `de-AT`.
+pub fn normalize_locale(locale: &str) -> Option<String> {
+    if locale.len() > 9 {
+        return None;
+    }
+    let (language, region) = match locale.split_once(['-', '_']) {
+        Some((language, region)) => (language, Some(region)),
+        None => (locale, None),
+    };
+    if !(2..=4).contains(&language.len()) || !language.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut tag = language.to_ascii_lowercase();
+    if let Some(region) = region {
+        if !((2..=4).contains(&region.len()) && region.bytes().all(|c| c.is_ascii_alphabetic())
+            || region.len() == 3 && region.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return None;
+        }
+        tag.push('-');
+        if region.len() == 4 {
+            tag.push_str(&region[..1].to_ascii_uppercase());
+            tag.push_str(&region[1..].to_ascii_lowercase());
+        } else {
+            tag.push_str(&region.to_ascii_uppercase());
+        }
+    }
+    Some(tag)
+}

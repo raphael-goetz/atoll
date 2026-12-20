@@ -7,8 +7,8 @@ mod fixture;
 use atoll_control::{
     Boundary, Change, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, FetchArtifact,
     GroupKind, Heartbeat, JAVA_PROTOCOL, MapTemplateRef, Phase, Policy, Poll, PortRange,
-    PublishMapTemplate, PublishTemplate, Query, RegisterNode, Report, Resources, ScaleGroup,
-    affected_groups,
+    PublishMapTemplate, PublishTemplate, Query, RegisterNode, Report, Resources, RuntimeOutcome,
+    RuntimePhase, RuntimeReport, ScaleGroup, affected_groups,
 };
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::{
@@ -72,7 +72,15 @@ impl Scenario {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path()).unwrap();
         let maps = MapStore::new(store.clone());
-        let (first, profile) = fixture::arena(&store);
+        let (base, mut profile) = fixture::arena(&store);
+        profile
+            .target
+            .dependencies
+            .capabilities
+            .insert("displays".into());
+        let first = maps
+            .stage_dependencies(base.id(), profile.target.dependencies.clone())
+            .unwrap();
         let (map, profile_digest) = store
             .write(|tx| {
                 let map = maps.create(tx, "local", "Arena", None, &first)?.id;
@@ -213,7 +221,7 @@ impl Scenario {
             roster: Roster {
                 players: 4,
                 teams: Default::default(),
-                capabilities: Default::default(),
+                capabilities: self.profile.target.dependencies.capabilities.clone(),
             },
         }
     }
@@ -236,6 +244,22 @@ impl Scenario {
         .unwrap()
         .id
     }
+}
+
+#[test]
+fn match_rosters_must_fit_the_runtime_participant_limit() {
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template
+        .template
+        .manifest
+        .capacity
+        .custom
+        .insert("participants".into(), 3);
+    assert_eq!(
+        apply(&s.store, LOCAL, template).unwrap_err().field_paths(),
+        ["roster.players"]
+    );
 }
 
 #[test]
@@ -375,7 +399,21 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     let first_work = poll().pop().unwrap();
     let instance_id = first_work.assignment.id;
     let generation = first_work.assignment.generation;
-    let ready_sample = || {
+    assert!(
+        first_work
+            .manifest
+            .required_capabilities
+            .contains("displays")
+    );
+    let mut runtime = RuntimeReport {
+        phase: RuntimePhase::Ready,
+        connection_limit: 4,
+        participant_limit: 4,
+        capabilities: first_work.manifest.required_capabilities.clone(),
+        ..RuntimeReport::default()
+    };
+    runtime.metrics.tick_count = 2;
+    let ready_sample = |report: Option<&RuntimeReport>| {
         let heartbeat: Heartbeat = serde_json::from_value(json!({
             "network_id": network_id, "node_id": node_id, "generation": 1,
             "labels": [], "architecture": "test", "logical_cpus": 1,
@@ -384,7 +422,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
             "instances": [{
                 "instance_id": instance_id, "generation": generation, "ready": true,
                 "live": true, "cpu_millis": 10, "rss_bytes": 20, "attempts": 1,
-                "limits_enforced": false
+                "limits_enforced": false, "runtime": report
             }]
         }))
         .unwrap();
@@ -402,20 +440,34 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
                 phase,
                 reason: "test".into(),
                 capacity: None,
+                outcome: (phase == Phase::Failed).then_some(RuntimeOutcome::EngineFailed),
                 restart,
             },
         )
     };
     report(Phase::Preparing, false).unwrap();
     report(Phase::Starting, false).unwrap();
-    assert_eq!(ready_sample().unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(
+        ready_sample(Some(&runtime)).unwrap_err().code,
+        ErrorCode::Conflict
+    );
     assert_eq!(
         report(Phase::Ready, false).unwrap_err().code,
         ErrorCode::Conflict
     );
     maps.prepare_instance(instance_id, generation, &mut MemoryRuntime::default())
         .unwrap();
-    ready_sample().unwrap();
+    assert_eq!(
+        ready_sample(None).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    let mut incomplete = runtime.clone();
+    incomplete.capabilities.clear();
+    assert_eq!(
+        ready_sample(Some(&incomplete)).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    ready_sample(Some(&runtime)).unwrap();
     report(Phase::Ready, false).unwrap();
     report(Phase::Allocated, false).unwrap();
 

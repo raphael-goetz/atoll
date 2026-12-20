@@ -136,7 +136,7 @@ impl Change for Promote {
     }
 }
 
-fn prepare_submission(
+pub(super) fn prepare_submission(
     tx: &impl ReadTransaction,
     cms: &Kraken,
     item: Draft,
@@ -169,6 +169,7 @@ fn prepare_submission(
     if promotion && env.name == "production" {
         impact.approvals.push("ops.production".into());
     }
+    let id = item.id;
     Ok(Prepared::new(observed, impact, move |tx| {
         if promotion {
             draft::insert(tx, n, &item)?;
@@ -176,7 +177,8 @@ fn prepare_submission(
         Ok(DraftSummary::from(&publish::submit(
             tx, n, &item, &proposal,
         )?))
-    }))
+    })
+    .tracking(history::Resource::Draft(id)))
 }
 
 macro_rules! decisions {
@@ -235,7 +237,8 @@ fn decide(
     Ok(Prepared::new(json!(item), impact, move |tx| {
         tx.put(draft::DRAFTS, &(n, id), &reviewed, None)?;
         Ok(DraftSummary::from(&reviewed))
-    }))
+    })
+    .tracking(history::Resource::Draft(id)))
 }
 
 /// Deploy exactly the submitted and approved digest.
@@ -291,10 +294,10 @@ impl Change for Publish {
         if item.environment == "production" || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());
         }
-        Ok(Prepared::new(
-            json!((&item, &proposal, rows)),
-            impact,
-            move |tx| {
+        let name = item.environment.clone();
+        let gate = crate::distribution::rollout::Policy::load(tx, &(n, name.clone()))?;
+        Ok(
+            Prepared::new(json!((&item, &proposal, rows, gate)), impact, move |tx| {
                 publish::commit(tx, n, &item, &proposal, actor.account)?;
                 let m = &proposal.manifest;
                 Ok(Publication {
@@ -303,7 +306,8 @@ impl Change for Publish {
                     generation: m.generation,
                     digest: m.digest.to_string(),
                 })
-            },
-        ))
+            })
+            .tracking(history::Resource::Environment(name)),
+        )
     }
 }

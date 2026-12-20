@@ -192,19 +192,24 @@ impl<'a> Renderer<'a> {
                 let bytes = self.read(source, &pointer, DiagnosticCode::UnresolvedModel)?;
                 // Use the importer's own bounded parser for .bbmodel projects,
                 // including deeper outliners and embedded texture payloads.
-                if kind != "item" && source.path.path().ends_with(".bbmodel") {
-                    self.rig(*id, source, bindings, &bytes, &path)?;
+                let java_model = if source.path.path().ends_with(".bbmodel") {
+                    None
+                } else {
+                    let value =
+                        assets::json::parse(&bytes, &self.limits, self.limits.max_json_nodes)
+                            .map_err(|e| invalid(&pointer, e))?;
+                    (value.get("meta").is_none() && value.get("outliner").is_none())
+                        .then_some(value)
+                };
+                let key_path = format!("/entries/{index}/key");
+                let Some(value) = java_model else {
+                    let selector = (kind == "item")
+                        .then(|| self.plan.item(*id, key, &key_path))
+                        .transpose()?;
+                    self.blockbench(*id, selector.as_ref(), source, bindings, &bytes, &path)?;
                     continue;
-                }
-                let value = assets::json::parse(&bytes, &self.limits, self.limits.max_json_nodes)
-                    .map_err(|e| invalid(&pointer, e))?;
-                if kind != "item"
-                    && (value.get("meta").is_some() || value.get("outliner").is_some())
-                {
-                    self.rig(*id, source, bindings, &bytes, &path)?;
-                    continue;
-                }
-                let selector = self.plan.item(*id, key, &format!("/entries/{index}/key"))?;
+                };
+                let selector = self.plan.item(*id, key, &key_path)?;
                 let mut model = format!("{}:{kind}/{}", selector.namespace(), selector.path());
                 if kind == "rig" {
                     model.push_str("/root");
@@ -459,9 +464,8 @@ impl<'a> Renderer<'a> {
             )?;
         }
         overlay::merge_where(&mut self.files, overlays, |name| !is_entry(name))?;
-        if self.files.len() > self.profile.max_files
-            || self.files.values().map(|v| v.len() as u64).sum::<u64>() > self.profile.max_bytes
-        {
+        self.size = self.files.values().map(|v| v.len() as u64).sum();
+        if self.files.len() > self.profile.max_files || self.size > self.profile.max_bytes {
             return Err(limit("/pack"));
         }
         Ok(())

@@ -20,7 +20,9 @@
 mod health;
 mod logging;
 mod metrics;
+mod runtime;
 
 pub use health::{Health, HealthStatus};
 pub use logging::{Guard, InitError, LogFormat, ObserveConfig, init, try_init};
 pub use metrics::{Counter, Gauge, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
+pub use runtime::RuntimeMetrics;

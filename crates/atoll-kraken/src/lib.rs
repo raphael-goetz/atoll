@@ -58,6 +58,15 @@
 //! review. Retry a successful publication with the same draft, candidate digest
 //! and publisher to receive the original release. [Kraken::promote] and
 //! [Kraken::rollback] open reviewable drafts with locked source snapshots.
+//! [Kraken::restore_entries] selects a subset of prior pins. Use
+//! [Kraken::semantic_diff] to compare a retained release with another release
+//! or a draft. See `docs/development/kraken-history.md` for the review flow,
+//! guarded rollout, [retention] and offline archives.
+//!
+//! The embedded handle defaults to system attribution for maintenance.
+//! Use [Kraken::with_attribution] to attach a trusted actor and correlation
+//! to direct writes. Operations derive these from authenticated requests.
+//! [Kraken::mutation_history] reads committed evidence without payloads.
 //!
 //! ## Distribution
 //!
@@ -96,6 +105,12 @@
 //! | `kraken.release_audit` | release ID | immutable [ReleaseAudit] |
 //! | `kraken.distribution` | environment | replay floor and rollout policy |
 //! | `kraken.consumers` | environment, consumer | [distribution::ConsumerStatus] |
+//! | `kraken.consumer_index` | environment | assigned consumer identities |
+//! | `kraken.inventory_count` | none | number of inventory rows |
+//! | `kraken.inventory` | sequence | permanent identity, draft ID or candidate digest |
+//! | `kraken.collected_releases` | release ID | deliberate gap in retained history |
+//! | `kraken.audit_tail` | none | newest committed mutation sequence |
+//! | `kraken.mutations` | sequence | [history::MutationAudit] |
 //!
 //! Each payload is a blob at the BLAKE3 digest of its [canonical_json] bytes.
 //! This sorts object keys recursively, preserves arrays and strings, removes
@@ -120,11 +135,14 @@ mod conflicts;
 pub mod distribution;
 mod draft;
 mod graph;
+pub mod history;
 mod index;
 mod model;
 pub mod operations;
 mod publish;
 mod release;
+mod restore;
+pub mod retention;
 mod schema;
 mod storage;
 
@@ -161,12 +179,17 @@ pub const MAX_PAGE_SIZE: usize = 100;
 pub struct Kraken<S = Store> {
     store: S,
     network: NetworkId,
+    attribution: history::Attribution,
 }
 
 impl<S: Storage> Kraken<S> {
     /// Bind operations to this network, including schema lookups and references.
     pub fn new(store: S, network: NetworkId) -> Self {
-        Self { store, network }
+        Self {
+            store,
+            network,
+            attribution: history::Attribution::system(),
+        }
     }
 
     /// Check a self-contained schema and reserve its version permanently.
@@ -179,8 +202,23 @@ impl<S: Storage> Kraken<S> {
         for schema in schemas {
             schema.check()?;
         }
-        self.store
-            .write(|tx| install(tx, self.network, schemas, allow_identical))?;
+        self.store.write(|tx| {
+            let before = tx.get(operations::CATALOG, &self.network)?.map(|r| r.value);
+            install(tx, self.network, schemas, allow_identical)?;
+            let after = tx.get(operations::CATALOG, &self.network)?.map(|r| r.value);
+            if before != after {
+                history::record(
+                    tx,
+                    self.network,
+                    self.attribution.clone(),
+                    "kraken.schema.register",
+                    &self.network,
+                    &before,
+                    &after,
+                )?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -393,8 +431,25 @@ impl<S: Storage> Kraken<S> {
         payload: Value,
         change: Change,
     ) -> Result<ContentRevision> {
-        self.store
-            .write(|tx| storage::append(tx, self.network, &entry, change))?;
+        let action = match change {
+            Change::Created => "kraken.content.create",
+            Change::Updated => "kraken.content.update",
+            Change::Renamed(_) => "kraken.content.rename",
+            Change::Deleted => "kraken.content.delete",
+        };
+        self.store.write(|tx| {
+            let before = storage::lookup(tx, self.network, entry.id, None)?;
+            storage::append(tx, self.network, &entry, change)?;
+            history::record(
+                tx,
+                self.network,
+                self.attribution.clone(),
+                action,
+                &entry.id,
+                &before,
+                &entry,
+            )
+        })?;
         Ok(entry.attach(payload))
     }
 
@@ -417,6 +472,7 @@ fn install(
     schemas: &[Schema],
     allow_identical: bool,
 ) -> atoll_store::Result<()> {
+    retention::initialize(tx, network)?;
     let mut catalog = tx
         .get(operations::CATALOG, &network)?
         .map(|r| r.value)

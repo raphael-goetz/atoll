@@ -83,6 +83,7 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
         })
         .await
         .map_err(|_| internal())??;
+        let context = api.pack_context(context);
         let _permit = api.quotas.enter(&context.principal.id, &api)?;
         let registry = api.registry.clone();
         let config = StreamableHttpServerConfig::default()

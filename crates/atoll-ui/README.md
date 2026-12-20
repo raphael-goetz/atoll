@@ -1,6 +1,6 @@
 # Atoll Studio components
 
-Mount `UiRoot` once. It supplies the generated tokens and component CSS. A host serving its own stylesheet can use `atoll_ui::stylesheet()` and put class `ui` on the application root. The default palette is dark. Apply the saved theme before mounting with `Theme::restore()` on WASM. Feed `ThemeToggle` changes back to the root and call `Theme::choose()` only for an explicit choice. Both palettes work offline with the token fallback fonts.
+For a fixed preview, mount `UiRoot` once with a `Theme`. It supplies the generated tokens and component CSS. Studio serves `atoll_ui::stylesheet()` and sets class `ui` on the body. With no root `data-theme`, the stylesheet follows the system palette live. Use `ThemePicker` with `ThemePreference` to offer System, Light and Dark. Save only explicit choices and supply a fixed root `data-theme` before first paint for Light or Dark. Both palettes work offline with the token fallback fonts.
 
 ## Integration
 

@@ -1,0 +1,140 @@
+# Sanctions and enforcement
+
+The control process owns the [decision tables](src/decisions.rs) and the
+[network journal](src/feed.rs) in its existing embedded store. Each proxy
+owns a separate [durable cache](src/edge.rs). Neither side needs a broker.
+The management surface is the [standard operation registry](../atoll-ops/src/sanctions.rs).
+
+## Configure staff authority
+
+Authenticate with `Scope::Network`. Staff identities are account IDs. Players
+are opaque, network-local `PlayerRef` values from [the player registry](../atoll-auth/src/players/mod.rs).
+A delegated identity carries its delegator's account ID.
+
+The host installs a trusted `decisions::NetworkPolicy` in the same store using
+`decisions::configure` during setup. Read the current record with
+`decisions::configuration` and supply its version on replacement, or zero on
+first setup. A policy edit invalidates pending plans. Keep the directory
+current when staff roles or verified character bindings change.
+Resolve the subject through the authenticated network's player registry
+before proposing a decision. A reference alone does not establish membership.
+For a kick, select the live epoch from that same session authority. The edge
+checks the epoch again at delivery.
+
+- Assign each staff account its moderation role's `RoleLimits`. Rank zero
+  belongs to ordinary players. List every staff character in `bindings`,
+  including staff with no sanction duties. Give protected roles without
+  issuing authority an empty scope list.
+- A network scope covers the whole network. Other entries match exact group,
+  server or channel IDs. A group assignment cannot issue a server-wide
+  sanction by asserting that the server belongs to the group.
+- Limits apply to requester and confirmer independently, in addition to
+  [live capability checks](../atoll-auth/src/roles.rs). Missing configuration,
+  self-targeting and equal or higher rank deny the decision. A timed action
+  must fit the role's duration ceiling. Open-ended bans, mutes and confinement
+  require `moderation.permanent` for both parties, including on review.
+- A role must opt in to address selectors. Generate a selector using
+  `policy::address_range` with the network, a protected installation key,
+  the verified peer and a prefix length. Full width matches one address.
+  Prefixes use the canonical address family, including mapped IPv4 peers.
+  Keep the key stable across subscribers. Never store raw peer addresses in
+  a proposal. A range extends the named player's restriction to other matches.
+  Staff bindings at issuance are exempt from indirect matches.
+
+## Make and review a decision
+
+| Operation | Grant | Purpose |
+| --- | --- | --- |
+| `sanction.list` | `moderation.read` | Read a player's decisions and latest subject revision |
+| `sanction.search` | `moderation.read` | Filter by case, issuer, scope and effective instant |
+| `sanction.explain` | `moderation.read` | Compare original terms, ordered reviews and current terms |
+| `sanction.preview` | `moderation.read` | Simulate the final check against current restrictions without consuming an effect |
+| `sanction.issue` | `moderation.sanction` | Warn, kick a specific epoch, mute selected channels, ban or confine |
+| `sanction.reduce` | `moderation.sanction` | Shorten one restriction to an earlier future expiry |
+| `sanction.revoke` | `moderation.sanction` | Withdraw just one decision |
+
+List and search examine up to 32 issue positions per request. Pass
+`next_after` as `after` until absent, including after an empty filtered page.
+Use the [wire contracts](../atoll-types/src/sanctions.rs) for inputs.
+Select an existing case reference, a brief staff reason and an independent
+player-facing explanation. The explanation snapshots localized Kraken message
+markup with resolved substitutions and a packaged fallback. Future CMS edits
+cannot change the recorded copy.
+
+All writes require `expected_revision` (initially zero) and the
+[plan and confirmation protocol](../../docs/architecture/ai.md#authority-and-review).
+An agent can propose a decision. A staff session must confirm the exact
+digest before it can commit. The original requester and confirming issuer
+are both ineligible to approve a reduction or revocation. A stale revision
+requires a new review. A retry of the same committed plan with the same
+request ID returns its receipt.
+
+The registry transaction rechecks authority and commits the decision,
+subject projection, network journal entry, outbox notification, redacted
+audit row and receipt together. A failed audit rolls back the decision.
+The general outbox wake-up carries only network and cursor. Treat histories,
+review plans, range tokens and enforcement storage as restricted data.
+Case workflows, retention jobs and cross-machine delivery belong to later
+integration work.
+
+## Integrate a trusted edge
+
+1. Bind `Feed::new` to the authorized network. Use a single
+   `EdgeCache::open` owner for each local store and network. Set the
+   freshness window explicitly. Call `reconcile` before serving verified
+   admissions. Synchronous store work belongs on a blocking worker.
+2. Resume with `feed.subscribe(cache.cursor())`. Its asynchronous `recv`
+   waits for a nonempty page and replays at most 128 consecutive changes.
+   Each change replaces one subject's entire projection. Apply the page
+   before acknowledging the durable cache cursor. If delivery fails, discard
+   the stream and restart from the cache's cursor.
+3. Reconcile periodically on idle links before the freshness deadline.
+   A page includes the authority's head and observation time. An empty
+   `deltas` response proves freshness only through that head. Never advance
+   freshness from a local timer. A missing cursor or subject revision fences
+   admissions until replay or a consistent snapshot closes the gap.
+4. Call `disconnect` on authority loss. Preserve active play under the last
+   known policy. Timed entries remain effective from the inclusive start to
+   the exclusive expiry. New admissions and moves fail closed at the
+   freshness deadline, on clock rollback and during incomplete catch-up.
+   The edge has no privileged mutation path.
+5. On each page, refresh connected sessions, including indirect address
+   matches. Recheck at scheduled starts and expiries even without traffic.
+   Use `Check::Live` and the current epoch. Warnings and kicks are claimed
+   durably per edge before returning. Disconnect only if the connection
+   still owns the returned epoch. A denial from a ban remains effective
+   independently of any kick. A cache acknowledgement does not prove a
+   socket was closed.
+
+Supply verified session and destination facts to `CheckContext`, deriving
+the peer token set once with `policy::address_tokens`. For final enforcement,
+call `EdgeCache::check` after mutable handlers and before the effect. Use
+`policy.allowed` as the gate. Missing facts that could hide a denial yield
+`incomplete`. A stale admission also sets `unverified`. All applicable
+messages are separate literal components. Never reparse them as commands or
+markup. Resolve chat aliases to the final channel using `policy::command`.
+Reserve `Check::Help` for a verified support route. Confinement allows only
+the specified destination and keeps help available.
+
+The [proxy admission hook](../atoll-proxy/src/lib.rs) receives a UUID and a
+backend. Part B supplies the authenticated network-local reference, route,
+peer and epoch, combines this gate with other admission checks, updates the
+live receiver and performs disconnects. The cache and evaluator have no
+engine dependency.
+
+## Verify the propagation budget
+
+```sh
+cargo test -p atoll-moderation propagation_to_persistent_edges -- --ignored --nocapture
+```
+
+The test issues 100 separate changes against a local embedded authority and
+32 independent on-disk subscribers. It times each publication through the
+last durable cache update and live denial. It fails on missing acknowledgements
+or p99 of at least one second. Transport, socket closure and remote nodes are
+outside this measurement.
+
+The step 82A run of the test in [src/feed.rs](src/feed.rs) produced 3,200
+acknowledgements. With the default test profile and all stores on the same
+machine, the slowest subscriber per change took 54.2 ms at p50, 103.7 ms at
+p99 and 127.2 ms at maximum. Rerun on the intended host before sizing it.

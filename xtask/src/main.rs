@@ -1,5 +1,6 @@
 //! Rust development automation invoked through `cargo xtask`.
 
+mod studio;
 mod tokens;
 
 use std::{path::Path, process::Command};
@@ -18,8 +19,12 @@ fn main() -> Result<()> {
         .as_slice()
     {
         ["--version"] => println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
+        ["studio"] => {
+            tokens::run(&root.join("design"), true)?;
+            studio::build(root)?;
+        }
         ["ui-gallery"] => {
-            // Only the SSR target depends on atoll-ui. The token generator must
+            // Only the examples depend on atoll-ui. The token generator must
             // still build when the stylesheet embedded by atoll-ui is missing.
             let status = Command::new(env!("CARGO"))
                 .args([
@@ -38,7 +43,7 @@ fn main() -> Result<()> {
         }
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
-        _ => bail!("usage: cargo xtask <tokens [--check] | ui-gallery | --version>"),
+        _ => bail!("usage: cargo xtask <tokens [--check] | ui-gallery | studio | --version>"),
     }
     Ok(())
 }

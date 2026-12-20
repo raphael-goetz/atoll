@@ -323,6 +323,7 @@ dependencies = [
  "atoll-types",
  "axum",
  "axum-server",
+ "blake3",
  "clap",
  "console",
  "rcgen",
@@ -346,8 +347,10 @@ version = "0.0.0"
 dependencies = [
  "atoll-auth",
  "atoll-client",
+ "atoll-content",
  "atoll-mcp",
  "atoll-ops",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
  "axum",
@@ -361,6 +364,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "subtle",
  "tempfile",
  "tokio",
@@ -428,6 +432,7 @@ name = "atoll-control"
 version = "0.0.0"
 dependencies = [
  "atoll-kraken",
+ "atoll-observe",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -471,6 +476,26 @@ dependencies = [
 [[package]]
 name = "atoll-mapgen"
 version = "0.0.0"
+dependencies = [
+ "atoll-model",
+ "atoll-pack",
+ "atoll-store",
+ "atoll-types",
+ "atoll-world",
+ "blake3",
+ "flate2",
+ "hex",
+ "image",
+ "png",
+ "reqwest 0.13.5",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zip",
+]
 
 [[package]]
 name = "atoll-mapview"
@@ -505,6 +530,7 @@ name = "atoll-model"
 version = "0.0.0"
 dependencies = [
  "atoll-content",
+ "atoll-types",
  "base64 0.22.1",
  "blake3",
  "png",
@@ -518,6 +544,16 @@ dependencies = [
 [[package]]
 name = "atoll-moderation"
 version = "0.0.0"
+dependencies = [
+ "atoll-kraken",
+ "atoll-store",
+ "atoll-types",
+ "blake3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "atoll-node"
@@ -532,8 +568,10 @@ dependencies = [
  "atoll-types",
  "axum",
  "base64 0.22.1",
+ "getrandom 0.4.4",
  "serde",
  "serde_json",
+ "subtle",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
@@ -559,8 +597,13 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-auth",
+ "atoll-content",
  "atoll-control",
  "atoll-kraken",
+ "atoll-mapgen",
+ "atoll-moderation",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -594,6 +637,8 @@ dependencies = [
  "sha1 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
+ "uuid",
  "zip",
 ]
 
@@ -614,7 +659,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
- "sha2",
+ "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
  "tokio",
@@ -628,12 +673,14 @@ name = "atoll-pumpkin"
 version = "0.0.0"
 dependencies = [
  "atoll-observe",
+ "atoll-types",
  "blake3",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-util",
  "pumpkin-world",
  "serde",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -650,10 +697,21 @@ name = "atoll-server"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "atoll-api",
+ "atoll-auth",
+ "atoll-client",
+ "atoll-control",
+ "atoll-kraken",
+ "atoll-node",
  "atoll-pumpkin",
+ "atoll-store",
+ "atoll-testkit",
+ "atoll-types",
  "atoll-wire",
+ "axum",
  "clap",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml",
@@ -682,6 +740,24 @@ dependencies = [
 [[package]]
 name = "atoll-studio"
 version = "0.0.0"
+dependencies = [
+ "atoll-api",
+ "atoll-auth",
+ "atoll-client",
+ "atoll-store",
+ "atoll-types",
+ "atoll-ui",
+ "axum",
+ "dioxus",
+ "dioxus-history",
+ "gloo-timers 0.4.0",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "web-sys",
+]
 
 [[package]]
 name = "atoll-testkit"
@@ -690,6 +766,7 @@ dependencies = [
  "atoll-observe",
  "atoll-proxy",
  "atoll-pumpkin",
+ "atoll-types",
  "atoll-wire",
  "blake3",
  "getrandom 0.4.4",
@@ -742,7 +819,7 @@ dependencies = [
  "rand 0.10.5",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
@@ -880,6 +957,12 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
 ]
+
+[[package]]
+name = "base16"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d27c3610c36aee21ce8ac510e6224498de4228ad772a171ed65643a24693a5a8"
 
 [[package]]
 name = "base16ct"
@@ -1024,10 +1107,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+
+[[package]]
 name = "byteorder"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+
+[[package]]
+name = "byteorder-lite"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
@@ -1768,9 +1863,12 @@ dependencies = [
  "dioxus-config-macros",
  "dioxus-core",
  "dioxus-core-macro",
+ "dioxus-document",
  "dioxus-fullstack",
+ "dioxus-history",
  "dioxus-hooks",
  "dioxus-html",
+ "dioxus-router",
  "dioxus-signals",
  "dioxus-ssr",
  "dioxus-stores",
@@ -2091,6 +2189,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "dioxus-router"
+version = "0.7.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9652a5bcead34f687d7dbb12d5c8f6a7ecb342786273395ca0078e51b24320f"
+dependencies = [
+ "dioxus-cli-config",
+ "dioxus-core",
+ "dioxus-core-macro",
+ "dioxus-history",
+ "dioxus-hooks",
+ "dioxus-html",
+ "dioxus-router-macro",
+ "dioxus-signals",
+ "percent-encoding",
+ "rustversion",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "dioxus-router-macro"
+version = "0.7.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56d20cf2173183946fdf8ab069b606a840a9d06e949050619355fc8cb97aafb6"
+dependencies = [
+ "base16",
+ "digest 0.10.7",
+ "proc-macro2",
+ "quote",
+ "sha2 0.10.9",
+ "slab",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "dioxus-rsx"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2177,6 +2310,9 @@ dependencies = [
  "lazy-js-bundle",
  "rustc-hash 2.1.5",
  "send_wrapper",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2248,7 +2384,7 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
- "sha2",
+ "sha2 0.11.3",
  "subtle",
 ]
 
@@ -3054,6 +3190,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "image"
+version = "0.25.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
+dependencies = [
+ "bytemuck",
+ "byteorder-lite",
+ "moxcms",
+ "num-traits",
+ "png",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3592,6 +3741,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moxcms"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
 name = "multer"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3943,7 +4102,7 @@ dependencies = [
  "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -4302,7 +4461,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "uuid",
  "webpki-root-certs",
@@ -4394,7 +4553,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "sha1 0.11.0",
- "sha2",
+ "sha2 0.11.3",
  "subtle",
  "sysinfo",
  "thiserror 2.0.21",
@@ -4549,7 +4708,7 @@ dependencies = [
  "rustc-hash 2.1.5",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.11.3",
  "slotmap",
  "thiserror 2.0.21",
  "tokio",
@@ -4559,6 +4718,12 @@ dependencies = [
  "xxhash-rust",
  "zrip",
 ]
+
+[[package]]
+name = "pxfm"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "quinn"
@@ -5058,7 +5223,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2",
+ "sha2 0.11.3",
  "signature",
  "spki",
  "zeroize",
@@ -5591,6 +5756,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-wasm-bindgen"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
+dependencies = [
+ "js-sys",
+ "serde",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5720,6 +5896,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -7219,9 +7406,11 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "atoll-ui",
+ "blake3",
  "dioxus",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

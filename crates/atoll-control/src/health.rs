@@ -1,7 +1,7 @@
 //! Observations are independent of placement. A sample can neither create
 //! routable capacity nor advance the assignment cursor.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, Impact, InstanceId, NetworkId, NodeId, Timestamp};
@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    Boundary, Change, Prepared, Query, conflict, forbidden, invalid, missing, repository::Snapshot,
+    Boundary, Change, Instance, Intent, Phase, Prepared, Query, RuntimeReport, RuntimeRequirements,
+    conflict, forbidden, invalid, missing, repository::Snapshot,
 };
 
 const SLOTS: i64 = 30;
@@ -43,6 +44,10 @@ pub struct InstanceHealth {
     /// An output pipe or the log sink reported a gap.
     #[serde(default)]
     pub log_error: bool,
+    /// Last authenticated child report, retained for diagnostics after link loss.
+    /// Only a live, ready process can provide routable capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeReport>,
 }
 
 /// A bounded inventory and pressure sample from an enrolled node.
@@ -102,6 +107,47 @@ impl HealthSample {
         tx.put(SAMPLES, &(h.network_id, h.node_id, slot), self, None)?;
         tx.put(LAST_CURSOR, &(h.network_id, h.node_id), &h.generation, None)?;
         Ok(())
+    }
+}
+
+impl Instance {
+    /// Look up this current assignment in the owner's newest health sample.
+    ///
+    /// Pass the history returned by [NodeHealth]. A lifecycle phase alone
+    /// grants no seats. A missing, stale, full or unconfirmed observation
+    /// yields no destination. The caller must still reserve a seat.
+    pub fn routable_runtime<'a>(
+        &self,
+        samples: &'a [HealthSample],
+        now: Timestamp,
+    ) -> Option<&'a RuntimeReport> {
+        let a = &self.assignment;
+        if a.intent != Intent::Run || !matches!(self.phase, Phase::Ready | Phase::Allocated) {
+            return None;
+        }
+        let latest = samples
+            .iter()
+            .filter(|s| s.heartbeat.node_id == a.node_id)
+            .max_by_key(|s| s.at)?;
+        let transition = self.transitions.last()?;
+        if transition.generation != a.generation
+            || transition.node_id != a.node_id
+            || transition.phase != self.phase
+            || latest.at < transition.at
+            || now.duration_since(latest.at)? >= Duration::from_secs(30)
+        {
+            return None;
+        }
+        let health =
+            latest.heartbeat.instances.iter().find(|h| {
+                h.instance_id == a.id && h.generation == a.generation && h.live && h.ready
+            })?;
+        let runtime = health.runtime.as_ref()?;
+        (runtime.phase.accepting()
+            && runtime.metrics.tick_count >= 2
+            && runtime.connections? < runtime.connection_limit
+            && runtime.participants? < runtime.participant_limit)
+            .then_some(runtime)
     }
 }
 
@@ -168,7 +214,17 @@ impl Heartbeat {
             {
                 return Err(conflict("Stale instance health sample"));
             }
+            if let Some(runtime) = &sample.runtime {
+                let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
+                runtime.validate(&RuntimeRequirements::from(&manifest))?;
+            }
             if sample.ready {
+                if !sample.runtime.as_ref().is_some_and(|r| r.phase.accepting()) {
+                    return Err(invalid(
+                        "instances",
+                        "Ready processes require a ready runtime report",
+                    ));
+                }
                 crate::maps::require_ready(tx, self.network_id, assignment)?;
             }
         }
@@ -251,17 +307,13 @@ mod tests {
     use std::time::Duration;
 
     use atoll_store::Storage;
+    use atoll_types::{GroupId, TemplateId};
 
     use super::*;
+    use crate::{Assignment, RuntimePhase, Transition};
 
-    #[test]
-    fn new_samples_replace_the_same_bucket_and_wrap_after_thirty_slots() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let network_id = NetworkId::generate();
-        let node_id = NodeId::generate();
-        let start = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
-        let mut sample = HealthSample {
+    fn sample(network_id: NetworkId, node_id: NodeId, start: Timestamp) -> HealthSample {
+        HealthSample {
             at: start,
             heartbeat: Heartbeat {
                 network_id,
@@ -280,7 +332,96 @@ mod tests {
                 cached_digests: vec![],
                 instances: vec![],
             },
+        }
+    }
+
+    #[test]
+    fn routing_requires_fresh_health_for_the_acknowledged_generation() {
+        let now = Timestamp::now();
+        let node_id = NodeId::generate();
+        let mut instance = Instance {
+            assignment: Assignment {
+                id: InstanceId::generate(),
+                group_id: GroupId::generate(),
+                node_id,
+                generation: 1,
+                restarts: 0,
+                port: 1,
+                intent: Intent::Run,
+                template_id: TemplateId::generate(),
+                revision: 1,
+            },
+            phase: Phase::Ready,
+            transitions: vec![Transition {
+                generation: 1,
+                node_id,
+                phase: Phase::Ready,
+                at: now,
+                reason: "runtime_ready".into(),
+                outcome: None,
+            }],
         };
+        let mut history = [sample(NetworkId::generate(), node_id, now)];
+        history[0].heartbeat.instances.push(InstanceHealth {
+            instance_id: instance.assignment.id,
+            generation: 1,
+            live: true,
+            ready: true,
+            cpu_millis: 10,
+            rss_bytes: 4096,
+            attempts: 1,
+            limits_enforced: false,
+            log_rotations: 0,
+            log_error: false,
+            runtime: None,
+        });
+        assert!(instance.routable_runtime(&history, now).is_none());
+        let mut runtime = RuntimeReport {
+            phase: RuntimePhase::Ready,
+            connection_limit: 10,
+            participant_limit: 8,
+            connections: Some(0),
+            participants: Some(0),
+            ..RuntimeReport::default()
+        };
+        runtime.metrics.tick_count = 2;
+        history[0].heartbeat.instances[0].runtime = Some(runtime.clone());
+        assert_eq!(instance.routable_runtime(&history, now), Some(&runtime));
+        let expired = now.checked_add(Duration::from_secs(30)).unwrap();
+        assert!(instance.routable_runtime(&history, expired).is_none());
+        let mut newer = history[0].clone();
+        newer.at = now.checked_add(Duration::from_secs(1)).unwrap();
+        newer.heartbeat.instances[0].ready = false;
+        let later = newer.at;
+        assert!(
+            instance
+                .routable_runtime(&[history[0].clone(), newer], later)
+                .is_none()
+        );
+        instance.assignment.intent = Intent::Drain;
+        assert!(instance.routable_runtime(&history, now).is_none());
+        instance.assignment.intent = Intent::Run;
+        instance.assignment.generation = 2;
+        assert!(instance.routable_runtime(&history, now).is_none());
+        instance.assignment.generation = 1;
+        for participants in [None, Some(8), Some(9)] {
+            runtime.participants = participants;
+            runtime.metrics.participants = participants.unwrap_or_default();
+            runtime.connections = Some(9);
+            runtime.metrics.players = 9;
+            history[0].heartbeat.instances[0].runtime = Some(runtime.clone());
+            assert!(instance.routable_runtime(&history, now).is_none());
+        }
+    }
+
+    #[test]
+    fn new_samples_replace_the_same_bucket_and_wrap_after_thirty_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network_id = NetworkId::generate();
+        let node_id = NodeId::generate();
+        let start = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let mut sample = sample(network_id, node_id, start);
         store
             .write(|tx| {
                 for seconds in [0, 9, 10, 300] {

@@ -253,6 +253,19 @@ fn narrow_workspaces_scale_plots_and_keep_table_scrolling_local() {
     assert_style(&css, ".ui-data-scroll", "max-inline-size", "100%");
     assert_style(&css, ".ui-data-scroll", "contain", "inline-size");
     assert_style(&css, ".ui-data-scroll", "overflow", "auto");
+    assert_style(&css, ".ui-status-pill", "overflow-wrap", "normal");
+    assert_style(
+        &css,
+        ".ui-data-scroll .ui-status-pill",
+        "white-space",
+        "nowrap",
+    );
+    assert_style(
+        &css,
+        ".ui-data-scroll .ui-status-pill",
+        "min-inline-size",
+        "max-content",
+    );
     assert_style(
         &css,
         ".ui-data-scroll table",

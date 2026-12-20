@@ -9,7 +9,8 @@ use serde_json::json;
 use crate::{
     Action, Assignment, Boundary, Capacity, Change, Environment, Group, GroupKind, GroupRef,
     Intent, Manifest, Network, Node, Override, Phase, Policy, PortRange, Prepared, Reconciliation,
-    Resources, Revision, Template, Transition, child_id, conflict, forbidden, invalid, missing,
+    Resources, Revision, RuntimeOutcome, RuntimePhase, Template, Transition, WorldPolicy, child_id,
+    conflict, forbidden, invalid, missing,
     planner::simulate,
     reconcile,
     repository::{NETWORKS, Snapshot},
@@ -681,6 +682,7 @@ fn stage(s: &mut Snapshot, plan: Reconciliation, now: Timestamp) -> Result<Impac
                         phase,
                         at: now,
                         reason: reason.into(),
+                        outcome: None,
                     },
                 );
             }
@@ -709,6 +711,9 @@ pub struct Report {
     pub reason: String,
     /// If supplied by the runtime, limits must match the published revision.
     pub capacity: Option<Capacity>,
+    /// Final engine acknowledgement, if received before process exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<RuntimeOutcome>,
     /// Request a fresh generation after confirmed abnormal exit.
     #[serde(default)]
     pub restart: bool,
@@ -751,6 +756,18 @@ impl Change for Report {
             s.desired
                 .manifest(a.template_id, a.revision)?
                 .validate_group(group.kind, capacity)?;
+        }
+        if let Some(outcome) = &self.outcome {
+            let writable =
+                s.desired.manifest(a.template_id, a.revision)?.world == WorldPolicy::Writable;
+            // A process can crash after reporting a successful checkpoint.
+            if !self.phase.terminal()
+                || !(outcome.valid_for(RuntimePhase::Stopped, writable)
+                    || self.phase == Phase::Failed
+                        && outcome.valid_for(RuntimePhase::Failed, writable))
+            {
+                return Err(invalid("outcome", "Check terminal status and world policy"));
+            }
         }
         let phase = a.phase(&s.observed);
         s.maps.report(tx, self.network_id, a, self.phase)?;
@@ -803,6 +820,7 @@ impl Change for Report {
             && let Some(previous) = s.observed.get(&self.instance_id)
             && previous.generation == self.generation
             && previous.reason == self.reason
+            && previous.outcome == self.outcome
         {
             previous.clone()
         } else {
@@ -816,6 +834,7 @@ impl Change for Report {
                 node_id: self.node_id,
                 phase: self.phase,
                 reason: self.reason.clone(),
+                outcome: self.outcome.clone(),
                 at: now,
             };
             s.record(self.instance_id, transition.clone());
@@ -834,6 +853,7 @@ impl Change for Report {
                         phase,
                         at: now,
                         reason: reason.into(),
+                        outcome: None,
                     },
                 );
             }

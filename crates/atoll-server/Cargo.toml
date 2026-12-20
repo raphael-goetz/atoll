@@ -9,18 +9,33 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+atoll-control.workspace = true
+atoll-kraken = { workspace = true, features = ["client"] }
+atoll-node.workspace = true
 atoll-pumpkin.workspace = true
+atoll-store.workspace = true
+atoll-types.workspace = true
 clap = { workspace = true, features = ["derive"] }
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+atoll-api.workspace = true
+atoll-auth.workspace = true
+atoll-client.workspace = true
+atoll-testkit = { path = "../atoll-testkit" }
 atoll-wire.workspace = true
+axum = { workspace = true, features = ["tokio", "http1"] }
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
+
+[[test]]
+name = "runtime_link"
+harness = false
 
 [lints]
 workspace = true

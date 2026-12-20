@@ -40,7 +40,7 @@ fn project(root: &Value) -> Result<String> {
         if mode == "dark" {
             css.push_str(":root, ");
         }
-        writeln!(css, "[data-theme=\"{mode}\"] {{\n  color-scheme: {mode};")?;
+        let mut properties = format!("  color-scheme: {mode};\n");
         let mut current = common.clone();
         emit(
             root,
@@ -49,8 +49,9 @@ fn project(root: &Value) -> Result<String> {
             "",
             mode,
             &mut current,
-            &mut css,
+            &mut properties,
         )?;
+        writeln!(css, "[data-theme=\"{mode}\"] {{\n{properties}}}")?;
         if mode == "dark" {
             keys = current;
         } else {
@@ -59,8 +60,14 @@ fn project(root: &Value) -> Result<String> {
                 "theme key mismatch: {:?}",
                 keys.symmetric_difference(&current)
             );
+            // The browser evaluates this before Studio loads and whenever
+            // the OS palette changes. Explicit roots and previews stay fixed.
+            css.push_str("\n@media (prefers-color-scheme: light) {\n  :root:not([data-theme]) {\n");
+            for property in properties.lines() {
+                writeln!(css, "  {property}")?;
+            }
+            css.push_str("  }\n}\n");
         }
-        css.push_str("}\n");
     }
     css.push_str("\n@media (prefers-reduced-motion: reduce) {\n  :root {\n");
     for (name, _) in groups(&root["motion"])? {
@@ -272,6 +279,21 @@ mod tests {
         let sheet = atoll_ui::stylesheet();
         assert!(sheet.starts_with(&css));
         assert_eq!(sheet.matches(&css).count(), 1);
+        let light = css
+            .split_once("[data-theme=\"light\"] {\n")
+            .context("light palette")?
+            .1;
+        let (properties, rest) = light.split_once("}\n").context("end of light palette")?;
+        let media = rest
+            .split_once("@media (prefers-color-scheme: light) {\n  :root:not([data-theme]) {\n")
+            .context("automatic light palette")?
+            .1;
+        assert!(
+            properties.lines().map(str::trim).eq(media
+                .lines()
+                .take_while(|line| line.trim() != "}")
+                .map(str::trim))
+        );
         Ok(())
     }
 

@@ -154,8 +154,7 @@ impl Schema {
             error.details["id"] = json!(id);
             error
         })?;
-        crate::builtin::validate(self, id, payload)?;
-        let mut edges = Vec::new();
+        let mut edges = crate::builtin::validate(self, id, payload)?;
         for (pointer, schema) in &self.references {
             let Some(field) = payload.pointer(pointer) else {
                 continue;

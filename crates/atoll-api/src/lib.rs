@@ -5,8 +5,10 @@ mod access;
 mod events;
 mod mcp;
 mod openapi;
+pub mod packs;
 mod pages;
 
+pub use atoll_pack::host::PublicBaseUrl;
 pub use openapi::document;
 
 use std::{sync::Arc, time::Duration};
@@ -75,6 +77,8 @@ pub struct Api {
     auth: Authenticator,
     store: Store,
     origin: Option<String>,
+    pack_base: Option<PublicBaseUrl>,
+    pack_limits: packs::PackLimits,
     mcp: Option<mcp::Listener>,
     limits: Limits,
     quotas: access::Quotas,
@@ -89,6 +93,8 @@ impl Api {
             auth: Authenticator::new(store.clone()),
             store,
             origin: None,
+            pack_base: None,
+            pack_limits: packs::PackLimits::default(),
             mcp: None,
             limits: Limits::default(),
             quotas: access::Quotas::default(),
@@ -108,14 +114,35 @@ impl Api {
         self
     }
 
+    /// Advertise this trusted public base and set separate public download budgets.
+    /// By default the API uses its configured origin or the local listener default.
+    pub fn with_pack_host(mut self, base: PublicBaseUrl, limits: packs::PackLimits) -> Self {
+        self.pack_base = Some(base);
+        self.pack_limits = limits;
+        self
+    }
+
+    fn pack_context(&self, ctx: Context) -> Context {
+        match &self.pack_base {
+            Some(base) => ctx.with_service(base.clone()),
+            None => ctx,
+        }
+    }
+
     /// Override request and subscription budgets.
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
     }
 
-    /// Expose the management routes without opening a listener.
-    pub fn router(self) -> Router {
+    /// Expose management routes and the public pack host without opening a listener.
+    pub fn router(mut self) -> Router {
+        if self.pack_base.is_none() {
+            self.pack_base = self
+                .origin
+                .as_deref()
+                .and_then(|origin| origin.parse().ok());
+        }
         let api = Arc::new(self);
         let routes = Router::new()
             .route("/v1/operations", get(list))
@@ -135,7 +162,13 @@ impl Api {
         } else {
             routes
         };
-        routes.with_state(api)
+        // Java clients have no management credential. Keep the download route
+        // outside both the authentication and no-store response middleware.
+        let downloads = packs::router(
+            atoll_pack::host::PackHost::new(api.store.clone()),
+            api.pack_limits,
+        );
+        routes.with_state(api).merge(downloads)
     }
 }
 
@@ -248,7 +281,7 @@ async fn call(
         ctx.request_id = key;
     }
     let trace = ctx.request_id;
-    invoke(&api, ctx, &name, &headers, request)
+    invoke(&api, api.pack_context(ctx), &name, &headers, request)
         .await
         .map_err(|e| Failure::new(trace, e))
 }

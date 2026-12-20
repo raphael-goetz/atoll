@@ -140,6 +140,15 @@ fn post_security() -> Value {
 
 fn paths() -> Value {
     json!({
+        "/packs/{digest}.zip": {
+            "parameters": [
+                {"in": "path", "name": "digest", "required": true,
+                 "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+                {"in": "header", "name": "If-None-Match", "schema": {"type": "string"}}
+            ],
+            "get": pack_download(false),
+            "head": pack_download(true)
+        },
         "/v1/operations": {"get": {
             "operationId": "discover", "summary": "List operations available to this principal",
             "parameters": [
@@ -182,6 +191,37 @@ fn paths() -> Value {
             "x-client-message": {"$ref": "#/components/schemas/EventAck"}
         }}
     })
+}
+
+fn pack_download(head: bool) -> Value {
+    let mut op = json!({
+        "operationId": if head { "statPack" } else { "downloadPack" },
+        "summary": "Read an immutable published resource pack by BLAKE3 digest",
+        "security": [],
+        "responses": {
+            "200": {"description": "Complete pack", "headers": {
+                "ETag": {"schema": {"type": "string"}, "description": "Quoted ZIP digest"},
+                "Content-Length": {"schema": {"type": "integer"}},
+                "Cache-Control": {"schema": {"type": "string"}}
+            }},
+            "304": {"description": "Cached representation is current"},
+            "404": {"description": "Unknown public ZIP"},
+            "429": {"description": "Peer rate limit exceeded"},
+            "503": {"description": "Pack host unavailable or at capacity"}
+        }
+    });
+    if !head {
+        op["parameters"] = json!([
+            {"in": "header", "name": "Range", "schema": {"type": "string"}},
+            {"in": "header", "name": "If-Range", "schema": {"type": "string"}}
+        ]);
+        let zip = json!({"application/zip": {}});
+        op["responses"]["200"]["content"] = zip.clone();
+        op["responses"]["206"] = json!({"description": "Single byte range", "content": zip,
+            "headers": {"Content-Range": {"schema": {"type": "string"}}}});
+        op["responses"]["416"] = json!({"description": "Unsatisfiable byte range"});
+    }
+    op
 }
 
 fn operation_access(op: &Descriptor) -> (Value, Vec<Value>) {

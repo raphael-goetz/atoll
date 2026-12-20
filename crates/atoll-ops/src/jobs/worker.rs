@@ -31,6 +31,14 @@ pub enum Step {
         /// Resumable state for the next step. Prefer immutable references to bulk bytes.
         checkpoint: Value,
     },
+    /// Release the worker without changing the displayed percentage. Use for
+    /// sub-percent checkpoints and resource backpressure. The TTL still applies.
+    Yield {
+        /// Private resumable state, unchanged when deferring work.
+        checkpoint: Value,
+        /// Minimum delay before reclaiming this slot.
+        retry_after: Duration,
+    },
     /// Publish this staged result in the final fenced transaction.
     Ready(Value),
 }
@@ -259,6 +267,30 @@ fn claim(store: &Store) -> Result<Option<Claim>, ApiError> {
 
 pub(crate) type Worker = Box<dyn Fn(&Store, &Claim, Context) -> Result<(), ApiError> + Send + Sync>;
 
+fn reschedule(
+    tx: &mut WriteTx,
+    record: &mut Record,
+    stage: &mut Staging,
+    checkpoint: Value,
+    delay: Duration,
+) -> Result<(), ApiError> {
+    let id = record.job.job_id;
+    stage.checkpoint = checkpoint;
+    stage.save(tx, id)?;
+    let mut active = queue(tx)?;
+    let slot = active
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(internal)?;
+    slot.available_at = Timestamp::now()
+        .checked_add(delay)
+        .ok_or_else(internal)?
+        .min(slot.expires_at);
+    slot.attempts = 0;
+    tx.put(ACTIVE, &(), &active, None)?;
+    record.save(tx)
+}
+
 impl<O: JobOperation<Input: Serialize>> Queued<O> {
     fn execute(&self, store: &Store, claim: &Claim, mut ctx: Context) -> Result<(), ApiError> {
         let record = &claim.record;
@@ -288,19 +320,13 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                     if percent <= record.job.progress || percent >= 100 {
                         return Err(ApiError::new(ErrorCode::InvalidInput, "Invalid progress"));
                     }
-                    stage.checkpoint = checkpoint;
-                    stage.save(tx, id)?;
-                    let mut active = queue(tx)?;
-                    let slot = active
-                        .iter_mut()
-                        .find(|s| s.id == id)
-                        .ok_or_else(internal)?;
-                    slot.available_at = Timestamp::now();
-                    slot.attempts = 0;
-                    tx.put(ACTIVE, &(), &active, None)?;
                     record.job.progress = percent;
-                    record.save(tx)
+                    reschedule(tx, record, &mut stage, checkpoint, Duration::ZERO)
                 }
+                Step::Yield {
+                    checkpoint,
+                    retry_after,
+                } => reschedule(tx, record, &mut stage, checkpoint, retry_after),
                 Step::Ready(ready) => {
                     let preview = inspect(self, &ctx, &input, tx)?;
                     if stage.review != review::<O>(&encode(&input)?, &preview)? {

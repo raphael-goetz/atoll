@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::{
     Assignment, Boundary, Change, Desired, GroupKind, Manifest, Phase, Prepared, PublishTemplate,
-    Query, Revision, conflict, forbidden, invalid, missing,
+    Query, Revision, RuntimeRequirements, conflict, forbidden, invalid, missing,
     repository::{NETWORKS, Snapshot},
 };
 
@@ -100,10 +100,11 @@ impl Change for PublishMapTemplate {
                 "Select a world-capable template without a raw map pin",
             ));
         }
-        if self.roster.players > manifest.capacity.players {
+        let limits = RuntimeRequirements::from(manifest);
+        if self.roster.players > limits.connection_limit.min(limits.participant_limit) {
             return Err(invalid(
                 "roster.players",
-                "Roster exceeds template player capacity",
+                "Roster exceeds template connection or participant capacity",
             ));
         }
         distro.check_capabilities(&self.roster.capabilities, "roster.capabilities")?;
@@ -398,6 +399,7 @@ pub(crate) fn assigned_manifest(
         let pin = MapStore::instance_pin(tx, a.id, a.generation)?
             .ok_or_else(|| conflict("Missing assignment map pin"))?;
         manifest.map = Some(pin.revision);
+        manifest.required_capabilities.extend(pin.capabilities);
     }
     Ok(manifest)
 }

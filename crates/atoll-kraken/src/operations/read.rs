@@ -24,7 +24,7 @@ pub(super) fn projected(
     let n = cms.network;
     let hello = grant.hello();
     let projection = grant.projection(n, &hello)?;
-    let Some(id) = release::environment(tx, n, &hello.environment)?.active else {
+    let Some(id) = crate::distribution::projected_release(tx, n, grant)? else {
         return Ok(None);
     };
     if requested.is_some_and(|r| r != id) {
@@ -226,10 +226,15 @@ impl Query for GetDraft {
         let env = release::environment(tx, n, &item.environment)?;
         let policy = item.policy(env.settings.review);
         let (votes, blocked) = item.votes();
-        let candidate = item
-            .candidate
-            .map(|d| publish::candidate(tx, n, d))
-            .transpose()?;
+        // A collected deployment keeps its draft, digest and votes for
+        // inspection, even after its candidate snapshot has been reclaimed.
+        let candidate = match item.status {
+            DraftStatus::Published(id) if tx.get(release::RELEASES, &(n, id))?.is_none() => None,
+            _ => item
+                .candidate
+                .map(|d| publish::candidate(tx, n, d))
+                .transpose()?,
+        };
         Ok(Details {
             draft: DraftSummary::from(&item),
             content_author: item.content_author,
@@ -344,6 +349,9 @@ impl Query for DraftDiff {
             .unwrap_or_default();
         let mut after = base.clone();
         let staged = pending(tx, n, item.id)?;
+        if item.status == DraftStatus::Discarded && staged.is_empty() {
+            return Err(missing());
+        }
         if let Some(candidate) = candidate {
             after = candidate.manifest.content;
         } else {

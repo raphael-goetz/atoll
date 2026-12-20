@@ -36,11 +36,12 @@ pub struct Candidate {
     pub manifest: ReleaseManifest,
 }
 
-const CANDIDATES: Table<(NetworkId, BlobId), Candidate> = Table::new("kraken.candidates", 1);
+pub(crate) const CANDIDATES: Table<(NetworkId, BlobId), Candidate> =
+    Table::new("kraken.candidates", 1);
 
 type Content = BTreeMap<ContentId, RevisionMetadata>;
 
-fn hash(value: impl Serialize) -> atoll_store::Result<BlobId> {
+pub(crate) fn hash(value: impl Serialize) -> atoll_store::Result<BlobId> {
     let value = serde_json::to_value(value)?;
     Ok(BlobId::digest(&canonical_json(&value)?))
 }
@@ -185,7 +186,10 @@ fn inputs(
             }
             Inputs::Changes(resolve_changes(tx, network, item, head.as_ref(), pending)?)
         }
-        ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) => {
+        ReleaseKind::Rollback(_) => {
+            Inputs::Retained(Box::new(crate::restore::snapshot(tx, network, item)?))
+        }
+        ReleaseKind::Promotion(source) => {
             if env.active == Some(source) {
                 return Err(conflict("source is already active"));
             }
@@ -317,6 +321,21 @@ pub(crate) fn submit(
     }
     let env = environment(tx, network, &item.environment)?;
     check_submission(tx, network, &item, proposal, &env)?;
+    // A build can span collection. Implicit dependencies might have stopped
+    // being authoring heads while the compiler ran outside this transaction.
+    let pending = crate::operations::pending(tx, network, item.id)?;
+    for row in proposal.manifest.content.values() {
+        if pending.get(&row.id) != Some(row)
+            && storage::lookup(tx, network, row.id, Some(row.revision))?.as_ref() != Some(row)
+        {
+            return Err(conflict("build input expired, resubmit the draft"));
+        }
+    }
+    crate::retention::track(
+        tx,
+        network,
+        crate::retention::Item::Candidate(proposal.digest),
+    )?;
     for output in proposal.manifest.outputs() {
         storage::retain(tx, network, output)?;
     }
@@ -413,19 +432,36 @@ pub(crate) fn commit(
     proposal: &Candidate,
     publisher: AccountId,
 ) -> Result<()> {
-    let mut current = draft(tx, network, item.id)?;
+    let current = draft(tx, network, item.id)?;
     if current != *item {
         return Err(conflict("draft or review changed before publication"));
     }
+    let env = environment(tx, network, &item.environment)?;
+    check_approved(tx, network, item, proposal, &env)?;
+    crate::distribution::check_rollout(tx, network, proposal)?;
+    crate::operations::materialize(tx, network, item)?;
+    deploy(tx, network, current, proposal, publisher, None)
+}
+
+// Both reviewed publications and preauthorized canary recovery use the
+// same CAS, audit, delivery event and retry receipt.
+pub(crate) fn deploy(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    mut item: Draft,
+    proposal: &Candidate,
+    publisher: AccountId,
+    automatic_rejections: Option<usize>,
+) -> Result<()> {
     let mut all = environments(tx, network)?;
     let env = all
         .get_mut(&item.environment)
         .ok_or_else(unknown_environment)?;
-    check_approved(tx, network, item, proposal, env)?;
-    crate::operations::materialize(tx, network, item)?;
+    check_target(proposal, env)?;
     let manifest = &proposal.manifest;
     let release = manifest.release;
     let audit = ReleaseAudit {
+        automatic_rejections,
         network,
         release,
         environment: env.name.clone(),
@@ -450,8 +486,8 @@ pub(crate) fn commit(
     env.active = Some(release);
     env.generation = manifest.generation;
     tx.put(ENVIRONMENTS, &network, &all, None)?;
-    current.status = DraftStatus::Published(release);
-    tx.put(DRAFTS, &(network, item.id), &current, None)?;
+    item.status = DraftStatus::Published(release);
+    tx.put(DRAFTS, &(network, item.id), &item, None)?;
     tx.append(
         "kraken.release.published",
         json!({
@@ -505,8 +541,19 @@ impl<S: Storage> Kraken<S> {
         })?;
         let proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
         self.verify(&proposal.manifest)?;
-        self.store
-            .write(|tx| Ok(submit(tx, network, &item, &proposal)?))?;
+        self.store.write(|tx| {
+            let before = draft(tx, network, item.id)?;
+            let saved = submit(tx, network, &item, &proposal)?;
+            crate::history::record(
+                tx,
+                network,
+                self.attribution.by(item.author),
+                "kraken.review.request",
+                &item.id,
+                &before,
+                &saved,
+            )
+        })?;
         Ok(proposal)
     }
 
@@ -537,8 +584,22 @@ impl<S: Storage> Kraken<S> {
         let network = self.network;
         Ok(self.store.write(|tx| {
             let item = draft(tx, network, id)?;
+            let action = match decision {
+                ReviewDecision::Approve => "kraken.review.approve",
+                ReviewDecision::Comment(_) => "kraken.review.comment",
+                ReviewDecision::RequestChanges(_) => "kraken.review.request_changes",
+            };
             let saved = reviewed(tx, network, &item, digest, reviewer, None, decision)?;
             tx.put(DRAFTS, &(network, id), &saved, None)?;
+            crate::history::record(
+                tx,
+                network,
+                self.attribution.by(reviewer),
+                action,
+                &id,
+                &item,
+                &saved,
+            )?;
             Ok(saved)
         })?)
     }
@@ -574,6 +635,25 @@ impl<S: Storage> Kraken<S> {
                 return Ok(Some(release));
             }
             commit(tx, network, &item, &proposal, publisher)?;
+            let mut who = self.attribution.by(publisher);
+            who.approvals.extend(item.votes().0);
+            if matches!(item.kind, ReleaseKind::Rollback(_)) {
+                who.reason = crate::history::Reason::Restore;
+            }
+            let before = proposal
+                .manifest
+                .parent
+                .map(|id| release(tx, network, id))
+                .transpose()?;
+            crate::history::record(
+                tx,
+                network,
+                who,
+                "kraken.release.publish",
+                &item.environment,
+                &before,
+                &proposal.manifest,
+            )?;
             Ok(None)
         })?;
         match result {

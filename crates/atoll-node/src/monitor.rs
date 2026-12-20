@@ -15,11 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_control::Resources;
+use atoll_control::{Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
 use atoll_types::InstanceId;
 use serde::{Deserialize, Serialize};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, Signal, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
+use crate::runtime::MonitorLink;
 use limits::Limits;
 use logs::Capture;
 
@@ -29,6 +30,8 @@ pub(crate) struct Launch {
     pub port: u16,
     pub generation: u64,
     pub instance: InstanceId,
+    /// Absent only for monitors launched before authenticated registration.
+    pub requirements: Option<RuntimeRequirements>,
     pub startup: Resources,
     pub steady: Resources,
     pub grace_ms: u64,
@@ -45,6 +48,12 @@ pub(crate) struct Status {
     pub instance: InstanceId,
     pub generation: u64,
     pub ready: bool,
+    #[serde(default)]
+    pub runtime: Option<RuntimeReport>,
+    #[serde(default)]
+    pub drained: bool,
+    #[serde(default)]
+    pub saving: bool,
     pub exit: Option<String>,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
@@ -64,6 +73,9 @@ impl Status {
             instance: launch.instance,
             generation: launch.generation,
             ready: false,
+            runtime: None,
+            drained: false,
+            saving: false,
             exit: None,
             exit_code: None,
             signal: None,
@@ -125,6 +137,10 @@ pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
         Err(e) => return Err(e),
     };
     let mut snapshot: Status = serde_json::from_reader(&file)?;
+    snapshot.ready &= snapshot
+        .runtime
+        .as_ref()
+        .is_some_and(|r| r.phase.accepting());
     if snapshot.exit.is_none() {
         let lock = File::options()
             .write(true)
@@ -167,7 +183,11 @@ pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
 impl Launch {
     fn read(directory: &Path) -> io::Result<Self> {
         let launch: Self = serde_json::from_reader(File::open(directory.join("launch.json"))?)?;
-        if !directory.is_absolute() || !launch.executable.is_absolute() || launch.port == 0 {
+        if !directory.is_absolute()
+            || !launch.executable.is_absolute()
+            || launch.port == 0
+            || launch.requirements.is_none()
+        {
             return Err(io::Error::other("invalid instance launch"));
         }
         Ok(launch)
@@ -183,6 +203,7 @@ impl Launch {
             .env_clear()
             .env("ATOLL_INSTANCE_ID", self.instance.to_string())
             .env("ATOLL_GENERATION", self.generation.to_string())
+            .env("ATOLL_RUNTIME_LINK", "1")
             .env("TOKIO_WORKER_THREADS", &workers)
             .env("RAYON_NUM_THREADS", &workers);
         command
@@ -200,7 +221,7 @@ impl Launch {
             self.server(directory)
         };
         command
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -254,9 +275,13 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     if directory.join("stop").exists() {
         return state.finish(directory, "cancelled");
     }
-    if TcpListener::bind((Ipv4Addr::LOCALHOST, launch.port)).is_err() {
+    let Ok(probe) = TcpListener::bind((Ipv4Addr::LOCALHOST, launch.port)) else {
         return state.finish(directory, "port_busy");
-    }
+    };
+    let Ok(mut link) = MonitorLink::bind(&launch) else {
+        return state.finish(directory, "link_setup_failed");
+    };
+    drop(probe);
     let Ok(mut child) = launch.spawn(directory) else {
         return state.finish(directory, "spawn_failed");
     };
@@ -264,7 +289,13 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     state.limits_enforced = limits.is_some();
     let capture = Arc::new(Capture::default());
     let readers = start_logs(directory, &mut child, &capture, launch.log_bytes);
-    let result = if readers.is_ok() {
+    let result = if !child
+        .stdin
+        .take()
+        .is_some_and(|pipe| link.bootstrap(pipe, &launch).is_ok())
+    {
+        Ok("link_setup_failed")
+    } else if readers.is_ok() {
         Watch {
             launch: &launch,
             directory,
@@ -273,7 +304,7 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
             state: &mut state,
             capture: &capture,
         }
-        .run(&mut child)
+        .run(&mut child, &mut link)
     } else {
         state.log_error = true;
         Ok("log_setup_failed")
@@ -328,31 +359,67 @@ struct Watch<'a> {
 }
 
 impl Watch<'_> {
-    fn run(&mut self, child: &mut Child) -> io::Result<&'static str> {
+    fn run(&mut self, child: &mut Child, link: &mut MonitorLink) -> io::Result<&'static str> {
         let started = Instant::now();
         let mut last_sample = None;
         let mut last_healthy = None;
         let mut stopping = None;
+        let mut requested = false;
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
             if let Some(exit) = child.try_wait()? {
-                return Ok(exit_reason(exit, stopping.is_some()));
+                return Ok(exit_reason(exit, requested, self.state.runtime.as_ref()));
             }
             let now = Instant::now();
             let mut changed = false;
-            if stopping.is_none() && self.directory.join("stop").try_exists()? {
+            if !requested && self.directory.join("stop").try_exists()? {
+                requested = true;
                 self.state.ready = false;
-                stopping = Some(now);
-                self.sample(child, true);
+                stopping.get_or_insert(now);
                 changed = true;
+            }
+            match link.poll(
+                self.launch,
+                self.state.runtime.as_ref(),
+                stopping.is_some(),
+                now,
+            ) {
+                Ok(Some(report)) => {
+                    changed |= self
+                        .state
+                        .runtime
+                        .as_ref()
+                        .is_none_or(|old| old.phase != report.phase);
+                    if report.phase == RuntimePhase::Draining {
+                        // A direct host signal can also initiate drain. Allow
+                        // the full save deadline even without a control request.
+                        stopping.get_or_insert(now);
+                        self.state.ready = false;
+                        self.state.drained = true;
+                    }
+                    self.state.saving |= report.phase == RuntimePhase::Saving;
+                    self.state.runtime = Some(report);
+                }
+                Ok(None) => {}
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok("startup_timeout"),
+                Err(_) => return Ok("registration_failed"),
             }
             if let Some(stop) = stopping {
                 if now.duration_since(stop).as_millis() >= u128::from(self.launch.grace_ms) {
                     return Ok("forced_stop");
                 }
             } else {
-                if now >= next_probe && self.capture.ready.load(Relaxed) {
+                let engine_ready = self
+                    .state
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.phase.accepting())
+                    && link.fresh(now);
+                if !engine_ready {
+                    changed |= self.state.ready;
+                    self.state.ready = false;
+                } else if now >= next_probe {
                     let ready =
                         TcpStream::connect_timeout(&endpoint, Duration::from_millis(100)).is_ok();
                     if ready {
@@ -364,7 +431,7 @@ impl Watch<'_> {
                         }
                         last_healthy = Some(now);
                     }
-                    changed = ready != self.state.ready;
+                    changed |= ready != self.state.ready;
                     self.state.ready = ready;
                     next_probe = now + Duration::from_millis(if ready { 1000 } else { 100 });
                 }
@@ -379,7 +446,7 @@ impl Watch<'_> {
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
-                self.sample(child, false);
+                self.sample(child);
                 self.state.logs(self.capture);
                 // A transient status-write failure must not stop a working server.
                 if self.state.publish(self.directory).is_err() {
@@ -391,7 +458,7 @@ impl Watch<'_> {
         }
     }
 
-    fn sample(&mut self, child: &Child, terminate: bool) {
+    fn sample(&mut self, child: &Child) {
         let pid = Pid::from_u32(child.id());
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
@@ -405,33 +472,38 @@ impl Watch<'_> {
             self.state.started_at = Some(process.start_time());
             self.state.rss_bytes = process.memory();
             self.state.cpu_millis = (process.cpu_usage() * 10.0).round() as u32;
-            // Only signal our own unreaped child. Its PID cannot be reused
-            // until this single monitor thread completes the wait.
-            if terminate && process.kill_with(Signal::Term) != Some(true) {
-                tracing::warn!(instance = %self.launch.instance, "could not send drain signal");
-            }
         }
     }
 }
 
-fn exit_reason(exit: ExitStatus, stopping: bool) -> &'static str {
-    if stopping && exit.success() {
-        "graceful_stop"
-    } else {
-        "process_exit"
+fn exit_reason(exit: ExitStatus, stopping: bool, report: Option<&RuntimeReport>) -> &'static str {
+    if stopping && exit.success() && report.is_some_and(|r| r.phase == RuntimePhase::Preparing) {
+        return "cancelled";
+    }
+    match report.and_then(|r| r.outcome.as_ref()) {
+        Some(RuntimeOutcome::StartupFailed) => "startup_failed",
+        Some(RuntimeOutcome::SaveFailed) => "save_failed",
+        Some(RuntimeOutcome::EngineFailed) => "engine_failed",
+        Some(RuntimeOutcome::Saved { .. } | RuntimeOutcome::Discarded)
+            if stopping && exit.success() =>
+        {
+            "graceful_stop"
+        }
+        _ => "process_exit",
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn launch() -> io::Result<Launch> {
+    pub(crate) fn launch() -> io::Result<Launch> {
         Ok(Launch {
             executable: std::env::current_exe()?,
             port: 1,
             instance: InstanceId::generate(),
             generation: 1,
+            requirements: Some(RuntimeRequirements::default()),
             startup: Resources::default(),
             steady: Resources::default(),
             grace_ms: 100,

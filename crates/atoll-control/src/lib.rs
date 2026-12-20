@@ -12,6 +12,7 @@ mod model;
 mod planner;
 mod queries;
 mod repository;
+mod runtime;
 
 pub use commands::*;
 pub use health::*;
@@ -21,6 +22,7 @@ pub use model::*;
 pub use planner::*;
 pub use queries::*;
 pub use repository::{Boundary, Change, Prepared, Query, retained_blobs};
+pub use runtime::*;
 
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;

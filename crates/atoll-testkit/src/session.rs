@@ -5,11 +5,8 @@ use atoll_wire::{
     decode_login, decode_play, edge, exchange, serverbound, switch,
 };
 use tokio::{
-    io::BufReader,
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncRead, AsyncWrite, BufReader, DuplexStream, split},
+    net::TcpStream,
     sync::{broadcast, mpsc, oneshot, watch},
     time::timeout,
 };
@@ -17,8 +14,10 @@ use uuid::Uuid;
 
 use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
 
-type Reader = FrameReader<BufReader<OwnedReadHalf>>;
-type Writer = FrameWriter<OwnedWriteHalf>;
+type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
+type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
+type Reader = FrameReader<BufReader<Input>>;
+type Writer = FrameWriter<Output>;
 
 async fn encrypt(
     reader: &mut Reader,
@@ -132,10 +131,17 @@ pub(super) async fn connect(
     addr: SocketAddr,
     options: &BotOptions,
     join: Option<impl FnOnce(&str)>,
+    embedded: Option<DuplexStream>,
 ) -> Result<Bot, BotError> {
-    let stream = TcpStream::connect(addr).await.map_err(WireError::from)?;
-    stream.set_nodelay(true).map_err(WireError::from)?;
-    let (read, stream) = stream.into_split();
+    let (read, stream): (Input, Output) = if let Some(transport) = embedded {
+        let (reader, writer) = split(transport);
+        (Box::new(reader), Box::new(writer))
+    } else {
+        let stream = TcpStream::connect(addr).await.map_err(WireError::from)?;
+        stream.set_nodelay(true).map_err(WireError::from)?;
+        let (reader, writer) = stream.into_split();
+        (Box::new(reader), Box::new(writer))
+    };
     let mut reader = Reader::new(BufReader::new(read));
     let mut writer = Writer::new(stream);
     let (uuid, compression) = login(addr, options, &mut reader, &mut writer, join).await?;
@@ -415,7 +421,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let mut peer = TcpStream::connect(listener.local_addr()?).await?;
         let (client, _) = listener.accept().await?;
-        let mut writer = Writer::new(client.into_split().1);
+        let mut writer = Writer::new(Box::new(client.into_split().1));
         writer.set_compression(256);
         let (updates, _events) = broadcast::channel(1);
         let (location, _) = watch::channel([4.0, 64.0, 0.0]);

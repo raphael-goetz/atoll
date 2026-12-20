@@ -233,6 +233,18 @@ fn queue(tx: &impl ReadTransaction) -> Result<Vec<Slot>, ApiError> {
     Ok(tx.get(ACTIVE, &())?.map(|r| r.value).unwrap_or_default())
 }
 
+// A collector must not sweep staged or reused objects while a domain worker
+// may still publish them. Queued work has not yet acquired any objects.
+pub(crate) fn running(tx: &impl ReadTransaction, name: &str) -> Result<bool, ApiError> {
+    for slot in queue(tx)? {
+        let job = tx.get(JOBS, &slot.id)?.ok_or_else(internal)?.value.job;
+        if job.operation == name && job.state == State::Running {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiError> {
     Ok(tx
         .get(HISTORY, subject)?
