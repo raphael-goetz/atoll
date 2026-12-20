@@ -195,6 +195,39 @@ fn invalid_at(source: &Value, pointer: &str) {
 }
 
 #[test]
+fn editor_diagnostics_name_the_rejected_objects_without_echoing_expressions() {
+    let describe = |source: &Value| {
+        let error = import(source).unwrap_err();
+        error.describe(&serde_json::to_vec(source).unwrap())
+    };
+    let mut source = project();
+    let channel = "/animations/0/animators/pin/keyframes/0/data_points/0/y";
+    *source.pointer_mut(channel).unwrap() = json!("query.time");
+    let message = describe(&source);
+    assert!(
+        message.contains(channel) && message.contains("open"),
+        "{message}"
+    );
+    assert!(!message.contains("query.time"));
+
+    let mut source = project();
+    source["groups"][1]["uuid"] = json!("plate");
+    assert!(describe(&source).contains(r#"/groups/1/uuid ("plate")"#));
+    let mut source = project();
+    source["groups"][0]["children"] = json!(["base"]);
+    source["groups"][1]["children"] = json!(["pin"]);
+    source["outliner"] = json!(["base"]);
+    assert!(describe(&source).contains(r#"/groups/0/children/0 ("base")"#));
+
+    let mut source = project();
+    source["elements"][0]["type"] = json!("mesh");
+    source["elements"][1]["type"] = json!("texture_mesh");
+    let message = describe(&source);
+    assert!(message.contains(r#"/elements/0 ("plate")"#));
+    assert!(message.contains(r#"/elements/1 ("end")"#));
+}
+
+#[test]
 fn rejects_broken_links_ambiguous_ids_cycles_and_conflicting_children() {
     for (field, replacement, expected) in [
         ("/groups/1/uuid", json!("plate"), "/groups/1/uuid"),

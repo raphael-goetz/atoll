@@ -291,7 +291,7 @@ impl RigInstance {
                     self.previous = Previous::Clip(name.clone(), time);
                 }
             }
-            Motion::Local(locals) => {
+            Motion::Local(locals) | Motion::Animated(locals, _) => {
                 let mut rotations = match std::mem::take(&mut self.previous) {
                     Previous::Local(rotations) => rotations,
                     _ => Vec::new(),
@@ -312,7 +312,14 @@ impl RigInstance {
         }
         let (sampler, now, prev) = match (motion, &self.previous) {
             (Motion::Rest, Previous::Rest) => return 0.,
-            (Motion::Local(locals), Previous::Local(previous)) => {
+            (Motion::Local(locals) | Motion::Animated(locals, _), Previous::Local(previous)) => {
+                if let Motion::Animated(_, mask) = motion
+                    && mask.contains(&true)
+                {
+                    for (node, &jump) in self.rig.nodes.iter().zip(mask) {
+                        jumps.push(jump || node.parent.is_some_and(|i| jumps[i]));
+                    }
+                }
                 return locals
                     .iter()
                     .zip(previous)

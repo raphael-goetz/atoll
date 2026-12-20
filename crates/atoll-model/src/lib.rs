@@ -27,7 +27,7 @@
 //! # }
 //! ```
 
-mod animation;
+pub mod animation;
 mod bake;
 mod geometry;
 mod hierarchy;
@@ -36,7 +36,9 @@ mod report;
 pub mod rig;
 mod texture;
 
-pub use animation::*;
+pub use animation::{
+    AnimationClip, BezierHandles, BoneAnimator, Interpolation, Keyframe, LoopMode,
+};
 pub use atoll_content::AssetHash;
 pub use bake::*;
 pub use geometry::*;

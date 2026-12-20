@@ -29,6 +29,16 @@ pub use viewers::*;
 /// Invalid manifest, pose or tracking input.
 #[derive(Debug, thiserror::Error)]
 pub enum RigError {
+    /// A named node is invalid before the graph can be instantiated.
+    #[error("rig node {node} ({id}): {reason}")]
+    Manifest {
+        /// Position in the manifest.
+        node: usize,
+        /// Authored bone or baked part ID.
+        id: String,
+        /// Failed invariant.
+        reason: &'static str,
+    },
     /// A node cannot be composed or converted to finite client metadata.
     #[error("rig node {node}: {reason}")]
     Node {
@@ -70,9 +80,35 @@ pub enum Motion<'a> {
     Clip(&'a Sampler<'a>, f64),
     /// Local offsets in manifest order, including empty and split nodes.
     Local(&'a [LocalPose]),
+    /// Blended local offsets and per-node discontinuities since the last frame.
+    Animated(&'a [LocalPose], &'a [bool]),
 }
 
 impl Rig {
+    /// Number of manifest nodes, including empty parents and split geometry.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Resolve a source bone UUID to its manifest index.
+    pub fn bone_index(&self, uuid: &str) -> Option<usize> {
+        self.nodes
+            .iter()
+            .position(|node| node.uuid.as_deref() == Some(uuid))
+    }
+
+    pub(crate) fn bone_uuid(&self, index: usize) -> Option<&str> {
+        self.nodes[index].uuid.as_deref()
+    }
+
+    pub(crate) fn parent(&self, index: usize) -> Option<usize> {
+        self.nodes[index].parent
+    }
+
+    pub(crate) fn rest(&self, index: usize) -> Affine {
+        self.nodes[index].rest
+    }
+
     /// Preview a bake before pack compilation. The resolver maps part IDs
     /// to item selectors, and is never called for transform-only parents.
     pub fn from_baked(
@@ -110,15 +146,19 @@ impl Rig {
         let mut nodes = Vec::with_capacity(manifest.nodes.len());
         let mut displays = 0;
         for (index, node) in manifest.nodes.into_iter().enumerate() {
-            let invalid = |reason| RigError::Node {
+            let invalid = |reason| RigError::Manifest {
                 node: index,
+                id: node.id.clone(),
                 reason,
             };
             if node.parent.is_some_and(|p| p >= index) {
                 return Err(invalid("expected a preceding parent"));
             }
             let uuid = node.id.strip_prefix("bone:").map(str::to_owned);
-            if node.id.is_empty() || !ids.insert(node.id) {
+            if node.id.is_empty()
+                || uuid.as_ref().is_some_and(|s| s.trim().is_empty())
+                || !ids.insert(node.id.clone())
+            {
                 return Err(invalid("empty or duplicate ID"));
             }
             let rest = Affine::trs(node.pivot.map(|p| p / 16.), node.rotation, [1.; 3]);
@@ -149,7 +189,12 @@ impl Rig {
 
     fn validate_motion(&self, motion: Motion<'_>) -> Result<(), RigError> {
         match motion {
-            Motion::Local(locals) if locals.len() != self.nodes.len() => {
+            Motion::Animated(_, jumps) if jumps.len() != self.nodes.len() => {
+                Err(RigError::Invalid("jump mask length does not match rig"))
+            }
+            Motion::Local(locals) | Motion::Animated(locals, _)
+                if locals.len() != self.nodes.len() =>
+            {
                 Err(RigError::Invalid("local pose length does not match rig"))
             }
             Motion::Clip(_, time) if !time.is_finite() => {
@@ -174,7 +219,7 @@ impl Rig {
         for (index, node) in self.nodes.iter().enumerate() {
             let offset = match motion {
                 Motion::Rest => None,
-                Motion::Local(locals) => Some(locals[index]),
+                Motion::Local(locals) | Motion::Animated(locals, _) => Some(locals[index]),
                 Motion::Clip(sampler, time) => {
                     if let Some(uuid) = &node.uuid
                         && sampler.clip().animators.contains_key(uuid)
