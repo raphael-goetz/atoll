@@ -26,6 +26,8 @@ allow = [
     "GPL-3.0-only",
     "ISC",
     "MIT",
+    # MIT No Attribution, used by borrow-or-share via the JSON Schema validator; permissive.
+    "MIT-0",
     # File-level copyleft, explicitly GPL-compatible (MPL-2.0 section 3.3). Used by colored via Pumpkin.
     "MPL-2.0",
     "Unicode-3.0",
