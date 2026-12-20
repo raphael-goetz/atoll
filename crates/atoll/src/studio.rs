@@ -49,6 +49,43 @@ fn bundle(dir: Option<&Path>) -> Result<Vec<(String, Bytes)>, ApiError> {
         .collect()
 }
 
+// Only the index varies by preference. Precompute both explicit palettes so
+// the browser can paint the right canvas before fetching the WASM. Missing,
+// unknown and ambiguous cookies all leave the system media query in charge.
+#[derive(Clone)]
+struct ThemedIndex {
+    light: Bytes,
+    dark: Bytes,
+}
+
+impl ThemedIndex {
+    fn new(index: &[u8]) -> Result<Self, ApiError> {
+        let html = std::str::from_utf8(index).map_err(|_| unavailable())?;
+        Ok(Self {
+            light: html
+                .replacen("<html", "<html data-theme=\"light\"", 1)
+                .into(),
+            dark: html
+                .replacen("<html", "<html data-theme=\"dark\"", 1)
+                .into(),
+        })
+    }
+
+    fn select(&self, headers: &HeaderMap) -> Option<&Bytes> {
+        let mut choices = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|line| line.to_str().ok())
+            .flat_map(|line| line.split(';'))
+            .filter_map(|pair| pair.trim().strip_prefix("atoll_theme="));
+        match (choices.next(), choices.next()) {
+            (Some("light"), None) => Some(&self.light),
+            (Some("dark"), None) => Some(&self.dark),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn router(
     mut router: Router,
     origin: String,
@@ -65,7 +102,11 @@ pub(super) fn router(
 
     for (name, data) in bundle(dir)? {
         let mime = assets::content_type(&name).ok_or_else(unavailable)?;
+        let mut headers = HeaderMap::new();
+        let mut themes = None;
         let cache = if name == "index.html" {
+            headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+            themes = Some(ThemedIndex::new(&data)?);
             "no-cache"
         } else {
             if !name.starts_with(&format!("studio-{}.", blake3::hash(&data))) {
@@ -73,7 +114,6 @@ pub(super) fn router(
             }
             "public, max-age=31536000, immutable"
         };
-        let mut headers = HeaderMap::new();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
         headers.insert(header::CONTENT_SECURITY_POLICY, policy.clone());
@@ -96,7 +136,11 @@ pub(super) fn router(
             let mut origins = request.get_all(header::ORIGIN).iter();
             let denied =
                 origins.next().is_some_and(|o| o != origin.as_str()) || origins.next().is_some();
-            let body = (headers.clone(), data.clone());
+            let selected = themes
+                .as_ref()
+                .and_then(|index| index.select(&request))
+                .unwrap_or(&data);
+            let body = (headers.clone(), selected.clone());
             async move {
                 if denied {
                     StatusCode::FORBIDDEN.into_response()

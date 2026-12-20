@@ -69,12 +69,20 @@ The host sends a revalidating index, immutable hashed assets and a policy
 allowing same-origin scripts and WebAssembly compilation without inline
 scripts or JavaScript string evaluation.
 
+The default **System** theme follows the device, including changes while
+Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
+first-party preference cookie. The host varies the index by cookie so the
+stylesheet can apply the chosen palette before the app loads. A blocked
+preference cookie leaves the choice active for the current page.
+
 ### Verify the live view
 
 1. On **Overview**, check control uptime, build, operation count, stream
    status and the UTC update time. The activity table shows committed
    operations by outbox cursor, including replay. It keeps 50 rows and
-   follows up to eight authorized mutations at once, listed above the table.
+   follows up to four authorized mutations at once, listed above the table.
+   Only Overview opens event streams. Returning from the console resumes
+   each stream from its last cursor.
 2. Pause updates. In **Operations**, choose `role.create` on a disposable
    installation. Supply a new role name and a JSON array of grants such as
    `["system.read"]`. Try **Dry run**, then **Plan change**. Inspect the
@@ -84,16 +92,23 @@ scripts or JavaScript string evaluation.
 3. Stop the host. Once refresh or reconnect fails, the last confirmed
    readings stay visible with a stale indication. Restart the same host
    and retry. A revoked or expired session returns to sign-in.
-4. Use **This installation** to select a known network ID. This requests
-   a new scoped catalog, discards pending reviews and reopens subscriptions.
+4. Open **This installation** to choose a network by name from
+   `network.list` or enter its ID. Switching scope keeps the destination,
+   requests a new scoped catalog and discards pending reviews.
    The route carries only the operation name and optional network ID.
    Player queries require an exact network scope and the appropriate grants.
+   Opening `/operations/player.lookup` without a network offers a picker or
+   setup guidance. Unknown operations show a message inside the console.
    With both `player.lookup` and `player.sessions`, look up a player by
    current name. Studio follows the returned reference, refreshing the last
    confirmed session every 15 seconds until you pause or leave Overview.
-   The current registry has no network directory, aggregate player count,
-   server groups or tick samples. Studio leaves those readings unavailable.
-5. Check keyboard navigation, the command palette, light and dark themes,
+5. On Overview, compare desired replicas with running instances from
+   `group.list` and `instance.list`. Running counts ready or allocated
+   instances that still have run intent. The state breakdown includes
+   starting, draining, stopped and failed instances. The installation view
+   reads up to four networks per page. Player totals and tick rate await
+   reports from connected servers.
+6. Check keyboard navigation, the command palette, all three theme choices,
    reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
    session on the host. Reload to verify that the cookie no longer grants
    access.

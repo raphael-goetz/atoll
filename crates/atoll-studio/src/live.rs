@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 const HISTORY: usize = 50;
 // One authorized mutation per socket. Leave HTTP capacity for interactive work.
-const MAX_STREAMS: usize = 8;
+const MAX_STREAMS: usize = 4;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct Info {
@@ -122,7 +122,7 @@ impl Live {
 
     pub(super) fn connection(&self, topics: &[String]) -> Connection {
         let last_updated = self.timestamp();
-        if !self.failed.is_empty()
+        if topics.iter().any(|name| self.failed.contains(name))
             || (!self.api_ok && !matches!(self.latest.system, ReadState::Loading))
         {
             Connection::Offline { last_updated }
@@ -163,12 +163,28 @@ impl Live {
 }
 
 pub(super) fn topics(catalog: &[OperationDescriptor]) -> Vec<String> {
-    catalog
+    // A ticket, CSRF proof and upgrade each consume one request. Prioritize
+    // operator changes rather than starting sockets for every registry entry.
+    // job.cancel belongs to the job.get stream and cannot be subscribed alone.
+    let priority = [
+        "group.create",
+        "group.scale",
+        "instance.stop",
+        "role.create",
+    ];
+    let mut names: Vec<_> = catalog
         .iter()
-        .filter(|op| op.supports_plan)
-        .take(MAX_STREAMS)
+        .filter(|op| op.supports_plan && op.name != "job.cancel")
         .map(|op| op.name.clone())
-        .collect()
+        .collect();
+    names.sort_by_key(|name| {
+        priority
+            .iter()
+            .position(|op| op == name)
+            .unwrap_or(priority.len())
+    });
+    names.truncate(MAX_STREAMS);
+    names
 }
 
 pub(super) fn now() -> String {
@@ -187,8 +203,12 @@ pub(super) fn now() -> String {
 }
 
 pub(super) async fn interval() {
+    wait(15_000).await;
+}
+
+pub(super) async fn wait(_millis: u32) {
     #[cfg(target_arch = "wasm32")]
-    gloo_timers::future::TimeoutFuture::new(15_000).await;
+    gloo_timers::future::TimeoutFuture::new(_millis).await;
     #[cfg(not(target_arch = "wasm32"))]
     std::future::pending::<()>().await;
 }
@@ -212,22 +232,41 @@ pub(super) fn use_refresh(
     mut catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
     expired: EventHandler<()>,
+    overview: bool,
 ) -> UseFuture {
-    use_future(move || async move {
+    let mut initial = use_signal(|| true);
+    let mut previous = use_signal(|| overview);
+    let mut refresh = use_future(move || async move {
         loop {
             let client = client();
             let result = async {
-                let items = client.discover().await?;
-                let allowed = items
-                    .iter()
-                    .any(|op| op.name == "system.info" && !op.supports_plan);
-                live.write().retain(&topics(&items), allowed);
-                catalog.set(items);
-                system(&client, allowed).await
+                // The gate has already discovered the initial catalog.
+                if !std::mem::take(&mut *initial.write()) {
+                    let items = client.discover().await?;
+                    let allowed = items
+                        .iter()
+                        .any(|op| op.name == "system.info" && !op.supports_plan);
+                    live.write().retain(&topics(&items), allowed);
+                    catalog.set(items);
+                }
+                if overview {
+                    let allowed = catalog
+                        .peek()
+                        .iter()
+                        .any(|op| op.name == "system.info" && !op.supports_plan);
+                    system(&client, allowed).await
+                } else {
+                    Ok(None)
+                }
             }
             .await;
             match result {
-                Ok(info) => live.write().refresh(info, now()),
+                Ok(info) if overview => live.write().refresh(info, now()),
+                Ok(_) => {
+                    let mut state = live.write();
+                    state.api_ok = true;
+                    state.throttled = false;
+                }
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;
@@ -236,7 +275,14 @@ pub(super) fn use_refresh(
             }
             interval().await;
         }
-    })
+    });
+    use_effect(use_reactive((&overview,), move |(visible,)| {
+        if *previous.peek() != visible {
+            previous.set(visible);
+            refresh.restart();
+        }
+    }));
+    refresh
 }
 
 #[component]
@@ -247,6 +293,13 @@ pub(super) fn Watch(
     on_expired: EventHandler<()>,
     on_forbidden: EventHandler<()>,
 ) -> Element {
+    let name = operation.clone();
+    use_drop(move || {
+        if let Ok(mut state) = live.try_write() {
+            state.open.remove(&name);
+            state.failed.remove(&name);
+        }
+    });
     use_future(move || {
         let operation = operation.clone();
         async move {

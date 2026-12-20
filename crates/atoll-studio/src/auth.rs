@@ -52,27 +52,80 @@ pub(super) async fn exchange(
     Ok(())
 }
 
+fn discovery_failure(code: ErrorCode) -> (&'static str, &'static str) {
+    match code {
+        ErrorCode::Forbidden => (
+            "Access denied",
+            "Check your staff permissions and open Studio on the configured host.",
+        ),
+        ErrorCode::Unavailable => (
+            "Cannot reach Studio",
+            "Check your connection and whether the host is running, then retry.",
+        ),
+        ErrorCode::Internal => (
+            "Couldn’t load the operation list",
+            "The host returned an unexpected response. Retry or check the host logs.",
+        ),
+        ErrorCode::RateLimited => (
+            "Waiting for a request slot",
+            "Close any unused Studio tabs. Studio will retry automatically.",
+        ),
+        _ => (
+            "Couldn’t restore your session",
+            "Check the installation and network in this link, then retry.",
+        ),
+    }
+}
+
 #[component]
-pub(super) fn Gate(client: Signal<Client>, network: Option<NetworkId>) -> Element {
+pub(super) fn Gate(
+    client: Signal<Client>,
+    installation: Signal<Client>,
+    network: Option<NetworkId>,
+) -> Element {
     let mut catalog = use_signal(Vec::<OperationDescriptor>::new);
     let mut access = use_signal(ReadState::<()>::default);
+    let mut reason = use_signal(|| None::<ErrorCode>);
     let mut notice = use_signal(|| None::<String>);
     let mut restore = use_future(move || async move {
-        match client().discover().await {
-            Ok(items) => {
-                catalog.set(items);
-                access.set(ReadState::Ready(()));
+        let mut delay = 1_000;
+        loop {
+            match client().discover().await {
+                Ok(items) => {
+                    catalog.set(items);
+                    access.set(ReadState::Ready(()));
+                }
+                Err(error) if error.code == ErrorCode::Unauthorized => access.set(ReadState::Empty),
+                Err(error) if error.code == ErrorCode::RateLimited => {
+                    // A burst of reloads can temporarily use every request slot.
+                    // Do not discard the requested route or ask for another login.
+                    reason.set(Some(error.code));
+                    super::live::wait(delay).await;
+                    delay = (delay * 2).min(15_000);
+                    continue;
+                }
+                Err(error) => {
+                    reason.set(Some(error.code));
+                    access.set(ReadState::Failed {
+                        message: discovery_failure(error.code).1.into(),
+                    });
+                    return;
+                }
             }
-            Err(error) if error.code == ErrorCode::Unauthorized => access.set(ReadState::Empty),
-            Err(_) => access.set(ReadState::Failed {
-                message: "Check the API connection and retry your session.".into(),
-            }),
+            reason.set(None);
+            return;
         }
     });
     match access() {
         ReadState::Loading => rsx! {
             main { class: "studio-entry", aria_busy: "true",
-                div { class: "studio-form ui-stack", h1 { "Opening Studio" } Skeleton {} Skeleton {} }
+                div { class: "studio-form ui-stack",
+                    if let Some(ErrorCode::RateLimited) = reason() {
+                        h1 { "{discovery_failure(ErrorCode::RateLimited).0}" }
+                        p { role: "status", "{discovery_failure(ErrorCode::RateLimited).1}" }
+                    } else { h1 { "Opening Studio" } }
+                    Skeleton {} Skeleton {}
+                }
             }
         },
         ReadState::Empty => rsx! {
@@ -84,8 +137,10 @@ pub(super) fn Gate(client: Signal<Client>, network: Option<NetworkId>) -> Elemen
         },
         ReadState::Failed { message } => rsx! {
             main { class: "studio-entry",
-                EmptyState { title: "Studio is unavailable", guidance: message, kind: EmptyKind::Unavailable,
+                EmptyState { title: discovery_failure(reason().unwrap_or(ErrorCode::Internal)).0,
+                    guidance: message, kind: EmptyKind::Unavailable,
                     action: rsx! { Button { label: "Retry", icon: Glyph::Retry, on_press: move |_| {
+                        reason.set(None);
                         access.set(ReadState::Loading);
                         restore.restart();
                     } } }
@@ -93,7 +148,7 @@ pub(super) fn Gate(client: Signal<Client>, network: Option<NetworkId>) -> Elemen
             }
         },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
-            Workspace { client, network, catalog, on_expired: move |_| {
+            Workspace { client, installation, network, catalog, on_expired: move |_| {
                 catalog.write().clear();
                 notice.set(Some("Your session has ended. Sign in to continue.".into()));
                 access.set(ReadState::Empty);
@@ -204,7 +259,7 @@ mod tests {
 
     #[component]
     fn LoginFixture() -> Element {
-        let theme = use_signal(atoll_ui::Theme::default);
+        let theme = use_signal(atoll_ui::ThemePreference::default);
         use_context_provider(|| theme);
         let client = use_signal(|| Client::new("http://localhost").unwrap());
         rsx! { SignIn { client, on_success: |_| {} } }

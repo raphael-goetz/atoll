@@ -13,7 +13,7 @@ pub(super) fn studio_fixture(dir: &Path) -> String {
     let js = write("js", b"");
     let wasm = write("wasm", b"\0asm\x01\0\0\0");
     let index = format!(
-        r#"<link rel="stylesheet" href="/{css}"><link rel="preload" href="/{wasm}"><script type="module" src="/{js}"></script>"#
+        r#"<!doctype html><html lang="en"><head><link rel="stylesheet" href="/{css}"><link rel="preload" href="/{wasm}"><script type="module" src="/{js}"></script></head><body></body></html>"#
     );
     fs::write(dir.join("index.html"), index).unwrap();
     js

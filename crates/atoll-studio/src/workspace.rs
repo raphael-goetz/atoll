@@ -3,14 +3,16 @@
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    AppShell, Button, ButtonVariant, Command, CommandIntent, Destination, Glyph, Modal, ModalKind,
-    NavGroup, Scope, ShellAction, ShellNavigation, TextField, WriteState,
+    AppShell, Button, Command, CommandIntent, Destination, Glyph, NavGroup, ReadState, Scope,
+    ShellAction, ShellNavigation, WriteState,
 };
 use dioxus::prelude::*;
 
+pub(super) use crate::networks::Network;
 use crate::{
-    Palette, Route, auth, console,
+    Palette, Route, auth, console, control,
     live::{self, Live, Watch},
+    networks,
 };
 
 #[derive(Clone, Copy)]
@@ -18,6 +20,10 @@ pub(super) struct Session {
     pub client: Signal<Client>,
     pub catalog: Signal<Vec<OperationDescriptor>>,
     pub network: Option<NetworkId>,
+    pub networks: Signal<ReadState<Vec<Network>>>,
+    pub reload_networks: UseFuture,
+    pub groups: Signal<control::Groups>,
+    pub switch_network: EventHandler<()>,
     pub live: Signal<Live>,
     pub refresh: UseFuture,
     pub expired: EventHandler<()>,
@@ -27,8 +33,7 @@ pub(super) struct Session {
 
 impl Session {
     fn scope(self) -> Scope {
-        // The v1 API selects an installation by origin. It has no deployment
-        // environment picker or network directory.
+        // Keep the exact network ID in a plan even if a display name changes.
         #[cfg(target_arch = "wasm32")]
         let environment = web_sys::window()
             .and_then(|w| w.location().host().ok())
@@ -45,10 +50,7 @@ impl Session {
     }
 
     pub(super) fn connected(self) -> bool {
-        self.live
-            .read()
-            .connection(&live::topics(&self.catalog.read()))
-            .is_connected()
+        self.live.read().connection(&[]).is_connected()
             && !matches!(*self.signing_out.read(), WriteState::Pending { .. })
     }
 }
@@ -112,6 +114,7 @@ fn destinations(
 #[component]
 pub(super) fn Workspace(
     client: Signal<Client>,
+    installation: Signal<Client>,
     network: Option<NetworkId>,
     catalog: Signal<Vec<OperationDescriptor>>,
     on_expired: EventHandler<()>,
@@ -121,15 +124,26 @@ pub(super) fn Workspace(
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
     let mut live = use_signal(Live::default);
-    let mut refresh = live::use_refresh(client, catalog, live, on_expired);
+    let route = use_route::<Route>();
+    let overview = matches!(route, Route::Overview { .. });
+    let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
+    let (networks, mut reload_networks) =
+        networks::use_directory(installation, catalog, network.map(|_| client), on_expired);
+    let groups = use_signal(control::Groups::default);
+    let switch_network = use_callback(move |()| switcher.set(true));
     let retry = use_callback(move |_| {
         live.write().reconnect();
         generation += 1;
         refresh.restart();
+        reload_networks.restart();
     });
     let session = use_context_provider(|| Session {
         client,
         network,
+        networks,
+        reload_networks,
+        groups,
+        switch_network,
         catalog,
         live,
         refresh,
@@ -144,15 +158,20 @@ pub(super) fn Workspace(
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
-    let route = use_route::<Route>();
-    let (title, current) = match route {
+    let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         _ => (
             "Operations console",
             Route::operations(network, String::new()),
         ),
     };
-    let topics = live::topics(&catalog.read());
+    let topics = if overview {
+        live::topics(&catalog.read())
+    } else {
+        Vec::new()
+    };
+    let mut scope = session.scope();
+    scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let (groups, commands) = destinations(network, &catalog.read());
@@ -191,12 +210,12 @@ pub(super) fn Workspace(
                 on_forbidden: move |_| refresh.restart() }
         }
         AppShell {
-            title, route: current.to_string(), scope: session.scope(), connection, groups, commands,
+            title, route: current.to_string(), scope, connection, groups, commands,
             on_command: move |intent| {
                 if let CommandIntent::Navigate(path) = intent { navigate.call(path); }
             },
             on_action: move |action| {
-                if action == ShellAction::SwitchNetwork && !busy { switcher.set(true); }
+                if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }
             },
             tools: rsx! {
                 Palette {}
@@ -211,9 +230,9 @@ pub(super) fn Workspace(
             Outlet::<Route> {}
         }
         if switcher() {
-            NetworkPicker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
+            networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
                 switcher.set(false);
-                nav.push(Route::overview(id));
+                if id != network { nav.push(route.with_network(id)); }
             } }
         }
     }
@@ -230,37 +249,10 @@ pub(super) fn OperationsScreen(selected: String) -> Element {
             environment: scope.environment, scoped: session.network.is_some(),
             connected: session.connected(), selected,
             on_select: move |name| { nav.push(Route::operations(session.network, name)); },
-            on_expired: session.expired, on_applied: move |_| session.refresh.restart(),
-        }
-    }
-}
-
-#[component]
-fn NetworkPicker(
-    network: Option<NetworkId>,
-    on_dismiss: EventHandler<()>,
-    on_select: EventHandler<Option<NetworkId>>,
-) -> Element {
-    let mut value = use_signal(|| network.map(|id| id.to_string()).unwrap_or_default());
-    let mut error = use_signal(|| None::<String>);
-    let mut select = move |_| match value.peek().trim().parse::<NetworkId>() {
-        Ok(id) => on_select.call(Some(id)),
-        Err(_) => error.set(Some(
-            "Enter a network ID starting with net_ and 26 uppercase ULID characters.".into(),
-        )),
-    };
-    rsx! {
-        Modal { title: "Switch network", id: "network-picker", kind: ModalKind::Form, on_dismiss,
-            actions: rsx! {
-                Button { label: "This installation", on_press: move |_| on_select.call(None) }
-                Button { label: "Open network", variant: ButtonVariant::Primary, on_press: select }
+            on_expired: session.expired, on_applied: move |_| {
+                session.refresh.restart();
+                session.reload_networks.restart();
             },
-            form { class: "ui-stack", method: "post", onsubmit: move |event| { event.prevent_default(); select(()); },
-                TextField { label: "Network ID", id: "network-id", value: value(), required: true,
-                    on_edit: move |text| { value.set(text); error.set(None); }, error: error(),
-                    hint: "Use an ID from your operator. Network discovery is unavailable." }
-                p { "Switching reloads permissions and clears the current operation and its review." }
-            }
         }
     }
 }

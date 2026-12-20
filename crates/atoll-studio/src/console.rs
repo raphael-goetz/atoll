@@ -23,6 +23,21 @@ pub(crate) fn available(op: &OperationDescriptor) -> bool {
     )
 }
 
+// Player grants are omitted from unscoped discovery. These public operation
+// names provide navigation hints only. Never infer a grant or an input schema.
+fn requires_network(name: &str) -> bool {
+    matches!(
+        name,
+        "player.lookup"
+            | "player.resolve"
+            | "player.history"
+            | "player.sessions"
+            | "player.link.start"
+            | "player.link.confirm"
+            | "player.unlink"
+    )
+}
+
 #[component]
 pub(crate) fn Console(
     catalog: Signal<Vec<OperationDescriptor>>,
@@ -42,7 +57,7 @@ pub(crate) fn Console(
         .filter(|op| available(op))
         .map(|op| Choice::new(&op.name, &op.name))
         .collect::<Vec<_>>();
-    if choices.is_empty() {
+    if choices.is_empty() && selected.is_empty() {
         return rsx! { EmptyState { kind: EmptyKind::MissingAccess, title: "No operations available",
         guidance: "Check your role and selected network with an administrator." } };
     }
@@ -53,7 +68,10 @@ pub(crate) fn Console(
     } else {
         selected
     };
-    let current = ops.iter().find(|op| op.name == selected && available(op));
+    let needs_network = !scoped && requires_network(&selected);
+    let current = ops
+        .iter()
+        .find(|op| !needs_network && op.name == selected && available(op));
     let mut choices = choices;
     if current.is_none() {
         choices.insert(0, Choice::new("", "Choose an operation"));
@@ -65,17 +83,21 @@ pub(crate) fn Console(
     };
     rsx! {
         div { class: "ui-stack",
-            Select { id: "operation", label: "Operation", options: choices, hint,
-                value: if current.is_some() { selected.clone() } else { String::new() }, on_select }
+            if choices.len() > 1 || current.is_some() {
+                Select { id: "operation", label: "Operation", options: choices, hint,
+                    value: if current.is_some() { selected.clone() } else { String::new() }, on_select }
+            }
             // A keyed fragment drops the old draft, pending tasks and approval together.
             for op in current.into_iter() {
                 Operation { key: "{network}/{environment}/{selected}/{op.version}",
                     catalog, client, scope: Scope { network: network.clone(), environment: environment.clone(), target: selected.clone() },
                     connected, on_expired, on_applied }
             }
-            if current.is_none() {
-                EmptyState { kind: EmptyKind::MissingAccess, title: "Operation unavailable",
-                    guidance: "Choose an operation you can run in this scope." }
+            if needs_network {
+                crate::networks::Required { operation: selected.clone() }
+            } else if current.is_none() {
+                EmptyState { kind: EmptyKind::MissingAccess, title: "Operation not found",
+                    guidance: "The operation {selected} isn’t available in this scope. Check the name or choose an operation you can run." }
             }
         }
     }
@@ -94,7 +116,19 @@ fn Operation(
     let op = ops
         .iter()
         .find(|op| op.name == scope.target && available(op));
-    let mut run = use_signal(|| Run::new(op.map_or(&Value::Null, |op| &op.input_schema)));
+    let mut run = use_signal(|| {
+        let mut run = Run::new(op.map_or(&Value::Null, |op| &op.input_schema));
+        if scope.network.parse::<atoll_types::NetworkId>().is_ok()
+            && let Some(field) = run
+                .form
+                .fields
+                .iter_mut()
+                .find(|field| field.name == "network_id")
+        {
+            field.raw.clone_from(&scope.network);
+        }
+        run
+    });
     let submit = use_callback(move |action: Action| {
         let current = catalog.peek();
         let Some(op) = current.iter().find(|op| op.name == scope.target) else {

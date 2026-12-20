@@ -3,15 +3,21 @@
 
 mod auth;
 mod console;
+mod control;
 mod live;
+mod networks;
 mod overview;
 mod player;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod route_tests;
+mod theme;
 mod workspace;
 
 use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
-use atoll_ui::{Button, EmptyKind, EmptyState, Theme, ThemeToggle};
+use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use theme::Palette;
 
 fn main() {
     if cfg!(target_arch = "wasm32") {
@@ -23,8 +29,8 @@ fn main() {
     }
 }
 
-/// Only registry names can become route segments. Never accept a path or a
-/// query string as an operation selected from a shared link.
+/// Preserve an unknown segment for the console's not-found state. Only a
+/// descriptor from the authorized catalog can become an actual request.
 #[derive(Clone, Debug, PartialEq)]
 struct OperationName(String);
 
@@ -32,12 +38,10 @@ impl std::str::FromStr for OperationName {
     type Err = &'static str;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        if name.split('.').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        }) {
+        if !matches!(name, "" | "." | "..")
+            && !name.contains(['/', '?', '#', '\\'])
+            && !name.chars().any(char::is_control)
+        {
             Ok(Self(name.to_owned()))
         } else {
             Err("Invalid operation name")
@@ -82,6 +86,14 @@ impl Route {
         }
     }
 
+    fn with_network(&self, id: Option<NetworkId>) -> Self {
+        match self {
+            Self::Overview { .. } => Self::overview(id),
+            Self::Operations { .. } => Self::operations(id, String::new()),
+            Self::Operation { name, .. } => Self::operations(id, name.0.clone()),
+        }
+    }
+
     fn operations(id: Option<NetworkId>, name: String) -> Self {
         let network = id.map(|id| id.to_string());
         if name.is_empty() {
@@ -97,26 +109,8 @@ impl Route {
 
 #[component]
 fn App() -> Element {
-    let theme = use_signal(|| {
-        #[cfg(target_arch = "wasm32")]
-        return Theme::restore();
-        #[cfg(not(target_arch = "wasm32"))]
-        Theme::Dark
-    });
-    use_context_provider(|| theme);
+    theme::use_preference();
     rsx! { Router::<Route> {} }
-}
-
-#[component]
-fn Palette() -> Element {
-    let mut theme = use_context::<Signal<Theme>>();
-    rsx! {
-        ThemeToggle { theme: theme(), on_change: move |choice: Theme| {
-            #[cfg(target_arch = "wasm32")]
-            let _ = choice.choose(); // Storage may be disabled. Keep the in-memory choice.
-            theme.set(choice);
-        } }
-    }
 }
 
 fn origin_client() -> Option<Client> {
@@ -125,7 +119,11 @@ fn origin_client() -> Option<Client> {
         let origin = web_sys::window()?.location().origin().ok()?;
         Client::new(&origin).ok()
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    {
+        try_consume_context::<Client>()
+    }
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
     None
 }
 
@@ -164,11 +162,12 @@ fn Session(network: Option<NetworkId>) -> Element {
                 guidance: "Open Studio on the API’s HTTPS origin or on localhost." }
         } };
     };
+    let installation = use_signal(|| base.clone());
     let client = use_signal(|| match network {
         Some(id) => base.with_scope(Scope::Network(id)),
         None => base,
     });
-    rsx! { auth::Gate { client, network } }
+    rsx! { auth::Gate { client, installation, network } }
 }
 
 #[component]

@@ -37,4 +37,16 @@ pub(super) const STUDIO_CSS: &str = r#"
   .studio-form { padding:var(--space-4); gap:var(--space-4) }
   .ui .studio-form header { gap:var(--space-1) }
 }
+.studio-groups-pager { padding-block:var(--space-2) }
+.studio-groups-pager > span { margin-inline-end:auto }
+.studio-groups .ui-data-scroll :is(th,td) { padding-block:var(--space-2) }
+.studio-groups .ui-data-scroll tr > :nth-child(2) { text-align:end }
+.studio-groups th > span { display:block }
+.studio-groups th details { display:none }
+.studio-groups th summary { color:var(--accent); margin-block-start:var(--space-1) }
+@media (width < 768px) {
+  .studio-group-phases { display:none }
+  .studio-groups th details { display:block }
+  .studio-groups .ui-data-scroll :is(th,td) { padding-inline:var(--space-1) }
+}
 "#;

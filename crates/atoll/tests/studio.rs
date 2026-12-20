@@ -16,7 +16,7 @@ use std::{
 use atoll_api::Api;
 use atoll_auth::Authenticator;
 use atoll_store::Store;
-use atoll_types::OperationId;
+use atoll_types::{NetworkId, OperationId};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -157,6 +157,7 @@ async fn check_assets(http: &Client, base: &str) {
     let headers = response.headers();
     assert_eq!(headers["content-type"], "text/html; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(headers["vary"], "Cookie");
     assert_eq!(headers["referrer-policy"], "same-origin");
     assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
     let csp = headers["content-security-policy"].to_str().unwrap();
@@ -164,16 +165,51 @@ async fn check_assets(http: &Client, base: &str) {
     assert!(csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"));
     assert!(csp.contains(&base.replacen("http", "ws", 1)));
     assert!(!csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"));
+    let csp = csp.to_owned();
     let html = response.text().await.unwrap();
+    assert!(html.contains("<html lang=\"en\">"));
+    let scoped = format!("?network={}", NetworkId::generate());
     for route in [
+        "/",
         "/index.html",
         "/overview",
         "/operations",
         "/operations/system.info",
+        "/operations/player.lookup",
+        "/operations/unknown.name",
     ] {
-        let response = http.get(format!("{base}{route}")).send().await.unwrap();
+        for query in ["", scoped.as_str()] {
+            let response = http
+                .get(format!("{base}{route}{query}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-cache");
+            assert_eq!(response.text().await.unwrap(), html);
+        }
+    }
+    for (cookies, choice) in [
+        ("other=1; atoll_theme=light", Some("light")),
+        ("atoll_theme=dark; other=1", Some("dark")),
+        ("atoll_theme=system", None),
+        ("atoll_theme=invalid", None),
+        ("atoll_theme=dark; atoll_theme=light", None),
+    ] {
+        let response = http
+            .get(format!("{base}/operations/player.lookup{scoped}"))
+            .header("cookie", cookies)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["vary"], "Cookie");
         assert_eq!(response.headers()["cache-control"], "no-cache");
-        assert_eq!(response.text().await.unwrap(), html);
+        assert_eq!(response.headers()["content-security-policy"], csp);
+        let expected = choice.map_or_else(
+            || html.clone(),
+            |theme| html.replacen("<html", &format!("<html data-theme=\"{theme}\""), 1),
+        );
+        assert_eq!(response.text().await.unwrap(), expected);
     }
     let mut types = Vec::new();
     for path in html.split('"').filter(|s| s.starts_with("/studio-")) {
@@ -192,6 +228,7 @@ async fn check_assets(http: &Client, base: &str) {
             other => panic!("unexpected asset type {other}"),
         };
         assert_eq!(response.headers()["content-type"], mime);
+        assert!(!response.headers().contains_key("vary"));
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(
             response.headers()["cache-control"],

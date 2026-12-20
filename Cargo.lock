@@ -658,14 +658,21 @@ dependencies = [
 name = "atoll-studio"
 version = "0.0.0"
 dependencies = [
+ "atoll-api",
+ "atoll-auth",
  "atoll-client",
+ "atoll-store",
  "atoll-types",
  "atoll-ui",
+ "axum",
  "dioxus",
+ "dioxus-history",
  "gloo-timers 0.4.0",
  "js-sys",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "web-sys",
 ]
 

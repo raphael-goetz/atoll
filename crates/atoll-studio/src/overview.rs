@@ -1,5 +1,4 @@
-//! Installation readings and committed events. A missing telemetry contract is
-//! not evidence of an empty network.
+//! Installation readings, server group capacity and committed changes.
 
 use atoll_ui::{
     Button, Card, Connection, Glyph, Icon, ReadState, Reading, Skeleton, StatTile, Status,
@@ -37,7 +36,7 @@ pub(super) fn OverviewScreen() -> Element {
         OverviewPanel {
             data: state.visible().clone(), connection: state.connection(&topics), topics,
             paused: state.paused.is_some(), pending: state.pending(), on_pause: move |_| live.write().toggle(),
-            on_retry: retry,
+            on_retry: retry, groups: rsx! { crate::control::ServerGroups {} },
         }
         if can_check_sessions {
             crate::player::PlayerLookup { client, paused: state.paused.is_some(), on_expired: expired }
@@ -89,6 +88,7 @@ fn OverviewPanel(
     pending: usize,
     on_pause: EventHandler<()>,
     on_retry: EventHandler<()>,
+    groups: Option<Element>,
 ) -> Element {
     let stale = !connection.is_connected() || paused;
     let loading = matches!(data.system, ReadState::Loading);
@@ -129,18 +129,19 @@ fn OverviewPanel(
                         }
                     }
                 },
-                ReadState::Empty => rsx! { p { "Installation details require system.read in this scope." } },
+                ReadState::Empty => rsx! { p { "Ask an administrator for access to installation details." } },
                 ReadState::Failed {message} => rsx! { p { role: "alert", "{message}" } },
                 ReadState::Ready(info) | ReadState::Stale {data: info, ..} => rsx! {
                     InstallationMetrics { info: info.clone() }
                 },
             }
         }
+        {groups}
         div { class: "ui-grid studio-overview",
             Card { title: "Committed changes",
                 div { class: "ui-stack",
                     if topics.is_empty() {
-                        p { "No authorized event streams in this scope." }
+                        p { "Your current role has no changes to follow here." }
                     } else {
                         details {
                             summary { "Following {topics.len()} operations" }
@@ -174,13 +175,13 @@ fn OverviewPanel(
             }
             Card { title: "Network telemetry",
                 div { class: "ui-stack",
-                    for (label, glyph) in [("Players online", Glyph::Players), ("Running servers", Glyph::Servers), ("Tick rate", Glyph::Activity)] {
+                    for (label, glyph) in [("Players online", Glyph::Players), ("Tick rate", Glyph::Activity)] {
                         div { key: "{label}", class: "ui-row studio-missing",
                             Icon { glyph } "{label}" span { class: "ui-caption", "Unavailable" }
                         }
                     }
                     p { class: "ui-caption",
-                        "This API has no network totals, server group list or tick samples. Check the operations console for available queries."
+                        "Player counts and tick rates appear when servers report in."
                     }
                 }
             }
@@ -241,7 +242,7 @@ mod tests {
     #[test]
     fn waiting_missing_access_and_failures_are_distinct() {
         assert!(render(ReadState::Loading, false).contains("aria-busy=\"true\""));
-        assert!(render(ReadState::Empty, false).contains("system.read"));
+        assert!(render(ReadState::Empty, false).contains("access to installation details"));
         assert!(
             render(
                 ReadState::Failed {
