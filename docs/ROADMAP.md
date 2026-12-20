@@ -10,7 +10,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 1 | Research and requirements | Research on Pumpkin, the CMS, routing, cloud cost, content, maps, moderation, AI and gameplay is distilled into `docs/requirements/` with numbered MUST/SHOULD/COULD items | — | 🔄 |
+| 1 | Research and requirements | Research on Pumpkin, the CMS, routing, cloud cost, content, maps, moderation, AI and gameplay is distilled into `docs/requirements/` with numbered MUST/SHOULD/COULD items | — | ✅ |
 | 2 | Style guide and design tokens | `docs/style-guide/`, `design/tokens.json`, `design/tokens.css` and `design/specimen.html` exist, inspired by the o7studios design, with WCAG AA contrast listed | — | ✅ |
 | 3 | Vision, principles, glossary | `docs/vision.md` states mission, personas, non-goals and cost targets; `docs/glossary.md` defines every domain term | 1 | ⬜ |
 | 4 | Architecture and ADRs | `docs/architecture/overview.md` covers topology, data flows and the crate map; ADRs record stack, Pumpkin strategy, storage, API, extension model and licensing | 1 | ⬜ |
