@@ -1,0 +1,782 @@
+//! Exercise identity operations at the same dispatch boundary as the adapters.
+#![cfg(test)]
+
+use atoll_auth::{Authenticator, registry};
+use atoll_ops::{
+    Call, Context, Mode, Plan, PrincipalKind, Registry,
+    audit::{AuditRow, Outcome},
+    auth::{Account, AccountState, Role, Scope},
+};
+use atoll_store::Store;
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page};
+use serde_json::{Value, json};
+
+struct Fixture {
+    auth: Authenticator,
+    registry: Registry,
+    owner: Context,
+    _dir: tempfile::TempDir,
+}
+
+fn staff(auth: &Authenticator, handle: &str, password: &str, scope: Option<Scope>) -> Context {
+    let session = auth.login(handle, password, "test").unwrap();
+    let principal = auth
+        .authenticate(&session.token, PrincipalKind::Staff, scope)
+        .unwrap();
+    auth.context(principal)
+}
+
+fn apply_call(plan: &Plan, input: Value) -> Call {
+    Call {
+        input,
+        mode: Mode::Apply,
+        plan_id: Some(plan.plan_id),
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        Self {
+            owner: staff(&auth, "owner", &password, None),
+            auth,
+            registry: registry().unwrap(),
+            _dir: dir,
+        }
+    }
+
+    async fn plan(&self, ctx: &Context, name: &str, input: &Value) -> Result<Plan, ApiError> {
+        let call = Call {
+            input: input.clone(),
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let result = self.registry.dispatch(&ctx.fresh(), name, call).await?;
+        Ok(serde_json::from_value(result).unwrap())
+    }
+
+    async fn change(&self, ctx: &Context, name: &str, input: Value) -> Result<Value, ApiError> {
+        let plan = self.plan(ctx, name, &input).await?;
+        let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
+        self.registry
+            .dispatch(&approved, name, apply_call(&plan, input))
+            .await
+    }
+
+    async fn account(&self, handle: &str) -> (AccountId, String) {
+        let password = OperationId::generate().to_string();
+        let input = json!({"handle": handle, "display_name": "Staff", "password": password});
+        let result = self
+            .change(&self.owner, "account.create", input)
+            .await
+            .unwrap();
+        (serde_json::from_value(result).unwrap(), password)
+    }
+
+    async fn read(&self, name: &str, input: Value) -> Value {
+        self.registry
+            .dispatch(
+                &self.owner.fresh(),
+                name,
+                Call {
+                    input,
+                    ..Call::default()
+                },
+            )
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn account_creation_requires_confirmation_and_reserves_the_canonical_handle() {
+    let f = Fixture::new();
+    let password = OperationId::generate().to_string();
+    let display = OperationId::generate().to_string();
+    let mut input = json!({"handle": "Creator", "display_name": display, "password": password});
+    let plan = f.plan(&f.owner, "account.create", &input).await.unwrap();
+    assert!(!json!(plan).to_string().contains(&password));
+    let call = apply_call(&plan, input.clone());
+    let result = f
+        .registry
+        .dispatch(&f.owner.fresh(), "account.create", call.clone())
+        .await;
+    assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
+    let approved = f.owner.fresh().with_approval(&plan, &f.owner.principal);
+    let created = f
+        .registry
+        .dispatch(&approved, "account.create", call)
+        .await
+        .unwrap();
+    input["handle"] = json!("creator");
+    let duplicate = f.change(&f.owner, "account.create", input).await;
+    assert!(matches!(duplicate, Err(e) if e.code == ErrorCode::Conflict));
+
+    let directory = f.read("account.list", json!({})).await;
+    let accounts: Vec<Account> = serde_json::from_value(directory).unwrap();
+    assert_eq!(accounts.len(), 2);
+    let id: AccountId = serde_json::from_value(created).unwrap();
+    let account = accounts.iter().find(|a| a.id == id).unwrap();
+    assert!(account.display_name == display);
+    assert_eq!(account.state, AccountState::Active);
+    assert!(account.assignments.is_empty());
+    assert!(account.last_login.is_none());
+
+    let audit = f
+        .read("audit.query", json!({"operation":"account.create"}))
+        .await;
+    let encoded = audit.to_string();
+    assert!(!encoded.contains(&password));
+    assert!(!encoded.contains(&display));
+    assert!(!encoded.to_ascii_lowercase().contains("creator"));
+    let rows: Page<AuditRow> = serde_json::from_value(audit).unwrap();
+    assert!(
+        rows.items
+            .iter()
+            .any(|r| r.request_id == approved.request_id && r.target == id.to_string())
+    );
+}
+
+#[tokio::test]
+async fn scoped_role_removal_invalidates_discovery_and_invocation_on_an_open_session() {
+    let f = Fixture::new();
+    let (id, password) = f.account("editor").await;
+    let role = json!({"name": "inspector", "capabilities": ["system.read"]});
+    f.change(&f.owner, "role.create", role).await.unwrap();
+    let roles: Vec<Role> = serde_json::from_value(f.read("role.list", json!({})).await).unwrap();
+    let custom = roles.iter().find(|r| r.name == "inspector").unwrap();
+    assert_eq!(custom.capabilities.len(), 1);
+    assert!(custom.capabilities.contains("system.read"));
+
+    let scope = Scope::Namespace("drafts".into());
+    let mut assignment = json!({"account_id": id, "role": "inspector", "scope": scope});
+    f.change(&f.owner, "role.assign", assignment.clone())
+        .await
+        .unwrap();
+    let scoped = staff(&f.auth, "editor", &password, Some(scope));
+    let elsewhere = staff(
+        &f.auth,
+        "editor",
+        &password,
+        Some(Scope::Namespace("live".into())),
+    );
+    let global = staff(&f.auth, "editor", &password, None);
+    let visible = |ctx: &Context| {
+        f.registry
+            .descriptors(&ctx.principal)
+            .any(|d| d.name == "system.info")
+    };
+    assert!(visible(&scoped));
+    f.registry
+        .dispatch(&scoped, "system.info", Call::default())
+        .await
+        .unwrap();
+    for (ctx, name) in [
+        (&elsewhere, "system.info"),
+        (&global, "system.info"),
+        (&scoped, "account.list"),
+        (&scoped, "audit.query"),
+    ] {
+        let result = f
+            .registry
+            .dispatch(&ctx.fresh(), name, Call::default())
+            .await;
+        assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
+    }
+
+    assignment["remove"] = json!(true);
+    f.change(&f.owner, "role.assign", assignment).await.unwrap();
+    assert!(!visible(&scoped));
+    let denied = scoped.fresh();
+    let result = f
+        .registry
+        .dispatch(&denied, "system.info", Call::default())
+        .await;
+    assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
+    let filter =
+        json!({"operation":"system.info", "outcome":"denied", "request_id": denied.request_id});
+    let events: Page<AuditRow> =
+        serde_json::from_value(f.read("audit.query", filter).await).unwrap();
+    assert_eq!(events.items.len(), 1);
+    let row = &events.items[0];
+    assert_eq!(row.actor, scoped.principal.id);
+    assert_eq!(row.kind, PrincipalKind::Staff);
+    assert_eq!(row.scope, scoped.principal.scope);
+    assert_eq!(row.metadata.reason, Some(ErrorCode::Forbidden));
+}
+
+#[tokio::test]
+async fn admin_cannot_grant_owner_rights_or_approve_a_destructive_change() {
+    let f = Fixture::new();
+    let (id, password) = f.account("operator").await;
+    let assign = json!({"account_id": id, "role": "admin"});
+    f.change(&f.owner, "role.assign", assign).await.unwrap();
+    let admin = staff(&f.auth, "operator", &password, None);
+    assert!(admin.principal.allows("auth.admin"));
+    assert!(!admin.principal.allows("ops.production"));
+    for (operation, input) in [
+        ("role.assign", json!({"account_id":id, "role":"owner"})),
+        (
+            "role.create",
+            json!({"name":"elevated", "capabilities":["ops.production"]}),
+        ),
+    ] {
+        let result = f.change(&admin, operation, input).await;
+        assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
+    }
+
+    let input = json!({"account_id": id});
+    let plan = f.plan(&f.owner, "account.disable", &input).await.unwrap();
+    assert!(plan.impact.approvals.iter().any(|a| a == "ops.production"));
+    let mut altered = plan.clone();
+    altered.digest.clear();
+    for rejected in [
+        f.owner.fresh(),
+        f.owner.fresh().with_approval(&altered, &f.owner.principal),
+        f.owner.fresh().with_approval(&plan, &admin.principal),
+    ] {
+        let call = apply_call(&plan, input.clone());
+        let result = f
+            .registry
+            .dispatch(&rejected, "account.disable", call)
+            .await;
+        assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
+    }
+    f.registry
+        .dispatch(&admin, "account.list", Call::default())
+        .await
+        .unwrap();
+    let approved = f.owner.fresh().with_approval(&plan, &f.owner.principal);
+    let call = apply_call(&plan, input);
+    f.registry
+        .dispatch(&approved, "account.disable", call)
+        .await
+        .unwrap();
+    let result = f
+        .registry
+        .dispatch(&admin.fresh(), "account.list", Call::default())
+        .await;
+    assert!(
+        matches!(result, Err(e) if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden))
+    );
+    assert!(f.auth.login("operator", &password, "test").is_err());
+
+    let directory = f.read("account.list", json!({})).await;
+    assert!(!directory.to_string().contains(&password));
+    assert!(!directory.to_string().contains("argon2"));
+    let accounts: Vec<Account> = serde_json::from_value(directory).unwrap();
+    let account = accounts.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(account.state, AccountState::Disabled);
+    assert!(
+        account
+            .last_login
+            .is_some_and(|time| time >= account.created_at)
+    );
+
+    let filter = json!({"operation": "account.disable", "outcome": "success"});
+    let audit = f.read("audit.query", filter).await;
+    assert!(!audit.to_string().contains(&password));
+    let rows: Page<AuditRow> = serde_json::from_value(audit).unwrap();
+    assert_eq!(rows.items.len(), 1);
+    let row = &rows.items[0];
+    assert_eq!(row.target, id.to_string());
+    assert_eq!(row.request_id, approved.request_id);
+    assert_eq!(row.outcome, Outcome::Success);
+    assert_eq!(
+        row.metadata.approved_by.as_ref(),
+        Some(&f.owner.principal.id)
+    );
+    assert_eq!(row.metadata.digest, Some(plan.digest));
+}
+
+fn future() -> atoll_types::Timestamp {
+    atoll_types::Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(3600))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn bearer_audiences_are_distinct_and_secrets_never_reach_a_receipt() {
+    let f = Fixture::new();
+    let scope = Scope::Group(atoll_types::GroupId::generate());
+    for (name, kind) in [
+        ("api", PrincipalKind::Api),
+        ("node", PrincipalKind::Node),
+        ("server", PrincipalKind::Server),
+        ("agent", PrincipalKind::Agent),
+    ] {
+        let label = OperationId::generate().to_string();
+        let input = json!({"kind":name, "capabilities":["system.read"], "expires_at":future(),
+            "scope":scope, "label":label});
+        let plan = f.plan(&f.owner, "token.create", &input).await.unwrap();
+        let ctx = f.owner.fresh().with_approval(&plan, &f.owner.principal);
+        let call = apply_call(&plan, input);
+        let issued = f
+            .registry
+            .dispatch(&ctx, "token.create", call.clone())
+            .await
+            .unwrap();
+        let secret = issued["token"].as_str().unwrap();
+        assert!(secret.starts_with(&format!("atl_{name}_")));
+        let retry = f.registry.dispatch(&ctx, "token.create", call).await;
+        assert!(matches!(retry, Err(e) if e.code == ErrorCode::Conflict));
+
+        assert!(
+            f.auth
+                .authenticate(secret, PrincipalKind::Staff, Some(scope.clone()))
+                .is_err()
+        );
+        assert!(f.auth.authenticate(secret, kind, None).is_err());
+        let elsewhere = Scope::Group(atoll_types::GroupId::generate());
+        assert!(f.auth.authenticate(secret, kind, Some(elsewhere)).is_err());
+        let mut modified = secret.to_owned();
+        let last = modified.pop().unwrap();
+        modified.push(if last == 'a' { 'b' } else { 'a' });
+        assert!(
+            f.auth
+                .authenticate(&modified, kind, Some(scope.clone()))
+                .is_err()
+        );
+        let principal = f
+            .auth
+            .authenticate(secret, kind, Some(scope.clone()))
+            .unwrap();
+        assert_eq!(principal.kind(), kind);
+        assert!(principal.allows("system.read"));
+        for grant in [
+            "network.read",
+            "ops.production",
+            "auth.admin",
+            "auth.tokens",
+            "auth.logout",
+        ] {
+            assert!(!principal.allows(grant));
+        }
+        let inventory = f.read("token.list", json!({})).await;
+        let item = inventory
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == issued["id"])
+            .unwrap();
+        assert!(item["last_used"].is_string());
+        assert!(item["label"] == label);
+        assert!(!inventory.to_string().contains(secret));
+        let caller = f.auth.context(principal);
+        f.registry
+            .dispatch(&caller, "system.info", Call::default())
+            .await
+            .unwrap();
+        let events = f.read("audit.query", json!({})).await;
+        assert!(!events.to_string().contains(secret));
+        assert!(!events.to_string().contains(&label));
+        let rows: Page<AuditRow> = serde_json::from_value(events).unwrap();
+        assert!(rows.items.iter().any(|r| r.request_id == caller.request_id
+            && r.kind == kind
+            && r.delegation.as_deref() == issued["id"].as_str()));
+        f.change(&f.owner, "token.revoke", json!({"token_id":issued["id"]}))
+            .await
+            .unwrap();
+        assert!(
+            f.auth
+                .authenticate(secret, kind, Some(scope.clone()))
+                .is_err()
+        );
+        assert!(!caller.principal.allows("system.read"));
+        assert!(
+            f.registry
+                .dispatch(&caller.fresh(), "system.info", Call::default())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn delegated_grants_are_bounded_by_current_issuer_policy() {
+    let f = Fixture::new();
+    let (id, password) = f.account("limited").await;
+    let scope = Scope::Network(atoll_types::NetworkId::generate());
+    let mut assignment = json!({"account_id":id, "role":"developer", "scope":scope});
+    for input in [
+        json!({"account_id":id, "role":"viewer"}),
+        assignment.clone(),
+    ] {
+        f.change(&f.owner, "role.assign", input).await.unwrap();
+    }
+    let staff = staff(&f.auth, "limited", &password, None);
+    let mut input = json!({"kind":"agent","label":"workflow", "capabilities":["content.write"],"expires_at":future()});
+    // A grant for this network cannot be delegated globally.
+    let denied = f.plan(&staff, "token.create", &input).await;
+    assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
+    input["scope"] = json!(scope);
+    let issued = f
+        .change(&staff, "token.create", input.clone())
+        .await
+        .unwrap();
+    let token = issued["token"].as_str().unwrap();
+    let agent = f
+        .auth
+        .authenticate(token, PrincipalKind::Agent, Some(scope.clone()))
+        .unwrap();
+    assert!(agent.allows("content.write"));
+    let other = json!({"token_id":issued["id"]});
+    assert!(f.plan(&f.owner, "token.revoke", &other).await.is_err());
+    assignment["remove"] = json!(true);
+    f.change(&f.owner, "role.assign", assignment).await.unwrap();
+    assert!(!agent.allows("content.write"));
+    let current = f
+        .auth
+        .authenticate(token, PrincipalKind::Agent, Some(scope))
+        .unwrap();
+    assert!(!current.allows("content.write"));
+    for grant in [
+        "ops.production",
+        "auth.admin",
+        "audit.read",
+        "auth.tokens",
+        "auth.logout",
+    ] {
+        input["capabilities"] = json!([grant]);
+        assert!(
+            matches!(f.plan(&f.owner, "token.create", &input).await, Err(e) if e.code == ErrorCode::Forbidden)
+        );
+    }
+    input["capabilities"] = json!(["network.read"]);
+    input["expires_at"] = json!(atoll_types::Timestamp::now());
+    assert!(
+        matches!(f.plan(&f.owner, "token.create", &input).await, Err(e) if e.code == ErrorCode::InvalidInput)
+    );
+}
+
+#[tokio::test]
+async fn registry_session_login_rotation_logout_and_replay() {
+    let f = Fixture::new();
+    let (_, password) = f.account("staff").await;
+    let guest = f.auth.anonymous("trusted-source");
+    assert_eq!(
+        f.registry
+            .descriptors(&guest.principal)
+            .map(|d| d.name)
+            .collect::<Vec<_>>(),
+        ["auth.login"]
+    );
+    let input = json!({"handle":"STAFF", "password":password});
+    let plan = f.plan(&guest, "auth.login", &input).await.unwrap();
+    assert!(!json!(plan).to_string().contains(&password));
+    let login = apply_call(&plan, input);
+    assert!(!format!("{login:?}").contains(&password));
+    let issued = f
+        .registry
+        .dispatch(&guest, "auth.login", login.clone())
+        .await
+        .unwrap();
+    let secret = issued["token"].as_str().unwrap();
+    let rows = f
+        .read(
+            "audit.query",
+            json!({
+                "operation":"auth.login", "request_id":guest.request_id, "outcome":"success"
+            }),
+        )
+        .await;
+    assert_eq!(rows["items"][0]["actor"], issued["account_id"]);
+    assert_eq!(rows["items"][0]["kind"], "staff");
+    assert_eq!(rows["items"][0]["target"], issued["id"]);
+    let retry = f.registry.dispatch(&guest, "auth.login", login).await;
+    assert!(matches!(retry, Err(e) if e.code == ErrorCode::Conflict));
+    let session = f
+        .auth
+        .authenticate(secret, PrincipalKind::Staff, None)
+        .unwrap();
+    assert!(session.allows("auth.logout"));
+    assert!(!session.allows("system.read"));
+    assert!(
+        f.auth
+            .authenticate(secret, PrincipalKind::Api, None)
+            .is_err()
+    );
+    let rotated = f.auth.rotate_session(secret).unwrap();
+    assert!(rotated.token != secret);
+    assert!(!session.allows("auth.logout"));
+    assert!(
+        f.auth
+            .authenticate(secret, PrincipalKind::Staff, None)
+            .is_err()
+    );
+    let session = f
+        .auth
+        .authenticate(&rotated.token, PrincipalKind::Staff, None)
+        .unwrap();
+    let ctx = f.auth.context(session);
+    f.change(&ctx, "auth.logout", json!({})).await.unwrap();
+    assert!(!ctx.principal.allows("auth.logout"));
+    assert!(
+        f.auth
+            .authenticate(&rotated.token, PrincipalKind::Staff, None)
+            .is_err()
+    );
+    let audit = f.read("audit.query", json!({})).await.to_string();
+    for marker in [&password, secret, &rotated.token] {
+        assert!(!audit.contains(marker));
+    }
+    let path = f._dir.path().join("atoll.redb");
+    let bytes = std::fs::read(path).unwrap();
+    for marker in [&password, secret, &rotated.token] {
+        assert!(
+            !bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn login_quota_is_shared_across_clones_and_handle_case() {
+    let f = Fixture::new();
+    let invalid = OperationId::generate().to_string();
+    for n in 0..5 {
+        let login = f.auth.clone().login("missing", &invalid, &n.to_string());
+        assert!(matches!(login, Err(e) if e.code == ErrorCode::Unauthorized));
+    }
+    let throttled = f.auth.login("MiSsInG", &invalid, "other");
+    assert!(matches!(throttled, Err(e) if e.code == ErrorCode::RateLimited));
+}
+
+#[tokio::test]
+async fn audit_failure_after_staging_an_account_rolls_back_both_and_allows_retry() {
+    use atoll_ops::{AuditEvent, AuditSink, WriteServices};
+    use atoll_store::WriteTx;
+
+    struct RejectAfterAppend;
+    impl AuditSink for RejectAfterAppend {
+        fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+            atoll_auth::AuditLog.record(tx, event)?;
+            Err(ApiError::new(ErrorCode::Unavailable, "Interrupted commit"))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let secret = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &secret).unwrap();
+    let owner = staff(&auth, "owner", &secret, None);
+    let f = Fixture {
+        auth,
+        registry: registry().unwrap(),
+        owner,
+        _dir: dir,
+    };
+    let input = json!({"handle":"pending","display_name":"Staff","password":OperationId::generate().to_string()});
+    let plan = f.plan(&f.owner, "account.create", &input).await.unwrap();
+    let approved = f.owner.fresh().with_approval(&plan, &f.owner.principal);
+    let failed = approved
+        .clone()
+        .with_service(WriteServices::new(store, RejectAfterAppend));
+    let call = apply_call(&plan, input);
+    let result = f
+        .registry
+        .dispatch(&failed, "account.create", call.clone())
+        .await;
+    assert!(matches!(result, Err(e) if e.code == ErrorCode::Unavailable));
+    let filter = json!({"request_id":approved.request_id,"outcome":"success"});
+    assert_eq!(
+        f.read("audit.query", filter.clone()).await["items"],
+        json!([])
+    );
+    assert_eq!(
+        f.read("account.list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let id = f
+        .registry
+        .dispatch(&approved, "account.create", call.clone())
+        .await
+        .unwrap();
+    let retry = f
+        .registry
+        .dispatch(&approved, "account.create", call)
+        .await
+        .unwrap();
+    assert_eq!(retry, id);
+    let log = f.read("audit.query", filter).await;
+    assert_eq!(log["items"].as_array().unwrap().len(), 1);
+    assert_eq!(log["items"][0]["target"], id);
+    assert_eq!(
+        f.read("account.list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+struct Deploy;
+
+impl atoll_ops::Operation for Deploy {
+    type Input = Value;
+    type Output = bool;
+    const NAME: &'static str = "network.deploy";
+    const SUMMARY: &'static str = "Deploy a test release";
+    const DESCRIPTION: &'static str = "Apply a production change in a test network";
+    const CAPABILITY: &'static str = "network.write";
+    const RISK: atoll_ops::Risk = atoll_ops::Risk::Production;
+    const IDEMPOTENT: bool = true;
+}
+
+impl atoll_ops::Mutation for Deploy {
+    fn preview(
+        &self,
+        _: &Context,
+        input: &Value,
+        _: &impl atoll_store::ReadTransaction,
+    ) -> Result<atoll_ops::Preview, ApiError> {
+        Ok(atoll_ops::Preview {
+            observed: Value::Null,
+            impact: atoll_ops::Impact {
+                changes: input.clone(),
+                ..Default::default()
+            },
+        })
+    }
+
+    fn apply(&self, _: &Context, _: Value, _: &mut atoll_store::WriteTx) -> Result<bool, ApiError> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn agent_plan_requires_live_staff_approval_and_revocation_cancels_pending_apply() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let input = json!({"kind":"agent","label":"workflow", "capabilities":["network.write"],"expires_at":future()});
+    let token = f.change(&f.owner, "token.create", input).await.unwrap();
+    let agent = f.auth.context(
+        f.auth
+            .authenticate(token["token"].as_str().unwrap(), PrincipalKind::Agent, None)
+            .unwrap(),
+    );
+    assert!(!agent.principal.allows("ops.production"));
+    let input = json!({"generation":1});
+    let plan = f.plan(&agent, "network.deploy", &input).await.unwrap();
+    let call = apply_call(&plan, input.clone());
+    let attempted = agent.fresh().with_approval(&plan, &agent.principal);
+    let result = f
+        .registry
+        .dispatch(&attempted, "network.deploy", call.clone())
+        .await;
+    assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
+    let approved = agent.fresh().with_approval(&plan, &f.owner.principal);
+    assert_eq!(
+        f.registry
+            .dispatch(&approved, "network.deploy", call)
+            .await
+            .unwrap(),
+        true
+    );
+    let changes = json!({"generation":2});
+    let next = f.plan(&agent, "network.deploy", &changes).await.unwrap();
+    let approved = agent.fresh().with_approval(&next, &f.owner.principal);
+    f.change(&f.owner, "token.revoke", json!({"token_id":token["id"]}))
+        .await
+        .unwrap();
+    let result = f
+        .registry
+        .dispatch(&approved, "network.deploy", apply_call(&next, changes))
+        .await;
+    assert!(matches!(result, Err(e) if e.code == ErrorCode::Unauthorized));
+    let history = f
+        .read(
+            "audit.query",
+            json!({"operation":"network.deploy","outcome":"success"}),
+        )
+        .await;
+    let events: Page<AuditRow> = serde_json::from_value(history).unwrap();
+    assert_eq!(events.items.len(), 1);
+    let row = &events.items[0];
+    assert_eq!(row.kind, PrincipalKind::Agent);
+    assert_eq!(
+        row.metadata.approved_by.as_ref(),
+        Some(&f.owner.principal.id)
+    );
+    assert_eq!(row.metadata.digest.as_ref(), Some(&plan.digest));
+    assert_eq!(row.delegation.as_deref(), token["id"].as_str());
+}
+
+#[tokio::test]
+async fn second_factor_policy_is_enforced_by_both_login_paths() {
+    struct RequireProof(String);
+    impl atoll_auth::SecondFactor for RequireProof {
+        fn verify(&self, _: AccountId, proof: Option<&str>) -> Result<(), ApiError> {
+            if proof == Some(self.0.as_str()) {
+                return Ok(());
+            }
+            Err(ApiError::new(
+                ErrorCode::Unauthorized,
+                "Additional verification required",
+            ))
+        }
+    }
+
+    let f = Fixture::new();
+    let (_, password) = f.account("protected").await;
+    let proof = OperationId::generate().to_string();
+    let auth = f
+        .auth
+        .clone()
+        .with_second_factor(RequireProof(proof.clone()));
+    assert!(auth.login("protected", &password, "local").is_err());
+    let guest = auth.anonymous("local");
+    let mut input = json!({"handle":"protected", "password":password});
+    let rejected = f.change(&guest, "auth.login", input.clone()).await;
+    assert!(matches!(rejected, Err(e) if e.code == ErrorCode::Unauthorized));
+    input["second_factor"] = json!(proof);
+    let plan = f.plan(&guest, "auth.login", &input).await.unwrap();
+    assert!(!json!(plan).to_string().contains(&proof));
+    let issued = f
+        .registry
+        .dispatch(&guest, "auth.login", apply_call(&plan, input))
+        .await
+        .unwrap();
+    assert!(issued["token"].is_string());
+    let audit = f.read("audit.query", json!({})).await;
+    assert!(!audit.to_string().contains(&proof));
+}
+
+#[test]
+fn concurrent_bootstrap_has_exactly_one_winner_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+    let results = std::thread::scope(|scope| {
+        let start = |handle: &'static str| {
+            let service = auth.clone();
+            scope.spawn(move || {
+                service.bootstrap(handle, "Owner", &OperationId::generate().to_string())
+            })
+        };
+        let first = start("first");
+        let second = start("second");
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Err(e) if e.code == ErrorCode::Conflict))
+            .count(),
+        1
+    );
+    drop(auth);
+    let reopened = Authenticator::new(Store::open(dir.path()).unwrap());
+    let another = reopened.bootstrap("third", "Owner", &OperationId::generate().to_string());
+    assert!(matches!(another, Err(e) if e.code == ErrorCode::Conflict));
+}

@@ -34,9 +34,13 @@ unwrap_used = "deny"
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-ops = { path = "crates/atoll-ops" }
+atoll-auth = { path = "crates/atoll-auth" }
 atoll-mcp = { path = "crates/atoll-mcp" }
 anyhow = "1.0.105"
+argon2 = "0.5.3"
 blake3 = "1.8.9"
+console = { version = "0.16.8", default-features = false, features = ["std"] }
+getrandom = "0.4.4"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 hex = "0.4.3"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
@@ -46,6 +50,7 @@ schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_path_to_error = "0.1.20"
+subtle = "2.6.1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
@@ -64,6 +69,7 @@ tower = "0.5.3"
 
 # Studio, content and game components.
 atoll-content = { path = "crates/atoll-content" }
+base64 = "0.22.1"
 dioxus = { version = "0.7.10", default-features = false, features = ["minimal", "web"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 png = "0.18.1"

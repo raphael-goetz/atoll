@@ -20,7 +20,7 @@ pub struct SystemInfoOutput {
     pub build: String,
     /// Whole seconds since the registry started.
     pub uptime_seconds: u64,
-    /// Number of operation definitions registered on this server.
+    /// Number of operation definitions visible to this caller.
     pub operation_count: usize,
 }
 

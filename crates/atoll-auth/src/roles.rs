@@ -1,0 +1,279 @@
+//! Exact grants only. An assignment names an immutable role, so introducing a
+//! new role cannot change the permissions of any existing assignment.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
+
+use atoll_ops::auth::{Assignment, Role, Scope};
+use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ErrorCode};
+
+const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
+const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
+
+static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
+    let mut roles = BTreeMap::new();
+    let mut add = |name: &'static str, extra: &[&str]| {
+        let capabilities = ["system.read", "network.read", "auth.tokens"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(String::from)
+            .collect();
+        roles.insert(
+            name,
+            Role {
+                name: name.into(),
+                capabilities,
+            },
+        );
+    };
+    add("viewer", &[]);
+    add("supporter", &["support.read", "support.respond"]);
+    add(
+        "moderator",
+        &[
+            "moderation.read",
+            "moderation.evidence",
+            "moderation.sanction",
+        ],
+    );
+    add(
+        "builder",
+        &["maps.read", "maps.write", "content.read", "content.write"],
+    );
+    add(
+        "developer",
+        &[
+            "network.write",
+            "network.scale",
+            "content.read",
+            "content.write",
+            "cms.write",
+        ],
+    );
+    add(
+        "admin",
+        &[
+            "auth.admin",
+            "audit.read",
+            "network.write",
+            "network.scale",
+            "content.read",
+            "content.write",
+            "content.publish",
+            "cms.write",
+            "cms.review",
+            "maps.read",
+            "maps.write",
+            "maps.release",
+        ],
+    );
+
+    // Keep approval, appeals, permanent sanctions, privacy and audit
+    // administration separate even from ordinary administrative duties.
+    let mut capabilities: BTreeSet<_> = roles
+        .values()
+        .flat_map(|role| role.capabilities.iter().cloned())
+        .collect();
+    capabilities.extend(
+        [
+            "ops.production",
+            "moderation.appeal",
+            "moderation.permanent",
+            "privacy.export",
+            "privacy.erase",
+            "audit.export",
+            "audit.retention",
+        ]
+        .map(String::from),
+    );
+    roles.insert(
+        "owner",
+        Role {
+            name: "owner".into(),
+            capabilities,
+        },
+    );
+    roles
+});
+
+pub(crate) fn roles(state: &impl ReadTransaction) -> Result<Vec<Role>, ApiError> {
+    let mut all: Vec<_> = BUILTINS.values().cloned().collect();
+    if let Some(names) = state.get(NAMES, &())? {
+        for name in names.value {
+            all.push(role(state, &name)?);
+        }
+    }
+    Ok(all)
+}
+
+pub(crate) fn role(state: &impl ReadTransaction, name: &str) -> Result<Role, ApiError> {
+    if let Some(role) = BUILTINS.get(name) {
+        return Ok(role.clone());
+    }
+    state
+        .get(CUSTOM, name)?
+        .map(|r| r.value)
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))
+}
+
+fn valid_segment(segment: &str) -> bool {
+    segment.starts_with(|c: char| c.is_ascii_lowercase())
+        && segment
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+fn valid_grant(grant: &str) -> bool {
+    // Login and logout describe a credential state, never a role.
+    !matches!(grant, "auth.login" | "auth.logout")
+        && grant.len() <= 128
+        && grant.contains('.')
+        && grant.split('.').all(valid_segment)
+}
+
+pub(crate) fn validate_new(state: &impl ReadTransaction, role: &Role) -> Result<(), ApiError> {
+    if role.name.len() > 64
+        || !role.name.split('-').all(valid_segment)
+        || role.capabilities.len() > 256
+        || !role.capabilities.iter().all(|grant| valid_grant(grant))
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            "Invalid role or capability",
+        ));
+    }
+    if BUILTINS.contains_key(role.name.as_str()) || state.get(CUSTOM, &role.name)?.is_some() {
+        return Err(ApiError::new(ErrorCode::Conflict, "Role already exists"));
+    }
+    Ok(())
+}
+
+pub(crate) fn insert(tx: &mut WriteTx, role: &Role) -> Result<(), ApiError> {
+    validate_new(tx, role)?;
+    tx.put(CUSTOM, &role.name, role, Some(0))?;
+    let mut names = tx.get(NAMES, &())?.map(|row| row.value).unwrap_or_default();
+    names.insert(role.name.clone());
+    tx.put(NAMES, &(), &names, None)?;
+    Ok(())
+}
+
+pub(crate) fn grants(
+    state: &impl ReadTransaction,
+    assignments: &[Assignment],
+    scope: Option<&Scope>,
+) -> Result<BTreeSet<String>, ApiError> {
+    let mut effective = BTreeSet::new();
+    for assignment in assignments {
+        let scoped = assignment.scope.is_some();
+        if scoped && assignment.scope.as_ref() != scope {
+            continue;
+        }
+        let role = role(state, &assignment.role)?;
+        effective.extend(role.capabilities.into_iter().filter(|grant| {
+            !(scoped && (grant.starts_with("auth.") || grant.starts_with("audit.")))
+        }));
+    }
+    Ok(effective)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_store::{Storage, Store};
+    use atoll_types::{GroupId, NetworkId};
+
+    #[test]
+    fn staff_duties_and_production_approval_are_independent() {
+        let has = |role: &str, grant: &str| BUILTINS[role].capabilities.contains(grant);
+        assert!(has("moderator", "moderation.sanction"));
+        assert!(!has("supporter", "moderation.sanction"));
+        assert!(has("supporter", "support.respond"));
+        assert!(!has("moderator", "support.respond"));
+        assert!(!has("moderator", "moderation.appeal"));
+        assert!(!has("moderator", "moderation.permanent"));
+        assert!(has("admin", "auth.admin"));
+        assert!(has("admin", "audit.read"));
+        assert!(!has("admin", "audit.export"));
+        for &name in BUILTINS.keys() {
+            assert_eq!(has(name, "ops.production"), name == "owner");
+            assert!(
+                BUILTINS[name]
+                    .capabilities
+                    .is_subset(&BUILTINS["owner"].capabilities)
+            );
+            assert!(
+                BUILTINS[name]
+                    .capabilities
+                    .iter()
+                    .all(|grant| valid_grant(grant))
+            );
+        }
+    }
+
+    #[test]
+    fn custom_roles_cannot_shadow_or_mutate_existing_roles() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut custom = Role {
+            name: "map-reviewer".into(),
+            capabilities: BTreeSet::from(["maps.release".into()]),
+        };
+        store.write(|tx| {
+            assert!(insert(tx, &BUILTINS["owner"]).is_err());
+            insert(tx, &custom)?;
+            custom.capabilities.insert("auth.admin".into());
+            assert!(insert(tx, &custom).is_err());
+            Ok(())
+        })?;
+        store.read(|tx| {
+            assert_eq!(roles(tx)?.len(), BUILTINS.len() + 1);
+            assert!(!role(tx, &custom.name)?.capabilities.contains("auth.admin"));
+            for bad in [
+                "auth.login",
+                "auth.logout",
+                "network.*",
+                "maps",
+                "maps..read",
+                ".read",
+            ] {
+                assert!(!valid_grant(bad));
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn scoped_roles_cannot_confer_global_administration() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.read(|tx| {
+            for scope in [
+                Scope::Network(NetworkId::generate()),
+                Scope::Group(GroupId::generate()),
+                Scope::Namespace("build".into()),
+            ] {
+                let scoped = [Assignment {
+                    role: "admin".into(),
+                    scope: Some(scope.clone()),
+                }];
+                let allowed = grants(tx, &scoped, Some(&scope))?;
+                assert!(allowed.contains("network.write"));
+                assert!(!allowed.contains("auth.admin"));
+                assert!(!allowed.contains("auth.tokens"));
+                assert!(!allowed.contains("audit.read"));
+                assert!(grants(tx, &scoped, None)?.is_empty());
+                let other = Scope::Namespace("elsewhere".into());
+                assert!(grants(tx, &scoped, Some(&other))?.is_empty());
+                let global = [Assignment {
+                    role: "viewer".into(),
+                    scope: None,
+                }];
+                assert!(grants(tx, &global, Some(&scope))?.contains("network.read"));
+            }
+            Ok(())
+        })
+    }
+}

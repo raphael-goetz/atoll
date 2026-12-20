@@ -1,3 +1,240 @@
-//! Staff and player identities, capabilities, scoped tokens, sessions and transactional auditing.
+//! Local staff authentication, exact role grants and transactional auditing.
 //!
-//! Roadmap steps 12 and 81.
+//! Open the store once and share clones of [Authenticator] across connections.
+//! Call blocking methods from a blocking worker. Authenticate each request with
+//! a host-selected audience and the exact scope of the operation, then use
+//! [Authenticator::context] to install the identity services and audit sink.
+//! Use [Authenticator::anonymous] only for login, with a trusted source key.
+
+mod accounts;
+mod audit;
+mod credentials;
+mod limiter;
+mod password;
+mod roles;
+
+use std::sync::Arc;
+
+use atoll_ops::{
+    AuditEvent, AuditSink, Context, Principal, PrincipalKind, RegistrationError, Registry, Risk,
+    WriteServices,
+    audit::{AuditMetadata, AuditQuery, AuditRow, Outcome},
+    auth::{self, Contract, Login, Query},
+};
+use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page, Timestamp};
+use serde_json::Value;
+
+pub use atoll_ops::auth::{
+    Account, AccountState, Assignment, Issued, Role, Scope, TokenInfo, TokenKind,
+};
+
+/// The standard operation catalog plus all identity operations.
+pub fn registry() -> Result<Registry, RegistrationError> {
+    let mut registry = Registry::standard()?;
+    register(&mut registry)?;
+    Ok(registry)
+}
+
+/// Install the identity operations into an existing control-plane registry.
+pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    auth::register::<Service>(registry)
+}
+
+// Keep the raw query and mutation callbacks private. External callers must
+// go through the registry to authorize, plan and audit management operations.
+struct Service(Authenticator);
+
+/// Optional extra verification after a successful password check. An
+/// installation can require a second factor per account through this hook.
+pub trait SecondFactor: Send + Sync + 'static {
+    /// Check the supplied proof without persisting or logging it.
+    fn verify(&self, account: AccountId, proof: Option<&str>) -> Result<(), ApiError>;
+}
+
+/// Control-process identity service. Clones share both storage and login quotas.
+#[derive(Clone)]
+pub struct Authenticator {
+    store: Store,
+    limiter: Arc<limiter::Limiter>,
+    previews: Arc<limiter::Limiter>,
+    second_factor: Option<Arc<dyn SecondFactor>>,
+}
+
+struct Source(String);
+
+impl Authenticator {
+    /// Use the same embedded store as the operation registry.
+    pub fn new(store: Store) -> Self {
+        Self {
+            store,
+            limiter: Arc::default(),
+            previews: Arc::default(),
+            second_factor: None,
+        }
+    }
+
+    /// Configure an additional verification policy before sharing the service.
+    pub fn with_second_factor(mut self, policy: impl SecondFactor) -> Self {
+        self.second_factor = Some(Arc::new(policy));
+        self
+    }
+
+    /// Build a request with the shared services. Use a principal returned by
+    /// [Self::authenticate]. Never construct capabilities from request JSON.
+    pub fn context(&self, principal: Principal) -> Context {
+        Context::new(principal)
+            .with_service(Service(self.clone()))
+            .with_service(WriteServices::new(self.store.clone(), AuditLog))
+    }
+
+    /// Construct a login-only request. Source is a trusted transport identifier.
+    pub fn anonymous(&self, source: &str) -> Context {
+        self.context(Principal::anonymous())
+            .with_service(Source(source.into()))
+    }
+
+    fn failure(&self, operation: &str, request_id: OperationId, error: ApiError) -> ApiError {
+        let row = AuditRow {
+            actor: "anonymous".into(),
+            kind: PrincipalKind::Anonymous,
+            delegation: None,
+            operation: operation.into(),
+            scope: "local".into(),
+            target: operation.into(),
+            request_id,
+            timestamp: Timestamp::now(),
+            outcome: Outcome::Denied,
+            metadata: AuditMetadata {
+                reason: Some(error.code),
+                ..Default::default()
+            },
+        };
+        match self.store.write(|tx| Ok(audit::append(tx, row)?)) {
+            Ok(()) => error,
+            Err(error) => error.into(),
+        }
+    }
+}
+
+/// Sink for the registry's committed changes, reads and rejected attempts.
+/// The write transaction always belongs to the calling operation.
+pub struct AuditLog;
+
+impl AuditSink for AuditLog {
+    fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+        let (actor, kind) = if event.operation == Login::NAME {
+            (
+                credentials::session_owner(tx, &event.target)?.to_string(),
+                PrincipalKind::Staff,
+            )
+        } else {
+            (event.actor.to_owned(), event.kind)
+        };
+        audit::append(
+            tx,
+            AuditRow {
+                actor,
+                kind,
+                delegation: event.delegation.clone(),
+                operation: event.operation.into(),
+                scope: event.scope.into(),
+                target: event.target.clone(),
+                request_id: event.request_id,
+                timestamp: event.timestamp,
+                outcome: Outcome::Success,
+                metadata: AuditMetadata {
+                    risk: Some(event.risk),
+                    plan_id: Some(event.plan_id),
+                    digest: Some(event.digest.into()),
+                    approved_by: event.approved_by.map(String::from),
+                    reason: None,
+                },
+            },
+        )
+    }
+
+    fn access(&self, tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+        audit::append(tx, row)
+    }
+}
+
+impl Query<AuditQuery> for Service {
+    fn query(&self, ctx: &Context, input: AuditQuery) -> Result<Page<AuditRow>, ApiError> {
+        global_staff(ctx)?;
+        self.0
+            .store
+            .read(|tx| Ok(audit::query(tx, input)?))
+            .map_err(Into::into)
+    }
+}
+
+fn global_staff(ctx: &Context) -> Result<AccountId, ApiError> {
+    if ctx.principal.kind() != PrincipalKind::Staff || ctx.principal.scope != "local" {
+        return Err(forbidden());
+    }
+    ctx.principal.id.parse().map_err(|_| forbidden())
+}
+
+fn forbidden() -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Operation not permitted")
+}
+
+fn denied() -> ApiError {
+    ApiError::new(ErrorCode::Unauthorized, "Invalid credentials")
+}
+
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidInput, message)
+}
+
+fn conflict(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, message)
+}
+
+fn preview(
+    target: impl ToString,
+    observed: impl Into<Value>,
+    changes: Value,
+) -> atoll_ops::Preview {
+    atoll_ops::Preview {
+        observed: observed.into(),
+        impact: atoll_ops::Impact {
+            resources: vec![target.to_string()],
+            changes,
+            ..Default::default()
+        },
+    }
+}
+
+// Bootstrap and direct credential exchanges have no management plan. Keep
+// their audit and notification in the same commit as the credential change.
+fn record_exchange(
+    tx: &mut WriteTx,
+    operation: &'static str,
+    request_id: OperationId,
+    actor: AccountId,
+    kind: PrincipalKind,
+    target: impl ToString,
+) -> Result<(), ApiError> {
+    audit::append(
+        tx,
+        AuditRow {
+            actor: actor.to_string(),
+            kind,
+            delegation: None,
+            operation: operation.into(),
+            scope: "local".into(),
+            target: target.to_string(),
+            request_id,
+            timestamp: Timestamp::now(),
+            outcome: Outcome::Success,
+            metadata: AuditMetadata {
+                risk: Some(Risk::Write),
+                ..Default::default()
+            },
+        },
+    )?;
+    tx.append("operation.applied", (operation, request_id))?;
+    Ok(())
+}
