@@ -15,6 +15,7 @@ Start with the task the user needs to complete. These pages describe the compone
 | [Panes](components/panes.md) | Editing code, issuing console commands and reading live logs | `#operations` |
 | [Content editors](components/editor.md) | Writing Markdown, reviewing revisions, inspecting JSON and editing configuration rows | `#editor` |
 | [Page sections](components/sections.md) | Heroes, feature rows, grids, marquees, media and page footers | `#sections` |
+| [Game maker](components/game.md) | Inventories, chat, HUD previews, player heads and game asset cards | `#game` |
 
 ## Gallery
 

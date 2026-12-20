@@ -7,6 +7,7 @@ mod controls;
 mod data;
 mod display;
 mod editor;
+mod game;
 mod icons;
 mod overlay;
 mod palette;
@@ -22,6 +23,7 @@ pub use controls::*;
 pub use data::*;
 pub use display::*;
 pub use editor::*;
+pub use game::*;
 pub use icons::*;
 pub use overlay::*;
 pub use palette::*;
@@ -80,6 +82,7 @@ pub fn stylesheet() -> String {
         panes::SPLIT_CSS,
         &editor::stylesheet(),
         &sections::stylesheet(),
+        &game::stylesheet(),
     ]
     .join("\n")
 }
