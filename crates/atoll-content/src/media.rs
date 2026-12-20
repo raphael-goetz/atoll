@@ -1,0 +1,655 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{AssetRef, ContentId, Inspect, Key, Kind, RichText, Vec3, escape};
+
+/// A sound event. Its entry key supplies the event name in the pack.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sound {
+    /// Translation key displayed when the viewer enables subtitles.
+    pub subtitle: Option<String>,
+    /// Weighted alternatives, in declaration order.
+    #[schemars(length(min = 1))]
+    pub variants: Vec<SoundVariant>,
+}
+
+/// One playable alternative of a sound event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SoundVariant {
+    /// Audio asset or another event.
+    pub source: SoundSource,
+    /// Relative selection weight.
+    #[serde(default = "one")]
+    #[schemars(range(min = 1))]
+    pub weight: u32,
+    /// Positive volume multiplier.
+    #[serde(default = "unity")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub volume: f32,
+    /// Positive pitch multiplier.
+    #[serde(default = "unity")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub pitch: f32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn unity() -> f32 {
+    1.0
+}
+
+// Logical paths may omit extensions. Reject conflicting media suffixes here,
+// leaving verification of the bytes to the importer.
+fn media_asset(cx: &mut Inspect<'_>, path: &str, asset: &AssetRef, format: &str) {
+    cx.asset(path, asset);
+    if let Some((_, suffix)) = asset.path.path().rsplit_once('.')
+        && matches!(
+            suffix,
+            "ogg" | "wav" | "mp3" | "flac" | "png" | "jpg" | "jpeg" | "webp" | "gif"
+        )
+        && suffix != format
+    {
+        cx.unsupported(
+            &format!("{path}/path"),
+            format!("Expected a {format} asset"),
+        );
+    }
+}
+
+/// Per-file settings apply only to audio files. Event references remain logical.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SoundSource {
+    /// A content-addressed OGG recording.
+    File {
+        /// Recording to decode in the asset pipeline.
+        asset: AssetRef,
+        /// Stream the recording during playback.
+        #[serde(default)]
+        stream: bool,
+        /// Request client preloading.
+        #[serde(default)]
+        preload: bool,
+        /// Attenuation distance in blocks, or the target default.
+        #[schemars(range(min = 1))]
+        attenuation_distance: Option<u32>,
+    },
+    /// Resolve another sound event when this variant is selected.
+    Event {
+        /// Permanent identity of the nested sound.
+        sound: ContentId,
+    },
+}
+
+impl Sound {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if self.subtitle.as_ref().is_some_and(|s| s.trim().is_empty()) {
+            cx.invalid("/subtitle", "Subtitle translation key cannot be blank");
+        }
+        if self.variants.is_empty() {
+            cx.invalid("/variants", "A sound needs at least one variant");
+        }
+        for (i, variant) in self.variants.iter().enumerate() {
+            cx.at(&format!("/variants/{i}"), |cx| {
+                if variant.weight == 0 {
+                    cx.invalid("/weight", "Sound weight must be positive");
+                }
+                for (field, value) in [("/volume", variant.volume), ("/pitch", variant.pitch)] {
+                    if !value.is_finite() || value <= 0.0 {
+                        cx.invalid(field, "Sound multiplier must be finite and positive");
+                    }
+                }
+                match &variant.source {
+                    SoundSource::File {
+                        asset,
+                        attenuation_distance,
+                        ..
+                    } => {
+                        media_asset(cx, "/source/asset", asset, "ogg");
+                        if *attenuation_distance == Some(0) {
+                            cx.invalid("/source/attenuation_distance", "Distance must be positive");
+                        }
+                    }
+                    SoundSource::Event { sound } => {
+                        cx.reference("/source/sound", *sound, Kind::Sound);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Glyph names are local to the font. Code points are assigned during compilation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Font {
+    /// Named bitmaps and cursor movements.
+    #[schemars(extend("minProperties" = 1))]
+    pub glyphs: BTreeMap<String, Glyph>,
+}
+
+/// Metrics use signed vertical offsets and support moving the cursor backwards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Glyph {
+    /// A single image rendered relative to the text baseline.
+    Bitmap {
+        /// Image containing this glyph.
+        source: AssetRef,
+        /// Pixels above the baseline. Negative values lower the glyph.
+        ascent: i16,
+        /// Rendered pixel height.
+        #[schemars(range(min = 1))]
+        height: u16,
+        /// Horizontal advance in pixels.
+        advance: u16,
+    },
+    /// Horizontal cursor movement without drawing pixels.
+    Space {
+        /// Signed advance in pixels.
+        advance: i16,
+    },
+}
+
+impl Font {
+    pub(crate) fn has_glyph(&self, glyph: &str) -> bool {
+        self.glyphs.contains_key(glyph)
+    }
+
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if self.glyphs.is_empty() {
+            cx.invalid("/glyphs", "A font needs at least one glyph");
+        }
+        for (name, glyph) in &self.glyphs {
+            let path = format!("/glyphs/{}", escape(name));
+            if name.trim().is_empty() {
+                cx.invalid(&path, "Glyph name cannot be blank");
+            }
+            if let Glyph::Bitmap {
+                source,
+                ascent,
+                height,
+                ..
+            } = glyph
+            {
+                cx.at(&path, |cx| {
+                    media_asset(cx, "/source", source, "png");
+                    if *height == 0 {
+                        cx.invalid("/height", "Bitmap height must be positive");
+                    }
+                    if i32::from(*ascent) > i32::from(*height) {
+                        cx.invalid("/ascent", "Bitmap ascent cannot exceed its height");
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// A named glyph in a particular font, independent of assigned code points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GlyphRef {
+    /// Font definition.
+    pub font: ContentId,
+    /// Name in the font's glyph map.
+    pub glyph: String,
+}
+
+/// Heads-up display drawn back to front.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hud {
+    /// Ordered images and spacing glyphs.
+    #[schemars(length(min = 1))]
+    pub layers: Vec<HudLayer>,
+}
+
+/// Placement of a HUD glyph relative to the display origin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HudLayer {
+    /// Font and glyph to render.
+    pub glyph: GlyphRef,
+    /// Horizontal pixel offset.
+    pub x: i16,
+    /// Vertical pixel offset.
+    pub y: i16,
+}
+
+impl Hud {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if self.layers.is_empty() {
+            cx.invalid("/layers", "A HUD needs at least one layer");
+        }
+        for (i, layer) in self.layers.iter().enumerate() {
+            cx.glyph(&format!("/layers/{i}/glyph"), &layer.glyph);
+        }
+    }
+}
+
+/// Inventory grid with optional glyph background and named operations.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Menu {
+    /// Localizable inventory title.
+    pub title: RichText,
+    /// Width of the container grid, excluding the player's inventory.
+    #[schemars(extend("enum" = [3, 5, 9]))]
+    pub columns: u8,
+    /// Height of the grid.
+    #[schemars(range(min = 1, max = 6))]
+    pub rows: u8,
+    /// Texture rendered via the title font.
+    pub background: Option<GlyphRef>,
+    /// Occupied cells in the grid.
+    pub slots: Vec<MenuSlot>,
+}
+
+/// A displayed stack and optional click binding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MenuSlot {
+    /// Zero-based row-major cell index.
+    pub index: u8,
+    /// Item definition supplying the displayed stack.
+    pub item: ContentId,
+    /// Registered operation name. The runtime authorizes each invocation.
+    pub action: Option<String>,
+}
+
+impl Menu {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.rich_text("/title", &self.title);
+        if let Some(background) = &self.background {
+            cx.background("/background", background);
+        }
+        // Java generic containers and the hopper layout.
+        match (self.columns, self.rows) {
+            (9, 1..=6) | (3, 3) | (5, 1) => {}
+            (9 | 3 | 5, _) => {
+                cx.unsupported("/rows", "Row count does not match the inventory width")
+            }
+            _ => cx.unsupported("/columns", "Expected a width of 9, 3 or 5 slots"),
+        }
+        let capacity = u16::from(self.columns) * u16::from(self.rows);
+        let mut occupied = BTreeSet::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            cx.at(&format!("/slots/{i}"), |cx| {
+                if u16::from(slot.index) >= capacity {
+                    cx.invalid("/index", "Slot falls outside the menu grid");
+                } else if !occupied.insert(slot.index) {
+                    cx.invalid("/index", "Slot is already occupied");
+                }
+                cx.reference("/item", slot.item, Kind::Item);
+                if let Some(action) = &slot.action {
+                    cx.operation("/action", action);
+                }
+            });
+        }
+    }
+}
+
+/// A per-viewer timeline. Cues at the same tick run in track order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    /// Last tick of the timeline, measured from tick zero.
+    #[schemars(range(min = 1))]
+    pub duration_ticks: u32,
+    /// Whether a viewer may request an early exit.
+    pub cancellation: CancellationPolicy,
+    /// Parallel, ordered tracks.
+    #[schemars(length(min = 1))]
+    pub tracks: Vec<Track>,
+}
+
+/// Runtime interruptions always end a scene and release its resources.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CancellationPolicy {
+    /// Also allow the viewer to request a skip.
+    Skippable,
+    /// Only the runtime can interrupt playback.
+    RuntimeOnly,
+}
+
+/// An event or keyframe at a scene-relative tick.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cue<T> {
+    /// Tick in the inclusive range from zero to the scene duration.
+    pub tick: u32,
+    /// Typed data for this track.
+    pub value: T,
+}
+
+/// Each track has strictly increasing cue times. Use parallel tracks for simultaneous events.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Track {
+    /// Camera path in scene-local coordinates.
+    Camera {
+        /// Poses to interpolate between.
+        #[schemars(length(min = 1))]
+        cues: Vec<Cue<CameraPose>>,
+    },
+    /// Animation playback on one actor.
+    Actor {
+        /// Actor definition to instantiate.
+        actor: SceneActor,
+        /// Animation clip names.
+        #[schemars(length(min = 1))]
+        cues: Vec<Cue<String>>,
+    },
+    /// Audio events for this viewer.
+    Sound {
+        /// Sound definition IDs.
+        #[schemars(length(min = 1))]
+        cues: Vec<Cue<ContentId>>,
+    },
+    /// Particle bursts.
+    Particle {
+        /// Particle parameters and origins.
+        #[schemars(length(min = 1))]
+        cues: Vec<Cue<ParticleCue>>,
+    },
+    /// Localizable text overlays.
+    Text {
+        /// Text to display at each tick.
+        #[schemars(length(min = 1))]
+        cues: Vec<Cue<RichText>>,
+    },
+}
+
+/// A scene may animate a live actor type or a standalone rig.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum SceneActor {
+    /// A mob definition.
+    Mob(ContentId),
+    /// A non-player character.
+    Npc(ContentId),
+    /// A rig without gameplay behavior.
+    Rig(ContentId),
+}
+
+/// Position and viewing angles for one camera keyframe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraPose {
+    /// Scene-local coordinates in blocks.
+    pub position: Vec3,
+    /// Horizontal angle, preserving full rotations.
+    pub yaw: f32,
+    /// Vertical angle in degrees.
+    #[schemars(range(min = -90, max = 90))]
+    pub pitch: f32,
+}
+
+/// A burst of particles at a scene-local position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleCue {
+    /// Namespaced particle type in the target registry.
+    pub particle: Key,
+    /// Scene-local coordinates in blocks.
+    pub position: Vec3,
+    /// Number of particles to emit, bounded by the signed Java packet field.
+    #[schemars(range(min = 1, max = i32::MAX))]
+    pub count: u32,
+}
+
+impl Scene {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if self.duration_ticks == 0 {
+            cx.invalid("/duration_ticks", "Scene duration must be positive");
+        }
+        if self.tracks.is_empty() {
+            cx.invalid("/tracks", "A scene needs at least one track");
+        }
+        for (i, track) in self.tracks.iter().enumerate() {
+            cx.at(&format!("/tracks/{i}"), |cx| match track {
+                Track::Camera { cues } => self.inspect_cues(cx, cues, |cx, pose| {
+                    cx.position("/position", &pose.position);
+                    if !pose.yaw.is_finite() {
+                        cx.invalid("/yaw", "Camera yaw must be finite");
+                    }
+                    if !(-90.0..=90.0).contains(&pose.pitch) {
+                        cx.invalid("/pitch", "Camera pitch must be between -90 and 90 degrees");
+                    }
+                }),
+                Track::Actor { actor, cues } => {
+                    let (id, kind) = match actor {
+                        SceneActor::Mob(id) => (*id, Kind::Mob),
+                        SceneActor::Npc(id) => (*id, Kind::Npc),
+                        SceneActor::Rig(id) => (*id, Kind::Rig),
+                    };
+                    cx.reference("/actor/id", id, kind);
+                    self.inspect_cues(cx, cues, |cx, clip| {
+                        if clip.trim().is_empty() {
+                            cx.invalid("", "Animation clip name cannot be blank");
+                        }
+                    });
+                }
+                Track::Sound { cues } => self.inspect_cues(cx, cues, |cx, sound| {
+                    cx.reference("", *sound, Kind::Sound);
+                }),
+                Track::Particle { cues } => self.inspect_cues(cx, cues, |cx, burst| {
+                    cx.position("/position", &burst.position);
+                    if burst.count == 0 || burst.count > i32::MAX as u32 {
+                        cx.invalid("/count", "Particle count must be between 1 and 2147483647");
+                    }
+                }),
+                Track::Text { cues } => self.inspect_cues(cx, cues, |cx, text| {
+                    cx.rich_text("", text);
+                }),
+            });
+        }
+    }
+
+    fn inspect_cues<T>(
+        &self,
+        cx: &mut Inspect<'_>,
+        cues: &[Cue<T>],
+        inspect: impl Fn(&mut Inspect<'_>, &T),
+    ) {
+        if cues.is_empty() {
+            cx.invalid("/cues", "A track needs at least one cue");
+        }
+        let mut previous = None;
+        for (i, cue) in cues.iter().enumerate() {
+            if cue.tick > self.duration_ticks {
+                cx.invalid(&format!("/cues/{i}/tick"), "Cue exceeds the scene duration");
+            } else if previous.is_some_and(|tick| tick >= cue.tick) {
+                cx.invalid(
+                    &format!("/cues/{i}/tick"),
+                    "Cue times must increase strictly",
+                );
+            }
+            previous = Some(cue.tick);
+            cx.at(&format!("/cues/{i}/value"), |cx| inspect(cx, &cue.value));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::{ContentSet, Definition, DiagnosticCode, Entry};
+    use serde_json::{Value, json};
+
+    const OTHER: &str = "cnt_00000000000000000000000002";
+
+    fn set(definition: Definition) -> ContentSet {
+        ContentSet {
+            entries: vec![Entry {
+                id: "cnt_00000000000000000000000001".parse().unwrap(),
+                key: "harbor:example".parse().unwrap(),
+                schema_version: 1,
+                definition,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn check_paths(set: &ContentSet, code: DiagnosticCode, paths: &[&str]) {
+        let document = serde_json::to_value(set).unwrap();
+        let diagnostics = set.validate();
+        for path in paths {
+            let pointer = format!("/entries/0/definition/data{path}");
+            assert!(document.pointer(&pointer).is_some(), "{pointer}");
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.path == pointer && d.code == code),
+                "expected {code:?} at {pointer}, got {diagnostics:?}"
+            );
+        }
+    }
+
+    fn asset(path: &str) -> Value {
+        json!({"path": path, "hash": "a".repeat(64)})
+    }
+
+    #[test]
+    fn sound_file_and_event_options_are_distinct() {
+        let file = json!({
+            "kind": "file", "asset": asset("harbor:sounds/bell.ogg"),
+            "stream": true, "attenuation_distance": 0
+        });
+        let sound = serde_json::from_value(json!({
+            "variants": [{"source": file, "volume": -1, "pitch": 0, "weight": 0}]
+        }))
+        .unwrap();
+        check_paths(
+            &set(Definition::Sound(sound)),
+            DiagnosticCode::InvalidRange,
+            &[
+                "/variants/0/volume",
+                "/variants/0/pitch",
+                "/variants/0/weight",
+                "/variants/0/source/attenuation_distance",
+            ],
+        );
+        assert!(
+            serde_json::from_value::<SoundSource>(json!({
+                "kind": "event", "sound": OTHER, "preload": true
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn media_paths_can_be_extensionless_but_cannot_claim_an_incompatible_format() {
+        let sound = serde_json::from_value(json!({"variants": [
+            {"source":{"kind":"file", "asset":asset("harbor:sounds/bell")}},
+            {"source":{"kind":"file", "asset":asset("harbor:sounds/bell.mp3")}}
+        ]}))
+        .unwrap();
+        let set = set(Definition::Sound(sound));
+        check_paths(
+            &set,
+            DiagnosticCode::UnsupportedCombination,
+            &["/variants/1/source/asset/path"],
+        );
+        assert!(
+            set.validate()
+                .iter()
+                .all(|d| d.code != DiagnosticCode::UnsupportedCombination
+                    || !d.path.contains("/variants/0/"))
+        );
+    }
+
+    #[test]
+    fn negative_spacing_and_escaped_glyph_names() {
+        let font = serde_json::from_value(json!({"glyphs": {
+            "back": {"kind": "space", "advance": -512},
+            "icon~/left": {
+                "kind": "bitmap", "source": asset("harbor:textures/left.png"),
+                "ascent": 10, "height": 0, "advance": 16
+            }
+        }}))
+        .unwrap();
+        let set = set(Definition::Font(font));
+        check_paths(
+            &set,
+            DiagnosticCode::InvalidRange,
+            &["/glyphs/icon~0~1left/ascent", "/glyphs/icon~0~1left/height"],
+        );
+        assert!(set.validate().iter().all(|d| !d.path.contains("/back")));
+    }
+
+    #[test]
+    fn menu_checks_grid_shape_bounds_and_slot_collisions() {
+        let mut menu: Menu = serde_json::from_value(json!({
+            "title": [{"text": "Inventory"}], "columns": 9, "rows": 6,
+            "slots": [{"item": OTHER, "index": 53, "action": "menu..open"}, {"item": OTHER, "index": 53},
+                      {"item": OTHER, "index": 54}]
+        })).unwrap();
+        check_paths(
+            &set(Definition::Menu(menu.clone())),
+            DiagnosticCode::InvalidRange,
+            &["/slots/0/action", "/slots/1/index", "/slots/2/index"],
+        );
+        menu.slots.clear();
+        for (columns, rows) in [(9, 1), (9, 6), (3, 3), (5, 1)] {
+            menu.columns = columns;
+            menu.rows = rows;
+            assert!(set(Definition::Menu(menu.clone())).validate().is_empty());
+        }
+        menu.rows = 7;
+        check_paths(
+            &set(Definition::Menu(menu)),
+            DiagnosticCode::UnsupportedCombination,
+            &["/rows"],
+        );
+    }
+
+    #[test]
+    fn all_track_kinds_round_trip_and_validate_at_the_cue() {
+        let scene: Scene = serde_json::from_value(json!({
+            "duration_ticks": 40, "cancellation": "skippable", "tracks": [
+                {"kind":"camera", "cues":[{"tick":0, "value":{
+                    "position":[0,1,2], "yaw":720, "pitch":91
+                }}]},
+                {"kind":"actor", "actor":{"kind":"mob", "id":OTHER},
+                    "cues":[{"tick":0, "value":" "}]},
+                {"kind":"sound", "cues":[{"tick":41, "value":OTHER}]},
+                {"kind":"particle", "cues":[
+                    {"tick":10, "value":{"particle":"minecraft:flame", "position":[0,2,0], "count":0}},
+                    {"tick":11, "value":{"particle":"minecraft:flame", "position":[0,2,0], "count":2147483648_u32}}
+                ]},
+                {"kind":"text", "cues":[{"tick":40, "value":[{"text":"End"}]},
+                    {"tick":39, "value":[{"text":"Late"}]}]}
+            ]
+        }))
+        .unwrap();
+        let encoded = serde_json::to_vec(&scene).unwrap();
+        assert_eq!(serde_json::from_slice::<Scene>(&encoded).unwrap(), scene);
+        check_paths(
+            &set(Definition::Scene(scene)),
+            DiagnosticCode::InvalidRange,
+            &[
+                "/tracks/0/cues/0/value/pitch",
+                "/tracks/1/cues/0/value",
+                "/tracks/2/cues/0/tick",
+                "/tracks/3/cues/0/value/count",
+                "/tracks/3/cues/1/value/count",
+                "/tracks/4/cues/1/tick",
+            ],
+        );
+    }
+}

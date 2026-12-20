@@ -1,0 +1,2592 @@
+{
+  "AllocationManifest": {
+    "$id": "urn:atoll:content:v1:AllocationManifest",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "AllocationManifest",
+    "description": "Reservations retained across successive builds of a single target profile.",
+    "type": "object",
+    "properties": {
+      "assignments": {
+        "description": "Active and retired mappings ordered by permanent ID, then selector.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/CarrierAssignment"
+        }
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "assignments"
+    ],
+    "$defs": {
+      "CarrierAssignment": {
+        "description": "A persistent reservation for one logical block appearance.",
+        "type": "object",
+        "properties": {
+          "family": {
+            "description": "Family in which the slot is reserved.",
+            "$ref": "#/$defs/CarrierFamily"
+          },
+          "id": {
+            "description": "Permanent identity, independent of the block's editable key.",
+            "$ref": "#/$defs/ContentId"
+          },
+          "retired": {
+            "description": "The block or override is absent from this release. Its slot stays reserved.",
+            "type": "boolean"
+          },
+          "slot": {
+            "description": "Stable index within the family, independent of declaration order.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "when": {
+            "description": "Empty for the block's default appearance, otherwise the complete\nproperty selector of an explicit model override.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "family",
+          "slot",
+          "retired"
+        ]
+      },
+      "CarrierFamily": {
+        "description": "Visual representation requested by a custom block.",
+        "oneOf": [
+          {
+            "description": "Instrument, note and power combinations.",
+            "type": "string",
+            "const": "note_block"
+          },
+          {
+            "description": "Mushroom cap or stem face combinations.",
+            "type": "string",
+            "const": "mushroom"
+          },
+          {
+            "description": "Thin, non-solid decorations.",
+            "type": "string",
+            "const": "tripwire"
+          },
+          {
+            "description": "A separately rendered display with a profile-defined backing.",
+            "type": "string",
+            "const": "display_entity"
+          }
+        ]
+      },
+      "ContentId": {
+        "type": "string",
+        "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      }
+    }
+  },
+  "CarrierPools": {
+    "$id": "urn:atoll:content:v1:CarrierPools",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "CarrierPools",
+    "description": "Safe candidates for one target and world profile, including occupied slots.\n\nThe compiler supplies stable, family-local slot numbers and excludes vanilla\nreservations. A missing family has no capacity. Changing the order of the\ncandidates or adding a lower number never shifts an existing assignment.",
+    "type": "object",
+    "properties": {
+      "slots": {
+        "description": "Eligible slots, which need not form a contiguous range.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "slots"
+    ]
+  },
+  "ContentSet": {
+    "$id": "urn:atoll:content:v1:ContentSet",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ContentSet",
+    "description": "A candidate release. An ordered list preserves duplicate declarations and\ntheir source locations for validation. Only active entries resolve.",
+    "type": "object",
+    "properties": {
+      "assets": {
+        "description": "Verified assets available to this snapshot, by full logical path.",
+        "type": "object",
+        "additionalProperties": false,
+        "default": {},
+        "patternProperties": {
+          "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$": {
+            "$ref": "#/$defs/AssetHash"
+          }
+        }
+      },
+      "entries": {
+        "description": "Active documents in source order.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Entry"
+        }
+      },
+      "retired": {
+        "description": "Previously issued IDs without an active definition in this snapshot.",
+        "type": "array",
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/ContentId"
+        },
+        "uniqueItems": true
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "entries"
+    ],
+    "$defs": {
+      "AssetHash": {
+        "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "AssetRef": {
+        "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+        "type": "object",
+        "properties": {
+          "hash": {
+            "description": "Expected digest at this path.",
+            "$ref": "#/$defs/AssetHash"
+          },
+          "path": {
+            "description": "Fully qualified logical name, including any file extension.",
+            "$ref": "#/$defs/Key"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "hash"
+        ]
+      },
+      "AttributeModifier": {
+        "description": "One named modifier on a vanilla attribute.",
+        "type": "object",
+        "properties": {
+          "amount": {
+            "description": "Signed amount added or used as a multiplier.",
+            "type": "number",
+            "format": "double"
+          },
+          "attribute": {
+            "description": "Attribute registry key.",
+            "$ref": "#/$defs/Key"
+          },
+          "id": {
+            "description": "Modifier key, unique within this attribute.",
+            "$ref": "#/$defs/Key"
+          },
+          "operation": {
+            "description": "How to combine the amount with the base value.",
+            "$ref": "#/$defs/AttributeOperation"
+          },
+          "slot": {
+            "description": "Restrict the modifier to one slot, or apply in any slot if absent.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EquipmentSlot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "attribute",
+          "amount",
+          "operation"
+        ]
+      },
+      "AttributeOperation": {
+        "description": "Arithmetic used for an attribute modifier.",
+        "oneOf": [
+          {
+            "description": "Add a flat amount.",
+            "type": "string",
+            "const": "add_value"
+          },
+          {
+            "description": "Add a fraction of the base value.",
+            "type": "string",
+            "const": "add_multiplied_base"
+          },
+          {
+            "description": "Add a fraction of the accumulated total.",
+            "type": "string",
+            "const": "add_multiplied_total"
+          }
+        ]
+      },
+      "Block": {
+        "description": "A logical block, independent of the vanilla state used to display it.",
+        "type": "object",
+        "properties": {
+          "carrier": {
+            "description": "Preferred family for an initial allocation.",
+            "$ref": "#/$defs/CarrierFamily"
+          },
+          "drops": {
+            "description": "Independent rolls on breaking the block.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/DropEntry"
+            }
+          },
+          "hardness": {
+            "description": "Resistance to mining. Zero means instant breaking.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          },
+          "light": {
+            "description": "Emitted light level.",
+            "type": "integer",
+            "format": "uint8",
+            "default": 0,
+            "maximum": 15,
+            "minimum": 0
+          },
+          "model": {
+            "description": "Default block model.",
+            "$ref": "#/$defs/AssetRef"
+          },
+          "properties": {
+            "description": "Named properties and their finite sets of possible values.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "default": {}
+          },
+          "sounds": {
+            "description": "Sound event overrides.",
+            "$ref": "#/$defs/BlockSounds",
+            "default": {
+              "break_sound": null,
+              "fall": null,
+              "hit": null,
+              "place": null,
+              "step": null
+            }
+          },
+          "textures": {
+            "description": "Texture variables bound in this model and its variants.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/AssetRef"
+            },
+            "default": {}
+          },
+          "variants": {
+            "description": "Exactly one entry per property combination, empty for stateless blocks.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/BlockVariant"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "carrier",
+          "hardness"
+        ]
+      },
+      "BlockSounds": {
+        "description": "Custom sound events for interactions with a block.",
+        "type": "object",
+        "properties": {
+          "break_sound": {
+            "description": "Destruction.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fall": {
+            "description": "Landing on the block.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "hit": {
+            "description": "Mining hits.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "place": {
+            "description": "Placement.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "step": {
+            "description": "Footsteps.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockVariant": {
+        "description": "Appearance selected by one full assignment of a block's properties.",
+        "type": "object",
+        "properties": {
+          "model": {
+            "description": "Override the default model for this combination.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AssetRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "when": {
+            "description": "Every declared property must have a single allowed value.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "when"
+        ]
+      },
+      "Bounds": {
+        "description": "Axis-aligned volume in local coordinates.",
+        "type": "object",
+        "properties": {
+          "max": {
+            "description": "Upper corner, strictly above the minimum along every axis.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "min": {
+            "description": "Lower corner.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "CameraPose": {
+        "description": "Position and viewing angles for one camera keyframe.",
+        "type": "object",
+        "properties": {
+          "pitch": {
+            "description": "Vertical angle in degrees.",
+            "type": "number",
+            "format": "float",
+            "maximum": 90,
+            "minimum": -90
+          },
+          "position": {
+            "description": "Scene-local coordinates in blocks.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "yaw": {
+            "description": "Horizontal angle, preserving full rotations.",
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "position",
+          "yaw",
+          "pitch"
+        ]
+      },
+      "CancellationPolicy": {
+        "description": "Runtime interruptions always end a scene and release its resources.",
+        "oneOf": [
+          {
+            "description": "Also allow the viewer to request a skip.",
+            "type": "string",
+            "const": "skippable"
+          },
+          {
+            "description": "Only the runtime can interrupt playback.",
+            "type": "string",
+            "const": "runtime_only"
+          }
+        ]
+      },
+      "CarrierFamily": {
+        "description": "Visual representation requested by a custom block.",
+        "oneOf": [
+          {
+            "description": "Instrument, note and power combinations.",
+            "type": "string",
+            "const": "note_block"
+          },
+          {
+            "description": "Mushroom cap or stem face combinations.",
+            "type": "string",
+            "const": "mushroom"
+          },
+          {
+            "description": "Thin, non-solid decorations.",
+            "type": "string",
+            "const": "tripwire"
+          },
+          {
+            "description": "A separately rendered display with a profile-defined backing.",
+            "type": "string",
+            "const": "display_entity"
+          }
+        ]
+      },
+      "ContentId": {
+        "type": "string",
+        "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      },
+      "Cue": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "$ref": "#/$defs/CameraPose"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
+      "Cue2": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
+      "Cue3": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "$ref": "#/$defs/ContentId"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
+      "Cue4": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "$ref": "#/$defs/ParticleCue"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
+      "Cue5": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TextSpan"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
+      "Definition": {
+        "description": "A kind tag and its corresponding authored payload.",
+        "oneOf": [
+          {
+            "description": "A [`Item`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Item"
+              },
+              "kind": {
+                "type": "string",
+                "const": "item"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Block`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Block"
+              },
+              "kind": {
+                "type": "string",
+                "const": "block"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Furniture`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Furniture"
+              },
+              "kind": {
+                "type": "string",
+                "const": "furniture"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Rig`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Rig"
+              },
+              "kind": {
+                "type": "string",
+                "const": "rig"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Mob`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Mob"
+              },
+              "kind": {
+                "type": "string",
+                "const": "mob"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Npc`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Npc"
+              },
+              "kind": {
+                "type": "string",
+                "const": "npc"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Sound`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Sound"
+              },
+              "kind": {
+                "type": "string",
+                "const": "sound"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Font`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Font"
+              },
+              "kind": {
+                "type": "string",
+                "const": "font"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Hud`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Hud"
+              },
+              "kind": {
+                "type": "string",
+                "const": "hud"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Menu`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Menu"
+              },
+              "kind": {
+                "type": "string",
+                "const": "menu"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "description": "A [`Scene`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Scene"
+              },
+              "kind": {
+                "type": "string",
+                "const": "scene"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
+          }
+        ]
+      },
+      "DropEntry": {
+        "description": "A probabilistic drop of a custom item from a block or mob.",
+        "type": "object",
+        "properties": {
+          "chance": {
+            "description": "Probability of a successful roll.",
+            "type": "number",
+            "format": "float",
+            "maximum": 1,
+            "minimum": 0
+          },
+          "item": {
+            "description": "Permanent item ID.",
+            "$ref": "#/$defs/ContentId"
+          },
+          "max": {
+            "description": "Largest count on a successful roll, inclusive.",
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 1
+          },
+          "min": {
+            "description": "Smallest count on a successful roll.",
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "min",
+          "max",
+          "chance"
+        ]
+      },
+      "Entry": {
+        "description": "One versioned document in a frozen content set.",
+        "type": "object",
+        "properties": {
+          "definition": {
+            "description": "Typed body of this revision.",
+            "$ref": "#/$defs/Definition"
+          },
+          "id": {
+            "description": "Stable identity assigned once by the authoring service.",
+            "$ref": "#/$defs/ContentId"
+          },
+          "key": {
+            "description": "Unique current name within this set.",
+            "$ref": "#/$defs/Key"
+          },
+          "schema_version": {
+            "description": "Version of the definition schema, independent of the content revision.",
+            "type": "integer",
+            "format": "uint32",
+            "const": 1,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "key",
+          "schema_version",
+          "definition"
+        ]
+      },
+      "EquipmentSlot": {
+        "description": "A single equipment slot.",
+        "oneOf": [
+          {
+            "description": "Primary hand.",
+            "type": "string",
+            "const": "main_hand"
+          },
+          {
+            "description": "Secondary hand.",
+            "type": "string",
+            "const": "off_hand"
+          },
+          {
+            "description": "Boots.",
+            "type": "string",
+            "const": "feet"
+          },
+          {
+            "description": "Leggings.",
+            "type": "string",
+            "const": "legs"
+          },
+          {
+            "description": "Chestplate or wings.",
+            "type": "string",
+            "const": "chest"
+          },
+          {
+            "description": "Helmet.",
+            "type": "string",
+            "const": "head"
+          },
+          {
+            "description": "Body armor on an animal.",
+            "type": "string",
+            "const": "body"
+          },
+          {
+            "description": "Saddle on a mount.",
+            "type": "string",
+            "const": "saddle"
+          }
+        ]
+      },
+      "Equippable": {
+        "description": "Equipment settings for a wearable item.",
+        "type": "object",
+        "properties": {
+          "slot": {
+            "description": "Where the item is worn or held.",
+            "$ref": "#/$defs/EquipmentSlot"
+          },
+          "sound": {
+            "description": "Custom sound event on equip.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "slot"
+        ]
+      },
+      "Font": {
+        "description": "Glyph names are local to the font. Code points are assigned during compilation.",
+        "type": "object",
+        "properties": {
+          "glyphs": {
+            "description": "Named bitmaps and cursor movements.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/Glyph"
+            },
+            "minProperties": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "glyphs"
+        ]
+      },
+      "Food": {
+        "description": "Nutritional properties of an item.",
+        "type": "object",
+        "properties": {
+          "can_always_eat": {
+            "description": "Allow consumption at full hunger.",
+            "type": "boolean",
+            "default": false
+          },
+          "nutrition": {
+            "description": "Hunger points restored.",
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "saturation": {
+            "description": "Saturation points restored.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "nutrition",
+          "saturation"
+        ]
+      },
+      "Furniture": {
+        "description": "A placeable model with independent physical and clickable volumes.",
+        "type": "object",
+        "properties": {
+          "collision_boxes": {
+            "description": "Solid volumes.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/Bounds"
+            }
+          },
+          "interaction_boxes": {
+            "description": "Volumes for targeting and interaction.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/Bounds"
+            }
+          },
+          "model": {
+            "description": "Source model.",
+            "$ref": "#/$defs/AssetRef"
+          },
+          "rotation": {
+            "description": "Placement rule.",
+            "$ref": "#/$defs/Rotation"
+          },
+          "seats": {
+            "description": "Rider anchors, in boarding order.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/Seat"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "rotation"
+        ]
+      },
+      "Glyph": {
+        "description": "Metrics use signed vertical offsets and support moving the cursor backwards.",
+        "oneOf": [
+          {
+            "description": "A single image rendered relative to the text baseline.",
+            "type": "object",
+            "properties": {
+              "advance": {
+                "description": "Horizontal advance in pixels.",
+                "type": "integer",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0
+              },
+              "ascent": {
+                "description": "Pixels above the baseline. Negative values lower the glyph.",
+                "type": "integer",
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768
+              },
+              "height": {
+                "description": "Rendered pixel height.",
+                "type": "integer",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "bitmap"
+              },
+              "source": {
+                "description": "Image containing this glyph.",
+                "$ref": "#/$defs/AssetRef"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "source",
+              "ascent",
+              "height",
+              "advance"
+            ]
+          },
+          {
+            "description": "Horizontal cursor movement without drawing pixels.",
+            "type": "object",
+            "properties": {
+              "advance": {
+                "description": "Signed advance in pixels.",
+                "type": "integer",
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768
+              },
+              "kind": {
+                "type": "string",
+                "const": "space"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "advance"
+            ]
+          }
+        ]
+      },
+      "GlyphRef": {
+        "description": "A named glyph in a particular font, independent of assigned code points.",
+        "type": "object",
+        "properties": {
+          "font": {
+            "description": "Font definition.",
+            "$ref": "#/$defs/ContentId"
+          },
+          "glyph": {
+            "description": "Name in the font's glyph map.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "font",
+          "glyph"
+        ]
+      },
+      "Goal": {
+        "description": "Declarative AI behavior, evaluated in priority order.",
+        "oneOf": [
+          {
+            "description": "Walk within a radius of the home position.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "wander"
+              },
+              "radius": {
+                "description": "Positive radius in blocks.",
+                "type": "number",
+                "format": "float",
+                "exclusiveMinimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "radius"
+            ]
+          },
+          {
+            "description": "Face the nearest visible player.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "look_at_player"
+              },
+              "range": {
+                "description": "Positive maximum distance in blocks.",
+                "type": "number",
+                "format": "float",
+                "exclusiveMinimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "range"
+            ]
+          },
+          {
+            "description": "Strike a nearby target.",
+            "type": "object",
+            "properties": {
+              "cooldown_ticks": {
+                "description": "Minimum ticks between attacks.",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "melee"
+              },
+              "reach": {
+                "description": "Positive attack reach in blocks.",
+                "type": "number",
+                "format": "float",
+                "exclusiveMinimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reach",
+              "cooldown_ticks"
+            ]
+          }
+        ]
+      },
+      "Hud": {
+        "description": "Heads-up display drawn back to front.",
+        "type": "object",
+        "properties": {
+          "layers": {
+            "description": "Ordered images and spacing glyphs.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/HudLayer"
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "layers"
+        ]
+      },
+      "HudLayer": {
+        "description": "Placement of a HUD glyph relative to the display origin.",
+        "type": "object",
+        "properties": {
+          "glyph": {
+            "description": "Font and glyph to render.",
+            "$ref": "#/$defs/GlyphRef"
+          },
+          "x": {
+            "description": "Horizontal pixel offset.",
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          },
+          "y": {
+            "description": "Vertical pixel offset.",
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "glyph",
+          "x",
+          "y"
+        ]
+      },
+      "Item": {
+        "description": "A custom stack's appearance and behavior, separate from its permanent ID.",
+        "type": "object",
+        "properties": {
+          "components": {
+            "description": "Overrides applied to the base material.",
+            "$ref": "#/$defs/ItemComponents",
+            "default": {
+              "attribute_modifiers": [],
+              "durability": null,
+              "enchantable": null,
+              "equippable": null,
+              "food": null,
+              "max_stack_size": null,
+              "tool": null,
+              "use_cooldown": null,
+              "use_remainder": null
+            }
+          },
+          "display_name": {
+            "description": "Localizable name shown on the stack.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TextSpan"
+            }
+          },
+          "lore": {
+            "description": "Tooltip lines in display order.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TextSpan"
+              }
+            }
+          },
+          "material": {
+            "description": "Base item from the vanilla registry.",
+            "$ref": "#/$defs/Key"
+          },
+          "model": {
+            "description": "Source model for the pack compiler.",
+            "$ref": "#/$defs/AssetRef"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "display_name",
+          "material",
+          "model"
+        ]
+      },
+      "ItemComponents": {
+        "description": "Item component overrides. Durability implies a stack size of one.",
+        "type": "object",
+        "properties": {
+          "attribute_modifiers": {
+            "description": "Attribute changes while equipped.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/AttributeModifier"
+            }
+          },
+          "durability": {
+            "description": "Maximum damage the item can sustain.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null,
+            "minimum": 1
+          },
+          "enchantable": {
+            "description": "Enchantability value at the enchanting table.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null,
+            "minimum": 1
+          },
+          "equippable": {
+            "description": "Equipment slot and sound.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Equippable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "food": {
+            "description": "Hunger and saturation restored when consumed.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Food"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_stack_size": {
+            "description": "Maximum items in a stack.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint8",
+            "default": null,
+            "maximum": 99,
+            "minimum": 1
+          },
+          "tool": {
+            "description": "Mining behavior.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Tool"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "use_cooldown": {
+            "description": "Delay before reuse.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/UseCooldown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "use_remainder": {
+            "description": "Custom item returned to the user on consumption, such as a bottle.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "durability": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "durability"
+          ]
+        },
+        "then": {
+          "properties": {
+            "max_stack_size": {
+              "maximum": 1
+            }
+          }
+        }
+      },
+      "Key": {
+        "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+        "type": "string",
+        "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$"
+      },
+      "Menu": {
+        "description": "Inventory grid with optional glyph background and named operations.",
+        "type": "object",
+        "properties": {
+          "background": {
+            "description": "Texture rendered via the title font.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GlyphRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "columns": {
+            "description": "Width of the container grid, excluding the player's inventory.",
+            "type": "integer",
+            "format": "uint8",
+            "enum": [
+              3,
+              5,
+              9
+            ],
+            "maximum": 255,
+            "minimum": 0
+          },
+          "rows": {
+            "description": "Height of the grid.",
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 6,
+            "minimum": 1
+          },
+          "slots": {
+            "description": "Occupied cells in the grid.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/MenuSlot"
+            }
+          },
+          "title": {
+            "description": "Localizable inventory title.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TextSpan"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "columns",
+          "rows",
+          "slots"
+        ]
+      },
+      "MenuSlot": {
+        "description": "A displayed stack and optional click binding.",
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "Registered operation name. The runtime authorizes each invocation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "Zero-based row-major cell index.",
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "item": {
+            "description": "Item definition supplying the displayed stack.",
+            "$ref": "#/$defs/ContentId"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "index",
+          "item"
+        ]
+      },
+      "Mob": {
+        "description": "An animated actor with one authoritative health pool and drop table.",
+        "type": "object",
+        "properties": {
+          "drops": {
+            "description": "Independent rolls on death.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/DropEntry"
+            }
+          },
+          "goals": {
+            "description": "Highest priority first.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/Goal"
+            }
+          },
+          "hitboxes": {
+            "description": "Damage targets relative to the actor.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Bounds"
+            }
+          },
+          "model": {
+            "description": "Permanent ID of a [`Rig`].",
+            "$ref": "#/$defs/ContentId"
+          },
+          "spawn_rules": {
+            "description": "Empty for manually spawned actors.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/SpawnRule"
+            }
+          },
+          "stats": {
+            "description": "Base statistics.",
+            "$ref": "#/$defs/MobStats"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "stats",
+          "hitboxes"
+        ]
+      },
+      "MobStats": {
+        "description": "Authoritative statistics shared by all of a mob's hitboxes.",
+        "type": "object",
+        "properties": {
+          "attack_damage": {
+            "description": "Base attack strength in hit points.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          },
+          "max_health": {
+            "description": "Maximum health in hit points.",
+            "type": "number",
+            "format": "float",
+            "exclusiveMinimum": 0
+          },
+          "movement_speed": {
+            "description": "Movement speed in blocks per tick.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "max_health",
+          "movement_speed",
+          "attack_damage"
+        ]
+      },
+      "Npc": {
+        "description": "A non-player character with localized dialogue and an optional operation binding.",
+        "type": "object",
+        "properties": {
+          "dialogue": {
+            "description": "Dialogue lines in authored order.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TextSpan"
+              }
+            }
+          },
+          "display_name": {
+            "description": "Nameplate text.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TextSpan"
+            }
+          },
+          "model": {
+            "description": "Permanent ID of a [`Rig`].",
+            "$ref": "#/$defs/ContentId"
+          },
+          "on_interact": {
+            "description": "Registered operation invoked when the player interacts.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "display_name"
+        ]
+      },
+      "ParticleCue": {
+        "description": "A burst of particles at a scene-local position.",
+        "type": "object",
+        "properties": {
+          "count": {
+            "description": "Number of particles to emit, bounded by the signed Java packet field.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 1
+          },
+          "particle": {
+            "description": "Namespaced particle type in the target registry.",
+            "$ref": "#/$defs/Key"
+          },
+          "position": {
+            "description": "Scene-local coordinates in blocks.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "particle",
+          "position",
+          "count"
+        ]
+      },
+      "Rig": {
+        "description": "Shared animated model input. Bone and clip extraction belongs to the model importer.",
+        "type": "object",
+        "properties": {
+          "model": {
+            "description": "Source Blockbench model.",
+            "$ref": "#/$defs/AssetRef"
+          },
+          "textures": {
+            "description": "External textures by model texture variable.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/AssetRef"
+            },
+            "default": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "model"
+        ]
+      },
+      "Rotation": {
+        "description": "How to orient a placed furnishing around its vertical axis.",
+        "oneOf": [
+          {
+            "description": "Always keep the authored orientation.",
+            "type": "string",
+            "const": "fixed"
+          },
+          {
+            "description": "Snap to the closest cardinal direction.",
+            "type": "string",
+            "const": "cardinal"
+          },
+          {
+            "description": "Snap to the nearest sixteenth of a turn.",
+            "type": "string",
+            "const": "sixteen_way"
+          },
+          {
+            "description": "Use the exact placement yaw.",
+            "type": "string",
+            "const": "free"
+          }
+        ]
+      },
+      "Scene": {
+        "description": "A per-viewer timeline. Cues at the same tick run in track order.",
+        "type": "object",
+        "properties": {
+          "cancellation": {
+            "description": "Whether a viewer may request an early exit.",
+            "$ref": "#/$defs/CancellationPolicy"
+          },
+          "duration_ticks": {
+            "description": "Last tick of the timeline, measured from tick zero.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1
+          },
+          "tracks": {
+            "description": "Parallel, ordered tracks.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Track"
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "duration_ticks",
+          "cancellation",
+          "tracks"
+        ]
+      },
+      "SceneActor": {
+        "description": "A scene may animate a live actor type or a standalone rig.",
+        "oneOf": [
+          {
+            "description": "A mob definition.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/ContentId"
+              },
+              "kind": {
+                "type": "string",
+                "const": "mob"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id"
+            ]
+          },
+          {
+            "description": "A non-player character.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/ContentId"
+              },
+              "kind": {
+                "type": "string",
+                "const": "npc"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id"
+            ]
+          },
+          {
+            "description": "A rig without gameplay behavior.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/ContentId"
+              },
+              "kind": {
+                "type": "string",
+                "const": "rig"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id"
+            ]
+          }
+        ]
+      },
+      "Seat": {
+        "description": "One rider position relative to a furnishing.",
+        "type": "object",
+        "properties": {
+          "position": {
+            "description": "Rider anchor.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "yaw": {
+            "description": "Rider orientation relative to the furniture in degrees.",
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "position",
+          "yaw"
+        ]
+      },
+      "Sound": {
+        "description": "A sound event. Its entry key supplies the event name in the pack.",
+        "type": "object",
+        "properties": {
+          "subtitle": {
+            "description": "Translation key displayed when the viewer enables subtitles.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "variants": {
+            "description": "Weighted alternatives, in declaration order.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/SoundVariant"
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "variants"
+        ]
+      },
+      "SoundSource": {
+        "description": "Per-file settings apply only to audio files. Event references remain logical.",
+        "oneOf": [
+          {
+            "description": "A content-addressed OGG recording.",
+            "type": "object",
+            "properties": {
+              "asset": {
+                "description": "Recording to decode in the asset pipeline.",
+                "$ref": "#/$defs/AssetRef"
+              },
+              "attenuation_distance": {
+                "description": "Attenuation distance in blocks, or the target default.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "file"
+              },
+              "preload": {
+                "description": "Request client preloading.",
+                "type": "boolean",
+                "default": false
+              },
+              "stream": {
+                "description": "Stream the recording during playback.",
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "asset"
+            ]
+          },
+          {
+            "description": "Resolve another sound event when this variant is selected.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "event"
+              },
+              "sound": {
+                "description": "Permanent identity of the nested sound.",
+                "$ref": "#/$defs/ContentId"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "sound"
+            ]
+          }
+        ]
+      },
+      "SoundVariant": {
+        "description": "One playable alternative of a sound event.",
+        "type": "object",
+        "properties": {
+          "pitch": {
+            "description": "Positive pitch multiplier.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0
+          },
+          "source": {
+            "description": "Audio asset or another event.",
+            "$ref": "#/$defs/SoundSource"
+          },
+          "volume": {
+            "description": "Positive volume multiplier.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0
+          },
+          "weight": {
+            "description": "Relative selection weight.",
+            "type": "integer",
+            "format": "uint32",
+            "default": 1,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source"
+        ]
+      },
+      "SpawnRule": {
+        "description": "Weighted eligibility rule for natural spawning.",
+        "type": "object",
+        "properties": {
+          "biome": {
+            "description": "Required biome registry key.",
+            "$ref": "#/$defs/Key"
+          },
+          "max_light": {
+            "description": "Highest eligible light level, inclusive.",
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 15,
+            "minimum": 0
+          },
+          "min_light": {
+            "description": "Lowest eligible light level, inclusive.",
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 15,
+            "minimum": 0
+          },
+          "weight": {
+            "description": "Relative frequency among eligible candidates.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "biome",
+          "min_light",
+          "max_light",
+          "weight"
+        ]
+      },
+      "TextSpan": {
+        "description": "A styled run of text. Colors use six hexadecimal RGB digits after `#`.",
+        "type": "object",
+        "properties": {
+          "bold": {
+            "description": "Use a bold face.",
+            "type": "boolean",
+            "default": false
+          },
+          "color": {
+            "description": "Optional RGB foreground.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "font": {
+            "description": "Custom font, or the default client font when absent.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "italic": {
+            "description": "Use an italic face.",
+            "type": "boolean",
+            "default": false
+          },
+          "text": {
+            "description": "Literal text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "translate": {
+            "description": "Localization key, mutually exclusive with `text`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "\\S"
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "properties": {
+              "translate": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "translate"
+            ]
+          }
+        ]
+      },
+      "Tool": {
+        "description": "Mining defaults and ordered exceptions.",
+        "type": "object",
+        "properties": {
+          "damage_per_block": {
+            "description": "Durability spent per mined block.",
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_mining_speed": {
+            "description": "Mining speed when no rule matches.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          },
+          "rules": {
+            "description": "Rules in descending priority.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/ToolRule"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "default_mining_speed",
+          "damage_per_block"
+        ]
+      },
+      "ToolRule": {
+        "description": "Mining behavior for one tag from the block registry.",
+        "type": "object",
+        "properties": {
+          "block_tag": {
+            "description": "Namespaced tag without the leading hash.",
+            "$ref": "#/$defs/Key"
+          },
+          "correct_for_drops": {
+            "description": "Allow harvesting blocks that require the matching tool.",
+            "type": "boolean"
+          },
+          "speed": {
+            "description": "Mining speed for matching blocks.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "block_tag",
+          "speed",
+          "correct_for_drops"
+        ]
+      },
+      "Track": {
+        "description": "Each track has strictly increasing cue times. Use parallel tracks for simultaneous events.",
+        "oneOf": [
+          {
+            "description": "Camera path in scene-local coordinates.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Poses to interpolate between.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "camera"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Animation playback on one actor.",
+            "type": "object",
+            "properties": {
+              "actor": {
+                "description": "Actor definition to instantiate.",
+                "$ref": "#/$defs/SceneActor"
+              },
+              "cues": {
+                "description": "Animation clip names.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue2"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "actor"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "actor",
+              "cues"
+            ]
+          },
+          {
+            "description": "Audio events for this viewer.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Sound definition IDs.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue3"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "sound"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Particle bursts.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Particle parameters and origins.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue4"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "particle"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Localizable text overlays.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Text to display at each tick.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue5"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "text"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          }
+        ]
+      },
+      "UseCooldown": {
+        "description": "Cooldown imposed after using an item.",
+        "type": "object",
+        "properties": {
+          "group": {
+            "description": "Optional group shared by multiple items.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds": {
+            "description": "Positive duration in seconds.",
+            "type": "number",
+            "format": "float",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "seconds"
+        ]
+      }
+    }
+  },
+  "DependencyGraph": {
+    "$id": "urn:atoll:content:v1:DependencyGraph",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "DependencyGraph",
+    "description": "Dependency information for a candidate release.",
+    "type": "object",
+    "properties": {
+      "nodes": {
+        "description": "Outgoing dependencies indexed by source ID, including isolated entries.",
+        "type": "object",
+        "additionalProperties": false,
+        "patternProperties": {
+          "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+            "$ref": "#/$defs/Dependencies"
+          }
+        }
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "nodes"
+    ],
+    "$defs": {
+      "AssetHash": {
+        "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "AssetRef": {
+        "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+        "type": "object",
+        "properties": {
+          "hash": {
+            "description": "Expected digest at this path.",
+            "$ref": "#/$defs/AssetHash"
+          },
+          "path": {
+            "description": "Fully qualified logical name, including any file extension.",
+            "$ref": "#/$defs/Key"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "hash"
+        ]
+      },
+      "ContentId": {
+        "type": "string",
+        "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      },
+      "Dependencies": {
+        "description": "Direct dependencies of one entry.",
+        "type": "object",
+        "properties": {
+          "assets": {
+            "description": "Distinct logical asset bindings.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/AssetRef"
+            },
+            "uniqueItems": true
+          },
+          "references": {
+            "description": "One edge per field, including repeated uses of the same target.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Reference"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "references",
+          "assets"
+        ]
+      },
+      "Key": {
+        "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+        "type": "string",
+        "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$"
+      },
+      "Kind": {
+        "description": "The expected type of a content reference.",
+        "oneOf": [
+          {
+            "description": "A [`Item`] document.",
+            "type": "string",
+            "const": "item"
+          },
+          {
+            "description": "A [`Block`] document.",
+            "type": "string",
+            "const": "block"
+          },
+          {
+            "description": "A [`Furniture`] document.",
+            "type": "string",
+            "const": "furniture"
+          },
+          {
+            "description": "A [`Rig`] document.",
+            "type": "string",
+            "const": "rig"
+          },
+          {
+            "description": "A [`Mob`] document.",
+            "type": "string",
+            "const": "mob"
+          },
+          {
+            "description": "A [`Npc`] document.",
+            "type": "string",
+            "const": "npc"
+          },
+          {
+            "description": "A [`Sound`] document.",
+            "type": "string",
+            "const": "sound"
+          },
+          {
+            "description": "A [`Font`] document.",
+            "type": "string",
+            "const": "font"
+          },
+          {
+            "description": "A [`Hud`] document.",
+            "type": "string",
+            "const": "hud"
+          },
+          {
+            "description": "A [`Menu`] document.",
+            "type": "string",
+            "const": "menu"
+          },
+          {
+            "description": "A [`Scene`] document.",
+            "type": "string",
+            "const": "scene"
+          }
+        ]
+      },
+      "Reference": {
+        "description": "One typed edge, including its original location even when resolution fails.",
+        "type": "object",
+        "properties": {
+          "expected": {
+            "description": "Required target kind.",
+            "$ref": "#/$defs/Kind"
+          },
+          "path": {
+            "description": "JSON Pointer to the ID within the source set.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Permanent target ID as authored.",
+            "$ref": "#/$defs/ContentId"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "target",
+          "expected",
+          "path"
+        ]
+      }
+    }
+  },
+  "Diagnostic": {
+    "$id": "urn:atoll:content:v1:Diagnostic",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Diagnostic",
+    "description": "A validation finding with a location in the input JSON document.",
+    "type": "object",
+    "properties": {
+      "code": {
+        "description": "Machine-readable classification.",
+        "$ref": "#/$defs/DiagnosticCode"
+      },
+      "message": {
+        "description": "Explanation for editors.",
+        "type": "string"
+      },
+      "path": {
+        "description": "RFC 6901 JSON Pointer from the input root.",
+        "type": "string"
+      },
+      "severity": {
+        "description": "Publication impact.",
+        "$ref": "#/$defs/Severity"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "severity",
+      "code",
+      "path",
+      "message"
+    ],
+    "$defs": {
+      "DiagnosticCode": {
+        "description": "Stable machine-readable reason. Match on the code instead of the prose.",
+        "oneOf": [
+          {
+            "description": "Multiple declarations of the same permanent ID.",
+            "type": "string",
+            "const": "duplicate_id"
+          },
+          {
+            "description": "Multiple entries claim the same editable key.",
+            "type": "string",
+            "const": "duplicate_key"
+          },
+          {
+            "description": "A retired ID cannot also be active.",
+            "type": "string",
+            "const": "retired_id"
+          },
+          {
+            "description": "Unsupported definition schema version.",
+            "type": "string",
+            "const": "unsupported_schema"
+          },
+          {
+            "description": "The referenced definition or named glyph is absent.",
+            "type": "string",
+            "const": "unresolved_reference"
+          },
+          {
+            "description": "The target exists but is of the wrong kind.",
+            "type": "string",
+            "const": "wrong_reference_kind"
+          },
+          {
+            "description": "An edge closes a dependency cycle.",
+            "type": "string",
+            "const": "dependency_cycle"
+          },
+          {
+            "description": "No asset is available at the requested logical path.",
+            "type": "string",
+            "const": "missing_asset"
+          },
+          {
+            "description": "The available asset has a different digest.",
+            "type": "string",
+            "const": "asset_mismatch"
+          },
+          {
+            "description": "A field falls outside its allowed domain.",
+            "type": "string",
+            "const": "invalid_range"
+          },
+          {
+            "description": "The selected Java profile cannot represent these settings together.",
+            "type": "string",
+            "const": "unsupported_combination"
+          },
+          {
+            "description": "A prior reservation is inconsistent with the pool or requested family.",
+            "type": "string",
+            "const": "carrier_conflict"
+          },
+          {
+            "description": "No unused slot is available in the requested family.",
+            "type": "string",
+            "const": "carrier_exhausted"
+          }
+        ]
+      },
+      "Severity": {
+        "description": "Whether a finding blocks publication.",
+        "oneOf": [
+          {
+            "description": "Publication cannot proceed.",
+            "type": "string",
+            "const": "error"
+          },
+          {
+            "description": "Informational finding for review.",
+            "type": "string",
+            "const": "warning"
+          }
+        ]
+      }
+    }
+  }
+}

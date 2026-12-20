@@ -1,8 +1,12 @@
 [advisories]
-# Use the default RustSec database without advisory exceptions.
+# Use the default RustSec database. Every exception needs a reason and an exit condition.
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
+ignore = [
+  # Only reached through vendored Pumpkin (pumpkin-macros). Remove once upstream migrates off proc-macro-error2.
+  { id = "RUSTSEC-2026-0173", reason = "transitive via vendored Pumpkin pumpkin-macros; waiting for upstream" },
+]
 
 [licenses]
 include-dev = true
@@ -17,9 +21,13 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    # Permissive data license used by webpki-root-certs (via Pumpkin auth); GPL-compatible.
+    "CDLA-Permissive-2.0",
     "GPL-3.0-only",
     "ISC",
     "MIT",
+    # File-level copyleft, explicitly GPL-compatible (MPL-2.0 section 3.3). Used by colored via Pumpkin.
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
 ]
