@@ -211,6 +211,9 @@ pub async fn run() -> Result<()> {
     let mut engine = Engine::start(config).await.context("starting server")?;
     ready(&engine)?;
     tokio::pin!(signal);
+    // Benchmark hook, off unless the variable is set. It only reads metrics.
+    let stats = std::env::var_os("ATOLL_STATS_FILE").map(PathBuf::from);
+    let mut every = tokio::time::interval(Duration::from_millis(500));
     loop {
         let reconfigure = async {
             #[cfg(unix)]
@@ -229,6 +232,11 @@ pub async fn run() -> Result<()> {
                     tracing::warn!(%error, "Rejected server settings");
                 }
             }
+            _ = every.tick(), if stats.is_some() => {
+                if let Some(path) = &stats {
+                    write_stats(path, &engine.tick_registry().render_prometheus());
+                }
+            }
             result = &mut signal => {
                 info!(grace_seconds = grace.as_secs(), "Draining server");
                 let outcome = engine.drain(grace).await.context("draining server")?;
@@ -240,6 +248,16 @@ pub async fn run() -> Result<()> {
     }
     info!("Server stopped");
     Ok(())
+}
+
+fn write_stats(path: &Path, text: &str) {
+    let staging = path.with_extension("tmp");
+    if fs::write(&staging, text)
+        .and_then(|()| fs::rename(&staging, path))
+        .is_err()
+    {
+        tracing::warn!("Could not write the stats file");
+    }
 }
 
 fn log_auth(config: &EngineConfig) {

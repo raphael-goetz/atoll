@@ -35,6 +35,7 @@ pub(crate) enum Phase {
 struct Input {
     stream: FrameReader<BufReader<OwnedReadHalf>>,
     bytes: Counter,
+    frames: Counter,
     side: Side,
     interval: Instant,
     packets: usize,
@@ -54,6 +55,7 @@ impl Input {
             Phase::Configuration | Phase::Play => self.stream.read().await?,
         };
         self.bytes.increment(self.stream.last_size() as u64);
+        self.frames.increment(1);
         if self.interval.elapsed() >= Duration::from_secs(1) {
             self.interval = Instant::now();
             self.packets = 0;
@@ -78,6 +80,7 @@ impl Input {
 struct Output {
     stream: FrameWriter<OwnedWriteHalf>,
     bytes: Counter,
+    frames: Counter,
 }
 
 impl Output {
@@ -86,6 +89,7 @@ impl Output {
             .await
             .map_err(|_| ProxyError::Timeout)??;
         self.bytes.increment(self.stream.last_size() as u64);
+        self.frames.increment(1);
         Ok(())
     }
 }
@@ -111,6 +115,7 @@ impl Link {
                 stream: FrameReader::new(BufReader::new(reader)),
                 side,
                 bytes: metrics.inbound.clone(),
+                frames: metrics.inbound_packets.clone(),
                 interval: Instant::now(),
                 packets: 0,
                 decoded: 0,
@@ -118,6 +123,7 @@ impl Link {
             output: Output {
                 stream: FrameWriter::new(writer),
                 bytes: metrics.outbound.clone(),
+                frames: metrics.outbound_packets.clone(),
             },
             phase: Phase::Handshake,
         })

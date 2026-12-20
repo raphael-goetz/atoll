@@ -1,7 +1,7 @@
 //! Reviewed render admission, followed by owner-authorized job progress.
 use super::*;
 use atoll_types::Plan;
-use atoll_ui::{ButtonVariant, ControlSize};
+use atoll_ui::{ButtonVariant, ControlSize, Progress, ProgressVariant, StatusPill};
 
 #[derive(Deserialize)]
 struct Job {
@@ -121,38 +121,40 @@ pub(super) fn Status(
         section { class:"ui-stack map-render", aria_label:"Render status",
             div { class:"ui-row",
                 if let Some(data) = &report {
-                    span { "Rendered · {data.tiles.len()} tiles" }
+                    StatusPill { status:atoll_ui::Status::Saved, label:"Rendered · {format_number(data.tiles.len())} tiles" }
                     if !data.diagnostics.is_empty() {
-                        details {
-                            summary { "{data.diagnostics.len()} render notices" }
+                        details { class:"ui-disclosure",
+                            summary { "{format_number(data.diagnostics.len())} render notices" }
                             ul { for diagnostic in &data.diagnostics { li { "{diagnostic.message}" } } }
                         }
                     }
                 } else {
-                    span { "No preview for this revision" }
+                    StatusPill { status:atoll_ui::Status::Unknown, label:"No preview for this revision" }
                 }
                 if job.read().is_some() {
-                    progress { aria_label:"Render progress", max:"100", value:"{progress}" }
-                    span { "{progress}%" }
+                    Progress { label:"Render progress", value:f64::from(progress()), variant:ProgressVariant::Pixel }
                     Button { label:if paused() { "Resume updates" } else { "Pause updates" },
+                        icon:if paused() { Glyph::Play } else { Glyph::Pause },
                         on_press:move |_| { paused.toggle(); if paused() { polling.cancel(); } else { polling.restart(); } } }
                 } else if writable && review.read().is_none() {
                     Button { label:"Render now", size:ControlSize::Small, icon:Glyph::Play,
-                        variant:ButtonVariant::Primary, pending:pending().then(||"Planning".to_string()),
+                        variant:ButtonVariant::Game, pending:pending().then(||"Planning".to_string()),
                         disabled:!session.connected(), on_press:plan }
                 }
                 Button { label:"Refresh preview", size:ControlSize::Small, icon:Glyph::Retry,
                     on_press:move |_| on_refresh.call(()) }
             }
             if let Some(plan) = review() {
-                div { class:"ui-stack",
-                    strong { "Render {selection.branch} at {short(&selection.revision)}?" }
-                    if let Some(cost) = plan.impact.cost { p { {cost} } }
-                    for warning in plan.impact.warnings { p { {warning} } }
-                    div { class:"ui-row",
-                        Button { label:"Start render", variant:ButtonVariant::Primary,
-                            pending:pending().then(||"Starting".to_string()), disabled:!session.connected(), on_press:apply }
-                        Button { label:"Cancel", disabled:pending(), on_press:move |_| review.set(None) }
+                Card { title:"Render {selection.branch} at {short(&selection.revision)}?",
+                    tag:rsx! { Tag { label:"Review render", tone:TagTone::Amber } },
+                    div { class:"ui-stack",
+                        if let Some(cost) = plan.impact.cost { p { {cost} } }
+                        for warning in plan.impact.warnings { p { {warning} } }
+                        div { class:"ui-row",
+                            Button { label:"Start render", variant:ButtonVariant::Primary,
+                                pending:pending().then(||"Starting".to_string()), disabled:!session.connected(), on_press:apply }
+                            Button { label:"Cancel", disabled:pending(), on_press:move |_| review.set(None) }
+                        }
                     }
                 }
             }

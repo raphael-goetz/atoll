@@ -4,7 +4,8 @@
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, ReadState, Select, TextField,
+    Alert, AlertTone, Button, ButtonVariant, Card, Choice, EmptyKind, EmptyState, Glyph, Modal,
+    ModalKind, ReadState, Select, Skeleton, Tag, TagTone, TextField,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -120,22 +121,26 @@ fn Choices(
         .any(|op| op.name == "network.create");
     rsx! {
         match &*list {
-            Directory::Loading => rsx! { p { role: "status", "Loading networks…" } },
+            Directory::Loading => rsx! { p { role: "status", "Loading networks…" } Skeleton {} },
             Directory::Empty => rsx! {
-                p { "No networks yet. Create a network to get started." }
-                if can_create {
-                    Link { to: Route::operations(None, "network.create".into()),
-                        onclick: move |_| {
-                            if let Some(dismiss) = on_dismiss { dismiss.call(()); }
-                        },
-                        "Create a network"
-                    }
-                } else { p { "Ask your operator to create a network or grant access." } }
+                EmptyState { title: "No networks yet", kind: EmptyKind::FirstUse, compact: true, illustration: true,
+                    guidance: if can_create { "Create a network to get started." } else { "Ask your operator to create a network or grant access." },
+                    action: can_create.then(|| rsx! {
+                        Button { label: "Create a network", variant: ButtonVariant::Game,
+                            href: Route::operations(None, "network.create".into()).to_string(), shell_link: true,
+                            on_press: move |_| {
+                                if let Some(dismiss) = on_dismiss { dismiss.call(()); }
+                            },
+                        }
+                    })
+                }
             },
-            Directory::Failed { message } => rsx! { p { role: "status", "{message}" } },
+            Directory::Failed { message } => rsx! {
+                Alert { title: "Network list unavailable", body: message.clone(), tone: AlertTone::Warning }
+            },
             Directory::Ready(items) | Directory::Stale { data: items, .. } => rsx! {
                 if let Directory::Stale { last_updated, .. } = &*list {
-                    p { role: "status", "Network list may be out of date. Last updated {last_updated}." }
+                    Alert { tone: AlertTone::Warning, title: "Network list may be out of date.", body: "Last updated {last_updated}." }
                 }
                 Select { id, label: "Network",
                     value: session.network.filter(|id| items.iter().any(|n| n.id == *id))
@@ -162,15 +167,18 @@ pub(super) fn Required(operation: String) -> Element {
     let nav = use_navigator();
     let route = use_route::<Route>();
     rsx! {
-        section { class: "ui-stack", aria_label: "Network required",
-            h2 { "Choose a network" }
-            p { code { "{operation}" } " works within one network. Choose where to run it." }
-            Choices { id: "required-network", on_select: move |id| {
-                nav.push(route.with_network(Some(id)));
-            } }
-            if matches!(*session.networks.read(), Directory::Failed { .. }) {
-                div { class: "ui-row",
-                    Button { label: "Enter network ID", on_press: session.switch_network }
+        section { aria_label: "Network required",
+            Card { title: "Choose a network", tag: rsx! { Tag { label: "Network required", tone: TagTone::Blue } },
+                div { class: "ui-stack",
+                    p { code { "{operation}" } " works within one network. Choose where to run it." }
+                    Choices { id: "required-network", on_select: move |id| {
+                        nav.push(route.with_network(Some(id)));
+                    } }
+                    if matches!(*session.networks.read(), Directory::Failed { .. }) {
+                        div { class: "ui-row",
+                            Button { label: "Enter network ID", variant: ButtonVariant::Primary, on_press: session.switch_network }
+                        }
+                    }
                 }
             }
         }
@@ -193,7 +201,7 @@ pub(super) fn Picker(
             div { class: "ui-stack",
                 p { "Switching reloads permissions and clears any draft or review." }
                 Choices { id: "switch-network", on_dismiss, on_select: move |id| on_select.call(Some(id)) }
-                details {
+                details { class: "ui-disclosure",
                     summary { "Enter a network ID" }
                     form { class: "ui-stack", method: "post", onsubmit: move |event| {
                         event.prevent_default();

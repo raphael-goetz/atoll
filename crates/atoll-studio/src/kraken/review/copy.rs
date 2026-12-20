@@ -207,7 +207,7 @@ pub(super) fn CopyProposal(draft: Value, changes: Vec<Value>) -> Element {
                 p { "The copy is incomplete. Check the saved entries before continuing." }
                 Button { label: "Open partial copy", on_press: move |_| cms.go(View::Review { draft: partial() }) }
             }
-            if !error.read().is_empty() { p { class: "k-error", role: "alert", "{error}" } }
+            if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
         }
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{Item, Rarity as ItemRarity, RichText, rich_text::Kind};
-use atoll_ui::{Badge, Button, Choice, Rarity, Select, TextField, TextKind};
+use atoll_ui::{Badge, Button, Choice, Rarity, Select, StructuredView, TextField, TextKind};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -87,7 +87,7 @@ fn rendered(result: &Value) -> Element {
         data
     };
     rsx! {
-        div { class: "kr-preview", "data-kind": kind,
+        div { class: "ui-page kr-preview", "data-kind": kind,
             match kind {
                 "message" => line(data),
                 "sidebar" if data.is_null() => rsx! { "Hidden for this viewer" },
@@ -102,7 +102,7 @@ fn rendered(result: &Value) -> Element {
                 },
                 "server_list" | "motd" => rsx! {
                     if kind == "server_list" {
-                        div { class: "k-row",
+                        div { class: "ui-row",
                             {line(&data["version"])}
                             if let Some(players) = data["players"].as_object() {
                                 span { {format!("{} / {}", players["online"], players["max"])} }
@@ -114,7 +114,7 @@ fn rendered(result: &Value) -> Element {
                 _ => rsx! { "No preview for this presentation." },
             }
         }
-        div { class: "k-row k-muted",
+        div { class: "ui-row ui-field-help",
             if let Some(ticks) = motd["refresh_ticks"].as_u64() { span { "Refresh every {ticks} ticks" } }
             if let Some(order) = data["sort_index"].as_u64() { span { "Sort index {order}" } }
             if let Some(path) = data.pointer("/icon/path").and_then(Value::as_str) { span { "Icon · {path}" } }
@@ -139,17 +139,17 @@ fn tooltip(item: &Item, locale: &str) -> Element {
         ItemRarity::Epic => Rarity::Epic,
     });
     rsx! {
-        div { class: "kr-preview", "data-kind": "item",
+        div { class: "ui-page kr-preview", "data-kind": "item",
             {runs(name)}
             for row in lore { {runs(row)} }
         }
-        div { class: "k-row",
+        div { class: "ui-row",
             if let Some(rarity) = rarity { Badge { label: "{rarity:?}", rarity } }
             code { "{item.material}" }
             if let Some(count) = item.components.max_stack_size { span { "Stack limit {count}" } }
         }
         if let Some(fallback) = &item.fallback {
-            p { class: "k-muted", "Without the pack · {fallback.label} ({fallback.material})" }
+            p { class: "ui-field-help", "Without the pack · {fallback.label} ({fallback.material})" }
         }
     }
 }
@@ -236,7 +236,7 @@ fn SampleEditor(signature: Signature, mut applied: Signal<Value>) -> Element {
     let mut samples = use_signal(|| examples(&signature));
     let values = bindings(&signature, &samples.read());
     rsx! {
-        details {
+        details { class: "ui-disclosure",
             summary { "Sample bindings" }
             div { class: "k-grid",
                 for (name, kind) in signature {
@@ -255,7 +255,7 @@ fn SampleEditor(signature: Signature, mut applied: Signal<Value>) -> Element {
                     }
                 }
             }
-            if let Err(message) = &values { p { class: "k-error", role: "alert", "{message}" } }
+            if let Err(message) = &values { p { class: "ui-field-error", role: "alert", "{message}" } }
             Button { label: "Update previews", disabled: values.is_err(),
                 on_press: move |_| if let Ok(values) = &values { applied.set(values.clone()); } }
         }
@@ -280,7 +280,7 @@ fn LocalePreview(draft: String, id: String, locale: String, samples: Signal<Valu
     match &*result.read() {
         Some(Ok(preview)) => rendered(preview),
         Some(Err(error)) => rsx! {
-            p { class: "k-error", role: "alert", "{diagnostic(error)}" }
+            p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
             Button { label: "Retry preview", on_press: move |_| result.restart() }
         },
         None => rsx! {},
@@ -297,7 +297,9 @@ fn Locales(draft: String, id: String, entry: Value, signature: Signature) -> Ele
     let item = if entry["schema"] == "atoll.item" {
         match serde_json::from_value::<Item>(payload.clone()) {
             Ok(item) => Some(item),
-            Err(_) => return rsx! { p { class: "k-error", "Cannot read this item definition." } },
+            Err(_) => {
+                return rsx! { p { class: "ui-field-error", "Cannot read this item definition." } };
+            }
         }
     } else {
         None
@@ -321,7 +323,7 @@ fn Locales(draft: String, id: String, entry: Value, signature: Signature) -> Ele
     compare.insert(0, Choice::new("", "One locale"));
     rsx! {
         div { class: "k-stack",
-            div { class: "k-row", strong { "{key}" } Badge { label: text(&entry, "schema") } }
+            div { class: "ui-row", strong { "{key}" } Badge { label: text(&entry, "schema") } }
             if !signature.is_empty() { SampleEditor { signature, applied: samples } }
             div { class: "k-grid",
                 Select { id: "kr-locale", label: "Language", options, value: selected.clone(), on_select: move |v| first.set(v) }
@@ -391,12 +393,12 @@ pub(in crate::kraken) fn Preview(draft: String, id: String) -> Element {
                 rsx! { Locales { draft, id, entry: entry.clone(), signature: signature.clone() } }
             }
             _ => rsx! {
-                h4 { {text(entry, "key")} }
-                pre { class: "kr-preview", {format!("{:#}", entry["payload"])} }
+                StructuredView { id: "kr-preview-payload", label: text(entry, "key"),
+                    value: entry["payload"].clone(), initially_expanded: true }
             },
         },
         Some(Err(message)) => rsx! {
-            p { class: "k-error", role: "alert", "{message}" }
+            p { class: "ui-field-error", role: "alert", "{message}" }
             Button { label: "Retry entry", on_press: move |_| result.restart() }
         },
         None => rsx! { p { role: "status", "Loading saved preview…" } },

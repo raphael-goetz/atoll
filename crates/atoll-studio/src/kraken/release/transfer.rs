@@ -74,9 +74,10 @@ pub(super) fn Transfer(env: Environment, history: Vec<Deployment>) -> Element {
         .collect::<Vec<_>>();
     rsx! {
         div { class: "k-stack",
-            div { class: "k-row",
-                Button { label: "Promote", pressed: !restore(), on_press: move |_| restore.set(false) }
-                Button { label: "Restore", pressed: restore(), on_press: move |_| restore.set(true) }
+            atoll_ui::SegmentedControl { id: "kr-transfer", label: "Release action",
+                options: vec![Choice::new("promote", "Promote"), Choice::new("restore", "Restore")],
+                selected: if restore() { "restore" } else { "promote" },
+                on_select: move |name| restore.set(name == "restore")
             }
             if let Some(release) = release {
                 Select { id: "kraken-source", label: "Retained release", value: release.release_id.clone(),
@@ -123,7 +124,7 @@ fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
         }
         Some(Err(error)) => {
             return rsx! {
-                p { role: "alert", class: "k-error", "{error.message}" }
+                p { role: "alert", class: "ui-field-error", "{error.message}" }
                 Button { label: "Retry manifest", on_press: move |_| load.restart() }
             };
         }
@@ -139,7 +140,7 @@ fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
         div { class: "k-stack",
             p { "Source · {env.name} · " code { "{manifest.release}" } }
             p { "Snapshot " code { "{manifest.digest}" } }
-            details {
+            details { class: "ui-disclosure",
                 summary { "Pinned entries and artifacts" }
                 div { class: "ui-stack",
                     p { "Built with {build.compiler} for {build.target}" }
@@ -158,7 +159,7 @@ fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
                     on_press: move |_| partial.toggle() }
                 if partial() {
                     p { "Choose pins to copy. Other entries keep their current revisions." }
-                    div { class: "k-row", role: "group", aria_label: "Entries to restore",
+                    div { class: "ui-row", role: "group", aria_label: "Entries to restore",
                         for (id, pin) in &manifest.content {
                             Button { key: "{id}", label: "{pin.key} · r{pin.revision}", pressed: entries.read().contains(id),
                                 on_press: {
@@ -173,7 +174,7 @@ fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
                     }
                 }
                 if partial() && entries.read().is_empty() {
-                    p { class: "k-muted", "Select at least one entry." }
+                    p { class: "ui-field-help", "Select at least one entry." }
                 } else {
                     Confirm { target: env.clone(),
                         action: Action::Restore { release: release.release_id, digest: release.digest,
@@ -224,7 +225,7 @@ fn Destination(
         Some(Ok(target)) => target,
         Some(Err(error)) => {
             return rsx! {
-                p { role: "alert", class: "k-error", "{error.message}" }
+                p { role: "alert", class: "ui-field-error", "{error.message}" }
                 Button { label: "Retry destination", on_press: move |_| load.restart() }
             };
         }
@@ -244,9 +245,9 @@ fn Destination(
                 {destination.summary()}
             }
             if target != destination.settings.target {
-                p { class: "k-error", role: "alert", "This snapshot requires the {target} runtime." }
+                p { class: "ui-field-error", role: "alert", "This snapshot requires the {target} runtime." }
             } else if !missing.is_empty() {
-                p { class: "k-error", role: "alert", "Missing capabilities · " {missing.join(", ")} }
+                p { class: "ui-field-error", role: "alert", "Missing capabilities · " {missing.join(", ")} }
             } else {
                 Confirm { target: destination.clone(),
                     action: Action::Promote { release: release.release_id, digest: release.digest },

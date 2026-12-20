@@ -614,7 +614,7 @@ pub(crate) const CSS: &str = r#"
 .ui-data-focus .ui-stat .ui-stretched,.ui-data-focus .ui-plot {
     outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)
 }
-.ui-stat h3,.ui-sample-axis,.ui-chart-data summary {
+.ui-stat h3,.ui-sample-axis,.ui-chart-data summary,.ui-disclosure > summary {
     margin:0; color:var(--muted); font:var(--type-label);
     letter-spacing:var(--tracking-label); text-transform:uppercase; font-variant-numeric:tabular-nums
 }
@@ -694,7 +694,7 @@ pub(crate) const CSS: &str = r#"
     background:var(--raised); border:var(--stroke-hairline) solid var(--edge); padding:var(--space-2); color:var(--text);
     font:var(--type-code); letter-spacing:var(--tracking-code); font-variant-numeric:tabular-nums
 }
-.ui-chart-data summary {cursor:pointer; color:var(--accent); inline-size:fit-content; max-inline-size:100%; padding-block:var(--space-1h)}
+.ui-chart-data summary,.ui-disclosure > summary {cursor:pointer; color:var(--accent); inline-size:fit-content; max-inline-size:100%; padding-block:var(--space-1h)}
 .ui-samples {white-space:nowrap}
 .ui-samples caption {text-align:start; padding:var(--space-2); white-space:normal}
 .ui-samples :is(th,td):not(:first-child) {text-align:end}
@@ -848,6 +848,7 @@ mod tests {
             ".ui-plot-cursor",
             ".ui-chart-readout",
             ".ui-chart-data summary",
+            ".ui-disclosure > summary {cursor:pointer; color:var(--accent)",
             ".ui-samples {",
             ".ui-samples caption",
             ".ui-samples :is(th,td):not(:first-child)",

@@ -179,6 +179,18 @@ impl TickMetrics {
     }
 }
 
+/// Fine geometric buckets (20 percent steps from 20 microseconds to about two
+/// seconds) for tick percentiles. The coarse latency buckets cannot resolve
+/// sub-millisecond ticks.
+const TICK_BUCKETS_SECONDS: &[f64] = &[
+    2e-05, 2.4e-05, 2.88e-05, 3.46e-05, 4.15e-05, 4.98e-05, 5.97e-05, 7.17e-05, 8.6e-05, 0.000103,
+    0.000124, 0.000149, 0.000178, 0.000214, 0.000257, 0.000308, 0.00037, 0.000444, 0.000532,
+    0.000639, 0.000767, 0.00092, 0.0011, 0.00132, 0.00159, 0.00191, 0.00229, 0.00275, 0.0033,
+    0.00396, 0.00475, 0.0057, 0.00684, 0.0082, 0.00984, 0.0118, 0.0142, 0.017, 0.0204, 0.0245,
+    0.0294, 0.0353, 0.0423, 0.0508, 0.061, 0.0731, 0.0878, 0.105, 0.126, 0.152, 0.182, 0.218,
+    0.262, 0.315, 0.377, 0.453, 0.543, 0.652, 0.783, 0.939, 1.13, 1.35, 1.62, 1.95,
+];
+
 pub(crate) struct Ticks {
     commands: CommandQueue,
     latest: Arc<Mutex<TickWindow>>,
@@ -193,6 +205,9 @@ impl Ticks {
         let setup = |error| EngineError::Setup(Box::new(error));
         let rejected = registry
             .counter("atoll_tick_queue_full_total")
+            .map_err(setup)?;
+        let work = registry
+            .histogram("atoll_tick_work_seconds", TICK_BUCKETS_SECONDS)
             .map_err(setup)?;
         let mut latency = |name| {
             registry
@@ -224,6 +239,7 @@ impl Ticks {
             );
             for (histogram, duration) in [
                 (&total, tick.duration),
+                (&work, tick.duration),
                 (&commands, tick.command_duration),
                 (&content, tick.content_duration),
                 (&simulation, tick.simulation_duration),

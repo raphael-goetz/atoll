@@ -49,7 +49,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ⬜ |
 | 28 | Dev distro | Hot reload of content and games, debug overlays, profiler endpoints | 23 | ⬜ |
 | 29 | World instancing | Copy-on-write instances from immutable map snapshots; a small map resets in under a second | 22 | ⬜ |
-| 30 | Benchmarks | Reproducible RAM, CPU and tick benchmarks per distro with bots; results committed; nightly regression gate | 24–27 | ⬜ |
+| 30 | Benchmarks | Reproducible RAM, CPU and tick benchmarks per distro with bots; results committed; nightly regression gate | 24–27 | 🔄 |
 
 ## Phase 4: Content I, packs, items, blocks, UI (M4 "custom content in game")
 

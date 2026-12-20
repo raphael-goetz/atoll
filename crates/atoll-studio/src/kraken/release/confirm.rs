@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use atoll_types::Plan;
-use atoll_ui::{Modal, ModalKind};
+use atoll_ui::{Modal, ModalKind, Stepper};
 
 use super::*;
 
@@ -36,6 +36,19 @@ pub(super) enum Action {
 }
 
 impl Action {
+    fn steps(&self, confirming: bool) -> Element {
+        let (label, source, finish) = match self {
+            Self::Publish { .. } => ("Publication", "Approved draft", "Publish"),
+            Self::Promote { .. } => ("Promotion", "Source release", "Submit promotion"),
+            Self::Restore { .. } => ("Restore", "Source release", "Submit restore"),
+            Self::Schedule { .. } | Self::Finish { .. } => return rsx! {},
+        };
+        rsx! {
+            Stepper { label, current: if confirming { 2 } else { 1 },
+                steps: vec![source.into(), self.review_label().into(), finish.into()] }
+        }
+    }
+
     fn operation(&self) -> &'static str {
         match self {
             Self::Publish { .. } => "release.publish",
@@ -259,13 +272,13 @@ impl Request {
                 p { "Snapshot " code { {summary["digest"].as_str().unwrap_or_default()} } }
             }
             if let Some(ids) = changes["retirements"].as_array().filter(|v| !v.is_empty()) {
-                p { class: "k-error", "Permanently retire {ids.len()} identities" }
+                p { class: "ui-field-error", "Permanently retire {ids.len()} identities" }
                 for id in ids { code { {id.as_str().unwrap_or_default()} } }
             }
             for warning in &plan.impact.warnings { p { "{warning}" } }
             for recovery in &plan.impact.recovery { p { "{recovery}" } }
             for grant in &plan.impact.approvals { p { "Requires confirmation with " code { "{grant}" } } }
-            p { class: "k-muted", "Plan expires {plan.expires_at}" }
+            p { class: "ui-field-help", "Plan expires {plan.expires_at}" }
             code { "{plan.digest}" }
         }
     }
@@ -362,10 +375,12 @@ pub(super) fn Confirm(
         });
     };
     let trigger = request.action.review_label();
+    let steps = request.action.steps(false);
     let dialog = review().filter(|r| r.serial == serial()).map(|open| {
         let changed = !open.current(&request, serial()) || invalid();
         let label = open.request.action.label(&open.request.target.name);
         let effects = open.request.effects(&open.plan);
+        let confirmation = open.request.action.steps(true);
         let destructive = open.plan.impact.changes["retirements"].as_array().is_some_and(|ids| !ids.is_empty());
         let apply = move |_| {
             if !open.current(&request, serial()) {
@@ -412,14 +427,16 @@ pub(super) fn Confirm(
                         on_press: apply }
                 },
                 div { class: "ui-stack",
+                    {confirmation}
                     StatusPill { status: if connected { Status::Healthy } else { Status::Offline },
                         label: if connected { "Connected" } else { "Reconnect before confirming" } }
                     {effects}
+                    if pending() { Progress { label: "Applying…" } }
                     if !allowed {
-                        p { role: "alert", class: "k-error", "Publishing access is no longer available." }
+                        p { role: "alert", class: "ui-field-error", "Publishing access is no longer available." }
                     }
                     if !error.read().is_empty() {
-                        p { role: "alert", class: "k-error", "{error}" }
+                        p { role: "alert", class: "ui-field-error", "{error}" }
                     }
                     if changed {
                         p { role: "alert", "This review is no longer current. Close and refresh releases." }
@@ -431,19 +448,23 @@ pub(super) fn Confirm(
     // Keep the invoker mounted throughout review for native dialog focus return.
     rsx! {
         div { class: "ui-stack",
-            div { class: "k-row",
+            {steps}
+            div { class: "ui-row",
                 Button { label: trigger, disabled: !allowed || !connected,
                     variant: if primary { ButtonVariant::Primary } else { ButtonVariant::Neutral },
                     pending: pending().then(|| "Checking…".to_owned()), on_press: begin }
             }
+            if pending() && dialog.is_none() {
+                Progress { label: "Checking…" }
+            }
             if let Some(dialog) = dialog {
                 {dialog}
             } else if !allowed {
-                p { class: "k-muted", "Publishing access is required." }
+                p { class: "ui-field-help", "Publishing access is required." }
             } else if !connected {
-                p { class: "k-muted", "Reconnect to review this change." }
+                p { class: "ui-field-help", "Reconnect to review this change." }
             } else if !error.read().is_empty() {
-                p { role: "alert", class: "k-error", "{error}" }
+                p { role: "alert", class: "ui-field-error", "{error}" }
             }
         }
     }

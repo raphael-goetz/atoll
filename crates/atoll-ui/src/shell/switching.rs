@@ -257,6 +257,17 @@ pub(crate) fn SwitchingGallery() -> Element {
                     initially_open: vec!["status".into(), "queue".into(), "changes".into()] }
             }
         }
+        h3 { "Disclosure" }
+        div { class: "ui-switch-examples",
+            details { class: "ui-disclosure",
+                summary { "Pinned entries" }
+                p { "Three entries and two artifacts are pinned to this release." }
+            }
+            details { class: "ui-disclosure", open: true,
+                summary { "Camera steps" }
+                p { "Zoom moves in 25% steps. Home fits the map." }
+            }
+        }
         h3 { "View switching and header states" }
         div { class: "ui-switch-examples",
             for (state, caption) in [("default", "Default"), ("hover","Hover"), ("focus","Keyboard focus"), ("active","Pressed")] {

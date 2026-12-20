@@ -8,7 +8,10 @@ use tokio::{
     sync::Semaphore,
 };
 
-use crate::{WireError, read_varint};
+use crate::{
+    WireError, read_varint,
+    stats::{self, add},
+};
 
 /// Write one packet, including its ID, without flushing the stream.
 ///
@@ -84,6 +87,8 @@ fn unpack(frame: Vec<u8>, threshold: Option<usize>) -> Result<Vec<u8>, WireError
         return Err(WireError::Invalid("zlib stream length mismatch"));
     }
     packet.truncate(declared as usize);
+    add(&stats::DECOMPRESSIONS, 1);
+    add(&stats::DECOMPRESS_OUT_BYTES, declared as usize);
     Ok(packet)
 }
 
@@ -169,6 +174,11 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         let mut frame = vec![0; length];
         self.stream.read_exact(&mut frame).await?;
         self.last_size = used + length;
+        add(&stats::FRAMES_READ, 1);
+        add(&stats::WIRE_BYTES_READ, used + length);
+        if self.cipher.is_some() {
+            add(&stats::DECRYPTED_BYTES, used + length);
+        }
         let threshold = self.threshold;
         let mut cipher = self.cipher.take();
         let large = length > INLINE_BYTES;
@@ -246,6 +256,7 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
             return Err(WireError::Invalid("missing packet ID"));
         }
         let threshold = self.threshold;
+        let packet_len = packet.len();
         let mut cipher = self.cipher.take();
         let offload = (packet.len() > INLINE_BYTES && cipher.is_some())
             || threshold.is_some_and(|t| packet.len() >= t);
@@ -271,14 +282,25 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
             }
             Ok((cipher, frame, encoder))
         };
+        let compressed = threshold.is_some_and(|t| packet_len >= t);
         let (cipher, frame, encoder) = if offload {
             worker(encode).await?
         } else {
             encode()?
         };
+        if compressed {
+            add(&stats::COMPRESSIONS, 1);
+            add(&stats::COMPRESS_IN_BYTES, packet_len);
+        }
+        if cipher.is_some() {
+            add(&stats::ENCRYPTED_BYTES, frame.len());
+        }
         self.cipher = cipher;
+        add(&stats::SOCKET_WRITES, 1);
         self.stream.write_all(&frame).await?;
         self.last_size = frame.len();
+        add(&stats::FRAMES_WRITTEN, 1);
+        add(&stats::WIRE_BYTES_WRITTEN, frame.len());
         if reuse {
             self.encoder = Some(encoder);
         }

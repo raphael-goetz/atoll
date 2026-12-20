@@ -8,6 +8,8 @@ use crate::ProxyError;
 pub(crate) struct Traffic {
     pub(crate) inbound: Counter,
     pub(crate) outbound: Counter,
+    pub(crate) inbound_packets: Counter,
+    pub(crate) outbound_packets: Counter,
 }
 
 pub(crate) struct Metrics {
@@ -68,10 +70,14 @@ impl Metrics {
             client: Traffic {
                 inbound: registry.counter("atoll_proxy_client_bytes_in_total")?,
                 outbound: registry.counter("atoll_proxy_client_bytes_out_total")?,
+                inbound_packets: registry.counter("atoll_proxy_client_packets_in_total")?,
+                outbound_packets: registry.counter("atoll_proxy_client_packets_out_total")?,
             },
             backend: Traffic {
                 inbound: registry.counter("atoll_proxy_backend_bytes_in_total")?,
                 outbound: registry.counter("atoll_proxy_backend_bytes_out_total")?,
+                inbound_packets: registry.counter("atoll_proxy_backend_packets_in_total")?,
+                outbound_packets: registry.counter("atoll_proxy_backend_packets_out_total")?,
             },
             connections: registry.counter("atoll_proxy_connections_total")?,
             logins: registry.counter("atoll_proxy_logins_total")?,

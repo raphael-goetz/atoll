@@ -13,8 +13,8 @@ use atoll_types::InstanceId;
 use serde::Serialize;
 
 use crate::{
-    Config, Error,
-    monitor::{self, Launch, Status},
+    Config, Error, Orphan,
+    monitor::{self, Launch, Status, Survivor},
 };
 
 type Key = (InstanceId, u64);
@@ -25,6 +25,7 @@ pub(super) struct Stopping {
     pub saving: bool,
     pub exit: Option<String>,
     pub outcome: Option<atoll_control::RuntimeOutcome>,
+    pub orphan: Option<Survivor>,
 }
 
 pub(super) struct Processes {
@@ -318,6 +319,7 @@ impl Processes {
             saving: s.saving,
             exit: s.exit,
             outcome: s.runtime.and_then(|r| r.outcome),
+            orphan: s.orphan,
         }))
     }
 
@@ -345,4 +347,43 @@ impl Processes {
         }
         Ok(self.retiring)
     }
+}
+
+/// Find generations under an environment root whose server outlived its
+/// monitor. Unlike the agent's reads, this never records an exit.
+pub(super) fn orphans(root: &Path) -> io::Result<Vec<Orphan>> {
+    let mut found = Vec::new();
+    let instances = match fs::read_dir(root.join("instances")) {
+        Ok(instances) => instances,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(e) => return Err(e),
+    };
+    for instance in instances {
+        let instance = instance?;
+        let Ok(id) = instance.file_name().to_string_lossy().parse::<InstanceId>() else {
+            continue;
+        };
+        if !instance.file_type()?.is_dir() {
+            continue;
+        }
+        for child in fs::read_dir(instance.path())? {
+            let child = child?;
+            let Ok(generation) = child.file_name().to_string_lossy().parse::<u64>() else {
+                continue;
+            };
+            let directory = child.path();
+            if child.file_type()?.is_dir()
+                && let Some(survivor) = monitor::orphan(&directory)?
+            {
+                found.push(Orphan {
+                    instance: id,
+                    generation,
+                    pid: survivor.pid,
+                    suspended: survivor.suspended,
+                    directory,
+                });
+            }
+        }
+    }
+    Ok(found)
 }

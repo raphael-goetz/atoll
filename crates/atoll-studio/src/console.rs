@@ -6,8 +6,10 @@ mod schema;
 use atoll_client::Client;
 use atoll_types::{ErrorCode, Impact, OperationDescriptor, Risk};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Card, Choice, EmptyKind, EmptyState, Modal, ModalKind, ReadState,
-    Scope, Select, Skeleton, Status, StatusPill, WriteState,
+    Alert, AlertTone, Button, ButtonVariant, Choice, CodeBlock, CodePane, ControlSize, EmptyKind,
+    EmptyState, Glyph, KeyValue, Modal, ModalKind, PaneFrame, PaneSplit, RadioGroup, ReadState,
+    Scope, SearchField, Select, Skeleton, Status, StatusPill, Tag, TagTone, Toolbar, ToolbarAction,
+    ToolbarPriority, WriteState, format_number,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -15,12 +17,19 @@ use serde_json::Value;
 use run::{Action, Run};
 use schema::Control;
 
-// Session changes have dedicated controls. Account creation is never exposed in Studio.
+// Session changes have dedicated controls. Account creation is never exposed
+// in Studio. The overview names these where its total exceeds the catalog.
+pub(crate) fn unlisted(name: &str) -> Option<&'static str> {
+    match name {
+        "auth.login" => Some("sign-in"),
+        "auth.logout" => Some("sign-out"),
+        "account.create" => Some("account creation"),
+        _ => None,
+    }
+}
+
 pub(crate) fn available(op: &OperationDescriptor) -> bool {
-    !matches!(
-        op.name.as_str(),
-        "auth.login" | "auth.logout" | "account.create"
-    )
+    unlisted(&op.name).is_none()
 }
 
 // Player grants are omitted from unscoped discovery. These public operation
@@ -72,35 +81,83 @@ pub(crate) fn Console(
     let current = ops
         .iter()
         .find(|op| !needs_network && op.name == selected && available(op));
-    let mut choices = choices;
-    if current.is_none() {
-        choices.insert(0, Choice::new("", "Choose an operation"));
+    rsx! {
+        div { class: "studio-console",
+            div { class: "studio-console-layout",
+                if !choices.is_empty() {
+                    Catalog { choices, scoped, current: current.map(|op| op.name.clone()), on_select }
+                }
+                // A keyed fragment drops the old draft, pending tasks and approval together.
+                for op in current.into_iter() {
+                    Operation { key: "{network}/{environment}/{selected}/{op.version}",
+                        catalog, client, scope: Scope { network: network.clone(), environment: environment.clone(), target: selected.clone() },
+                        connected, on_expired, on_applied }
+                }
+                if needs_network {
+                    crate::networks::Required { operation: selected.clone() }
+                } else if current.is_none() {
+                    EmptyState { kind: EmptyKind::MissingAccess, title: "Operation not found",
+                        guidance: "The operation {selected} isn’t available in this scope. Check the name or choose an operation you can run." }
+                }
+            }
+        }
     }
+}
+
+// Filtering is local to the list. It never changes the active operation or its draft.
+#[component]
+fn Catalog(
+    mut choices: Vec<Choice>,
+    scoped: bool,
+    current: Option<String>,
+    on_select: EventHandler<String>,
+) -> Element {
+    let mut filter = use_signal(String::new);
+    let query = filter.read().trim().to_lowercase();
+    let matches: Vec<_> = choices
+        .iter()
+        .filter(|item| item.label.to_lowercase().contains(&query))
+        .cloned()
+        .collect();
+    let count = format_number(matches.len());
     let hint = if scoped {
         "Showing permitted operations for this network."
     } else {
         "Showing installation-wide operations. Select a network for player operations."
     };
+    if current.is_none() {
+        choices.insert(0, Choice::new("", "Choose an operation"));
+    }
+    let value = current.unwrap_or_default();
     rsx! {
-        div { class: "ui-stack",
-            if choices.len() > 1 || current.is_some() {
-                Select { id: "operation", label: "Operation", options: choices, hint,
-                    value: if current.is_some() { selected.clone() } else { String::new() }, on_select }
+        div { class: "studio-catalog",
+            PaneFrame { title: "Catalog", label: "Operation catalog",
+                div { class: "ui-stack studio-console-body",
+                    SearchField { id: "filter-operations", label: "Filter operations", hint,
+                        value: filter(), on_edit: move |term| filter.set(term) }
+                    if matches.is_empty() {
+                        p { role: "status", "No matching operations." }
+                    } else {
+                        div { class: "studio-operation-list",
+                            RadioGroup { id: "operation-list", label: "Console operations · {count}",
+                                options: matches, size: ControlSize::Small, value: value.clone(), on_select }
+                        }
+                    }
+                }
             }
-            // A keyed fragment drops the old draft, pending tasks and approval together.
-            for op in current.into_iter() {
-                Operation { key: "{network}/{environment}/{selected}/{op.version}",
-                    catalog, client, scope: Scope { network: network.clone(), environment: environment.clone(), target: selected.clone() },
-                    connected, on_expired, on_applied }
-            }
-            if needs_network {
-                crate::networks::Required { operation: selected.clone() }
-            } else if current.is_none() {
-                EmptyState { kind: EmptyKind::MissingAccess, title: "Operation not found",
-                    guidance: "The operation {selected} isn’t available in this scope. Check the name or choose an operation you can run." }
-            }
+            Select { id: "operation", label: "Operation", options: choices, hint, value, on_select }
         }
     }
+}
+
+fn risk_tag(risk: Risk) -> Element {
+    let tone = match risk {
+        Risk::Read => TagTone::Blue,
+        Risk::Write => TagTone::Amber,
+        Risk::Destructive => TagTone::Red,
+        Risk::Production => TagTone::Pink,
+    };
+    rsx! { Tag { label: format!("{risk:?}"), tone } }
 }
 
 #[component]
@@ -172,6 +229,7 @@ fn Operation(
             }
         }));
     }
+    let mut schema_open = use_signal(|| false);
     let Some(op) = op else {
         return rsx! {};
     };
@@ -179,15 +237,34 @@ fn Operation(
     let read = op.risk == Risk::Read;
     let primary = if read { Action::Read } else { Action::Plan };
     let pending = state.pending == Some(primary);
-    let risk = format!("{:?}", op.risk);
     let description = &op.description;
-    rsx! {
-        div { class: "studio-console",
-            Card { title: op.summary.clone(), action: rsx! { Badge { label: risk } },
+    let schema = ToolbarAction::new("Input schema", ToolbarPriority::Primary, move || {
+        schema_open.toggle();
+    })
+    .controls("operation-schema")
+    .pressed(schema_open());
+    let inputs = rsx! {
+        PaneFrame { title: "Inputs", label: "Inputs for {op.name}", actions: risk_tag(op.risk),
+            commands: vec![schema],
+            div { class: "ui-stack studio-console-body",
+                div { class: "ui-row",
+                    code { "{op.name}" }
+                    span { class: "ui-caption", "Version {op.version}" }
+                }
+                h4 { "{op.summary}" }
+                if !description.is_empty() && description != &op.summary { p { "{description}" } }
+                div { class: "ui-row",
+                    span { class: "ui-caption", "Requires" }
+                    code { "{op.capability}" }
+                }
+                div { id: "operation-schema", hidden: !schema_open(),
+                    if schema_open() {
+                        CodeBlock { filename: "Input schema", language: "JSON", code: format!("{:#}", op.input_schema) }
+                    }
+                }
                 form { id: "operation-inputs", class: "ui-stack", method: "post", novalidate: true,
+                    aria_label: "Inputs for {op.name}",
                     onsubmit: move |event| { event.prevent_default(); submit.call(primary); },
-                    if !description.is_empty() && description != &op.summary { p { "{description}" } }
-                    p { class: "ui-caption", "Requires {op.capability} · Version {op.version}" }
                     if state.form.fields.is_empty() { p { "No input required." } }
                     if let Some(variant) = state.form.variant {
                         Select { id: "op-variant", label: "Identify by", disabled: busy,
@@ -206,13 +283,14 @@ fn Operation(
                             on_edit: move |value| run.write().edit(i, value),
                             on_validate: move |_| run.write().form.fields[i].validate() }
                     }
-                    details {
-                        summary { "Input schema" }
-                        pre { class: "studio-json", role: "region", aria_label: "Input schema", tabindex: "0", "{op.input_schema:#}" }
+                    if !connected {
+                        Alert { title: "Disconnected", tone: AlertTone::Warning,
+                            body: "Reconnect before running an operation." }
                     }
-                    if !connected { p { role: "status", "Reconnect before running an operation." } }
                     if state.review.is_none() {
-                        if let Some(error) = &state.error { p { role: "alert", "{error}" } }
+                        if let Some(error) = &state.error {
+                            Alert { title: "Operation failed", body: error.clone(), tone: AlertTone::Danger }
+                        }
                     }
                     div { class: "ui-row",
                         if !read && op.supports_plan {
@@ -221,47 +299,104 @@ fn Operation(
                                 on_press: move |_| submit.call(Action::DryRun) }
                         }
                         if read || op.supports_plan {
-                            Button { label: if read { "Run query" } else { "Plan change" }, variant: ButtonVariant::Primary,
+                            Button { label: if read { "Run query" } else { "Plan change" },
+                                icon: if read { Glyph::Play } else { Glyph::ArrowRight },
+                                variant: if read { ButtonVariant::Game } else { ButtonVariant::Primary },
                                 disabled: !connected || busy && !pending, pending: pending.then(|| if read { "Running".to_owned() } else { "Planning".to_owned() }),
                                 submit: true, on_press: |_| {} }
                         } else { p { "Planning is unavailable for this operation." } }
                     }
-                }
-            }
-            Card { title: if state.preview.is_some() { "Dry run" } else { "Result" },
-                div { class: "ui-stack",
-                    if let Some(impact) = &state.preview {
-                        p { role: "status", "Preview complete. No changes applied." }
-                        {effects(impact)}
-                    } else if let Some(result) = &state.result {
-                        match result {
-                            ReadState::Loading => rsx! { div { aria_busy: "true", Skeleton {} span { "Running query" } } },
-                            ReadState::Failed { .. } => rsx! { p { "Check the error beside the inputs and try again." } },
-                            ReadState::Empty => rsx! { p { role: "status", "No matching records." } },
-                            ReadState::Stale {last_updated, ..} => rsx! {
-                                div { class: "ui-row", StatusPill { status: Status::Stale } "Last updated {last_updated}" }
-                            },
-                            ReadState::Ready(_) if read && !connected => rsx! {
-                                div { class: "ui-row", StatusPill { status: Status::Stale } "Last updated {state.updated}" }
-                            },
-                            ReadState::Ready(_) => rsx! { p { role: "status", if read { "Query complete" } else { "Change applied" } } },
-                        }
-                        for response in state.response().into_iter() {
-                            Output { key: "{response.trace_id}", run }
-                            p { class: "ui-caption", "Trace {response.trace_id}" }
-                            if response.next_cursor.is_some() {
-                                Button { label: "Next page", disabled: !connected || busy && state.pending != Some(Action::Next),
-                                    pending: (state.pending == Some(Action::Next)).then(|| "Loading".to_owned()),
-                                    on_press: move |_| submit.call(Action::Next) }
+                    if !busy && state.error.is_none() {
+                        if let Some(response) = state.response() {
+                            p { class: "studio-fullscreen-result", role: "status",
+                                if response.output.get("token").is_some() || response.output.get("confirmation").is_some() {
+                                    "Exit full screen to save the one-time credential before leaving."
+                                } else {
+                                    "Exit full screen to view the result."
+                                }
                             }
+                        } else if state.preview.is_some() {
+                            p { class: "studio-fullscreen-result", role: "status",
+                                "Dry run complete. Exit full screen to review the preview."
+                            }
+                        } else if matches!(state.result, Some(ReadState::Empty)) {
+                            p { class: "studio-fullscreen-result", role: "status", "No matching records." }
                         }
-                    } else if busy { p { role: "status", "Waiting for the server" } }
-                    else if read { p { "Run the query to see its result." } }
-                    else { p { "Dry run checks the effect. Plan change opens a review before anything is applied." } }
+                    }
                 }
             }
         }
+    };
+    rsx! {
+        PaneSplit { id: "operation-work", label: "Operation inputs", primary: inputs,
+            secondary: rsx! { ResultPane { run, read, connected, submit } }
+        }
         if state.review.is_some() { Confirmation { run, submit, connected, risk: op.risk, summary: op.summary.clone() } }
+    }
+}
+
+#[component]
+fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Action>) -> Element {
+    let state = run.read();
+    let busy = state.pending.is_some();
+    if let Some(response) = state.response() {
+        let stale = match &state.result {
+            Some(ReadState::Stale { last_updated, .. }) => Some(last_updated),
+            _ if read && !connected => Some(&state.updated),
+            _ => None,
+        };
+        let next = response.next_cursor.as_ref().map(|_| {
+            ToolbarAction::new("Next page", ToolbarPriority::Primary, move || {
+                submit.call(Action::Next)
+            })
+            .icon(Glyph::ArrowRight)
+            .disabled(!connected || busy && state.pending != Some(Action::Next))
+            .pending((state.pending == Some(Action::Next)).then(|| "Loading".to_owned()))
+        });
+        return rsx! {
+            div { class: "ui-stack",
+                div { class: "ui-row", role: "status",
+                    if let Some(time) = stale {
+                        StatusPill { status: Status::Stale }
+                        span { "Last updated {time}" }
+                    } else {
+                        StatusPill { status: Status::Saved, label: if read { "Query complete" } else { "Change applied" } }
+                    }
+                }
+                for response in [response] {
+                    Output { key: "{response.trace_id}", run }
+                }
+                div { class: "ui-row",
+                    span { class: "ui-caption", "Trace" }
+                    code { "{response.trace_id}" }
+                }
+                if let Some(next) = next {
+                    Toolbar { label: "Result pages", actions: vec![next] }
+                }
+            }
+        };
+    }
+    rsx! {
+        PaneFrame { title: if state.preview.is_some() { "Dry run" } else { "Result" },
+            div { class: "ui-stack studio-console-body",
+                if let Some(impact) = &state.preview {
+                    p { role: "status", "Preview complete. No changes applied." }
+                    {effects(impact)}
+                } else if matches!(state.result, Some(ReadState::Loading)) {
+                    div { aria_busy: "true", Skeleton {} span { "Running query" } }
+                } else if matches!(state.result, Some(ReadState::Failed { .. })) {
+                    p { "Check the error beside the inputs and try again." }
+                } else if matches!(state.result, Some(ReadState::Empty)) {
+                    p { role: "status", "No matching records." }
+                } else if busy { p { role: "status", "Waiting for the server" } }
+                else {
+                    EmptyState { kind: EmptyKind::FirstUse, illustration: true,
+                        title: if read { "No query yet" } else { "Preview a change" },
+                        guidance: if read { "Run the query to see its result." }
+                            else { "Dry run checks the effect. Plan change opens a review before anything is applied." } }
+                }
+            }
+        }
     }
 }
 
@@ -274,11 +409,11 @@ fn effects(impact: &Impact) -> Element {
     rsx! {
         p { strong { "Affected scope" } " · {resources}" }
         strong { "Expected effect" }
-        pre { class: "studio-json", role: "region", aria_label: "Expected changes", tabindex: "0", "{impact.changes:#}" }
-        if let Some(players) = impact.affected_players { p { "Affected players · {players}" } }
+        CodeBlock { filename: "Expected changes", language: "JSON", code: format!("{:#}", impact.changes) }
+        if let Some(players) = impact.affected_players { p { "Affected players · " {format_number(players)} } }
         if let Some(cost) = &impact.cost { p { "Estimated cost · {cost}" } }
         if let Some(migration) = &impact.migration { p { "Migration · {migration}" } }
-        for warning in &impact.warnings { p { strong { "Warning" } " · {warning}" } }
+        for warning in &impact.warnings { Alert { title: "Review before applying", tone: AlertTone::Warning, body: warning.clone() } }
         for approval in &impact.approvals { p { "Approval required · {approval}" } }
         for recovery in &impact.recovery { p { "Recovery · {recovery}" } }
     }
@@ -319,19 +454,31 @@ fn Confirmation(
         Modal { id: "op-review", title: "Review {scope.target}", kind: ModalKind::Confirmation,
             pending, actions, on_dismiss: move |_| run.write().reset(),
             div { class: "ui-stack",
-                p { strong { "Network" } " · {scope.network}" }
-                p { strong { "Environment" } " · {scope.environment}" }
-                if connected { div { class: "ui-row", StatusPill { status: Status::Healthy, label: "Connected" } Badge { label: format!("{risk:?}") } } }
-                else { p { role: "alert", "Disconnected. Reconnect before confirming." } }
+                div { class: "ui-row",
+                    {risk_tag(risk)}
+                    if connected { StatusPill { status: Status::Healthy, label: "Connected" } }
+                }
+                KeyValue { items: vec![
+                    ("Network".into(), scope.network.clone()),
+                    ("Environment".into(), scope.environment.clone()),
+                ] }
+                if !connected {
+                    Alert { title: "Review paused", tone: AlertTone::Danger,
+                        body: "Disconnected. Reconnect before confirming." }
+                }
                 p { "{summary}" }
                 if let Some(old) = &state.previous {
                     h3 { "Previous plan" } {effects(old)} h3 { "New plan" }
                 }
                 {effects(&plan.impact)}
-                p { "Expires · {plan.expires_at}" }
-                p { class: "ui-caption", "Plan {plan.plan_id}" }
-                p { class: "ui-caption", "Digest {plan.digest}" }
-                if let Some(error) = &state.error { p { role: "alert", "{error}" } }
+                KeyValue { items: vec![
+                    ("Expires".into(), plan.expires_at.to_string()),
+                    ("Plan".into(), plan.plan_id.to_string()),
+                    ("Digest".into(), plan.digest.clone()),
+                ] }
+                if let Some(error) = &state.error {
+                    Alert { title: "Operation failed", body: error.clone(), tone: AlertTone::Danger }
+                }
                 if conflict { p { "This plan cannot be applied. Compare a new plan or cancel to edit your inputs." } }
             }
         }
@@ -353,11 +500,17 @@ fn Output(run: Signal<Run>) -> Element {
             .or_else(|| object.remove("confirmation"))
     });
     rsx! {
-        pre { class: "studio-json", role: "region", aria_label: "Operation result", tabindex: "0", "{output:#}" }
+        CodePane { id: "operation-output", name: "Operation result", language: "JSON",
+            value: format!("{output:#}"), on_intent: |_| {} }
         if let Some(Value::String(value)) = secret {
-            p { "Save this one-time credential securely before leaving. It cannot be retrieved again." }
-            Button { label: if shown() { "Hide credential" } else { "Reveal credential" }, on_press: move |_| shown.toggle() }
-            if shown() { code { "{value}" } }
+            Alert { title: "One-time credential", tone: AlertTone::Warning,
+                body: "Save this one-time credential securely before leaving. It cannot be retrieved again." }
+            div { class: "ui-row",
+                Button { label: if shown() { "Hide credential" } else { "Reveal credential" },
+                    icon: Glyph::Lock, expanded: shown(), controls: "operation-credential",
+                    on_press: move |_| shown.toggle() }
+            }
+            div { id: "operation-credential", hidden: !shown(), if shown() { code { "{value}" } } }
         }
     }
 }

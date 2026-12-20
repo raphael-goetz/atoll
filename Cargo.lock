@@ -652,6 +652,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "getrandom 0.4.4",
+ "rustix",
  "serde",
  "serde_json",
  "subtle",
@@ -897,6 +898,7 @@ dependencies = [
 name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "atoll-auth",
  "atoll-control",
  "atoll-moderation",
@@ -912,6 +914,7 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "hex",
+ "md5",
  "serde_json",
  "sysinfo",
  "tempfile",

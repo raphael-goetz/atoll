@@ -10,7 +10,9 @@ mod review;
 mod tests;
 
 use atoll_types::NetworkId;
-use atoll_ui::{Button, Choice, EmptyKind, EmptyState, Select};
+use atoll_ui::{
+    AlertTone, Banner, Button, Choice, EmptyKind, EmptyState, Glyph, Icon, Select, Tag, TagTone,
+};
 use dioxus::{prelude::*, router::Navigator};
 use serde_json::json;
 
@@ -18,6 +20,17 @@ use crate::{Route, workspace::Session};
 pub(super) use editor::use_guard;
 
 const ENVIRONMENTS: [&str; 3] = ["dev", "staging", "production"];
+
+fn draft_tag(status: &str) -> Element {
+    let tone = match status {
+        "Published" | "Approved" => TagTone::Green,
+        "In review" => TagTone::Yellow,
+        "Changes requested" => TagTone::Amber,
+        "Editing" | "Draft" => TagTone::Blue,
+        _ => TagTone::Neutral,
+    };
+    rsx! { Tag { label: status, tone } }
+}
 
 pub(super) fn environment_label(name: &str) -> &'static str {
     match name {
@@ -264,9 +277,10 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
         }
     });
     let links = [
-        ("Explorer", View::Explorer),
+        ("Explorer", Glyph::Files, View::Explorer),
         (
             "Schema designer",
+            Glyph::Settings,
             View::Designer {
                 schema: String::new(),
                 version: 0,
@@ -274,12 +288,14 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
         ),
         (
             "Review",
+            Glyph::Shield,
             View::Review {
                 draft: view.draft().unwrap_or_default(),
             },
         ),
         (
             "Releases",
+            Glyph::Box,
             View::Release {
                 draft: String::new(),
             },
@@ -289,16 +305,16 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
     rsx! {
         section { class: "kraken", aria_label: "Kraken content",
             div { class: "k-bar",
-                nav { class: "k-nav", aria_label: "Content workflow",
-                    for (label, destination) in links {
-                        Link { key: "{label}", to: destination.route(Some(network), env),
+                nav { class: "ui-row k-nav", aria_label: "Content workflow",
+                    for (label, icon, destination) in links {
+                        Link { key: "{label}", class: "ui-nav-link", to: destination.route(Some(network), env),
                             "aria-current": (destination.name() == current).then_some("page"),
                             onclick_only: true, onclick: move |_| guard.open(destination.route(Some(network), env)),
-                            "{label}"
+                            Icon { glyph: icon } "{label}"
                         }
                     }
                     if current == "entry" {
-                        span { aria_current: "page", "Entry editor" }
+                        span { class: "ui-nav-link", aria_current: "page", Icon { glyph: Glyph::Files } "Entry editor" }
                     }
                 }
                 for blocked in [guard.pending()] {
@@ -309,7 +325,7 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
                 }
             }
             if !cms.connected() {
-                p { role: "status", "Changes are paused until Studio reconnects." }
+                Banner { tone: AlertTone::Warning, title: "Offline", body: "Changes are paused until Studio reconnects." }
             }
             match scope.read().as_ref() {
                 None => rsx! { p { role: "status", "Checking the draft’s environment…" } },
