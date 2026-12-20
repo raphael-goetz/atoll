@@ -149,6 +149,7 @@ pub(super) async fn connect(
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
     play.observe_chunks = options.observe_chunks;
+    play.lenient = options.lenient;
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
@@ -179,8 +180,17 @@ pub(super) async fn connect(
 
 pub(super) enum Change {
     None,
-    Move { from: [f64; 3], to: [f64; 3] },
+    Move {
+        from: [f64; 3],
+        to: [f64; 3],
+    },
     Look(f32, f32),
+    Step {
+        from: [f64; 3],
+        to: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+    },
 }
 
 pub(super) struct Action {
@@ -197,6 +207,7 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    lenient: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
 }
@@ -215,6 +226,7 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            lenient: false,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
         }
@@ -303,7 +315,7 @@ impl Play {
     async fn act(&mut self, action: Action) -> Result<(), WireError> {
         // Check the start of the step on the socket task, in sequence with
         // teleport confirmations, so an old walk cannot undo a server correction.
-        if let Change::Move { from, .. } = action.change
+        if let Change::Move { from, .. } | Change::Step { from, .. } = action.change
             && *self.location.borrow() != from
         {
             let _ = action.sent.send(Err(BotError::MovementInterrupted));
@@ -316,6 +328,10 @@ impl Play {
                 self.location.send_replace(to);
             }
             Change::Look(yaw, pitch) => (self.yaw, self.pitch) = (yaw, pitch),
+            Change::Step { to, yaw, pitch, .. } => {
+                self.location.send_replace(to);
+                (self.yaw, self.pitch) = (yaw, pitch);
+            }
         }
         // A cancelled caller may no longer be waiting for this write.
         let _ = action.sent.send(Ok(()));
@@ -323,7 +339,10 @@ impl Play {
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
-        let packet = decode_play(bytes)?;
+        let packet = match decode_play(bytes) {
+            Err(_) if self.lenient => PlayPacket::Other,
+            result => result?,
+        };
         if matches!(packet, PlayPacket::Other)
             && let Some(event) = super::terrain::observe(bytes, self.observe_chunks)?
         {
@@ -379,6 +398,12 @@ impl Play {
             PlayPacket::Chat { sender, text } => self.emit(BotEvent::Chat { sender, text }),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
+            PlayPacket::Health(health) if health <= 0.0 => {
+                // Respawn at once. The respawn teleport sends a fresh "loaded".
+                self.writer.write(serverbound::respawn()?).await?;
+                self.loaded = false;
+            }
+            PlayPacket::Health(_) => (),
             PlayPacket::EntitySpawned {
                 entity_id,
                 uuid,

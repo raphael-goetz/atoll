@@ -55,8 +55,11 @@ pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
 }
 
 /// Request a four-chunk view radius, full chat and server listing.
+///
+/// Like a real client, the packet ends with the particle preference that the
+/// pinned codec does not model. Vanilla servers require it.
 pub fn client_information() -> Result<Vec<u8>, WireError> {
-    encode(&config::SClientInformationConfig {
+    let mut packet = encode(&config::SClientInformationConfig {
         locale: "en_us",
         view_distance: 4,
         chat_mode: VarInt(0),
@@ -65,7 +68,10 @@ pub fn client_information() -> Result<Vec<u8>, WireError> {
         main_hand: VarInt(1),
         text_filtering: false,
         server_listing: true,
-    })
+    })?;
+    // Particle status "all".
+    crate::write_varint(&mut packet, 0)?;
+    Ok(packet)
 }
 
 /// Report no cached packs so that the server sends complete registries.
@@ -183,6 +189,64 @@ pub fn look(yaw: f32, pitch: f32, on_ground: bool) -> Result<Vec<u8>, WireError>
         ground: on_ground,
         horizontal_collision: false,
     })
+}
+
+/// Send an absolute position and rotation in one packet, as a moving client does.
+pub fn move_look(
+    position: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+) -> Result<Vec<u8>, WireError> {
+    validate_rotation(yaw, pitch)?;
+    encode(&play::SPlayerPositionRotation {
+        position: coordinates(position)?,
+        yaw,
+        pitch,
+        collision: u8::from(on_ground),
+    })
+}
+
+/// Report held movement keys as a bit set of [`play::SPlayerInput`] flags.
+pub fn input(flags: i8) -> Result<Vec<u8>, WireError> {
+    encode(&play::SPlayerInput { input: flags })
+}
+
+/// Start or stop sprinting for the client's own entity.
+pub fn sprint(entity_id: i32, start: bool) -> Result<Vec<u8>, WireError> {
+    encode(&play::SPlayerCommand {
+        entity_id: VarInt(entity_id),
+        action: if start {
+            play::Action::StartSprinting
+        } else {
+            play::Action::StopSprinting
+        },
+        jump_boost: VarInt(0),
+    })
+}
+
+/// Swing the main hand.
+pub fn swing() -> Result<Vec<u8>, WireError> {
+    encode(&play::SSwingArm { hand: VarInt(0) })
+}
+
+/// Attack an entity by its world-local ID.
+pub fn attack(entity_id: i32) -> Result<Vec<u8>, WireError> {
+    encode(&play::SAttack {
+        entity_id: VarInt(entity_id),
+    })
+}
+
+/// Ask to respawn after death.
+pub fn respawn() -> Result<Vec<u8>, WireError> {
+    encode(&play::SClientCommand::new(VarInt(
+        play::SClientCommand::PERFORM_RESPAWN,
+    )))
+}
+
+/// Mark the end of a client tick. Clients on the pinned version send one every tick.
+pub fn client_tick_end() -> Result<Vec<u8>, WireError> {
+    encode(&play::SClientTickEnd)
 }
 
 fn coordinates([x, y, z]: [f64; 3]) -> Result<Vector3<f64>, WireError> {

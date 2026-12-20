@@ -11,12 +11,15 @@ publish.workspace = true
 default = ["atoll-pumpkin/full"]
 
 [dependencies]
+anyhow.workspace = true
 atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false }
 atoll-wire.workspace = true
+md5.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
-uuid.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 atoll-auth.workspace = true
@@ -30,9 +33,7 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 blake3.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-serde_json.workspace = true
 sysinfo.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true

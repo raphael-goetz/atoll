@@ -18,6 +18,7 @@ mod join;
 pub mod limbo;
 mod play;
 pub mod serverbound;
+pub mod stats;
 mod status;
 pub mod switch;
 

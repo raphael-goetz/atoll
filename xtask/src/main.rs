@@ -41,9 +41,47 @@ fn main() -> Result<()> {
                 .context("running the native UI gallery renderer")?;
             ensure!(status.success(), "gallery renderer exited with {status}");
         }
+        ["bench", rest @ ..] => bench(root, rest)?,
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
-        _ => bail!("usage: cargo xtask <tokens [--check] | ui-gallery | studio | --version>"),
+        _ => bail!(
+            "usage: cargo xtask <tokens [--check] | ui-gallery | studio | bench [options] | --version>"
+        ),
     }
+    Ok(())
+}
+
+/// Build the shipped release binaries and the bot driver, then run the CPU
+/// benchmark with the remaining arguments. See docs/architecture/performance.md.
+fn bench(root: &Path, args: &[&str]) -> Result<()> {
+    let status = Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "atoll-server",
+            "-p",
+            "atoll-proxy",
+            "-p",
+            "atoll-testkit",
+            "--bins",
+        ])
+        .current_dir(root)
+        .status()
+        .context("building release binaries")?;
+    ensure!(status.success(), "release build exited with {status}");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let release = target.join("release");
+    let status = Command::new(release.join("atoll-bench"))
+        .arg("--bin-dir")
+        .arg(&release)
+        .args(args)
+        .current_dir(root)
+        .status()
+        .context("running atoll-bench")?;
+    ensure!(status.success(), "atoll-bench exited with {status}");
     Ok(())
 }
