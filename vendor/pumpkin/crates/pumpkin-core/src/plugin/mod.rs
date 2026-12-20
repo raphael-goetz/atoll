@@ -1,6 +1,6 @@
 use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
-use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
+use loader::{HashedPluginData, LoaderError, PluginLoader};
 use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
@@ -633,16 +633,17 @@ impl Default for PluginManager {
 }
 
 impl PluginManager {
-    /// Create a new plugin manager with the given extra loaders and the native fallback loader
+    /// Create a plugin manager with the given loaders and an optional native fallback.
     #[must_use]
     pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
         // Place extra loaders (such as `WasmPluginLoader` and `NativeWitPluginLoader`) ahead of
         // the legacy Rust-ABI `NativePluginLoader`, which matches any OS shared library extension.
-        let loaders = extra_loaders
-            .into_iter()
-            .chain(std::iter::once(
-                Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>
-            ))
+        let loaders = extra_loaders.into_iter();
+        #[cfg(feature = "native-plugins")]
+        let loaders = loaders.chain(std::iter::once(
+            Arc::new(loader::native::NativePluginLoader) as Arc<dyn PluginLoader>,
+        ));
+        let loaders = loaders
             .map(|loader| RegisteredLoader {
                 owner: None,
                 loader,

@@ -35,6 +35,11 @@ pub(crate) struct Writer {
 
 impl Writer {
     pub(crate) fn acquire(root: &Path, requested: Option<u64>) -> Result<Self, EngineError> {
+        if !cfg!(feature = "world-write") {
+            return Err(EngineError::InvalidConfig(
+                "world writer is not compiled in",
+            ));
+        }
         fs::create_dir_all(root)?;
         #[cfg(unix)]
         let lease = instance::lock_world(root, false)?;
@@ -84,6 +89,11 @@ impl Writer {
     }
 
     pub(crate) fn publish(&self) -> Result<SaveOutcome, EngineError> {
+        if !cfg!(feature = "world-write") {
+            return Err(EngineError::InvalidConfig(
+                "world writer is not compiled in",
+            ));
+        }
         self.check()?;
         let checkpoints = self.control.join("checkpoints");
         if checkpoints.is_symlink() {
@@ -221,7 +231,7 @@ fn walk(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "world-write"))]
 mod tests {
     use super::*;
 

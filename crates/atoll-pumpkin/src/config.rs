@@ -3,17 +3,17 @@ use std::{
     fs::File,
     io::Read,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    num::{NonZeroU8, NonZeroU16, NonZeroUsize},
+    num::{NonZeroU8, NonZeroU16, NonZeroU64, NonZeroUsize},
     path::PathBuf,
 };
 
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, MAX_VIEW_DISTANCE};
-use serde::{Deserialize, Deserializer, de::Error};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::EngineError;
 
 /// Terrain preset for a **new** overworld. Existing worlds retain their generator.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum WorldKind {
     /// An air layer in the void biome.
@@ -24,15 +24,15 @@ pub enum WorldKind {
 
 /// Fixed worker counts shared by all worlds in one instance. The host supplies
 /// its Tokio runtime separately. The ticker has its own dedicated thread.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecutorBudget {
     /// World and entity simulation workers.
     pub simulation: NonZeroUsize,
     /// Background CPU workers, including chunk compression.
     pub compute: NonZeroUsize,
-    /// Terrain generation workers.
-    pub generation: NonZeroUsize,
+    /// Terrain generation workers. Zero when missing terrain cannot be generated.
+    pub generation: usize,
     /// Region storage workers.
     pub chunk_io: NonZeroUsize,
 }
@@ -42,7 +42,7 @@ impl Default for ExecutorBudget {
         Self {
             simulation: NonZeroUsize::MIN,
             compute: NonZeroUsize::MIN,
-            generation: NonZeroUsize::MIN,
+            generation: usize::from(cfg!(feature = "worldgen")),
             chunk_io: NonZeroUsize::MIN,
         }
     }
@@ -53,14 +53,15 @@ impl ExecutorBudget {
         pumpkin_core::server::executors::ExecutorBudget {
             simulation: self.simulation,
             compute: self.compute,
-            generation: self.generation,
+            // Pumpkin takes a positive ceiling. No pool is created for non-generating worlds.
+            generation: NonZeroUsize::new(self.generation).unwrap_or(NonZeroUsize::MIN),
             chunk_io: self.chunk_io,
         }
     }
 }
 
 /// Velocity modern forwarding from an explicit set of TCP peers.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardingConfig {
     /// File containing the shared key. Relative paths resolve from the launching directory.
@@ -112,9 +113,18 @@ impl ForwardingConfig {
 }
 
 /// Java server settings, also accepted as the TOML `[server]` table.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
+    /// Profile that supplied defaults, or none for legacy standalone settings.
+    #[serde(skip)]
+    pub distro: Option<crate::Distro>,
+    /// Monotonic configuration revision within this instance.
+    pub revision: NonZeroU64,
+    /// Required version of the compiled vanilla data registries.
+    pub registry_version: i32,
+    /// Persist player state and advancements.
+    pub player_data: bool,
     /// Writable instance directory. Relative paths resolve from the launching directory.
     pub data_dir: PathBuf,
     /// Storage for this world's files, independent of the writable instance state.
@@ -152,11 +162,27 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            distro: None,
+            revision: NonZeroU64::MIN,
+            registry_version: pumpkin_core::entity::player::DATA_VERSION,
+            player_data: cfg!(feature = "world-write"),
             data_dir: env::home_dir()
                 .map(|home| home.join(".atoll/server"))
                 .unwrap_or_default(),
             workers: ExecutorBudget::default(),
-            storage: crate::StorageConfig::default(),
+            storage: crate::StorageConfig {
+                mode: if cfg!(feature = "world-write") {
+                    crate::StorageMode::Writable
+                } else {
+                    crate::StorageMode::ReadOnly
+                },
+                missing_chunks: if cfg!(feature = "worldgen") {
+                    crate::MissingChunkPolicy::Generate
+                } else {
+                    crate::MissingChunkPolicy::Empty
+                },
+                ..Default::default()
+            },
             drain_grace_seconds: 0,
             capabilities: crate::SubsystemCapabilities::default(),
             command_capacity: NonZeroU16::new(256).unwrap_or(NonZeroU16::MIN),
@@ -175,26 +201,37 @@ impl Default for EngineConfig {
 }
 
 impl EngineConfig {
-    pub(crate) fn settings(
-        &self,
-    ) -> Result<(BasicConfiguration, AdvancedConfiguration), EngineError> {
-        if self.data_dir.as_os_str().is_empty() {
-            return Err(EngineError::InvalidConfig(
-                "specify a writable data directory",
-            ));
+    pub(crate) fn default_game_mode(&self) -> pumpkin_util::GameMode {
+        match self.distro {
+            Some(crate::Distro::Build | crate::Distro::Dev) => pumpkin_util::GameMode::Creative,
+            Some(crate::Distro::Lobby) => pumpkin_util::GameMode::Adventure,
+            _ => pumpkin_util::GameMode::Survival,
         }
+    }
+
+    pub(crate) fn checked_distances(&self) -> Result<(NonZeroU8, NonZeroU8), EngineError> {
         let view = NonZeroU8::new(self.view_distance)
             .filter(|v| (2..=MAX_VIEW_DISTANCE).contains(&v.get()))
             .ok_or(EngineError::InvalidConfig(
                 "view_distance must be between 2 and 64",
             ))?;
+        // The active-chunk tracker uses the pin's Chebyshev square lookup,
+        // which caps the radius at 48 even though Java view tickets reach 64.
         let simulation = NonZeroU8::new(self.simulation_distance)
-            .filter(|v| v.get() <= MAX_VIEW_DISTANCE)
+            .filter(|v| v.get() <= 48)
             .ok_or(EngineError::InvalidConfig(
-                "simulation_distance must be between 1 and 64",
+                "simulation_distance must be between 1 and 48",
             ))?;
 
+        Ok((view, simulation))
+    }
+
+    pub(crate) fn settings(
+        &self,
+    ) -> Result<(BasicConfiguration, AdvancedConfiguration), EngineError> {
+        let (view, simulation) = self.checked_distances()?;
         let basic = BasicConfiguration {
+            default_gamemode: self.default_game_mode(),
             default_level_name: "world".into(),
             allow_nether: false,
             allow_end: false,
@@ -204,6 +241,11 @@ impl EngineConfig {
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
+        advanced.player_data.save_player_data = self.player_data;
+        advanced.advancement.save_advancements = self.player_data;
+        if !self.capabilities.dynamic_light {
+            advanced.world.lighting = pumpkin_config::lighting::LightingEngineConfig::Full;
+        }
         advanced.fun.april_fools = self.april_fools;
         let network = &mut advanced.networking;
         // The adapter supplies the Java socket, so skip Pumpkin's second bind.
@@ -264,7 +306,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_chunk_distances() {
-        for (view_distance, simulation_distance) in [(0, 4), (1, 4), (65, 4), (6, 0), (6, 65)] {
+        for (view_distance, simulation_distance) in [(0, 4), (1, 4), (65, 4), (6, 0), (6, 49)] {
             let config = EngineConfig {
                 data_dir: "instance".into(),
                 view_distance,

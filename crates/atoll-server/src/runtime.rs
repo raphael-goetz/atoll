@@ -1,13 +1,13 @@
 //! Dedicated managed-process lifecycle. Only the monitor owns the hard stop
 //! deadline. Engine teardown always runs, including after a lost report.
 
-use std::{collections::BTreeSet, io, time::Duration};
+use std::{collections::BTreeSet, io, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
 use atoll_node::RuntimeLink;
 use atoll_pumpkin::{
-    Engine, EngineConfig, MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
+    Distro, Engine, EngineConfig, MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
 };
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
@@ -50,36 +50,49 @@ fn capabilities(config: &EngineConfig, required: &RuntimeRequirements) -> Result
         !required.game && !required.pack,
         "game or pack activation is unavailable"
     );
-    let saving = config.capabilities.chunk_saving && config.storage.mode != StorageMode::ReadOnly;
+    let names: BTreeSet<String> = config
+        .enabled_capabilities()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let missing: Vec<_> = required
+        .required_capabilities
+        .difference(&names)
+        .cloned()
+        .collect();
     ensure!(
-        saving == required.writable,
+        missing.is_empty(),
+        "required engine capabilities unavailable: {}",
+        missing.join(", ")
+    );
+    ensure!(
+        names.contains("saving") == required.writable,
         "world policy differs from assignment"
     );
-    let mut names = BTreeSet::from([
-        "java".to_owned(),
-        "inventories".to_owned(),
-        "interactions".to_owned(),
-        "displays".to_owned(),
-    ]);
-    for (enabled, name) in [
-        (saving, "saving"),
-        (config.capabilities.daylight_cycle, "daylight_cycle"),
-        (config.capabilities.weather_cycle, "weather_cycle"),
-        (
-            config.storage.missing_chunks == MissingChunkPolicy::Generate,
-            "generation",
-        ),
-        (config.forwarding.is_some(), "velocity"),
-    ] {
-        if enabled {
-            names.insert(name.into());
+    Ok(names)
+}
+
+// The node's mapless renderer gives disposable worlds a generation-local
+// directory and budgets at least one worker per pool. Only translate that
+// exact placeholder for static profiles. Explicit maps and other paths keep
+// their normal validation, as do requests to generate or persist terrain.
+fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequirements) {
+    let storage = &mut config.storage;
+    if matches!(config.distro, Some(Distro::Lobby | Distro::Arena))
+        && !required.writable
+        && storage.mode == StorageMode::Writable
+        && storage.directory.as_deref() == Some(Path::new("world"))
+        && storage.source.is_none()
+        && storage.writer_generation.is_none()
+        && !storage.convert
+        && storage.missing_chunks == MissingChunkPolicy::Empty
+    {
+        storage.mode = StorageMode::ReadOnly;
+        storage.directory = None;
+        if config.workers.generation == 1 {
+            config.workers.generation = 0;
         }
     }
-    ensure!(
-        required.required_capabilities.is_subset(&names),
-        "required engine capability unavailable"
-    );
-    Ok(names)
 }
 
 async fn serve(
@@ -91,9 +104,14 @@ async fn serve(
     if link.draining() {
         return Ok(());
     }
-    let Config { server, content } = args.settings()?;
-    log_auth(&server);
+    let Config {
+        mut server,
+        content,
+    } = args.settings()?;
     let required = link.requirements();
+    resolve_disposable_world(&mut server, required);
+    server.validate()?;
+    log_auth(&server);
     report.connection_limit = required.connection_limit;
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required)?;
@@ -113,7 +131,7 @@ async fn serve(
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
     let mut engine = Engine::start(server).await.context("starting server")?;
-    info!(port = engine.local_addr().port(), "Java listener ready");
+    crate::ready(&engine)?;
 
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
@@ -214,16 +232,83 @@ async fn sample(
 mod tests {
     use super::*;
 
+    fn rendered_static(distro: Distro) -> EngineConfig {
+        // See crates/atoll-node/src/artifacts.rs, render().
+        let mut config = distro.settings();
+        config.storage.mode = StorageMode::Writable;
+        config.storage.directory = Some("world".into());
+        config.workers.generation = 1;
+        config
+    }
+
+    #[test]
+    fn node_placeholders_resolve_to_disposable_static_profiles() -> Result<()> {
+        let required = RuntimeRequirements::default();
+        for distro in [Distro::Lobby, Distro::Arena] {
+            let mut config = rendered_static(distro);
+            resolve_disposable_world(&mut config, &required);
+            assert_eq!(config, distro.settings());
+            config.validate()?;
+            let enabled = capabilities(&config, &required)?;
+            assert!(!enabled.contains("generation") && !enabled.contains("saving"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn node_placeholders_do_not_mask_incompatible_overrides() {
+        let required = RuntimeRequirements::default();
+        let base = rendered_static(Distro::Lobby);
+        let mut player = base.clone();
+        player.player_data = true;
+        let mut terrain = base.clone();
+        terrain.capabilities.chunk_saving = true;
+        let mut workers = base.clone();
+        workers.workers.generation = 2;
+        for mut config in [player, terrain, workers] {
+            resolve_disposable_world(&mut config, &required);
+            assert!(config.validate().is_err());
+        }
+        let mut other = base.clone();
+        other.storage.directory = Some("custom".into());
+        let original = other.clone();
+        resolve_disposable_world(&mut other, &required);
+        assert_eq!(other, original);
+
+        let mut writable = base.clone();
+        resolve_disposable_world(
+            &mut writable,
+            &RuntimeRequirements {
+                writable: true,
+                ..required
+            },
+        );
+        assert_eq!(writable, base);
+    }
+
+    #[test]
+    fn reports_every_missing_profile_requirement() {
+        let required = RuntimeRequirements {
+            required_capabilities: BTreeSet::from(["generation".into(), "mob_ai".into()]),
+            ..Default::default()
+        };
+        let result = capabilities(&atoll_pumpkin::Distro::Lobby.settings(), &required);
+        assert!(result.is_err_and(|e| e.to_string().contains("generation, mob_ai")));
+    }
+
     #[test]
     fn managed_start_refuses_incompatible_settings_and_unavailable_content() -> Result<()> {
         let config = EngineConfig::default();
         let mut required = RuntimeRequirements {
-            writable: true,
+            writable: config.capabilities.chunk_saving,
             connection_limit: config.max_players,
             ..Default::default()
         };
         let available = capabilities(&config, &required)?;
-        assert!(available.contains("saving"));
+        assert_eq!(available.contains("saving"), required.writable);
+        required.writable = !required.writable;
+        assert!(capabilities(&config, &required).is_err());
+        required.writable = !required.writable;
         required.connection_limit += 1;
         assert!(capabilities(&config, &required).is_err());
         required.connection_limit = config.max_players;

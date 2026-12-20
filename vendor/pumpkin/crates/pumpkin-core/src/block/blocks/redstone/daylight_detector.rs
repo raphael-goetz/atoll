@@ -89,6 +89,9 @@ impl DaylightDetectorBlock {
     }
 
     pub fn update_signal_strength(world: &Arc<World>, block_pos: &BlockPos) {
+        if !world.level.capabilities.redstone {
+            return;
+        }
         let (block, state) = world.get_block_and_state(block_pos);
         let mut props = DaylightDetectorProperties::from_state_id(state.id);
 

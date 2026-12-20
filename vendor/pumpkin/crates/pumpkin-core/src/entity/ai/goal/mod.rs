@@ -1,5 +1,7 @@
 use crate::entity::mob::Mob;
-use std::{any::TypeId, ops::BitOr, ptr};
+#[cfg(any(feature = "mob-ai", test))]
+use std::any::TypeId;
+use std::{ops::BitOr, ptr};
 
 pub mod active_target;
 pub mod avoid_entity;
@@ -24,6 +26,7 @@ pub mod follow_flock_leader;
 pub mod follow_mob;
 pub mod follow_owner;
 pub mod follow_parent;
+#[cfg_attr(not(any(feature = "mob-ai", test)), path = "inert_selector.rs")]
 pub mod goal_selector;
 pub mod golem_random_stroll_in_village;
 pub mod guardian_attack;
@@ -213,6 +216,7 @@ impl BitOr for Controls {
     }
 }
 
+#[cfg(any(feature = "mob-ai", test))]
 pub struct PrioritizedGoal {
     pub goal: Box<dyn Goal>,
     pub running: bool,
@@ -222,6 +226,7 @@ pub struct PrioritizedGoal {
     type_id: TypeId,
 }
 
+#[cfg(any(feature = "mob-ai", test))]
 impl PrioritizedGoal {
     #[must_use]
     pub fn new(type_id: TypeId, priority: u8, goal: Box<dyn Goal>) -> Self {
@@ -234,6 +239,7 @@ impl PrioritizedGoal {
     }
 }
 
+#[cfg(any(feature = "mob-ai", test))]
 impl Goal for PrioritizedGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         self.goal.can_start(mob)

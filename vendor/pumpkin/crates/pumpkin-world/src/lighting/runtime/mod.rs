@@ -1,30 +1,39 @@
 //! Runtime light engine: re-derives light around block changes in the running world.
 
-use crate::chunk::ChunkData;
 use crate::level::Level;
-use crate::lighting::chunk_access::{ChunkCursor, VerticalInChunk};
-use crossbeam::queue::SegQueue;
-use pumpkin_config::lighting::LightingEngineConfig;
-use pumpkin_data::BlockDirection;
-use pumpkin_data::BlockStateId;
+use crate::lighting::chunk_access::ChunkCursor;
 use pumpkin_util::math::position::BlockPos;
-use rustc_hash::{FxBuildHasher, FxHashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+#[cfg(feature = "dynamic-light")]
+use {
+    crate::{chunk::ChunkData, lighting::chunk_access::VerticalInChunk},
+    crossbeam::queue::SegQueue,
+    pumpkin_config::lighting::LightingEngineConfig,
+    pumpkin_data::{BlockDirection, BlockStateId},
+    rustc_hash::{FxBuildHasher, FxHashSet},
+    std::sync::Mutex,
+};
+
+#[cfg(feature = "dynamic-light")]
 mod block;
+#[cfg(feature = "dynamic-light")]
 mod sky;
-#[cfg(test)]
+#[cfg(all(test, feature = "dynamic-light"))]
 mod tests;
 
 /// One `drain_queued` slice per `ServerLevel.tick`. Vanilla `LightEngine.runLightUpdates`
 /// empties the queues; `ThreadedLevelLightEngine` does that on the light thread.
 /// Leftover is visible as delayed shadows after mining, placing, or a chunk-border sky refill.
+#[cfg(feature = "dynamic-light")]
 const LIGHT_UPDATES_PER_PASS: i32 = 16_384;
 
 /// Vanilla `LightEngine.MIN_QUEUE_SIZE`, what `blockNodesToCheck` trims back to.
+#[cfg(feature = "dynamic-light")]
 const SEEN_RETAINED_CAPACITY: usize = 512;
 
 /// A queued increase. Vanilla `LightEngine.QueueEntry` without the direction bits.
+#[cfg(feature = "dynamic-light")]
 #[derive(Clone, Copy)]
 struct Increase {
     level: u8,
@@ -34,8 +43,10 @@ struct Increase {
 }
 
 /// One propagation step for a popped queue entry.
+#[cfg(feature = "dynamic-light")]
 type Propagate<T> = fn(&DynamicLightEngine, &mut ChunkCursor, &BlockPos, T);
 
+#[cfg(feature = "dynamic-light")]
 pub struct DynamicLightEngine {
     block_decrease: SegQueue<(BlockPos, u8)>,
     block_increase: SegQueue<(BlockPos, Increase)>,
@@ -50,6 +61,7 @@ pub struct DynamicLightEngine {
     propagate_lock: Mutex<FxHashSet<BlockPos>>,
 }
 
+#[cfg(feature = "dynamic-light")]
 impl DynamicLightEngine {
     #[must_use]
     pub const fn new() -> Self {
@@ -243,7 +255,25 @@ impl DynamicLightEngine {
             }
         }
     }
+}
 
+/// Static levels only need access to the light sections installed by the scheduler.
+#[cfg(not(feature = "dynamic-light"))]
+pub struct DynamicLightEngine;
+
+#[cfg(not(feature = "dynamic-light"))]
+impl DynamicLightEngine {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+
+    pub fn update_lighting_at(&self, _pos: BlockPos) {}
+
+    pub fn drain_queued(&self, _level: &Arc<Level>) {}
+}
+
+impl DynamicLightEngine {
     // Public API for querying light levels. These methods are synchronous and may block if the
     // chunk is not loaded.
 

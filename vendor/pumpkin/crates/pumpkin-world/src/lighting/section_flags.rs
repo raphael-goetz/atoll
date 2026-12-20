@@ -1,7 +1,7 @@
 //! Per-section seed masks. Level chunks: palette. Proto: maintained on write.
 
-use crate::chunk::format::LightContainer;
-use crate::chunk_system::Chunk;
+#[cfg(feature = "dynamic-light")]
+use crate::{chunk::format::LightContainer, chunk_system::Chunk};
 
 /// One bit per section. Indices >= 32 stay set so they are never skipped.
 #[derive(Clone, Copy, Default)]
@@ -23,6 +23,7 @@ impl SectionMask {
 }
 
 /// Emitter sections, plus already-lit rim storage (level 1 cannot spread).
+#[cfg(feature = "dynamic-light")]
 pub(super) fn block_light_seeds(chunk: &Chunk, on_rim: bool) -> SectionMask {
     match chunk {
         Chunk::Proto(proto) => {
@@ -55,6 +56,7 @@ pub(super) fn block_light_seeds(chunk: &Chunk, on_rim: bool) -> SectionMask {
 }
 
 /// Marks sections whose stored light can still spread.
+#[cfg(feature = "dynamic-light")]
 fn add_stored_light(mask: &mut SectionMask, sections: &[LightContainer]) {
     for (index, container) in sections.iter().enumerate() {
         if container.uniform_level().is_none_or(|level| level > 1) {

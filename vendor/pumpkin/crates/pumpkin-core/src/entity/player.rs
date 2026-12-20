@@ -1784,16 +1784,16 @@ impl Player {
     }
 
     pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
+        // Match movement and live radius updates: player tickets before level loading.
+        let mut held = self
+            .held_chunk_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut lock = level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = self
-            .held_chunk_tickets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((center, view_level, sim_level)) = held {
+        if let Some((center, view_level, sim_level)) = held.take() {
             if let Some(view) = view_level {
                 lock.remove_ticket(center, view);
             }

@@ -46,6 +46,9 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
     }
 
     fn accepts(&self, world: &World, event: GameEvent, origin: BlockPos) -> bool {
+        if !world.level.capabilities.redstone {
+            return false;
+        }
         if origin == self.position
             && matches!(event, GameEvent::BlockPlace | GameEvent::BlockDestroy)
         {
@@ -193,6 +196,9 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
         Some(nbt)
     }
     fn tick(&self, world: &Arc<World>) {
+        if !world.level.capabilities.redstone {
+            return;
+        }
         tick_block_listener(
             world,
             self.position,
