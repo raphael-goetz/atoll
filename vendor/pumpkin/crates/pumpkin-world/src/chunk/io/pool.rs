@@ -1,4 +1,4 @@
-//! Chunk IO's blocking work, on two fixed Rayon pools.
+//! Chunk IO's blocking work, on fixed Rayon pools.
 //!
 //! Tokio's blocking pool starts a thread whenever none counts as idle the
 //! moment a task arrives, so bursts of short region reads grew it to hundreds
@@ -7,12 +7,12 @@
 //!
 //! Work that waits on the disk (opening, reading, writing region files) runs on
 //! the `ChunkIO` pool, sized past the core count since its threads mostly wait.
-//! (De)serialization runs on the global pool, one thread per core, so a slow
-//! disk never holds up decoding.
+//! (De)serialization uses a separate compute pool so a slow disk never holds up
+//! decoding. Hosts can supply their own pools shared across all their levels.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rayon::ThreadPool;
 use tracing::warn;
@@ -22,6 +22,31 @@ const MIN_IO_THREADS: usize = 16;
 
 /// `None` when the pool failed to start; disk work then runs on the global pool.
 static IO_POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
+
+/// Instance-owned worker pools. Omitted pools retain the standalone defaults.
+#[derive(Clone, Default)]
+pub struct ChunkExecutors {
+    pub generation: Option<Arc<ThreadPool>>,
+    pub chunk_io: Option<Arc<ThreadPool>>,
+    pub compute: Option<Arc<ThreadPool>>,
+}
+
+impl ChunkExecutors {
+    /// Keep parallel region conversion on the instance pool even during startup.
+    pub fn install_io<T: Send>(&self, task: impl FnOnce() -> T + Send) -> T {
+        match &self.chunk_io {
+            Some(pool) => pool.install(task),
+            None => task(),
+        }
+    }
+
+    pub(crate) fn spawn_cpu(&self, task: impl FnOnce() + Send + 'static) {
+        match &self.compute {
+            Some(pool) => pool.spawn(task),
+            None => rayon::spawn(task),
+        }
+    }
+}
 
 /// A blocking task panicked; the panic hook has reported it.
 #[derive(Debug)]
@@ -59,21 +84,25 @@ fn build_io_pool(threads: usize) -> Option<ThreadPool> {
 }
 
 /// Runs `task`, which waits on the disk, on the `ChunkIO` pool.
-pub async fn run_io<T, F>(task: F) -> Result<T, TaskFailed>
+pub async fn run_io<T, F>(executors: &ChunkExecutors, task: F) -> Result<T, TaskFailed>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    run_on(IO_POOL.get_or_init(|| build_io_pool(0)).as_ref(), task).await
+    let pool = executors
+        .chunk_io
+        .as_deref()
+        .or_else(|| IO_POOL.get_or_init(|| build_io_pool(0)).as_ref());
+    run_on(pool, task).await
 }
 
-/// Runs `task`, which keeps a core busy, on the global pool.
-pub async fn run_cpu<T, F>(task: F) -> Result<T, TaskFailed>
+/// Runs `task`, which keeps a core busy, on the compute pool.
+pub async fn run_cpu<T, F>(executors: &ChunkExecutors, task: F) -> Result<T, TaskFailed>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    run_on(None, task).await
+    run_on(executors.compute.as_deref(), task).await
 }
 
 /// Runs `task` on `pool` (the global one for `None`) and waits for it without
@@ -105,14 +134,26 @@ mod tests {
     #[tokio::test]
     #[expect(clippy::panic, reason = "the panic is what the test is about")]
     async fn a_panicking_task_fails_instead_of_aborting() {
-        assert_eq!(run_cpu(|| 7).await.ok(), Some(7));
-        assert!(run_cpu(|| -> u8 { panic!("boom") }).await.is_err());
-        assert!(run_io(|| -> u8 { panic!("boom") }).await.is_err());
+        let executors = ChunkExecutors::default();
+        assert_eq!(run_cpu(&executors, || 7).await.ok(), Some(7));
+        assert!(
+            run_cpu(&executors, || -> u8 { panic!("boom") })
+                .await
+                .is_err()
+        );
+        assert!(
+            run_io(&executors, || -> u8 { panic!("boom") })
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
     async fn disk_work_runs_on_the_io_pool() {
-        let name = run_io(|| std::thread::current().name().map(str::to_owned)).await;
+        let name = run_io(&ChunkExecutors::default(), || {
+            std::thread::current().name().map(str::to_owned)
+        })
+        .await;
         assert!(
             name.ok()
                 .flatten()

@@ -1,0 +1,263 @@
+use std::{
+    num::NonZeroU16,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use atoll_observe::{Counter, LATENCY_BUCKETS_SECONDS, Registry};
+use pumpkin_core::{
+    net::DisconnectReason,
+    server::{
+        Server,
+        ticker::{EnqueueError, TickCommands, TickHooks, TickSample},
+    },
+};
+use pumpkin_util::text::TextComponent;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use crate::{EngineError, RunningEngine};
+
+/// Short-lived access to this instance at the start of a tick.
+pub struct TickContext<'a> {
+    server: &'a Server,
+    /// One-based number of the tick about to run.
+    pub tick: u64,
+}
+
+impl TickContext<'_> {
+    /// Close admission while allowing current players to leave.
+    pub fn drain(&self) {
+        self.server.close_admission();
+    }
+
+    /// Send a plain system message to current players.
+    pub fn broadcast(&self, message: impl Into<String>) {
+        let text = TextComponent::text(message.into());
+        self.server
+            .for_each_player(|player| player.send_system_message(&text));
+    }
+
+    /// Request a disconnect. Returns false if the player is already offline.
+    pub fn kick(&self, uuid: Uuid, reason: impl Into<String>) -> bool {
+        let Some(player) = self.server.get_player_by_uuid(uuid) else {
+            return false;
+        };
+        player.kick(
+            DisconnectReason::Kicked,
+            &TextComponent::text(reason.into()),
+        );
+        true
+    }
+}
+
+/// A pre-tick command could not be accepted or completed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CommandError {
+    /// Retry after a tick or shed the work.
+    #[error("tick command queue is full")]
+    Full,
+    /// The ticker stopped before accepting or completing this command.
+    #[error("ticker is closed")]
+    Closed,
+}
+
+/// Acknowledgement of an accepted command. Dropping it leaves the command queued.
+pub struct CommandReceipt<T>(oneshot::Receiver<(u64, T)>);
+
+impl<T> CommandReceipt<T> {
+    /// Wait for the execution tick and return value.
+    pub async fn wait(self) -> Result<(u64, T), CommandError> {
+        self.0.await.map_err(|_| CommandError::Closed)
+    }
+}
+
+/// A cloneable producer for one instance. Holding it does not keep the engine alive.
+#[derive(Clone)]
+pub struct CommandQueue {
+    sender: TickCommands,
+    rejected: Counter,
+}
+
+impl CommandQueue {
+    /// Enqueue without waiting for space. The ticker takes a FIFO batch before
+    /// simulation. Commands submitted during that batch run on the next tick.
+    ///
+    /// Use short synchronous actions. Blocking work delays the entire tick and
+    /// a panic in a command fails the instance.
+    pub fn try_enqueue<T: Send + 'static>(
+        &self,
+        command: impl FnOnce(&TickContext<'_>) -> T + Send + 'static,
+    ) -> Result<CommandReceipt<T>, CommandError> {
+        let (send, receive) = oneshot::channel();
+        self.sender
+            .try_enqueue(move |server, tick| {
+                let result = command(&TickContext { server, tick });
+                let _ = send.send((tick, result));
+            })
+            .map_err(|error| match error {
+                EnqueueError::Full => {
+                    self.rejected.increment(1);
+                    CommandError::Full
+                }
+                EnqueueError::Closed => CommandError::Closed,
+            })?;
+        Ok(CommandReceipt(receive))
+    }
+}
+
+/// Latest completed tick for a single engine. Counts span all its loaded worlds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickMetrics {
+    /// Completed ticks since the ticker started.
+    pub tick_count: u64,
+    /// Total work through tick-end callbacks, excluding the wait for the next tick.
+    pub duration: Duration,
+    /// Time spent draining the pre-tick queue.
+    pub command_duration: Duration,
+    /// Time inside simulation, including player and network updates.
+    pub simulation_duration: Duration,
+    /// Time spent delivering the final tick event.
+    pub end_event_duration: Duration,
+    /// Delay between the scheduled and actual start of the tick.
+    pub scheduling_delay: Duration,
+    /// Whether this tick ended after the next tick was due.
+    pub missed_deadline: bool,
+    /// Number of commands run in this tick.
+    pub commands_run: usize,
+    /// Commands waiting at the end of this tick.
+    pub queue_depth: usize,
+    /// Loaded non-player entities.
+    pub entities: usize,
+    /// Loaded terrain chunks.
+    pub loaded_chunks: usize,
+    /// Connected network players.
+    pub players_online: usize,
+}
+
+impl TickMetrics {
+    fn from_sample(sample: TickSample) -> Self {
+        Self {
+            tick_count: sample.tick_count,
+            duration: sample.duration,
+            command_duration: sample.command_duration,
+            simulation_duration: sample.simulation_duration,
+            end_event_duration: sample.end_event_duration,
+            scheduling_delay: sample.scheduling_delay,
+            missed_deadline: sample.missed_deadline,
+            commands_run: sample.commands_run,
+            queue_depth: sample.queue_depth,
+            entities: sample.entities,
+            loaded_chunks: sample.loaded_chunks,
+            players_online: sample.players_online,
+        }
+    }
+}
+
+pub(crate) struct Ticks {
+    commands: CommandQueue,
+    latest: Arc<Mutex<TickMetrics>>,
+    registry: Registry,
+}
+
+impl Ticks {
+    pub(crate) fn new(capacity: NonZeroU16) -> Result<(Self, TickHooks), EngineError> {
+        let (mut hooks, sender) = TickHooks::with_command_queue(capacity);
+        let mut registry = Registry::default();
+        let setup = |error| EngineError::Setup(Box::new(error));
+        let rejected = registry
+            .counter("atoll_tick_queue_full_total")
+            .map_err(setup)?;
+        let duration = registry
+            .histogram("atoll_tick_seconds", LATENCY_BUCKETS_SECONDS)
+            .map_err(setup)?;
+        let latest = Arc::new(Mutex::new(TickMetrics::default()));
+        let snapshot = Arc::clone(&latest);
+        hooks.observe(move |sample| {
+            if let Err(error) = duration.observe(sample.duration.as_secs_f64()) {
+                tracing::warn!(%error, "Could not record tick duration");
+            }
+            *snapshot.lock().unwrap_or_else(PoisonError::into_inner) =
+                TickMetrics::from_sample(sample);
+        });
+        Ok((
+            Self {
+                commands: CommandQueue { sender, rejected },
+                latest,
+                registry,
+            },
+            hooks,
+        ))
+    }
+}
+
+impl RunningEngine {
+    /// Get a producer for this instance's bounded queue.
+    pub fn commands(&self) -> CommandQueue {
+        self.ticks.commands.clone()
+    }
+
+    /// Copy the most recent completed tick without retaining a lock.
+    pub fn metrics(&self) -> TickMetrics {
+        *self
+            .ticks
+            .latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Per-instance tick-duration histogram in seconds and queue overload counter.
+    pub fn tick_registry(&self) -> &Registry {
+        &self.ticks.registry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Engine, EngineConfig};
+    use pumpkin_core::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::server_tick_end::ServerTickEndEvent,
+    };
+
+    struct SlowEnd;
+
+    impl EventRwHandler<ServerTickEndEvent> for SlowEnd {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut ServerTickEndEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(tokio::time::sleep(Duration::from_millis(10)))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whole_tick_includes_final_callbacks() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            data_dir: dir.path().to_owned(),
+            port: 0,
+            online_mode: false,
+            ..Default::default()
+        })
+        .await?;
+        engine.server.plugin_manager.register_blocking(
+            Arc::new(SlowEnd),
+            EventPriority::Normal,
+            None,
+        );
+        let observed = tokio::time::timeout(Duration::from_secs(5), async {
+            let queue = engine.commands();
+            queue.try_enqueue(|_| ())?.wait().await?;
+            queue.try_enqueue(|_| ())?.wait().await?;
+            Ok::<_, CommandError>(engine.metrics())
+        })
+        .await;
+        engine.shutdown().await?;
+        let sample = observed??;
+        assert!(sample.end_event_duration >= Duration::from_millis(9));
+        assert!(sample.duration >= sample.end_event_duration);
+        Ok(())
+    }
+}

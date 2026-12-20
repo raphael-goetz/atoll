@@ -530,7 +530,8 @@ impl World {
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
-        let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
+        let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone())
+            .with_base(folder.base_dimension.as_ref().map(|base| base.join("poi")));
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
         let custom_data_path = folder.root_folder.join("pumpkin_custom_data.nbt");
         let custom_data = if custom_data_path.exists()
@@ -1183,17 +1184,38 @@ impl World {
 
     pub async fn shutdown(&self) -> Result<(), String> {
         let result = self.save_for_shutdown().await;
-        self.close_storage().await;
-        result
+        result.and(self.close_storage().await)
+    }
+
+    /// Break strong references back to the world after the last save and
+    /// unload callbacks, so the level and its worker pools can be dropped.
+    pub(crate) fn release_references(&self) {
+        self.level.world_portal.store(Arc::new(None));
+        self.entity_tracker.entity_map.clear();
+        self.entities.store(Arc::default());
+        self.players.store(Arc::default());
+        self.players_in_credits.store(Arc::default());
+        while self.pending_portal_teleports.pop().is_some() {}
     }
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
+        if !self.level.capabilities.chunk_saving {
+            return Ok(());
+        }
+        let forced = self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        self.write_dimension_data(true).await
+        forced.and(self.write_dimension_data(true).await)
     }
 
-    pub(crate) async fn close_storage(&self) {
+    pub(crate) async fn close_storage(&self) -> Result<(), String> {
+        if !self.level.capabilities.chunk_saving {
+            return self.level.shutdown_result().await;
+        }
+        let result = self.save_auxiliary_data();
+        result.and(self.level.shutdown_result().await)
+    }
+
+    fn save_auxiliary_data(&self) -> Result<(), String> {
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -1204,16 +1226,27 @@ impl World {
         }
 
         // Save block POIs to disk.
-        let save_result = self
-            .portal_poi
+        self.portal_poi
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .save_all();
-        if let Err(e) = save_result {
-            error!("Failed to save POI: {e}");
-        }
+            .save_all()
+            .map_err(|error| format!("Failed to save POI: {error}"))?;
 
-        self.level.shutdown().await;
+        let custom_data = self
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !custom_data.is_empty() {
+            let path = self
+                .level
+                .level_folder
+                .root_folder
+                .join("pumpkin_custom_data.nbt");
+            let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
+            std::fs::write(path, nbt.write())
+                .map_err(|error| format!("Failed to save custom data: {error}"))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn queue_portal_teleport(
@@ -3181,13 +3214,18 @@ impl World {
         }
     }
 
+    /// Keep client clock rates consistent with the server's effective game rule.
+    pub(crate) fn advances_daylight(&self) -> bool {
+        self.level.capabilities.daylight_cycle && self.level_info.load().game_rules.advance_time
+    }
+
     pub fn tick_environment(self: &Arc<Self>) {
         let time_of_day = {
             let mut level_time = self
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let advance_time = self.level_info.load().game_rules.advance_time;
+            let advance_time = self.advances_daylight();
             // Vanilla `ServerLevel.tickTime`. Periodic `CUpdateTime` is
             // `forceGameTimeSynchronization` in `Server::tick_worlds`, *before*
             // this increment.
@@ -3228,7 +3266,9 @@ impl World {
                         let world = self.clone();
                         self.level.spawn_task(async move {
                             if let Err(error) = world.save_dimension_data(false).await {
-                                error!("Failed to autosave dimension: {error}");
+                                world.level.record_write_error(format!(
+                                    "Failed to autosave dimension: {error}"
+                                ));
                             }
                         });
                     }
@@ -3254,8 +3294,10 @@ impl World {
                     .level_time
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let time = time_of_day + 24000;
-                guard.set_time(time - time % 24000);
+                if self.level.capabilities.daylight_cycle {
+                    let time = time_of_day + 24000;
+                    guard.set_time(time - time % 24000);
+                }
                 guard.clone()
             };
             level_time.send_time(self);
@@ -10129,22 +10171,19 @@ impl World {
         }
     }
 
-    async fn save_forced_chunks(&self) {
+    async fn save_forced_chunks(&self) -> Result<(), String> {
         let forced_chunks = self
             .forced_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             pumpkin_world::world_info::data_files::write_forced_chunks(&folder, forced_chunks)
         })
         .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save forced chunks: {error}"),
-            Err(error) => warn!("Failed to save forced chunks: {error}"),
-        }
+        .map_err(|error| format!("Forced chunk save task failed: {error}"))?
+        .map_err(|error| format!("Failed to save forced chunks: {error}"))
     }
 
     async fn snapshot_entities(
@@ -10297,44 +10336,18 @@ impl World {
     }
 
     pub async fn save(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        let result = self.save_dimension_data(true).await;
-
-        let chunks: Vec<Vector2<i32>> = self
-            .block_entities
-            .iter()
-            .map(|chunk_block_entities| *chunk_block_entities.key())
-            .collect();
-        for chunk_pos in chunks {
-            self.save_block_entities(chunk_pos);
+        // A persisted raid, dragon fight or POI index must not refer to
+        // terrain or entities the host has chosen to discard.
+        if !self.level.capabilities.chunk_saving {
+            return Ok(());
         }
-
-        if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
-            let _ = portal_poi.save_all();
-        }
-
-        {
-            let custom_data = self
-                .custom_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !custom_data.is_empty() {
-                let custom_data_path = self
-                    .level
-                    .level_folder
-                    .root_folder
-                    .join("pumpkin_custom_data.nbt");
-                let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
-                let _ = std::fs::write(custom_data_path, nbt.write());
-            }
-        }
-
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
-
-        result?;
+        // Attempt every flush. Events and successful replies must wait for all
+        // of them, including any unloads already queued ahead of the checkpoint.
+        self.save_forced_chunks()
+            .await
+            .and(self.save_dimension_data(true).await)
+            .and(self.save_auxiliary_data())
+            .and(self.level.checkpoint().await)?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );
@@ -13353,6 +13366,74 @@ mod tests {
         );
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoints_report_and_retry_each_region_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let folders = &world.level.level_folder;
+        let pos = Vector2::new(0, 0);
+        set_test_ticket(&world, pos, true);
+        world
+            .level
+            .try_get_or_fetch_chunk(pos, |chunk| chunk.mark_dirty(true))
+            .await
+            .ok_or("missing terrain")?;
+
+        // A regular file where a storage directory belongs reliably fails even
+        // for users who can bypass filesystem permission checks.
+        for (component, path) in [
+            ("terrain", &folders.region_folder),
+            ("entities", &folders.entities_folder),
+            ("POI", &folders.poi_folder),
+        ] {
+            if component == "entities" {
+                let entity_chunk = world.level.get_entity_chunk(Vector2::new(128, 128)).await;
+                entity_chunk
+                    .data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(NbtCompound::new());
+                entity_chunk.mark_dirty(true);
+            } else if component == "POI" {
+                world
+                    .portal_poi
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .add_portal(BlockPos::new(1, 64, 1));
+            }
+            let moved = folder.path().join("detached");
+            fs::rename(path, &moved)?;
+            fs::write(path, [])?;
+            let error = world.save().await.err().ok_or("false checkpoint success")?;
+            assert!(error.contains(component), "{component}: {error}");
+            fs::remove_file(path)?;
+            fs::rename(&moved, path)?;
+            world.save().await?;
+            assert!(fs::read_dir(path)?.next().transpose()?.is_some());
+        }
+
+        // A final POI error must also survive worker teardown.
+        let poi = &folders.poi_folder;
+        world
+            .portal_poi
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .add_portal(BlockPos::new(2, 64, 1));
+        fs::rename(poi, folder.path().join("detached"))?;
+        fs::write(poi, [])?;
+        assert!(server.shutdown_result().await.is_err());
         Ok(())
     }
 

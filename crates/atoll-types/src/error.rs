@@ -2,7 +2,9 @@ use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use crate::OperationId;
 
 /// Stable, transport-independent failure categories.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -57,9 +59,22 @@ pub struct ApiError {
     /// A human-readable explanation safe to disclose to the caller.
     pub message: String,
     /// Operation-specific, redacted diagnostic data, or `null` if absent.
+    #[schemars(schema_with = "details_schema")]
     pub details: Value,
     /// Whether retrying the same request may succeed.
     pub retryable: bool,
+}
+
+fn details_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["object", "null"],
+        "properties": {
+            "trace_id": generator.subschema_for::<OperationId>(),
+            "guidance": {"type": "string"},
+            "path": {"type": "string"},
+            "field_paths": {"type": "array", "items": {"type": "string"}}
+        }
+    })
 }
 
 impl ApiError {
@@ -70,6 +85,55 @@ impl ApiError {
             message: message.into(),
             details: Value::Null,
             retryable: false,
+        }
+    }
+
+    /// Correlate a wire failure and add corrective guidance, preserving domain diagnostics.
+    pub fn with_trace(mut self, id: OperationId) -> Self {
+        let guidance = match self.code {
+            ErrorCode::InvalidInput => "Check field paths and the operation input schema.",
+            ErrorCode::Unauthorized => "Sign in again or replace the credential.",
+            ErrorCode::Forbidden => "Check the selected scope and required capability.",
+            ErrorCode::Conflict => "Refresh the target and review a new plan.",
+            ErrorCode::NotFound => "Check the reference and discover available operations.",
+            ErrorCode::RateLimited => "Wait before retrying and reduce parallel requests.",
+            ErrorCode::Unavailable => "Check service availability before retrying.",
+            ErrorCode::Internal => "Report the trace ID to the operator.",
+        };
+        if !self.details.is_object() {
+            self.details = if self.details.is_null() {
+                json!({})
+            } else {
+                json!({"cause": self.details})
+            };
+        }
+        self.details["trace_id"] = json!(id);
+        if self.guidance().is_none() {
+            self.details["guidance"] = json!(guidance);
+        }
+        if let Some(path) = self.details["path"].as_str()
+            && self.details["field_paths"].is_null()
+        {
+            self.details["field_paths"] = json!([path]);
+        }
+        self
+    }
+
+    /// Request correlation, present on errors returned by a transport.
+    pub fn trace_id(&self) -> Option<OperationId> {
+        self.details["trace_id"].as_str()?.parse().ok()
+    }
+
+    /// Safe advice for correcting or reporting this failure.
+    pub fn guidance(&self) -> Option<&str> {
+        self.details["guidance"].as_str()
+    }
+
+    /// Input fields that failed validation, without submitted values.
+    pub fn field_paths(&self) -> Vec<&str> {
+        match self.details["field_paths"].as_array() {
+            Some(paths) => paths.iter().filter_map(Value::as_str).collect(),
+            None => self.details["path"].as_str().into_iter().collect(),
         }
     }
 }

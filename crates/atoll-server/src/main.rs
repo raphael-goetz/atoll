@@ -1,6 +1,6 @@
 //! Atoll's dedicated Java Edition server process.
 
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
 use atoll_pumpkin::{Engine, EngineConfig};
@@ -59,6 +59,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     init_tracing()?;
     let config = args.settings()?;
+    let grace = Duration::from_secs(u64::from(config.drain_grace_seconds));
 
     #[cfg(unix)]
     let signal = {
@@ -81,8 +82,9 @@ async fn main() -> Result<()> {
     tokio::select! {
         result = engine.wait() => result.context("waiting for server shutdown")?,
         result = signal => {
-            info!("Stopping server");
-            engine.shutdown().await.context("stopping server")?;
+            info!(grace_seconds = grace.as_secs(), "Draining server");
+            let outcome = engine.drain(grace).await.context("draining server")?;
+            info!(?outcome, "Server drain finished");
             result.context("listening for shutdown signal")?;
         }
     }
@@ -93,7 +95,7 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_pumpkin::WorldKind;
+    use atoll_pumpkin::{MissingChunkPolicy, StorageMode, WorldKind};
 
     #[test]
     fn cli_overrides_only_the_supplied_fields() -> Result<()> {
@@ -115,6 +117,54 @@ mod tests {
         assert!(settings.bind_address.is_loopback());
         assert_eq!(settings.world, WorldKind::Void);
         assert_eq!(settings.motd, "Atoll | Void");
+        assert_eq!(settings.drain_grace_seconds, 0);
+        assert_eq!(settings.storage.mode, StorageMode::Writable);
+        assert_eq!(
+            settings.storage.missing_chunks,
+            MissingChunkPolicy::Generate
+        );
+        assert!(!settings.storage.convert);
+        assert!(settings.storage.source.is_none());
+        assert!(settings.storage.directory.is_none());
+        assert!(settings.storage.writer_generation.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_snapshot_profiles_and_explicit_import() -> Result<()> {
+        let config: Config = toml::from_str(
+            r#"
+            [server]
+            drain_grace_seconds = 12
+            [server.storage]
+            mode = "copy-on-write"
+            source = "published"
+            directory = "overlay"
+            writer_generation = 42
+            missing_chunks = "empty"
+            "#,
+        )?;
+        assert_eq!(config.server.drain_grace_seconds, 12);
+        let storage = config.server.storage;
+        assert_eq!(storage.mode, StorageMode::CopyOnWrite);
+        assert_eq!(storage.source, Some("published".into()));
+        assert_eq!(storage.directory, Some("overlay".into()));
+        assert_eq!(storage.writer_generation, Some(42));
+        assert_eq!(storage.missing_chunks, MissingChunkPolicy::Empty);
+        assert!(!storage.convert);
+
+        let readonly: Config = toml::from_str(
+            "[server.storage]\nmode = 'read-only'\nsource = 'published'\nmissing_chunks = 'reject'",
+        )?;
+        assert_eq!(readonly.server.storage.mode, StorageMode::ReadOnly);
+        assert_eq!(
+            readonly.server.storage.missing_chunks,
+            MissingChunkPolicy::Reject
+        );
+
+        let import: Config = toml::from_str("[server.storage]\nsource = 'legacy'\nconvert = true")?;
+        assert_eq!(import.server.storage.mode, StorageMode::Writable);
+        assert!(import.server.storage.convert);
         Ok(())
     }
 
@@ -124,6 +174,10 @@ mod tests {
             "[other]",
             "[server]\nonline_mdoe = false",
             "[server]\nworld = 'sky'",
+            "[server]\ndrain_grace_seconds = -1",
+            "[server.storage]\nmode = 'copy'",
+            "[server.storage]\nmissing_chunks = 'ignore'",
+            "[server.storage]\nwriter_generaton = 2",
         ] {
             assert!(toml::from_str::<Config>(text).is_err());
         }

@@ -1,0 +1,206 @@
+//! HTTP credential framing, browser policy and quotas shared by the routes.
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use atoll_ops::{
+    Context, PrincipalKind,
+    auth::{Contract, Login},
+};
+use atoll_types::{ApiError, ErrorCode, OperationId, Scope};
+use axum::{
+    extract::{ConnectInfo, Request, State},
+    http::{
+        HeaderMap, Method,
+        header::{AUTHORIZATION, CACHE_CONTROL, COOKIE, HeaderValue, ORIGIN},
+    },
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::{Api, Failure, internal, invalid};
+
+pub(super) fn denied() -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Access denied")
+}
+
+pub(super) fn unauthorized() -> ApiError {
+    ApiError::new(ErrorCode::Unauthorized, "Authentication required")
+}
+
+pub(super) fn limited() -> ApiError {
+    let mut error = ApiError::new(ErrorCode::RateLimited, "Request limit exceeded");
+    error.retryable = true;
+    error
+}
+
+struct Bucket {
+    last: Instant,
+    available: f64,
+    slots: Arc<Semaphore>,
+}
+
+#[derive(Default)]
+pub(super) struct Quotas(Mutex<HashMap<String, Bucket>>);
+
+impl Quotas {
+    pub(super) fn enter(&self, subject: &str, api: &Api) -> Result<OwnedSemaphorePermit, ApiError> {
+        let now = Instant::now();
+        let limit = f64::from(api.limits.requests_per_minute);
+        let concurrency = api.limits.concurrent.min(Semaphore::MAX_PERMITS);
+        let mut buckets = self.0.lock().map_err(|_| internal())?;
+        if !buckets.contains_key(subject) {
+            buckets.retain(|_, bucket| {
+                now.duration_since(bucket.last) < Duration::from_secs(60)
+                    || bucket.slots.available_permits() != concurrency
+            });
+        }
+        let bucket = buckets.entry(subject.into()).or_insert_with(|| Bucket {
+            last: now,
+            available: limit,
+            slots: Arc::new(Semaphore::new(concurrency)),
+        });
+        bucket.available = (bucket.available
+            + now.duration_since(bucket.last).as_secs_f64() * limit / 60.0)
+            .min(limit);
+        bucket.last = now;
+        if bucket.available < 1.0 {
+            return Err(limited());
+        }
+        bucket.available -= 1.0;
+        bucket
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| limited())
+    }
+}
+
+pub(super) fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ApiError> {
+    let mut all = headers.get_all(name).iter();
+    let value = all
+        .next()
+        .map(|h| h.to_str().map_err(|_| invalid("Invalid header encoding")))
+        .transpose()?;
+    if all.next().is_some() {
+        return Err(invalid("Duplicate request header"));
+    }
+    Ok(value)
+}
+
+fn session(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let mut found = None;
+    for cookie in headers.get_all(COOKIE) {
+        for pair in cookie.to_str().map_err(|_| unauthorized())?.split(';') {
+            if let Some(value) = pair.trim().strip_prefix("atoll_session=")
+                && found.replace(value).is_some()
+            {
+                return Err(unauthorized());
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn csrf(headers: &HeaderMap) -> Result<String, ApiError> {
+    let cookie = session(headers)?.ok_or_else(unauthorized)?;
+    // The session has 256 bits of entropy. Rotation changes the proof, and a
+    // proof alone is not a credential. Never expose the HttpOnly cookie to JS.
+    Ok(hex::encode(blake3::derive_key(
+        "atoll session csrf v1",
+        cookie.as_bytes(),
+    )))
+}
+
+pub(super) fn origin(api: &Api, headers: &HeaderMap, required: bool) -> Result<(), ApiError> {
+    match header(headers, ORIGIN.as_str())? {
+        None if !required => Ok(()),
+        Some(value) if value != "null" && api.origin.as_deref() == Some(value) => Ok(()),
+        _ => Err(denied()),
+    }
+}
+
+async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiError> {
+    let headers = request.headers();
+    let post = request.method() == Method::POST;
+    let login = post && request.uri().path().strip_prefix("/v1/operations/") == Some(Login::NAME);
+    let bearer = header(headers, AUTHORIZATION.as_str())?;
+    // A login can replace an expired cookie. Only this operation receives an
+    // anonymous context. Authenticator also limits previews and login attempts.
+    if login && bearer.is_none() {
+        origin(api, headers, false)?;
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or_else(|| "local".into(), |addr| addr.0.ip().to_string());
+        return Ok(api.auth.anonymous(&peer));
+    }
+    let (secret, kind) = match (bearer, session(headers)?) {
+        (Some(value), None) => {
+            let (_, token) = value
+                .split_once(' ')
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .ok_or_else(unauthorized)?;
+            (token, PrincipalKind::Api)
+        }
+        (None, Some(value)) => {
+            origin(api, headers, post)?;
+            if post {
+                let proof = header(headers, "x-atoll-csrf")?.ok_or_else(denied)?;
+                if !bool::from(proof.as_bytes().ct_eq(csrf(headers)?.as_bytes())) {
+                    return Err(denied());
+                }
+            }
+            (value, PrincipalKind::Staff)
+        }
+        _ => return Err(unauthorized()),
+    };
+    let scope: Option<Scope> = header(headers, "x-atoll-scope")?
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| invalid("Invalid scope"))?;
+    let secret = secret.to_owned();
+    let auth = api.auth.clone();
+    tokio::task::spawn_blocking(move || {
+        auth.authenticate(&secret, kind, scope)
+            .map(|p| auth.context(p))
+    })
+    .await
+    .map_err(|_| internal())?
+}
+
+pub(super) async fn guard(
+    State(api): State<Arc<Api>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let trace = OperationId::generate();
+    request.extensions_mut().insert(trace);
+    let result = async {
+        // The upgrade authenticates with a single-use ticket and holds its
+        // own quota permit for the lifetime of the socket.
+        if request.uri().path() == "/v1/events" && request.method() == Method::GET {
+            return Ok(next.run(request).await);
+        }
+        let mut ctx = authenticate(&api, &mut request).await?;
+        ctx.request_id = trace;
+        let _permit = api.quotas.enter(&ctx.principal.id, &api)?;
+        request.extensions_mut().insert(ctx);
+        Ok::<_, ApiError>(next.run(request).await)
+    }
+    .await;
+    let mut response = result.unwrap_or_else(|e| Failure::new(trace, e).into_response());
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !response.headers().contains_key("x-trace-id") {
+        crate::trace_header(&mut response, trace);
+    }
+    response
+}

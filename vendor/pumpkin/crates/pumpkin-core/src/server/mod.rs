@@ -1,3 +1,4 @@
+use crate::ShutdownError;
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
@@ -25,12 +26,12 @@ use crate::{
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
-use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, PumpkinConfig, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
-use pumpkin_world::level::{Level, LevelFolder};
+use pumpkin_world::level::{Level, LevelFolder, LevelOptions, SubsystemCapabilities};
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
@@ -68,6 +69,9 @@ pub mod builtin_test_functions;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
+pub mod executors;
+pub mod host;
+use host::{PreparedServer, ServerPaths};
 mod key_store;
 pub mod perf_profiler;
 pub mod recipe;
@@ -108,6 +112,10 @@ impl Default for SimulatedPlayerOptions {
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
+    pub paths: ServerPaths,
+    level_options: LevelOptions,
+    pub(crate) ticker_failed: AtomicBool,
+    pub(crate) ticker_done: std::sync::OnceLock<CancellationToken>,
     pub basic_config: BasicConfiguration,
     pub advanced_config: AdvancedConfiguration,
     pub telemetry_config: TelemetryConfig,
@@ -220,7 +228,6 @@ pub struct Server {
 }
 
 impl Server {
-    #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
         advanced_config: AdvancedConfiguration,
@@ -228,6 +235,45 @@ impl Server {
         vanilla_data: VanillaData,
         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
     ) -> Result<Arc<Self>, WorldInfoError> {
+        let mut paths = ServerPaths::under(Path::new(""));
+        paths.world = basic_config.get_world_path();
+        PreparedServer::with_data(
+            PumpkinConfig {
+                basic: basic_config,
+                advanced: advanced_config,
+                telemetry: telemetry_config,
+            },
+            paths,
+            vanilla_data,
+            None,
+            SubsystemCapabilities::default(),
+            plugin_loaders,
+        )?
+        .load_worlds()
+        .await
+    }
+
+    #[must_use]
+    pub const fn capabilities(&self) -> SubsystemCapabilities {
+        self.level_options.capabilities
+    }
+
+    #[expect(clippy::too_many_lines)]
+    async fn load_worlds(prepared: PreparedServer) -> Result<Arc<Self>, WorldInfoError> {
+        let PreparedServer {
+            config:
+                PumpkinConfig {
+                    basic: basic_config,
+                    advanced: advanced_config,
+                    telemetry: telemetry_config,
+                },
+            paths,
+            data: vanilla_data,
+            plugin_loaders,
+            simulation_pool,
+            compute_pool,
+            level_options,
+        } = prepared;
         let permission_manager = Arc::new(PermissionManager::new());
         // First register the default commands. After that, plugins can put in their own.
         let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
@@ -235,11 +281,7 @@ impl Server {
             &advanced_config.commands,
         ));
 
-        crate::command::set_broadcast_console_to_ops(
-            advanced_config.commands.broadcast_console_to_ops,
-        );
-
-        let world_path = basic_config.get_world_path();
+        let world_path = paths.world.clone();
 
         let block_registry = super::block::registry::default_registry();
 
@@ -320,10 +362,14 @@ impl Server {
             gamemode: basic_config.default_gamemode,
         });
         let players_dir = world_path.join("players");
-        let player_data_storage = ServerPlayerData::new(
+        let player_data_storage = ServerPlayerData::with_base(
             players_dir.join("data"),
             Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
+            level_options
+                .storage
+                .base()
+                .map(|base| base.join("players/data")),
         );
         let advancement_manager = Arc::new(AdvancementManager::new(
             players_dir.clone(),
@@ -361,24 +407,11 @@ impl Server {
             management_settings,
         ));
 
-        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let simulation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(cpus)
-                .thread_name(|i| format!("Simulation-{i}"))
-                .build()
-                .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
-        );
-        let compute_threads = (cpus / 2).clamp(2, 8);
-        let compute_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(compute_threads)
-                .thread_name(|i| format!("Compute-{i}"))
-                .build()
-                .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
-        );
-
         let server = Self {
+            paths,
+            level_options,
+            ticker_failed: AtomicBool::new(false),
+            ticker_done: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
             telemetry_config,
@@ -443,11 +476,12 @@ impl Server {
         let server = Arc::new(server);
 
         // Fetch / generate keys in background tasks to avoid blocking startup
-        let server_clone = server.clone();
-        server.spawn_task(async move {
-            let key_store = Arc::new(KeyStore::new());
-            let _ = server_clone.key_store.set(key_store);
-        });
+        if server.advanced_config.networking.java.encryption {
+            let server_clone = server.clone();
+            server.spawn_task(async move {
+                server_clone.get_or_init_key_store().await;
+            });
+        }
 
         if server.basic_config.allow_chat_reports {
             let server_clone = server.clone();
@@ -515,7 +549,7 @@ impl Server {
             &server.dimensions,
         )?;
 
-        let mut worlds_vec = Vec::new();
+        let mut worlds_vec: Vec<Arc<World>> = Vec::new();
         for dim in &server.dimensions {
             info!(
                 "Loading {}",
@@ -530,12 +564,13 @@ impl Server {
             let generator = dimensions
                 .get(dim.minecraft_name)
                 .map(|definition| &definition.generator);
-            let level = Level::from_root_folder_with_generator(
+            let level = Level::from_root_folder_with_generator_and_options(
                 &config,
                 world_path.clone(),
                 seed,
                 dim.clone(),
                 generator,
+                &server.level_options,
             )
             .map_err(|err| match err {
                 pumpkin_world::chunk::io::converter::ChunkConversionError::Read(
@@ -547,7 +582,20 @@ impl Server {
                     WorldInfoError::IoError(err)
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
-            })?;
+            });
+            let level = match level {
+                Ok(level) => level,
+                Err(error) => {
+                    server.stop();
+                    for world in worlds_vec {
+                        if let Err(error) = world.close_storage().await {
+                            error!(%error, "Storage close failed after load error");
+                        }
+                        world.release_references();
+                    }
+                    return Err(error);
+                }
+            };
             let world = Arc::new(World::load(
                 level.clone(),
                 server.level_info.clone(),
@@ -660,7 +708,7 @@ impl Server {
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
-            let path = world_storage_path(&self.basic_config.get_world_path(), &name)
+            let path = world_storage_path(&self.paths.world, &name)
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if let Some(world) = self.find_world(&path, &dimension) {
                 return Ok(world);
@@ -709,9 +757,14 @@ impl Server {
             let dimension = self
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
-            let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
-                    .map_err(|err| format!("failed to open world storage: {err}"))?;
+            let level = Level::from_root_folder_with_options(
+                &self.advanced_config.world,
+                path,
+                seed,
+                dimension.clone(),
+                &self.level_options,
+            )
+            .map_err(|err| format!("failed to open world storage: {err}"))?;
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -731,7 +784,7 @@ impl Server {
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
-            let path = world_storage_path(&self.basic_config.get_world_path(), &name)
+            let path = world_storage_path(&self.paths.world, &name)
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if self.find_world(&path, &dimension).is_some() {
                 return Err(format!("world '{}' is already loaded", name.display()));
@@ -773,7 +826,17 @@ impl Server {
             let initialize = existing.is_none()
                 && (!path.exists()
                     || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()));
-            let folder = LevelFolder::open(path, &dimension, &self.advanced_config.world.chunk)
+            let folder = self
+                .level_options
+                .executors
+                .install_io(|| {
+                    LevelFolder::open_with_capabilities(
+                        path,
+                        &dimension,
+                        &self.advanced_config.world.chunk,
+                        self.capabilities(),
+                    )
+                })
                 .map_err(|err| format!("failed to open world storage: {err}"))?;
             let info = if let Some(info) = existing {
                 if changing_seed {
@@ -798,10 +861,11 @@ impl Server {
                 }
                 Arc::new(ArcSwap::from_pointee(info))
             };
-            let level = Level::from_folder_with_world_generator(
+            let level = Level::from_folder_with_world_generator_and_options(
                 &self.advanced_config.world,
                 folder,
                 world_gen,
+                &self.level_options,
             );
             self.publish_world(level, dimension, info)
         };
@@ -900,7 +964,7 @@ impl Server {
         {
             return Some(Arc::clone(world));
         }
-        if let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+        if let Some(path) = world_storage_path(&self.paths.world, Path::new(name))
             && let Some(world) = worlds
                 .iter()
                 .find(|world| world.level.level_folder.root_folder == path)
@@ -942,17 +1006,18 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        world_to_unload.close_storage().await;
+        let mut result = world_to_unload.close_storage().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
-        world_to_unload.level.flush_all_regions().await;
+        result = result.and(world_to_unload.level.flush_all_regions().await);
         if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
             && let Err(err) = self.save_world_spawn(&world_to_unload)
         {
             error!("Failed to save level.dat for {name}: {err}");
+            result = result.and(Err(err.to_string()));
         }
         // Break the Level-to-World reference after the last unload callback.
-        world_to_unload.level.world_portal.store(Arc::new(None));
+        world_to_unload.release_references();
 
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
@@ -960,7 +1025,7 @@ impl Server {
             new_list
         });
 
-        Ok(())
+        result
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1002,12 +1067,12 @@ impl Server {
             level_data.day_time = world.get_time_of_day();
         }
         self.world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
+            .write_world_info(&level_data, &self.paths.world)
     }
 
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
-        let world_path = self.basic_config.get_world_path();
+        let world_path = self.paths.world.clone();
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
 
@@ -1051,6 +1116,16 @@ impl Server {
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
+        self.checkpoint(|| Ok(())).await
+    }
+
+    /// Keep player writes quiescent through publication. Call between ticks
+    /// to keep simulation at the same boundary for all dimensions.
+    pub async fn checkpoint<T>(
+        &self,
+        publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _writes = self.player_data_storage.writes.lock().await;
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());
@@ -1093,6 +1168,7 @@ impl Server {
             }
         }
 
+        let result = result.and_then(|()| publish());
         if result.is_ok() {
             self.management_hub.broadcast_server_saved();
         }
@@ -1495,8 +1571,24 @@ impl Server {
         self.stop_token.cancel();
     }
 
-    pub async fn shutdown(&self) {
+    /// A stop request can arrive in a command or an event handler. Let the
+    /// current tick finish before saving players or unloading plugins.
+    pub(crate) async fn stop_ticker(&self) {
         self.stop();
+        if let Some(done) = self.ticker_done.get() {
+            done.cancelled().await;
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if let Err(error) = self.shutdown_result().await {
+            error!(%error, "Server shutdown failed");
+        }
+    }
+
+    /// Continue teardown after an error so other worlds and pools are released.
+    pub async fn shutdown_result(&self) -> Result<(), ShutdownError> {
+        self.stop_ticker().await;
         self.management_hub.broadcast_server_stopping();
 
         server_test_manager::stop_game_tests(self);
@@ -1507,22 +1599,30 @@ impl Server {
         self.tasks.wait().await;
         debug!("Done awaiting tasks for server");
 
-        info!("Starting worlds");
+        let mut result = if self.ticker_failed.load(Ordering::Acquire) {
+            Err(ShutdownError::Ticker)
+        } else {
+            Ok(())
+        };
+        info!("Stopping worlds");
         for world in self.worlds.load().iter() {
             if let Err(err) = world.shutdown().await {
                 error!("Failed to save dimension during shutdown: {err}");
+                result = result.and(Err(ShutdownError::save("dimension", err)));
             }
+            world.release_references();
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
-            Err(err) => error!("Failed to join map save task during shutdown: {err}"),
+            Ok(Err(err)) => result = result.and(Err(ShutdownError::save("maps", err))),
+            Err(err) => result = result.and(Err(ShutdownError::save("map task", err))),
         }
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
+            result = result.and(Err(ShutdownError::save("level.dat", err)));
         }
-        info!("Completed worlds");
+        result
     }
 
     /// Broadcasts a packet to all players in all worlds.

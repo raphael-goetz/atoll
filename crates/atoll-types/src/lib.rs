@@ -5,12 +5,18 @@
 
 mod error;
 mod id;
+mod operations;
+pub mod players;
 mod time;
 
 pub use error::{ApiError, ErrorCode};
 pub use id::{
     AccountId, CaseId, ContentId, GroupId, InstanceId, NetworkId, NodeId, OperationId,
     ParseIdError, PlayerId, ReleaseId, TemplateId, TicketId, TokenId,
+};
+pub use operations::{
+    CallRequest, CallResponse, CsrfToken, EventAck, EventEnvelope, EventFrame, EventSubscription,
+    EventTicket, Impact, Mode, OperationDescriptor, Plan, PlanId, Risk, Scope,
 };
 pub use time::{ParseTimestampError, Timestamp};
 

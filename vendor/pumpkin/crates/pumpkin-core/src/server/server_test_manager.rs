@@ -831,7 +831,7 @@ async fn load_game_test_template(
     server: &Arc<Server>,
     structure: &str,
 ) -> GameTestResult<GameTestStructureTemplate> {
-    let world_path = server.basic_config.get_world_path();
+    let world_path = server.paths.world.clone();
     match server
         .datapack_manager
         .load_structure(&world_path, structure)

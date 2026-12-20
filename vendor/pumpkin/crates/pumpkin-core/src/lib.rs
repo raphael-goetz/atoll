@@ -22,7 +22,10 @@ use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRa
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
 use crate::plugin::server::server_command::ServerCommandEvent;
-use crate::server::{Server, ticker::Ticker};
+use crate::server::{
+    Server,
+    ticker::{TickHooks, Ticker},
+};
 use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
@@ -263,6 +266,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
+                let _writes = server.player_data_storage.writes.lock().await;
                 player.remove().await;
                 player.save_on_disconnect(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
@@ -301,6 +305,49 @@ pub enum ServerSetupError {
     },
     #[error("Failed to spawn the Server-Ticker thread: {0}")]
     TickerSpawn(std::io::Error),
+    #[error("The server ticker has already started")]
+    TickerStarted,
+    #[error("Server stopped before the first tick completed")]
+    NotReady,
+}
+
+/// The first failure encountered during teardown. Later cleanup still runs.
+#[derive(thiserror::Error, Debug)]
+pub enum ShutdownError {
+    #[error("The server ticker panicked")]
+    Ticker,
+    #[error("Could not save {component}: {detail}")]
+    Save {
+        component: &'static str,
+        detail: String,
+    },
+    #[error("Could not unload plugins: {0}")]
+    Plugins(String),
+}
+
+impl ShutdownError {
+    fn save(component: &'static str, error: impl std::fmt::Display) -> Self {
+        Self::Save {
+            component,
+            detail: error.to_string(),
+        }
+    }
+}
+
+/// Resolves after the first complete tick, including the host observer.
+pub struct TickerReady {
+    first_tick: tokio::sync::oneshot::Receiver<()>,
+    stop: CancellationToken,
+}
+
+impl TickerReady {
+    pub async fn wait(self) -> Result<(), ServerSetupError> {
+        select! {
+            biased;
+            () = self.stop.cancelled() => Err(ServerSetupError::NotReady),
+            result = self.first_tick => result.map_err(|_| ServerSetupError::NotReady),
+        }
+    }
 }
 
 pub struct PumpkinServer {
@@ -333,19 +380,57 @@ impl PumpkinServer {
         )
         .await?;
 
+        let instance = Self::bind(server, standalone).await?;
+        let startup = match instance.start_ticker(TickHooks::default()) {
+            Ok(ready) => ready.wait().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = startup {
+            instance.server.shutdown().await;
+            return Err(error);
+        }
+        Ok(instance)
+    }
+
+    /// Bind services for an already loaded instance. The host can install hooks
+    /// and supply its own listeners before explicitly starting the ticker.
+    pub async fn bind(server: Arc<Server>, standalone: bool) -> Result<Self, ServerSetupError> {
         let result = Self::setup(server.clone(), standalone).await;
         if result.is_err() {
-            // End what `Server::new` and `setup` already spawned, so the host keeps a clean process
-            server.stop();
+            server.shutdown().await;
         }
         result
     }
 
-    /// Binds the listeners, then starts the services and the ticker. Binding comes first, so a
-    /// bind error leaves nothing running.
+    pub fn start_ticker(&self, hooks: TickHooks) -> Result<TickerReady, ServerSetupError> {
+        let done = CancellationToken::new();
+        let guard = done.clone().drop_guard();
+        self.server
+            .ticker_done
+            .set(done)
+            .map_err(|_| ServerSetupError::TickerStarted)?;
+        if self.server.stop_token.is_cancelled() {
+            return Err(ServerSetupError::NotReady);
+        }
+        let first_tick = Ticker::spawn(self.server.clone(), hooks, guard).map_err(|error| {
+            self.server.stop();
+            ServerSetupError::TickerSpawn(error)
+        })?;
+        Ok(TickerReady {
+            first_tick,
+            stop: self.server.stop_token.clone(),
+        })
+    }
+
+    /// Bind before starting services so a failed bind leaves no listeners running.
     async fn setup(server: Arc<Server>, standalone: bool) -> Result<Self, ServerSetupError> {
-        #[cfg(target_family = "unix")]
-        adjust_file_descriptor_limit();
+        if standalone {
+            crate::command::set_broadcast_console_to_ops(
+                server.advanced_config.commands.broadcast_console_to_ops,
+            );
+            #[cfg(target_family = "unix")]
+            adjust_file_descriptor_limit();
+        }
 
         let tcp_listener = if server.advanced_config.networking.java.enabled {
             Some(Self::bind_java(server.advanced_config.networking.java.address).await?)
@@ -388,8 +473,6 @@ impl PumpkinServer {
                 server.spawn_task(lan_broadcast.start(server.clone(), addr));
             }
         }
-
-        Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 
@@ -497,16 +580,30 @@ impl PumpkinServer {
         duration
     }
 
-    pub async fn unload_plugins(&self) {
+    pub async fn unload_plugins(&self) -> Result<(), ShutdownError> {
         self.server.plugin_manager.stop_watcher().await;
-        if let Err(err) = self.server.plugin_manager.unload_all_plugins().await {
-            error!("Error unloading plugins: {err}");
-        } else {
-            info!("All plugins unloaded successfully");
+        self.server
+            .plugin_manager
+            .unload_all_plugins()
+            .await
+            .map_err(|err| ShutdownError::Plugins(err.to_string()))?;
+        info!("All plugins unloaded successfully");
+        Ok(())
+    }
+
+    /// Compatibility entry point for the standalone binary.
+    pub async fn start(&self) {
+        if let Err(error) = self.serve().await {
+            error!(%error, "Server shutdown failed");
+            if self.standalone {
+                SERVER_EXIT_CODE.store(1, Ordering::Release);
+            }
         }
     }
 
-    pub async fn start(&self) {
+    /// Serve connections until stopped and return the final shutdown outcome.
+    /// Hosts using `bind` must first await the signal returned by `start_ticker`.
+    pub async fn serve(&self) -> Result<(), ShutdownError> {
         // Console input belongs to the process, so an embedded server leaves it to the host
         if self.standalone
             && self.server.advanced_config.commands.use_console
@@ -537,7 +634,7 @@ impl PumpkinServer {
         self.server.start_update_checker();
         self.server.management_hub.broadcast_server_started();
 
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
+        while !self.server.stop_token.is_cancelled() {
             if !self
                 .unified_listener_task(&mut master_client_id, &tasks, &bedrock_clients)
                 .await
@@ -551,7 +648,9 @@ impl PumpkinServer {
             SERVER_IS_STOPPING.store(true, Ordering::Release);
         }
 
-        if let Some(crash_report) = CRASH_REPORT.get() {
+        if self.standalone
+            && let Some(crash_report) = CRASH_REPORT.get()
+        {
             crash_report.print_to_console();
             crash_report.save_and_log();
 
@@ -572,28 +671,32 @@ impl PumpkinServer {
             stop_server();
         }
 
-        self.shutdown(&tasks).await;
+        let result = self.shutdown(&tasks).await;
 
         // An embedding host may never set the logger, so don't wait for it
-        if let Some(Some((wrapper, _, _))) = LOGGER_IMPL.get()
+        if self.standalone
+            && let Some(Some((wrapper, _, _))) = LOGGER_IMPL.get()
             && let Some(rl) = wrapper.take_readline()
         {
             let _ = rl;
         }
+        result
     }
 
     /// Saves every player, kicks them, waits for their connection `tasks` to end, then unloads
     /// plugins and saves the worlds.
-    pub async fn shutdown(&self, tasks: &TaskTracker) {
+    pub async fn shutdown(&self, tasks: &TaskTracker) -> Result<(), ShutdownError> {
         self.server.close_admission();
-
-        if let Err(e) = self
+        self.server.stop_ticker().await;
+        let writes = self.server.player_data_storage.writes.lock().await;
+        let mut result = self
             .server
             .player_data_storage
             .save_all_players(&self.server)
-        {
-            error!("Error saving all players during shutdown: {e}");
-        }
+            .map_err(|error| {
+                error!(%error, "Error saving all players during shutdown");
+                ShutdownError::save("players", error)
+            });
 
         if let Err(e) = self
             .server
@@ -602,8 +705,10 @@ impl PumpkinServer {
             .await
         {
             error!("Error saving all players advancements during shutdown: {e}");
+            result = result.and(Err(ShutdownError::save("advancements", e)));
         }
 
+        drop(writes);
         let kick_message = TextComponent::text("Server stopped");
         for player in self.server.get_all_players() {
             player.kick(DisconnectReason::Shutdown, &kick_message);
@@ -613,14 +718,20 @@ impl PumpkinServer {
 
         tasks.close();
         tasks.wait().await;
+        if self
+            .server
+            .player_data_storage
+            .failed
+            .load(Ordering::Acquire)
+        {
+            result = result.and(Err(ShutdownError::save(
+                "players",
+                "background or disconnect save failed",
+            )));
+        }
 
-        self.unload_plugins().await;
-
-        info!("Starting save.");
-
-        self.server.shutdown().await;
-
-        info!("Completed save!");
+        result = result.and(self.unload_plugins().await);
+        result.and(self.server.shutdown_result().await)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -744,6 +855,7 @@ impl PumpkinServer {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
+                        let _writes = server.player_data_storage.writes.lock().await;
                         player.remove().await;
                         player.save_on_disconnect(&server).await;
                         server.remove_player(&player);

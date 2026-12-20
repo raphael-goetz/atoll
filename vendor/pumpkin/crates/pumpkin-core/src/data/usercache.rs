@@ -1,6 +1,9 @@
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
-use std::{env, fs};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
@@ -29,23 +32,26 @@ struct UserCacheEntryDisk {
 
 #[derive(Default)]
 pub struct UserCache {
+    path: Option<PathBuf>,
     profiles_by_name: FxHashMap<String, UserCacheEntry>,
     profiles_by_uuid: FxHashMap<Uuid, UserCacheEntry>,
     operation_count: u64,
 }
 
 impl UserCache {
-    fn path() -> std::path::PathBuf {
-        env::current_dir()
-            .unwrap_or_else(|_| ".".into())
-            .join(super::DATA_FOLDER)
-            .join(USER_CACHE_PATH)
+    #[must_use]
+    pub fn load() -> Self {
+        Self::load_from(Path::new(super::DATA_FOLDER))
     }
 
     #[must_use]
-    pub fn load() -> Self {
-        let mut cache = Self::default();
-        let mut loaded = Self::load_entries();
+    pub fn load_from(directory: &Path) -> Self {
+        let path = directory.join(USER_CACHE_PATH);
+        let mut loaded = Self::load_entries(&path);
+        let mut cache = Self {
+            path: Some(path),
+            ..Self::default()
+        };
         loaded.reverse();
         for entry in loaded {
             cache.safe_add(entry);
@@ -54,7 +60,10 @@ impl UserCache {
     }
 
     pub fn save(&self) {
-        let path = Self::path();
+        let path = self
+            .path
+            .clone()
+            .unwrap_or_else(|| Path::new(super::DATA_FOLDER).join(USER_CACHE_PATH));
         if let Some(parent) = path.parent()
             && let Err(error) = fs::create_dir_all(parent)
         {
@@ -158,8 +167,7 @@ impl UserCache {
         entries
     }
 
-    fn load_entries() -> Vec<UserCacheEntry> {
-        let path = Self::path();
+    fn load_entries(path: &Path) -> Vec<UserCacheEntry> {
         let Ok(raw) = fs::read_to_string(path) else {
             return Vec::new();
         };

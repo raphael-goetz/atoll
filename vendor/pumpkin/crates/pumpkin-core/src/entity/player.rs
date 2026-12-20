@@ -1637,6 +1637,10 @@ impl Player {
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
+            server
+                .player_data_storage
+                .failed
+                .store(true, Ordering::Release);
             tracing::error!("Failed to save player on disconnect: {error}");
         }
     }
@@ -5087,10 +5091,7 @@ impl Player {
 
     /// Sends the world time to only this player.
     pub fn send_time(&self, world: &World) {
-        let advance_time = {
-            let lock = world.level_info.load();
-            lock.game_rules.advance_time
-        };
+        let advance_time = world.advances_daylight();
 
         let (clock_packet, time_packet) = {
             let l_world = world

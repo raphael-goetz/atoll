@@ -27,7 +27,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 11 | Test bots | `atoll-testkit` bot logs in, receives play state, chats and moves against `atoll-server` in an integration test | 8 | ✅ |
 | 12 | Auth and RBAC | Staff accounts, capabilities, scoped tokens and the audit log; every operation checks permissions | 10 | ✅ |
-| 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ⬜ |
+| 13 | API and client | `atoll-api` serves REST and WebSocket events from the registry with an OpenAPI document; `atoll-client` works natively and in WASM | 10, 12 | ✅ |
 | 14 | Control plane v0 | Nodes, groups, templates and instances as desired state; operations to create and scale groups and stop instances | 13 | ⬜ |
 | 15 | Node agent v0 | `atoll-node` starts, stops and restarts server processes with ports, logs, budgets and health reporting | 14 | ⬜ |
 | 16 | Server link | `atoll-server` registers with its node, reports players, TPS and memory, and obeys drain and stop | 8, 15 | ⬜ |
@@ -40,8 +40,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ⬜ |
-| 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ⬜ |
+| 21 | Hooks: lifecycle and ticks | Pumpkin patches for host lifecycle, subsystem capabilities, a pre-tick command queue and tick metrics | 8 | ✅ |
+| 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ✅ |
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ⬜ |
 | 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ⬜ |
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ⬜ |
@@ -102,7 +102,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 61 | Kraken core | Schemas, content identity, append-only revisions, canonical digests | 9 | ✅ |
 | 62 | Drafts and releases | Drafts, reviews, immutable release manifests, environments, promotion | 61 | ✅ |
-| 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ⬜ |
+| 63 | Distribution and SDK | Snapshot sync over WebSocket with acknowledgements, durable offline cache on servers and proxies, safe activation | 62 | ✅ |
 | 64 | History and rollback | Semantic diffs, forward-moving restores, audit | 62 | ⬜ |
 | 65 | Built-in types I | Messages and i18n rich text, sidebars, tab list, MOTD and server list | 63 | ⬜ |
 | 66 | Built-in types II | Game configs, feature flags, NPC and menu bindings, kits and rewards | 63 | ⬜ |
@@ -130,7 +130,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ⬜ |
+| 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
 | 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ⬜ |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | ⬜ |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |

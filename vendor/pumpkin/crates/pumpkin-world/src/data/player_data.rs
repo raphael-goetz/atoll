@@ -10,6 +10,7 @@ use uuid::Uuid;
 /// This struct provides functions to load and save player data to/from NBT files,
 /// with a memory cache to handle player disconnections temporarily.
 pub struct PlayerDataStorage {
+    base: Option<PathBuf>,
     /// Path to the directory where player data is stored
     data_path: PathBuf,
     /// Whether player data saving is enabled
@@ -38,9 +39,16 @@ impl PlayerDataStorage {
         }
 
         Self {
+            base: None,
             data_path: path,
             save_enabled: enabled,
         }
+    }
+
+    #[must_use]
+    pub fn with_base(mut self, base: Option<PathBuf>) -> Self {
+        self.base = base;
+        self
     }
 
     #[must_use]
@@ -82,8 +90,13 @@ impl PlayerDataStorage {
         }
 
         // If not in cache, load from disk
-        let path = self.get_player_data_path(uuid);
-        if !path.exists() {
+        let mut path = self.get_player_data_path(uuid);
+        if let Some(base) = &self.base
+            && !path.try_exists()?
+        {
+            path = base.join(format!("{uuid}.dat"));
+        }
+        if !path.try_exists()? {
             debug!("No player data file found for {uuid}");
             return Ok((false, NbtCompound::new()));
         }

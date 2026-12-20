@@ -508,6 +508,20 @@ fn replace_compound(
 }
 
 impl AnvilLevelInfo {
+    /// Inspect raw tags before the reader applies its in-memory data fixes.
+    pub fn requires_conversion(root: &Path) -> Result<bool, WorldInfoError> {
+        let file = File::open(root.join(LEVEL_DAT_FILE_NAME))?;
+        let tag = read_gzip_compound_tag(file)
+            .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?;
+        let data = tag
+            .get_compound(LEVEL_DATA_TAG)
+            .ok_or_else(|| WorldInfoError::DeserializationError("Missing Data".into()))?;
+        Ok(
+            data.get_int("DataVersion") != Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
+                || data.get_int("version") != Some(MAXIMUM_SUPPORTED_LEVEL_VERSION),
+        )
+    }
+
     /// Update the seed without rebuilding an imported generator from its modeled fields.
     pub fn write_seed(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
         let seed = info.world_gen_settings.seed;
@@ -572,16 +586,10 @@ impl WorldInfoWriter for AnvilLevelInfo {
         // ── Write data/minecraft/*.dat files ─────────────────────────────────
 
         // game_rules.dat
-        if let Err(e) = write_game_rules(level_folder, info, data_version) {
-            error!("Failed to write game_rules.dat: {e}");
-        }
+        write_game_rules(level_folder, info, data_version)?;
 
         // world_gen_settings.dat
-        if let Err(e) =
-            write_world_gen_settings(level_folder, &info.world_gen_settings, data_version)
-        {
-            error!("Failed to write world_gen_settings.dat: {e}");
-        }
+        write_world_gen_settings(level_folder, &info.world_gen_settings, data_version)?;
 
         // world_clocks.dat – persist the overworld day_time; preserve other
         let mut clocks = read_world_clocks(level_folder);
@@ -594,51 +602,35 @@ impl WorldInfoWriter for AnvilLevelInfo {
                 total_ticks: info.day_time,
             });
 
-        if let Err(e) = write_world_clocks(level_folder, &clocks) {
-            error!("Failed to write world_clocks.dat: {e}");
-        }
+        write_world_clocks(level_folder, &clocks)?;
 
         // weather.dat
         let mut weather = read_weather(level_folder);
         weather.clear_weather_time = info.clear_weather_time;
         weather.data_version = data_version;
-        if let Err(e) = write_weather(level_folder, &weather) {
-            error!("Failed to write weather.dat: {e}");
-        }
+        write_weather(level_folder, &weather)?;
 
         // wandering_trader.dat
         let mut wandering_trader = read_wandering_trader(level_folder);
         wandering_trader.spawn_delay = info.wandering_trader_spawn_delay;
         wandering_trader.spawn_chance = info.wandering_trader_spawn_chance;
         wandering_trader.data_version = data_version;
-        if let Err(e) = write_wandering_trader(level_folder, &wandering_trader) {
-            error!("Failed to write wandering_trader.dat: {e}");
-        }
+        write_wandering_trader(level_folder, &wandering_trader)?;
 
         // custom_boss_events.dat
-        if let Err(e) = write_custom_boss_events_stub(level_folder, data_version) {
-            error!("Failed to write custom_boss_events.dat: {e}");
-        }
+        write_custom_boss_events_stub(level_folder, data_version)?;
 
         // scheduled_events.dat
-        if let Err(e) = write_scheduled_events_stub(level_folder, data_version) {
-            error!("Failed to write scheduled_events.dat: {e}");
-        }
+        write_scheduled_events_stub(level_folder, data_version)?;
 
         // random_sequences.dat
-        if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
-            error!("Failed to write random_sequences.dat: {e}");
-        }
+        write_random_sequences_stub(level_folder, data_version)?;
 
         // scoreboard.dat
-        if let Err(e) = write_scoreboard_stub(level_folder, data_version) {
-            error!("Failed to write scoreboard.dat: {e}");
-        }
+        write_scoreboard_stub(level_folder, data_version)?;
 
         // stopwatches.dat
-        if let Err(e) = write_stopwatches_stub(level_folder, data_version) {
-            error!("Failed to write stopwatches.dat: {e}");
-        }
+        write_stopwatches_stub(level_folder, data_version)?;
 
         Ok(())
     }

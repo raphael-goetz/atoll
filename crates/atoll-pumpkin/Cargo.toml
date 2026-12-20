@@ -8,17 +8,21 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+atoll-observe.workspace = true
+blake3.workspace = true
 pumpkin-config.workspace = true
 pumpkin-core.workspace = true
+pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "sync"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

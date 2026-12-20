@@ -58,7 +58,7 @@ Rebuild and compare the following calls with the same principal.
 | Surface | Call after registration |
 | --- | --- |
 | CLI | `atoll system version --labeled` or `atoll ops call system.version --input '{"labeled":true}'` |
-| REST | `POST /v1/operations/system.version` with `{"input":{"labeled":true}}` on the host's `atoll_api::router` |
+| REST | `POST /v1/operations/system.version` with `{"input":{"labeled":true}}` on the host's `atoll_api::Api::router` |
 | MCP | Start `atoll mcp` and call `system_version` with `{"labeled":true}` |
 
 Use `atoll ops describe system.version` to check both schemas. For nested inputs,
@@ -88,3 +88,45 @@ services. The local demo grants only `system.read`.
 See `crates/atoll-ops/tests/registry.rs` for a working
 mutation and `docs/adr/0005-operation-registry.md` for the
 shared client contract.
+
+## HTTP and browser clients
+
+The host opens one store and builds `atoll_api::Api` with that store and
+`atoll_auth::registry()`. Install the trusted browser origin with
+`with_origin` and serve the router with socket connect info. The listener
+uses loopback by default and requires TLS for explicit remote exposure.
+See the [v1 protocol and CLI reference](../api/README.md) for request
+examples, limits, retries, exit codes and schema regeneration.
+
+An API bearer or staff session is resolved for the requested resource
+scope on every call. Only the login exchange receives an anonymous context.
+Cookie POSTs require the configured Origin and a session-bound proof.
+The host accepts confirmation of an exact plan digest from authenticated
+staff and takes the reviewer identity from the session. The registry checks
+the plan and reviewer again at commit.
+
+`GET /v1/operations` and `GET /v1/openapi.json` use the same authorized
+descriptors. The committed [OpenAPI document](../api/openapi.json) uses the
+complete registry so CI can detect drift in any operation. The HTTP adapter
+maps `CallRequest` to the registry call and uses the apply idempotency key
+as its request ID. `CallResponse` carries a summary, typed output, trace and
+optional continuation. The shared types are in `atoll-types`. A continuation
+is resolved only after authorization. Registry reads and read denials still
+go through the audit sink.
+
+## Publishing changes
+
+The mutation transaction appends an `Applied` record with a server-generated
+event ID, operation name, request ID and the exact authorized scope. Set
+`Mutation::PRIVATE_EVENTS` for changes visible only to the acting subject.
+Keep arguments, secrets and results out of the event. Scope resource access
+in the operation itself before permitting a change.
+
+`POST /v1/events/ticket` binds a short-lived, single-use upgrade ticket to a
+principal, mutation and exclusive cursor. The `/v1/events` socket follows
+`Store::subscribe_from` for both replay and live delivery. Each socket has
+its own bounded acknowledgement window. A full window that times out
+produces a reset. Access is checked before delivery and during idle periods,
+so revocation also terminates quiet streams. Native and WASM callers use
+`atoll_client::Client::events` and persist the last processed cursor for
+recovery across restarts.

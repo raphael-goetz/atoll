@@ -118,7 +118,9 @@ impl Weather {
     }
 
     pub(super) fn should_advance_cycle(&self, world: &World) -> bool {
-        self.weather_cycle_enabled && world.level_info.load().game_rules.advance_weather
+        world.level.capabilities.weather_cycle
+            && self.weather_cycle_enabled
+            && world.level_info.load().game_rules.advance_weather
     }
 
     fn advance_weather_cycle(&mut self) {

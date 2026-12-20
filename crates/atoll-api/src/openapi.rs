@@ -1,0 +1,249 @@
+//! Generate the HTTP contract from exactly the descriptors visible to a caller.
+
+use atoll_ops::{
+    Descriptor,
+    auth::{Contract, Login, Logout},
+};
+use atoll_types::{
+    ApiError, CallRequest, CallResponse, CsrfToken, EventAck, EventFrame, EventSubscription,
+    EventTicket, Impact, OperationDescriptor, OperationId, Page, Plan, Scope,
+};
+use schemars::{
+    JsonSchema, Schema,
+    generate::SchemaSettings,
+    schema_for,
+    transform::{RecursiveTransform, Transform},
+};
+use serde_json::{Value, json};
+
+/// Render an OpenAPI 3.1 document. Pass `registry.descriptors(&principal)` at
+/// the HTTP boundary. Reserve the complete catalog for offline publication.
+pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Value {
+    let mut components = components();
+    let mut paths = paths();
+    for op in descriptors {
+        let path = format!("/v1/operations/{}", op.name);
+        paths[path] = json!({"post": operation(&mut components["schemas"], op)});
+    }
+    json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Atoll management API", "version": "1"},
+        "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+        "security": [{"bearer": []}, {"session": []}],
+        "paths": paths,
+        "components": components,
+    })
+}
+
+fn output<T: JsonSchema>() -> Value {
+    SchemaSettings::default()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>()
+        .into()
+}
+
+// Each descriptor starts out as a standalone JSON Schema. Preserve its own
+// definitions (unrelated operations can reuse type names) and rebase local
+// pointers to the new document root. Only visit schemas, never examples or defaults.
+fn component(schemas: &mut Value, name: &str, mut value: Value) -> Value {
+    let root = format!("#/components/schemas/{name}");
+    if let Ok(schema) = <&mut Schema>::try_from(&mut value) {
+        schema.remove("$schema");
+        RecursiveTransform(|sub: &mut Schema| {
+            if let Some(Value::String(reference)) = sub.get_mut("$ref")
+                && (reference == "#" || reference.starts_with("#/"))
+            {
+                reference.replace_range(..1, &root);
+            }
+        })
+        .transform(schema);
+    }
+    schemas[name] = value;
+    json!({"$ref": root})
+}
+
+fn components() -> Value {
+    let mut schemas = json!({});
+    let mut call: Value = schema_for!(CallRequest).into();
+    call["if"] = json!({"required": ["mode"], "properties": {"mode": {"const": "apply"}}});
+    call["else"] = json!({"properties": {"idempotency_key": {"type": "null"}}});
+    for (name, value) in [
+        ("ApiError", output::<ApiError>()),
+        ("CallRequest", call),
+        ("CallResponse", output::<CallResponse<Value>>()),
+        ("OperationPage", output::<Page<OperationDescriptor>>()),
+        ("Scope", schema_for!(Scope).into()),
+        ("OperationId", schema_for!(OperationId).into()),
+        ("Impact", output::<Impact>()),
+        ("Plan", output::<Plan>()),
+        ("CsrfToken", output::<CsrfToken>()),
+        ("EventSubscription", schema_for!(EventSubscription).into()),
+        ("EventTicket", output::<EventTicket>()),
+        ("EventFrame", output::<EventFrame>()),
+        ("EventAck", schema_for!(EventAck).into()),
+    ] {
+        component(&mut schemas, name, value);
+    }
+    json!({
+        "schemas": schemas,
+        "securitySchemes": {
+            "bearer": {"type": "http", "scheme": "bearer", "description": "API credentials only"},
+            "session": {"type": "apiKey", "in": "cookie", "name": "atoll_session"},
+            "csrf": {"type": "apiKey", "in": "header", "name": "x-atoll-csrf",
+                "description": "Fetch the session-bound value from GET /v1/session/csrf."},
+            "ticket": {"type": "apiKey", "in": "header", "name": "Sec-WebSocket-Protocol",
+                "description": "Offer atoll.v1 and ticket.<ticket> using a single-use event ticket."}
+        },
+        "parameters": {
+            "Scope": {"in": "header", "name": "x-atoll-scope",
+                "description": "Exact resource scope. Omit for an installation-wide request.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Scope"}}}},
+            "Origin": {"in": "header", "name": "Origin", "schema": {"type": "string"},
+                "description": "The configured trusted origin is required for cookie requests that POST or upgrade."},
+            "Confirmation": {"in": "header", "name": "x-atoll-confirm-plan", "schema": {"type": "string"},
+                "description": "Protected apply only. A staff reviewer must explicitly confirm the exact plan digest."}
+        },
+        "headers": {"TraceId": {"required": true, "description": "Request correlation ID",
+            "schema": {"$ref": "#/components/schemas/OperationId"}}},
+        "responses": {"Failure": {
+            "description": "Request rejected or execution failed. Inspect code, details and retryable.",
+            "headers": trace_header(),
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+        }}
+    })
+}
+
+fn trace_header() -> Value {
+    json!({"x-trace-id": {"$ref": "#/components/headers/TraceId"}})
+}
+
+fn responses(schema: Value) -> Value {
+    json!({
+        "200": {
+            "description": "Success", "headers": trace_header(),
+            "content": {"application/json": {"schema": schema}}
+        },
+        "default": {"$ref": "#/components/responses/Failure"}
+    })
+}
+
+fn post_security() -> Value {
+    json!([{"bearer": []}, {"session": [], "csrf": []}])
+}
+
+fn paths() -> Value {
+    json!({
+        "/v1/operations": {"get": {
+            "operationId": "discover", "summary": "List operations available to this principal",
+            "parameters": [
+                {"$ref": "#/components/parameters/Scope"},
+                {"in": "query", "name": "cursor", "schema": {"type": "string"},
+                 "description": "Opaque continuation returned by the previous page."}
+            ],
+            "responses": responses(json!({"$ref": "#/components/schemas/OperationPage"}))
+        }},
+        "/v1/openapi.json": {"get": {
+            "operationId": "openapi", "summary": "Describe the authorized API surface",
+            "parameters": [{"$ref": "#/components/parameters/Scope"}],
+            "responses": responses(json!({"type": "object", "required": ["openapi", "info", "paths"]}))
+        }},
+        "/v1/session/csrf": {"get": {
+            "operationId": "sessionCsrf", "summary": "Fetch the current session's CSRF proof",
+            "security": [{"session": []}],
+            "parameters": [{"$ref": "#/components/parameters/Scope"}],
+            "responses": responses(json!({"$ref": "#/components/schemas/CsrfToken"}))
+        }},
+        "/v1/events/ticket": {"post": {
+            "operationId": "eventTicket", "summary": "Authorize one WebSocket subscription",
+            "security": post_security(),
+            "parameters": [{"$ref": "#/components/parameters/Scope"}, {"$ref": "#/components/parameters/Origin"}],
+            "requestBody": {"required": true, "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/EventSubscription"}}
+            }},
+            "responses": responses(json!({"$ref": "#/components/schemas/EventTicket"}))
+        }},
+        "/v1/events": {"get": {
+            "operationId": "events", "summary": "Upgrade to a resumable event stream",
+            "description": "Offer both subprotocols. Acknowledge each event cursor. Reconnect with a new ticket after a reset.",
+            "security": [{"ticket": []}],
+            "parameters": [{"$ref": "#/components/parameters/Origin"}],
+            "responses": {
+                "101": {"description": "WebSocket established using atoll.v1", "headers": trace_header()},
+                "default": {"$ref": "#/components/responses/Failure"}
+            },
+            "x-server-message": {"$ref": "#/components/schemas/EventFrame"},
+            "x-client-message": {"$ref": "#/components/schemas/EventAck"}
+        }}
+    })
+}
+
+fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
+    let login = op.name == Login::NAME;
+    let mut input = op.input_schema.clone();
+    if crate::pages::domain_page(op) {
+        input["properties"]["cursor"] = json!({
+            "type": "null", "description": "Pass the continuation in the outer call envelope."
+        });
+    }
+    let input = component(schemas, &format!("{}.Input", op.name), input);
+    let mut result = op.output_schema.clone();
+    if login && let Some(fields) = result["required"].as_array_mut() {
+        // Browser login sets an HttpOnly cookie and omits the session secret.
+        fields.retain(|field| field != "token");
+        result["properties"]["token"]["description"] =
+            json!("Returned once to non-browser callers without an Origin header.");
+    }
+    let output = component(schemas, &format!("{}.Output", op.name), result);
+    let mut request = json!({"type": "object", "properties": {"input": input}});
+    if op.input_schema["required"]
+        .as_array()
+        .is_some_and(|fields| !fields.is_empty())
+        || op.input_schema["type"]
+            .as_str()
+            .is_some_and(|kind| kind != "object")
+    {
+        request["required"] = json!(["input"]);
+    }
+    let mut parameters = vec![json!({"$ref": "#/components/parameters/Origin"})];
+    if !login {
+        parameters.push(json!({"$ref": "#/components/parameters/Scope"}));
+    }
+    let output = if op.supports_plan {
+        if !login {
+            parameters.push(json!({"$ref": "#/components/parameters/Confirmation"}));
+        }
+        request["if"] = json!({"required": ["mode"], "properties": {"mode": {"const": "apply"}}});
+        request["then"] =
+            json!({"required": ["plan_id"], "properties": {"plan_id": {"type": "string"}}});
+        request["else"] = json!({"properties": {"plan_id": {"type": "null"}}});
+        request["properties"]["cursor"] = json!({"type": "null"});
+        json!({
+            "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output.",
+            "anyOf": [{"$ref": "#/components/schemas/Impact"}, {"$ref": "#/components/schemas/Plan"}, output]
+        })
+    } else {
+        output
+    };
+    let mut responses = responses(json!({"allOf": [
+        {"$ref": "#/components/schemas/CallResponse"},
+        {"type": "object", "properties": {"output": output}}
+    ]}));
+    if login || op.name == Logout::NAME {
+        responses["200"]["headers"]["Set-Cookie"] = json!({
+            "description": "Successful browser apply sets or expires the HttpOnly staff session cookie.",
+            "schema": {"type": "string"}
+        });
+    }
+    json!({
+        "operationId": op.name, "summary": op.summary, "description": op.description,
+        "x-version": op.version, "x-capability": op.capability, "x-risk": op.risk,
+        "x-idempotent": op.idempotent, "x-supports-plan": op.supports_plan,
+        "security": if login { json!([]) } else { post_security() },
+        "parameters": parameters,
+        "requestBody": {"required": true, "content": {"application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/CallRequest"}, request]}
+        }}},
+        "responses": responses
+    })
+}

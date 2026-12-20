@@ -141,6 +141,123 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn missing_chunk_policy_controls_real_tickets_and_explicit_generation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::chunk::io::Dirtiable;
+        use crate::chunk_system::{ChunkLoading, ChunkPos};
+        use crate::level::{ChunkRequestError, Level, LevelOptions, MissingChunkPolicy};
+        use pumpkin_data::Block;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        fn add_view_ticket(level: &Level, pos: ChunkPos) {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_ticket(pos, ChunkLoading::FULL_CHUNK_LEVEL);
+            loading.send_change();
+        }
+
+        let dir = tempfile::tempdir()?;
+        let data = crate::world_info::LevelData::default_with_preset(Seed(0), "minecraft:flat");
+        let open = |missing_chunks| {
+            Level::from_root_folder_with_generator_and_options(
+                &pumpkin_config::world::LevelConfig::default(),
+                dir.path().to_owned(),
+                0,
+                Dimension::OVERWORLD,
+                Some(&data.world_gen_settings.dimensions["minecraft:overworld"].generator),
+                &LevelOptions {
+                    missing_chunks,
+                    ..Default::default()
+                },
+            )
+        };
+        let saved = ChunkPos::new(0, 0);
+        let missing = ChunkPos::new(64, -64);
+        let limit = Duration::from_secs(15);
+        let level = open(MissingChunkPolicy::Generate)?;
+        level
+            .world_portal
+            .store(Arc::new(Some(Arc::new(BlockRegistry))));
+        let chunk = timeout(limit, level.request_generation(saved)).await??;
+        assert_eq!(
+            chunk.section.get_block_absolute_y(0, -64, 0),
+            Some(Block::BEDROCK.default_state.id)
+        );
+        chunk.mark_dirty(true);
+        level.shutdown().await;
+
+        for policy in [MissingChunkPolicy::Empty, MissingChunkPolicy::Reject] {
+            // No world portal is installed. A generation task could never complete.
+            let level = open(policy)?;
+            let existing = timeout(limit, level.try_get_or_fetch_chunk(saved, Arc::clone))
+                .await?
+                .ok_or("existing terrain was refused")?;
+            assert_eq!(
+                existing.section.get_block_absolute_y(0, -64, 0),
+                Some(Block::BEDROCK.default_state.id)
+            );
+            assert!(matches!(
+                level.request_generation(missing).await,
+                Err(ChunkRequestError::GenerationDisabled)
+            ));
+            add_view_ticket(&level, missing);
+            // A repeated request must also finish while the view ticket is held.
+            for _ in 0..2 {
+                let result =
+                    timeout(limit, level.try_get_or_fetch_chunk(missing, Arc::clone)).await?;
+                if policy == MissingChunkPolicy::Empty {
+                    let empty = result.ok_or("empty terrain was refused")?;
+                    assert_eq!(
+                        empty.section.get_block_absolute_y(0, -64, 0),
+                        Some(BlockStateId::AIR)
+                    );
+                    assert!(!empty.is_dirty());
+                } else {
+                    assert!(result.is_none());
+                    assert!(!level.is_chunk_loaded(&missing));
+                }
+            }
+            assert!(!level.is_chunk_loaded(&missing.add_raw(1, 0)));
+            level.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_managed_level_does_not_generate_over_unreadable_regions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::chunk_system::ChunkPos;
+        use crate::level::{Level, LevelOptions, StoragePolicy};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir()?;
+        let level = Level::from_root_folder_with_options(
+            &pumpkin_config::world::LevelConfig::default(),
+            dir.path().to_owned(),
+            0,
+            Dimension::OVERWORLD,
+            &LevelOptions {
+                storage: StoragePolicy::Managed { base: None },
+                ..Default::default()
+            },
+        )?;
+        let path = level.level_folder.region_folder.join("r.0.0.pump");
+        std::fs::create_dir(&path)?;
+        // Keep the entire dependency ring in the unreadable region.
+        let pos = ChunkPos::new(15, 15);
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            level.try_get_or_fetch_chunk(pos, Arc::clone),
+        )
+        .await?;
+        assert!(result.is_none());
+        assert!(!level.is_chunk_loaded(&pos));
+        level.shutdown().await;
+        assert!(path.is_dir());
+        Ok(())
+    }
+
     #[test]
     fn nether_lighting_clears_stale_sky_light_and_preserves_block_light() {
         use crate::chunk_system::Cache;

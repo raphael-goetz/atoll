@@ -1,0 +1,472 @@
+use std::sync::Mutex;
+
+use atoll_ops::{AuditEvent, AuditSink, Call, Mode, Plan, PrincipalKind, WriteServices};
+use atoll_store::Store;
+use atoll_types::{
+    InstanceId, OperationId,
+    players::{Destination, Profile},
+};
+use serde_json::Value;
+
+use super::*;
+
+#[derive(Clone, Default)]
+struct Provider(Arc<Mutex<Option<String>>>);
+
+impl Provider {
+    fn assertion(&self) -> String {
+        let proof = OperationId::generate().to_string();
+        *self.0.lock().unwrap() = Some(proof.clone());
+        proof
+    }
+}
+
+impl ExternalVerifier for Provider {
+    fn verify(&self, _: NetworkId, provider: &str, proof: &str) -> Result<String, ApiError> {
+        if provider == "discord" && self.0.lock().unwrap().take().as_deref() == Some(proof) {
+            Ok("synthetic-external".into())
+        } else {
+            Err(denied())
+        }
+    }
+}
+
+struct Fixture {
+    auth: Authenticator,
+    registry: Registry,
+    staff: Context,
+    global: Context,
+    provider: Provider,
+    external: VerifiedExternal,
+    game: PlayerSession,
+    reference: PlayerRef,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Provider::default();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap())
+            .with_external_verifier(provider.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let staff = auth.login("owner", &password, "fixture").unwrap();
+        let context = |scope| {
+            auth.context(
+                auth.authenticate(&staff.token, PrincipalKind::Staff, scope)
+                    .unwrap(),
+            )
+        };
+        let network = NetworkId::generate();
+        let global = context(None);
+        let staff = context(Some(crate::Scope::Network(network)));
+        let registry = crate::registry().unwrap();
+        let subject = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let game = auth
+            .player_login(
+                subject,
+                Profile {
+                    name: "Synthetic".into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy: InstanceId::generate(),
+                    backend: InstanceId::generate(),
+                    world: "lobby".into(),
+                },
+            )
+            .unwrap();
+        let reference = registry
+            .dispatch(
+                &staff,
+                "player.lookup",
+                Call {
+                    input: json!({"name":"Synthetic"}),
+                    ..Call::default()
+                },
+            )
+            .await
+            .unwrap();
+        let external = auth
+            .verify_external(network, "discord", &provider.assertion())
+            .unwrap();
+        Self {
+            auth,
+            registry,
+            staff,
+            global,
+            provider,
+            external,
+            game,
+            reference: serde_json::from_value(reference).unwrap(),
+            _dir: dir,
+        }
+    }
+
+    fn provider(&self) -> Value {
+        json!({"reference":self.reference,"provider":"discord"})
+    }
+
+    fn verify(&self) -> VerifiedExternal {
+        self.auth
+            .verify_external(
+                self.game.subject().network,
+                "discord",
+                &self.provider.assertion(),
+            )
+            .unwrap()
+    }
+
+    fn decision(&self, token: &str, accept: bool) -> (Context, Value) {
+        (
+            self.staff
+                .fresh()
+                .with_service(self.game.link_decision(token, accept)),
+            json!({"reference":self.reference,"confirmation":token,"accept":accept}),
+        )
+    }
+
+    async fn plan(&self, ctx: &Context, op: &str, input: &Value) -> Result<Plan, ApiError> {
+        let result = self
+            .registry
+            .dispatch(
+                &ctx.fresh(),
+                op,
+                Call {
+                    mode: Mode::Plan,
+                    input: input.clone(),
+                    plan_id: None,
+                },
+            )
+            .await?;
+        assert!(!result.to_string().contains("synthetic-external"));
+        if let Some(token) = input["confirmation"].as_str() {
+            assert!(!result.to_string().contains(token));
+        }
+        Ok(serde_json::from_value(result).unwrap())
+    }
+
+    async fn apply(
+        &self,
+        ctx: &Context,
+        op: &str,
+        input: &Value,
+        plan: &Plan,
+    ) -> Result<Value, ApiError> {
+        self.registry
+            .dispatch(
+                ctx,
+                op,
+                Call {
+                    input: input.clone(),
+                    mode: Mode::Apply,
+                    plan_id: Some(plan.plan_id),
+                },
+            )
+            .await
+    }
+
+    async fn start(&self) -> String {
+        let ctx = self.staff.fresh().with_service(self.verify());
+        let input = self.provider();
+        let plan = self.plan(&ctx, Start::NAME, &input).await.unwrap();
+        let issued = self.apply(&ctx, Start::NAME, &input, &plan).await.unwrap();
+        // No secret-bearing receipt is available on exact retry.
+        assert_eq!(
+            self.apply(&ctx, Start::NAME, &input, &plan)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        issued["confirmation"].as_str().unwrap().into()
+    }
+}
+
+struct RejectAudit;
+
+impl AuditSink for RejectAudit {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Err(ApiError::new(ErrorCode::Unavailable, "Audit unavailable"))
+    }
+}
+
+#[tokio::test]
+async fn racing_confirmations_commit_one_link_and_unlink_revokes_its_generation() {
+    let f = Fixture::new().await;
+    let token = f.start().await;
+    assert!(f.auth.linked_session(&f.external).is_err());
+    let (ctx, input) = f.decision(&token, true);
+    let first = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+    let second = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+
+    let failed = ctx
+        .fresh()
+        .with_service(WriteServices::new(f.auth.store.clone(), RejectAudit));
+    assert_eq!(
+        f.apply(&failed, Confirm::NAME, &input, &first)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert!(f.auth.linked_session(&f.external).is_err());
+
+    let other = ctx.fresh();
+    let (left, right) = tokio::join!(
+        f.apply(&ctx, Confirm::NAME, &input, &first),
+        f.apply(&other, Confirm::NAME, &input, &second)
+    );
+    let (winner, loser) = if left.is_ok() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert_eq!(winner.unwrap(), "linked");
+    assert_eq!(loser.unwrap_err().code, ErrorCode::Conflict);
+    assert!(f.auth.linked_session(&f.external).is_err());
+    let verified = f.verify();
+    let session = f.auth.linked_session(&verified).unwrap();
+    let player = f.auth.linked_context(&session).unwrap();
+    assert_eq!(player.principal.id, f.reference.to_string());
+    assert_eq!(
+        f.registry
+            .dispatch(&player, "account.list", Call::default())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+
+    let result = f
+        .registry
+        .dispatch(
+            &f.staff.fresh(),
+            "player.resolve",
+            Call {
+                input: json!({"reference": f.reference}),
+                ..Call::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["links"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["links"][0]["account"]["subject"],
+        "synthetic-external"
+    );
+    let audit = f
+        .registry
+        .dispatch(&f.global, "audit.query", Call::default())
+        .await
+        .unwrap();
+    for hidden in [
+        &token,
+        "synthetic-external",
+        &f.game.subject().player.to_string(),
+        &f.reference.to_string(),
+    ] {
+        assert!(!audit.to_string().contains(hidden));
+    }
+    assert_eq!(
+        audit["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["operation"] == Confirm::NAME && row["outcome"] == "success")
+            .count(),
+        1
+    );
+
+    let input = f.provider();
+    let plan = f.plan(&f.staff, Unlink::NAME, &input).await.unwrap();
+    assert_eq!(
+        f.apply(&f.staff.fresh(), Unlink::NAME, &input, &plan)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let approved = f.staff.fresh().with_approval(&plan, &f.staff.principal);
+    assert_eq!(
+        f.apply(&approved, Unlink::NAME, &input, &plan)
+            .await
+            .unwrap(),
+        "unlinked"
+    );
+    assert!(f.auth.linked_context(&session).is_err());
+    assert!(f.auth.linked_session(&f.external).is_err());
+    assert!(f.auth.player_context(&f.game).is_ok());
+
+    let next = f.start().await;
+    let (ctx, input) = f.decision(&next, true);
+    let plan = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+    f.apply(&ctx, Confirm::NAME, &input, &plan).await.unwrap();
+    assert!(f.auth.linked_context(&session).is_err());
+    assert!(f.auth.linked_session(&verified).is_err());
+    assert!(f.auth.linked_session(&f.verify()).is_ok());
+}
+
+#[tokio::test]
+async fn racing_players_cannot_both_claim_one_provider_account() {
+    let mut f = Fixture::new().await;
+    let original = f.game.subject();
+    let first = f.start().await;
+    let (a, a_input) = f.decision(&first, true);
+    let a_plan = f.plan(&a, Confirm::NAME, &a_input).await.unwrap();
+
+    let other = Subject {
+        player: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+        ..original
+    };
+    f.game = f
+        .auth
+        .player_login(
+            other,
+            Profile {
+                name: "Second".into(),
+                skin: None,
+            },
+            f.game.session().destination.clone(),
+        )
+        .unwrap();
+    f.reference = f
+        .auth
+        .player_context(&f.game)
+        .unwrap()
+        .principal
+        .id
+        .parse()
+        .unwrap();
+    let second = f.start().await;
+    let (b, b_input) = f.decision(&second, true);
+    assert_eq!(
+        f.plan(&b, Confirm::NAME, &a_input).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    let b_plan = f.plan(&b, Confirm::NAME, &b_input).await.unwrap();
+    let (left, right) = tokio::join!(
+        f.apply(&a, Confirm::NAME, &a_input, &a_plan),
+        f.apply(&b, Confirm::NAME, &b_input, &b_plan)
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    let (winner, loser) = if left.is_ok() {
+        (original, other)
+    } else {
+        (other, original)
+    };
+    let session = f.auth.linked_session(&f.verify()).unwrap();
+    assert!(session.subject == winner);
+    f.auth
+        .store
+        .read(|tx| {
+            assert_eq!(accounts(tx, winner)?.len(), 1);
+            assert!(accounts(tx, loser)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn proofs_are_required_and_a_refusal_consumes_the_challenge() {
+    let f = Fixture::new().await;
+    assert!(
+        f.auth
+            .verify_external(f.game.subject().network, "discord", "")
+            .is_err()
+    );
+    assert_eq!(
+        f.plan(&f.staff, Start::NAME, &f.provider())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let mut cross_network = f.external.clone();
+    cross_network.network = NetworkId::generate();
+    let wrong = f.staff.fresh().with_service(cross_network);
+    assert_eq!(
+        f.plan(&wrong, Start::NAME, &f.provider())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let token = f.start().await;
+    let (refusal, no) = f.decision(&token, false);
+    let (accept, yes) = f.decision(&token, true);
+    for ctx in [&f.staff, &refusal] {
+        assert_eq!(
+            f.plan(ctx, Confirm::NAME, &yes).await.unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+    }
+    let pending = f.plan(&accept, Confirm::NAME, &yes).await.unwrap();
+    let plan = f.plan(&refusal, Confirm::NAME, &no).await.unwrap();
+    assert_eq!(
+        f.apply(&refusal, Confirm::NAME, &no, &plan).await.unwrap(),
+        "refused"
+    );
+    assert_eq!(
+        f.apply(&accept, Confirm::NAME, &yes, &pending)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert!(f.auth.linked_session(&f.external).is_err());
+}
+
+#[tokio::test]
+async fn expiry_and_transfer_are_checked_again_at_commit() {
+    let f = Fixture::new().await;
+    let token = f.start().await;
+    let (ctx, input) = f.decision(&token, true);
+    let plan = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+    f.auth
+        .store
+        .write(|tx| {
+            let subject = f.game.subject();
+            let mut row = tx.get(PENDING, &subject)?.unwrap();
+            let deadline = row.value.expires_at;
+            assert!(
+                confirmation(tx, &ctx, &serde_json::from_value(input.clone())?, deadline).is_err()
+            );
+            row.value.expires_at = Timestamp::now();
+            tx.put(PENDING, &subject, &row.value, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        f.apply(&ctx, Confirm::NAME, &input, &plan)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Unauthorized
+    );
+    let fresh = f.start().await;
+    assert!(f.plan(&ctx, Confirm::NAME, &input).await.is_err());
+    let (ctx, input) = f.decision(&fresh, true);
+    let plan = f.plan(&ctx, Confirm::NAME, &input).await.unwrap();
+    let moved = f
+        .auth
+        .player_transfer(&f.game, f.game.session().destination.clone())
+        .unwrap();
+    assert_eq!(
+        f.apply(&ctx, Confirm::NAME, &input, &plan)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let new_ctx = f
+        .staff
+        .fresh()
+        .with_service(moved.link_decision(&fresh, true));
+    assert!(f.plan(&new_ctx, Confirm::NAME, &input).await.is_err());
+    assert!(f.auth.linked_session(&f.external).is_err());
+}

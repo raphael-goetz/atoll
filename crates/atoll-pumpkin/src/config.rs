@@ -1,7 +1,7 @@
 use std::{
     env,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    num::NonZeroU8,
+    num::{NonZeroU8, NonZeroU16, NonZeroUsize},
     path::PathBuf,
 };
 
@@ -20,12 +20,59 @@ pub enum WorldKind {
     Flat,
 }
 
+/// Fixed worker counts shared by all worlds in one instance. The host supplies
+/// its Tokio runtime separately. The ticker has its own dedicated thread.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExecutorBudget {
+    /// World and entity simulation workers.
+    pub simulation: NonZeroUsize,
+    /// Background CPU workers, including chunk compression.
+    pub compute: NonZeroUsize,
+    /// Terrain generation workers.
+    pub generation: NonZeroUsize,
+    /// Region storage workers.
+    pub chunk_io: NonZeroUsize,
+}
+
+impl Default for ExecutorBudget {
+    fn default() -> Self {
+        Self {
+            simulation: NonZeroUsize::MIN,
+            compute: NonZeroUsize::MIN,
+            generation: NonZeroUsize::MIN,
+            chunk_io: NonZeroUsize::MIN,
+        }
+    }
+}
+
+impl ExecutorBudget {
+    pub(crate) fn for_server(self) -> pumpkin_core::server::executors::ExecutorBudget {
+        pumpkin_core::server::executors::ExecutorBudget {
+            simulation: self.simulation,
+            compute: self.compute,
+            generation: self.generation,
+            chunk_io: self.chunk_io,
+        }
+    }
+}
+
 /// Java server settings, also accepted as the TOML `[server]` table.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
     /// Writable instance directory. Relative paths resolve from the launching directory.
     pub data_dir: PathBuf,
+    /// Storage for this world's files, independent of the writable instance state.
+    pub storage: crate::StorageConfig,
+    /// Time allowed for existing sessions to leave on a process stop signal.
+    pub drain_grace_seconds: u32,
+    /// Per-instance worker counts. Defaults to one worker per pool.
+    pub workers: ExecutorBudget,
+    /// Runtime subsystem limits, fixed at construction.
+    pub capabilities: crate::SubsystemCapabilities,
+    /// Maximum number of pending commands. Full queues reject immediately.
+    pub command_capacity: NonZeroU16,
     /// Java listener interface. Defaults to IPv4 loopback.
     pub bind_address: IpAddr,
     /// Java listener port. Zero asks the OS for a free port.
@@ -52,6 +99,11 @@ impl Default for EngineConfig {
             data_dir: env::home_dir()
                 .map(|home| home.join(".atoll/server"))
                 .unwrap_or_default(),
+            workers: ExecutorBudget::default(),
+            storage: crate::StorageConfig::default(),
+            drain_grace_seconds: 0,
+            capabilities: crate::SubsystemCapabilities::default(),
+            command_capacity: NonZeroU16::new(256).unwrap_or(NonZeroU16::MIN),
             bind_address: Ipv4Addr::LOCALHOST.into(),
             port: 25565,
             max_players: 20,

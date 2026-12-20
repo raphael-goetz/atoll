@@ -10,10 +10,33 @@ use atoll_types::{AccountId, ApiError, ErrorCode, OperationId};
 use serde_json::Value;
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_atoll"))
-        .args(args)
+    command().arg("--json").args(args).output().unwrap()
+}
+
+fn command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_atoll"));
+    command
+        .env_remove("ATOLL_SERVER")
+        .env_remove("ATOLL_TOKEN")
+        .env_remove("ATOLL_SESSION");
+    command
+}
+
+#[test]
+fn default_output_is_for_people() {
+    let result = command().args(["ops", "list"]).output().unwrap();
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("system.info"));
+    assert!(text.contains("Inspect the running Atoll installation"));
+    assert!(!text.contains("input_schema"));
+    let result = command()
+        .args(["ops", "call", "missing.operation"])
         .output()
-        .unwrap()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(4));
+    let text = String::from_utf8(result.stderr).unwrap();
+    assert!(text.contains("Unknown operation") && text.contains("Trace"));
 }
 
 fn check_info(output: Output) {
@@ -27,7 +50,7 @@ fn check_info(output: Output) {
 #[test]
 fn generic_and_generated_commands_return_typed_json() {
     check_info(run(&["ops", "call", "system.info"]));
-    check_info(run(&["system", "info", "--json"]));
+    check_info(run(&["system", "info"]));
     check_info(run(&[
         "ops",
         "call",
@@ -50,8 +73,8 @@ fn discovers_the_same_descriptor_by_name() {
 
 #[test]
 fn reads_json_from_stdin() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_atoll"))
-        .args(["ops", "call", "system.info", "--input", "-"])
+    let mut child = command()
+        .args(["ops", "call", "system.info", "--input", "-", "--json"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -67,17 +90,17 @@ fn operation_errors_go_to_stderr_with_stable_exit_categories() {
         (vec!["ops", "call", "unknown.name"], 4, ErrorCode::NotFound),
         (
             vec!["ops", "call", "system.info", "--input", "{"],
-            2,
+            7,
             ErrorCode::InvalidInput,
         ),
         (
             vec!["ops", "call", "system.info", "--input", r#"{"extra":true}"#],
-            2,
+            7,
             ErrorCode::InvalidInput,
         ),
         (
             vec!["ops", "call", "system.info", "--apply", "invalid"],
-            2,
+            7,
             ErrorCode::InvalidInput,
         ),
     ] {
@@ -140,4 +163,251 @@ fn owner_bootstrap_is_local_single_use_and_redacts_credentials() {
     assert!(second.stdout.is_empty());
     let error: ApiError = serde_json::from_slice(&second.stderr).unwrap();
     assert_eq!(error.code, ErrorCode::Conflict);
+}
+
+struct Server(std::process::Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_server(data: &std::path::Path, tls: bool) -> (Server, String) {
+    use std::{
+        io::{BufRead, BufReader},
+        net::Ipv4Addr,
+    };
+    let local = Ipv4Addr::LOCALHOST;
+    let mut serve = command();
+    serve
+        .args([
+            "api",
+            "serve",
+            "--listen",
+            &format!("{local}:0"),
+            "--json",
+            "--data-dir",
+        ])
+        .arg(data);
+    if tls {
+        serve
+            .arg("--tls-cert")
+            .arg(data.join("cert.pem"))
+            .arg("--tls-key")
+            .arg(data.join("key.pem"));
+    }
+    let mut child = Server(serve.stdout(Stdio::piped()).spawn().unwrap());
+    let mut ready = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&ready).unwrap();
+    assert_eq!(ready["tls"], tls);
+    let port = ready["port"].as_u64().unwrap();
+    let scheme = if tls { "https" } else { "http" };
+    (child, format!("{scheme}://{local}:{port}"))
+}
+
+#[tokio::test]
+async fn tls_serve_authenticates_the_listener_and_rejects_plaintext() {
+    let data = tempfile::tempdir().unwrap();
+    let issued =
+        rcgen::generate_simple_self_signed(vec![std::net::Ipv4Addr::LOCALHOST.to_string()])
+            .unwrap();
+    std::fs::write(data.path().join("cert.pem"), issued.cert.pem()).unwrap();
+    std::fs::write(
+        data.path().join("key.pem"),
+        issued.signing_key.serialize_pem(),
+    )
+    .unwrap();
+    let (_server, base) = start_server(data.path(), true);
+    let cert = reqwest::Certificate::from_der(issued.cert.der()).unwrap();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .tls_certs_only([cert])
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let url = format!("{base}/v1/operations");
+    let response = http.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(
+        http.get(url.replace("https:", "http:"))
+            .send()
+            .await
+            .is_err()
+    );
+}
+
+async fn credentials(data: &std::path::Path) -> (AccountId, String, String) {
+    use atoll_ops::{Call, Mode, Plan, PrincipalKind};
+    use atoll_types::Timestamp;
+    use serde_json::json;
+    use std::time::Duration;
+
+    let auth = atoll_auth::Authenticator::new(atoll_store::Store::open(data).unwrap());
+    let password = OperationId::generate().to_string();
+    let owner = auth.bootstrap("owner", "Owner", &password).unwrap();
+    let session = auth.login("owner", &password, "test").unwrap().token;
+    let ctx = auth.context(
+        auth.authenticate(&session, PrincipalKind::Staff, None)
+            .unwrap(),
+    );
+    let registry = atoll_auth::registry().unwrap();
+    let input = json!({
+        "kind":"api", "label":"test", "capabilities":["system.read"],
+        "expires_at":Timestamp::now().checked_add(Duration::from_secs(300)).unwrap()
+    });
+    let plan = registry
+        .dispatch(
+            &ctx,
+            "token.create",
+            Call {
+                input: input.clone(),
+                mode: Mode::Plan,
+                plan_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(plan).unwrap();
+    let apply = ctx.fresh().with_approval(&plan, &ctx.principal);
+    let issued = registry
+        .dispatch(
+            &apply,
+            "token.create",
+            Call {
+                input,
+                mode: Mode::Apply,
+                plan_id: Some(plan.plan_id),
+            },
+        )
+        .await
+        .unwrap();
+    (owner, session, issued["token"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn serve_and_remote_ops_share_the_authenticated_catalog() {
+    use serde_json::json;
+    let data = tempfile::tempdir().unwrap();
+    let (owner, session, token) = credentials(data.path()).await;
+    let (server, base) = start_server(data.path(), false);
+    let as_token = |args: &[&str]| {
+        command()
+            .env("ATOLL_SERVER", &base)
+            .env("ATOLL_TOKEN", &token)
+            .args(["ops", "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let listed = as_token(&["list"]);
+    assert!(listed.status.success());
+    let listed: Vec<Value> = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed.len(), 1);
+    let describe = as_token(&["describe", "system.info"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&describe.stdout).unwrap(),
+        listed[0]
+    );
+    let read = as_token(&["call", "system.info"]);
+    let read: Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(read["output"]["operation_count"], 1);
+    let denied = as_token(&["call", "role.list"]);
+    assert_eq!(denied.status.code(), Some(3));
+    let failure: ApiError = serde_json::from_slice(&denied.stderr).unwrap();
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert!(failure.trace_id().is_some());
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains(&token));
+
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    let scope = json!({"namespace":"test"});
+    write!(
+        input,
+        "{}",
+        json!({"account_id":owner,"role":"builder","scope":scope})
+    )
+    .unwrap();
+    let plan = command()
+        .env("ATOLL_SESSION", &session)
+        .args([
+            "--server",
+            &base,
+            "ops",
+            "call",
+            "role.assign",
+            "--plan",
+            "--json",
+            "--input",
+        ])
+        .arg(format!("@{}", input.path().display()))
+        .output()
+        .unwrap();
+    assert!(plan.status.success());
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(
+        plan["output"]["impact"]["changes"]["assignment"]["scope"],
+        scope
+    );
+
+    // Non-interactive clients cannot approve a protected plan.
+    let rejected = command()
+        .env("ATOLL_SESSION", &session)
+        .args([
+            "ops",
+            "call",
+            "role.assign",
+            "--server",
+            &base,
+            "--json",
+            "--review",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(3));
+    let conflict = command()
+        .env("ATOLL_SESSION", &session)
+        .args([
+            "ops",
+            "call",
+            "role.assign",
+            "--server",
+            &base,
+            "--json",
+            "--input",
+            &json!({"account_id":owner,"role":"owner"}).to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(5));
+
+    let logout = |args: &[&str]| {
+        command()
+            .env("ATOLL_SESSION", &session)
+            .args(["ops", "call", "auth.logout", "--server", &base, "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let plan = logout(&["--plan"]);
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let key = OperationId::generate().to_string();
+    let apply = logout(&[
+        "--apply",
+        plan["output"]["plan_id"].as_str().unwrap(),
+        "--idempotency-key",
+        &key,
+    ]);
+    let applied: Value = serde_json::from_slice(&apply.stdout).unwrap();
+    assert_eq!(applied["trace_id"], key);
+    assert_eq!(logout(&["--plan"]).status.code(), Some(3));
+
+    drop(server);
+    let unavailable = as_token(&["list"]);
+    assert_eq!(unavailable.status.code(), Some(6));
+    let error: ApiError = serde_json::from_slice(&unavailable.stderr).unwrap();
+    assert!(error.retryable);
 }

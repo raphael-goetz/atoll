@@ -21,10 +21,12 @@ pub(crate) fn prepare(
         return Ok(());
     }
     fs::create_dir_all(path)?;
-    if fs::read_dir(path)?.next().transpose()?.is_some() {
-        return Err(EngineError::InvalidConfig(
-            "refusing to initialize a nonempty world without level.dat",
-        ));
+    for entry in fs::read_dir(path)? {
+        if entry?.file_name() != ".atoll" {
+            return Err(EngineError::InvalidConfig(
+                "refusing to initialize a nonempty world without level.dat",
+            ));
+        }
     }
 
     let mut level = LevelData::default_with_preset(config.seed, "minecraft:flat");
@@ -42,8 +44,7 @@ pub(crate) fn prepare(
         .write_world_info(&level, path)
         .map_err(|error| EngineError::Setup(Box::new(error)))?;
 
-    // The writer only logs some secondary-file failures. Catch a missing or
-    // unusable generator here instead of serving a silently substituted preset.
+    // Verify that the persisted generator resolves to the requested preset.
     let saved = read_world_gen_settings(path).ok_or(EngineError::Preset)?;
     let settings = saved
         .dimensions
