@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures::future::join_all;
+use pumpkin_config::chunk::ChunkConfig;
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -27,7 +28,9 @@ use crate::{
     level::LevelFolder,
 };
 
-use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io};
+use super::{
+    ChunkExecutors, FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io,
+};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -44,6 +47,7 @@ struct RegionState<R> {
 }
 
 struct RegionEntry<R, D> {
+    executors: ChunkExecutors,
     path: PathBuf,
     region: Vector2<i32>,
     pending: Mutex<FxHashMap<usize, Arc<D>>>,
@@ -57,8 +61,9 @@ struct RegionEntry<R, D> {
 }
 
 impl<R: RegionFile, D> RegionEntry<R, D> {
-    fn new(now: u64, path: PathBuf, region: Vector2<i32>) -> Self {
+    fn new(now: u64, path: PathBuf, region: Vector2<i32>, executors: ChunkExecutors) -> Self {
         Self {
+            executors,
             path,
             region,
             pending: Mutex::new(FxHashMap::default()),
@@ -74,9 +79,11 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .get_or_try_init(|| async {
                 let path = self.path.clone();
                 let region = self.region;
-                let file = run_io(move || R::open(&path, region)).await.map_err(|_| {
-                    ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
-                })??;
+                let file = run_io(&self.executors, move || R::open(&path, region))
+                    .await
+                    .map_err(|_| {
+                        ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
+                    })??;
                 Ok(RwLock::new(RegionState {
                     file,
                     staged_since: None,
@@ -153,7 +160,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             return Vec::new();
         }
         let positions: Vec<_> = pending_chunks.iter().map(|(pos, _)| *pos).collect();
-        run_cpu(move || {
+        run_cpu(&self.executors, move || {
             pending_chunks
                 .into_par_iter()
                 .map(|(pos, chunk)| {
@@ -206,7 +213,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         );
         let retry = chunks.clone();
         let entry = self.clone();
-        let encoded = run_cpu(move || {
+        let encoded = run_cpu(&self.executors, move || {
             chunks
                 .into_par_iter()
                 .map(|(index, chunk)| {
@@ -226,7 +233,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         let entry = self.clone();
         let staged = match encoded {
             Ok(encoded) => {
-                run_io(move || {
+                run_io(&self.executors, move || {
                     let Some(state) = entry.state() else {
                         return Ok(());
                     };
@@ -292,6 +299,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
 /// whose NBT did not change are skipped, and the region format decides how much of the file a
 /// flush rewrites. All file access and compression runs on blocking or Rayon threads.
 pub struct ChunkFileManager<R: RegionFile, D> {
+    executors: ChunkExecutors,
     regions: Mutex<RegionCache<R, D>>,
     config: R::Config,
     created: Instant,
@@ -301,7 +309,12 @@ type RegionCache<R, D> = FxHashMap<Vector2<i32>, Arc<RegionEntry<R, D>>>;
 
 impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     pub fn new(config: R::Config) -> Self {
+        Self::with_executors(config, &ChunkExecutors::default())
+    }
+
+    pub(crate) fn with_executors(config: R::Config, executors: &ChunkExecutors) -> Self {
         Self {
+            executors: executors.clone(),
             regions: Mutex::new(FxHashMap::default()),
             config,
             created: Instant::now(),
@@ -318,9 +331,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = regions
-            .entry(region)
-            .or_insert_with(|| Arc::new(RegionEntry::new(now, path, region)));
+        let entry = regions.entry(region).or_insert_with(|| {
+            Arc::new(RegionEntry::new(now, path, region, self.executors.clone()))
+        });
         entry.last_used.store(now, Ordering::Relaxed);
         entry.clone()
     }
@@ -386,7 +399,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         for entry in &entries {
             entry.save_pending(self.config.clone()).await?;
         }
-        run_io(move || {
+        run_io(&self.executors, move || {
             entries
                 .iter()
                 .try_for_each(|entry| entry.flush(true, false))
@@ -410,7 +423,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             }
         }))
         .await;
-        run_io(move || {
+        run_io(&self.executors, move || {
             entries.retain(|entry| match entry.flush(sync, !sync) {
                 Ok(()) => sync,
                 Err(err) => {
@@ -475,7 +488,7 @@ where
                 }
 
                 let read_entry = entry.clone();
-                let Ok(raw_chunks) = run_io(move || {
+                let Ok(raw_chunks) = run_io(&self.executors, move || {
                     let Some(state) = read_entry.state() else {
                         return Vec::new();
                     };
@@ -495,7 +508,7 @@ where
                 drop(save);
 
                 let (tx, mut rx) = mpsc::channel(raw_chunks.len().max(1));
-                rayon::spawn(move || {
+                self.executors.spawn_cpu(move || {
                     raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
                         let loaded = match nbt {
                             Ok(None) => LoadedData::Missing(pos),
@@ -664,7 +677,7 @@ where
         }
 
         let delete_entry = entry.clone();
-        let deleted_from_file = run_io(move || {
+        let deleted_from_file = run_io(&self.executors, move || {
             let Some(state) = delete_entry.state() else {
                 return false;
             };
@@ -700,6 +713,16 @@ pub enum LevelFileIO<D> {
 }
 
 impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
+    pub(crate) fn new(config: &ChunkConfig, executors: &ChunkExecutors) -> Self {
+        match config {
+            ChunkConfig::Linear => Self::Linear(ChunkFileManager::with_executors((), executors)),
+            ChunkConfig::Anvil(config) => {
+                Self::Anvil(ChunkFileManager::with_executors(config.clone(), executors))
+            }
+            ChunkConfig::Pump => Self::Pump(ChunkFileManager::with_executors((), executors)),
+        }
+    }
+
     pub(crate) async fn sync_regions(
         &self,
         positions: &[Vector2<i32>],

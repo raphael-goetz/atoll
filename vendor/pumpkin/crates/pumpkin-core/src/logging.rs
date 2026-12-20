@@ -11,7 +11,7 @@ use rustyline::{Editor, Helper};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use time::{Duration, OffsetDateTime};
 use tracing::Subscriber;
@@ -144,7 +144,7 @@ struct GzipRollingLoggerData {
     pub current_day_of_month: u8,
     pub last_rotate_time: time::OffsetDateTime,
     pub file: BufWriter<File>,
-    latest_filename: String,
+    latest_path: PathBuf,
 }
 
 pub struct GzipRollingLogger {
@@ -157,10 +157,17 @@ impl GzipRollingLogger {
         log_level: LevelFilter,
         filename: String,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let now = time::OffsetDateTime::now_utc();
-        std::fs::create_dir_all(LOG_DIR)?;
+        Self::in_directory(log_level, filename, Path::new(LOG_DIR))
+    }
 
-        let latest_path = PathBuf::from(LOG_DIR).join(&filename);
+    pub(crate) fn in_directory(
+        log_level: LevelFilter,
+        filename: String,
+        directory: &Path,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let now = time::OffsetDateTime::now_utc();
+        std::fs::create_dir_all(directory)?;
+        let latest_path = directory.join(filename);
 
         // If latest.log exists, we will gzip it
         if latest_path.exists() {
@@ -169,7 +176,7 @@ impl GzipRollingLogger {
                 latest_path.display()
             );
 
-            let new_gz_path = Self::new_filename(true)?;
+            let new_gz_path = Self::archive_path(directory, true)?;
 
             let mut file = File::open(&latest_path)?;
 
@@ -191,13 +198,20 @@ impl GzipRollingLogger {
             data: std::sync::Mutex::new(GzipRollingLoggerData {
                 current_day_of_month: now.day(),
                 last_rotate_time: now,
-                latest_filename: filename,
+                latest_path,
                 file,
             }),
         })
     }
 
     pub fn new_filename(yesterday: bool) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        Self::archive_path(Path::new(LOG_DIR), yesterday)
+    }
+
+    fn archive_path(
+        log_path: &Path,
+        yesterday: bool,
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let mut now = OffsetDateTime::now_utc();
 
         if yesterday {
@@ -205,8 +219,6 @@ impl GzipRollingLogger {
         }
 
         let date_format = format!("{}-{:02}-{:02}", now.year(), now.month() as u8, now.day());
-
-        let log_path = PathBuf::from(LOG_DIR);
 
         let mut oldest_log = None;
 
@@ -253,8 +265,9 @@ impl GzipRollingLogger {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let new_gz_path = Self::new_filename(true)?;
-        let latest_path = PathBuf::from(LOG_DIR).join(&data.latest_filename);
+        let latest_path = data.latest_path.clone();
+        let directory = latest_path.parent().ok_or("Missing log directory")?;
+        let new_gz_path = Self::archive_path(directory, true)?;
 
         // Flush and drop the current file
         data.file.flush()?;

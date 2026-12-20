@@ -4,10 +4,15 @@ use crate::{
     },
     server::Server,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 use tracing::{debug, warn};
+
+mod hooks;
+pub use hooks::{EnqueueError, TickCommands, TickHooks, TickSample};
 
 const NANOSECONDS_PER_MILLISECOND: i64 = 1_000_000;
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
@@ -42,23 +47,44 @@ impl TickSchedule {
 pub struct Ticker;
 
 impl Ticker {
-    pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
-        // Register before spawning so shutdown cannot miss the last tick.
-        let token = server.tasks.token();
+    pub(crate) fn spawn(
+        server: Arc<Server>,
+        hooks: TickHooks,
+        finished: tokio_util::sync::DropGuard,
+    ) -> std::io::Result<oneshot::Receiver<()>> {
+        let (ready, first_tick) = oneshot::channel();
         std::thread::Builder::new()
             .name("Server-Ticker".into())
             .spawn(move || {
-                let _token = token;
-                Self::run(&server);
+                let _finished = finished;
+                // A failed ticker must close the queue and stop this instance's listener.
+                if catch_unwind(AssertUnwindSafe(|| {
+                    Self::run_with_hooks(&server, hooks, Some(ready));
+                }))
+                .is_err()
+                {
+                    server.ticker_failed.store(true, Ordering::Release);
+                    server.game_test_driver.set_ticker_running(false);
+                    server.stop();
+                }
             })?;
-        Ok(())
+        Ok(first_tick)
     }
 
     /// Runs the main server tick loop on a dedicated thread.
     pub fn run(server: &Arc<Server>) {
+        Self::run_with_hooks(server, TickHooks::default(), None);
+    }
+
+    fn run_with_hooks(
+        server: &Arc<Server>,
+        mut hooks: TickHooks,
+        mut ready: Option<oneshot::Sender<()>>,
+    ) {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
+        let mut tick_count = 0;
         server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
@@ -69,8 +95,8 @@ impl Ticker {
         });
 
         'ticker: loop {
-            // Doubles as the tick-duration start, so the loop reads the clock twice.
             let tick_start_nanos = elapsed_nanos(base);
+            let delay = (tick_start_nanos - schedule.next_tick_nanos).max(0);
             let manager = &server.tick_rate_manager;
             let sprinting = manager.is_sprinting();
             let this_tick_nanos = if sprinting {
@@ -94,6 +120,10 @@ impl Ticker {
             // following iteration catch-up-runs with no park.
             schedule.next_tick_nanos += this_tick_nanos;
 
+            tick_count += 1;
+            let commands_start = Instant::now();
+            let commands_run = hooks.run_commands(server, tick_count);
+            let command_duration = commands_start.elapsed();
             manager.tick();
 
             let tick_number = server.tick_count.load(Ordering::Relaxed);
@@ -105,6 +135,7 @@ impl Ticker {
 
             let should_tick_game_tests = server.game_test_driver.has_work(server);
 
+            let simulation_start = Instant::now();
             if sprinting {
                 manager.start_sprint_tick_work();
                 server.tick();
@@ -115,6 +146,7 @@ impl Ticker {
             } else {
                 server.tick();
             }
+            let simulation_duration = simulation_start.elapsed();
 
             if should_tick_game_tests {
                 server
@@ -122,20 +154,39 @@ impl Ticker {
                     .block_on(server.game_test_driver.tick(server));
             }
 
-            let tick_duration_nanos = elapsed_nanos(base) - tick_start_nanos;
-
+            let end_event_start = elapsed_nanos(base);
             let tick_number = server.tick_count.load(Ordering::Relaxed);
             if server.plugin_manager.has_handlers::<ServerTickEndEvent>() {
                 server.plugin_manager.fire_blocking(
                     server,
-                    ServerTickEndEvent::new(tick_number, tick_duration_nanos),
+                    ServerTickEndEvent::new(tick_number, end_event_start - tick_start_nanos),
                 );
             }
 
+            // End listeners receive the elapsed time so far. Include their work in
+            // both the built-in rolling average and the completed host sample.
+            let finished = elapsed_nanos(base);
+            let tick_duration_nanos = finished - tick_start_nanos;
             server.update_tick_times(tick_duration_nanos);
-
+            hooks.report(
+                server,
+                TickSample {
+                    tick_count,
+                    duration: Duration::from_nanos(tick_duration_nanos as u64),
+                    command_duration,
+                    simulation_duration,
+                    end_event_duration: Duration::from_nanos((finished - end_event_start) as u64),
+                    scheduling_delay: Duration::from_nanos(delay as u64),
+                    missed_deadline: !sprinting && finished > schedule.next_tick_nanos,
+                    commands_run,
+                    ..TickSample::default()
+                },
+            );
             if server.stop_token.is_cancelled() {
                 break 'ticker;
+            }
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
             }
 
             wait_until_next_tick(server, base, schedule.next_tick_nanos);

@@ -8,6 +8,8 @@ use super::{LoadJSONConfiguration, SaveJSONConfiguration, banlist_serializer::Ba
 #[derive(Deserialize, Serialize, Default)]
 #[serde(transparent)]
 pub struct BannedIpList {
+    #[serde(skip)]
+    directory: Option<std::path::PathBuf>,
     pub banned_ips: Vec<BannedIpEntry>,
 }
 
@@ -34,6 +36,16 @@ impl BannedIpList {
 }
 
 impl LoadJSONConfiguration for BannedIpList {
+    fn set_directory(&mut self, directory: std::path::PathBuf) {
+        self.directory = Some(directory);
+    }
+
+    fn directory(&self) -> &Path {
+        self.directory
+            .as_deref()
+            .unwrap_or_else(|| Path::new(super::DATA_FOLDER))
+    }
+
     fn get_path() -> &'static Path {
         Path::new("banned-ips.json")
     }

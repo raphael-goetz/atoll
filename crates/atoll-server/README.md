@@ -1,7 +1,7 @@
 # Atoll server
 
 `atoll-server` runs one embedded Java Edition server per process. The pin is
-`d93303e89fb90750181d11867d7492383399a1c2` ([raphael-goetz/atoll/vendor/PATCHES.md](../../vendor/PATCHES.md)).
+`d93303e89fb90750181d11867d7492383399a1c2` ([vendor/PATCHES.md](../../vendor/PATCHES.md)).
 It supports Java **26.4.1**, protocol **779**, world data **5141** and resource
 pack format **104.0**. [Pumpkin-MC/Pumpkin/crates/pumpkin-data/src/generated/game_version.rs](../../vendor/pumpkin/crates/pumpkin-data/src/generated/game_version.rs)
 supplies the version constants. The Atoll content schema is scheduled for step 31.
@@ -32,8 +32,8 @@ A server list ping needs no account or internet access.
 - Ctrl-C and, on Unix, SIGTERM stop admission and wait for Pumpkin to save
   and stop. Set `RUST_LOG` to change the tracing filter.
 
-See [raphael-goetz/atoll/crates/atoll-server/src/main.rs](src/main.rs) and
-[raphael-goetz/atoll/crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
+See [crates/atoll-server/src/main.rs](src/main.rs) and
+[crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
 ## Build inputs and offline test
 
@@ -58,7 +58,7 @@ cargo build --frozen -p atoll-server
 cargo test --frozen -p atoll-server --test boot
 ```
 
-[raphael-goetz/atoll/crates/atoll-server/tests/boot.rs](tests/boot.rs)
+[crates/atoll-server/tests/boot.rs](tests/boot.rs)
 starts a temporary offline void world on a loopback port, checks Java status
 and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 
@@ -67,17 +67,26 @@ and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 **Use a writable copy of any existing map.** Pumpkin can convert region and
 entity files on open, remove the original files after conversion and rewrite
 level metadata on save. Some save errors only reach the log. Read-only and
-copy-on-write storage and save results belong to step 22. See
+copy-on-write storage and full checkpoint reporting belong to step 22. See
 [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/crates/pumpkin-world/src/level.rs),
 [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/chunk/io/converter.rs](../../vendor/pumpkin/crates/pumpkin-world/src/chunk/io/converter.rs)
 and [Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/server/mod.rs](../../vendor/pumpkin/crates/pumpkin-core/src/server/mod.rs).
 
-Until step 21 provides per-instance paths, the adapter temporarily changes
-the process working directory and rejects a second active engine. Other tasks
-in that process should use absolute paths. The original directory is restored
-after shutdown. See
-[Pumpkin-MC/Pumpkin/crates/pumpkin-core/src/data/usercache.rs](../../vendor/pumpkin/crates/pumpkin-core/src/data/usercache.rs)
-and [raphael-goetz/atoll/crates/atoll-pumpkin/src/instance.rs](../atoll-pumpkin/src/instance.rs).
+Each embedded engine owns its listeners, access lists, player cache, worker
+pools and tick queue. Engines can run concurrently in one process with distinct
+writable directories. A file lock prevents a second writer in the same directory.
+Startup waits for the first complete tick. Shutdown reports ticker failures
+and errors returned by player, map, dimension and level saves.
+
+Use `[server.workers]` to set positive thread counts for `simulation`, `compute`,
+`generation` and `chunk_io`. Each defaults to one. The dedicated ticker, chunk
+scheduler and host Tokio runtime are separate. Set `command_capacity` in
+`[server]` to bound the pre-tick queue (default 256). In `[server.capabilities]`,
+`chunk_saving`, `daylight_cycle` and `weather_cycle` all default to true.
+Disabling chunk saving still permits world metadata and player saves.
+
+See [crates/atoll-pumpkin/src/lib.rs](../atoll-pumpkin/src/lib.rs)
+and [crates/atoll-pumpkin/src/tick.rs](../atoll-pumpkin/src/tick.rs).
 
 ## Debug baseline
 
@@ -108,7 +117,7 @@ cargo build --frozen -p atoll-server --profile atoll-cold-s07 \
 A Rust probe launched the resulting executable with a fresh temporary
 directory, the example config with online mode disabled, and `--port 0`.
 It read the assigned port from the ready event and used
-[raphael-goetz/atoll/crates/atoll-wire/src/status.rs](../atoll-wire/src/status.rs)
+[crates/atoll-wire/src/status.rs](../atoll-wire/src/status.rs)
 to check version, protocol, MOTD, capacity and pong. It sampled the child
 process's RSS through `sysinfo` 30 seconds after that ping, with no players
 connected. SIGTERM stopped the void server cleanly. A separate flat-world

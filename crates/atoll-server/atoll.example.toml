@@ -10,3 +10,15 @@ online_mode = true
 world = "void"
 view_distance = 6
 simulation_distance = 4
+command_capacity = 256
+
+[server.workers]
+simulation = 1
+compute = 1
+generation = 1
+chunk_io = 1
+
+[server.capabilities]
+chunk_saving = true
+daylight_cycle = true
+weather_cycle = true
