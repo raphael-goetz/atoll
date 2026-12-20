@@ -1,3 +1,339 @@
-//! Typed API client for the native CLI, node agent and servers, and for Studio in WebAssembly.
+//! Typed access to Atoll's v1 management API from Tokio and the browser.
 //!
-//! Roadmap step 13.
+//! Use [Client::discover_page] for bounded discovery. Call [Client::plan],
+//! review the effects, then use [Client::apply] with the same input and an
+//! idempotency key saved before the first attempt. Only the caller decides
+//! whether to retry a write. [EventStream] reconnects automatically.
+
+mod events;
+#[cfg(target_arch = "wasm32")]
+#[path = "browser.rs"]
+mod transport;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "native.rs"]
+mod transport;
+
+use std::{borrow::Cow, time::Duration};
+
+use atoll_types::{
+    ApiError, CallRequest, CallResponse, CsrfToken, Cursor, ErrorCode, Impact, Mode,
+    OperationDescriptor, OperationId, Page, Plan, PlanId, Scope,
+};
+use reqwest::{RequestBuilder, header::HeaderValue};
+use serde::{Serialize, de::DeserializeOwned};
+use url::{Host, Url};
+
+pub use events::EventStream;
+
+#[derive(Clone, Default)]
+enum Auth {
+    #[default]
+    Default,
+    Bearer(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    Cookie(String),
+}
+
+/// A connection pool with one authentication method and optional target scope.
+/// The default is same-origin browser cookies on WASM and anonymous on native.
+/// Credentials are never included in a URL or transport error.
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    base: Url,
+    auth: Auth,
+    scope: Option<Scope>,
+    confirmation: Option<String>,
+}
+
+impl Client {
+    /// Connect to an HTTPS origin. Plain HTTP is restricted to loopback.
+    pub fn new(base: &str) -> Result<Self, ApiError> {
+        let invalid = || invalid("Use an HTTPS server origin or a loopback HTTP origin");
+        let base = Url::parse(base).map_err(|_| invalid())?;
+        let local = match base.host() {
+            Some(Host::Domain("localhost")) => true,
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        if !(base.scheme() == "https" || base.scheme() == "http" && local)
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.path() != "/"
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        let builder = reqwest::Client::builder();
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = builder.redirect(reqwest::redirect::Policy::none());
+        Ok(Self {
+            base,
+            http: builder.build().map_err(|_| unavailable())?,
+            auth: Auth::default(),
+            scope: None,
+            confirmation: None,
+        })
+    }
+
+    /// Use a delegated API credential and omit ambient cookies.
+    pub fn bearer(mut self, token: impl Into<String>) -> Self {
+        self.auth = Auth::Bearer(token.into());
+        self
+    }
+
+    /// Use a raw staff session value. Browser clients leave the HttpOnly cookie
+    /// with the browser and never need to supply this value.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn cookie(mut self, session: impl Into<String>) -> Self {
+        self.auth = Auth::Cookie(session.into());
+        self
+    }
+
+    /// Select the exact scope for requests, including event authorization.
+    pub fn with_scope(mut self, scope: Scope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// Attach an explicitly reviewed digest to apply requests. Use only after
+    /// an interactive staff member has approved the displayed plan.
+    pub fn confirm(mut self, digest: &str) -> Self {
+        self.confirmation = Some(digest.into());
+        self
+    }
+
+    /// Retrieve one page of operations visible under the current authority.
+    pub async fn discover_page(
+        &self,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<OperationDescriptor>, ApiError> {
+        let mut url = self.endpoint("/v1/operations");
+        if let Some(cursor) = cursor {
+            url.query_pairs_mut().append_pair("cursor", cursor.as_str());
+        }
+        self.send(self.http.get(url)).await
+    }
+
+    /// Collect all visible operations, following server-issued page handles.
+    pub async fn discover(&self) -> Result<Vec<OperationDescriptor>, ApiError> {
+        let mut items = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = self.discover_page(cursor.as_ref()).await?;
+            items.extend(page.items);
+            if page.next_cursor.is_none() {
+                return Ok(items);
+            }
+            if cursor == page.next_cursor {
+                return Err(protocol());
+            }
+            cursor = page.next_cursor;
+        }
+    }
+
+    /// Dispatch any operation and decode its output, retaining trace and paging
+    /// metadata. For schema-driven callers, use `serde_json::Value` as `T`.
+    /// Applying without an explicit key reuses the plan's ULID as the request
+    /// ID so a lost response can be recovered on either target.
+    pub async fn invoke<T: DeserializeOwned>(
+        &self,
+        operation: &str,
+        call: &CallRequest,
+    ) -> Result<CallResponse<T>, ApiError> {
+        if operation.split('.').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        }) {
+            return Err(invalid("Use a dotted operation name"));
+        }
+        let path = format!("/v1/operations/{operation}");
+        let mut request = self.post(&path, operation == "auth.login").await?;
+        if call.mode == Mode::Apply
+            && let Some(digest) = &self.confirmation
+        {
+            request = request.header("x-atoll-confirm-plan", digest);
+        }
+        let mut call = Cow::Borrowed(call);
+        if call.mode == Mode::Apply
+            && call.idempotency_key.is_none()
+            && let Some(id) = call.plan_id
+        {
+            call.to_mut().idempotency_key = Some(OperationId::from_ulid(id.into_ulid()));
+        }
+        self.send(request.json(call.as_ref())).await
+    }
+
+    /// Execute a typed query without requesting a mutation.
+    pub async fn read<T: DeserializeOwned>(
+        &self,
+        operation: &str,
+        input: &impl Serialize,
+    ) -> Result<CallResponse<T>, ApiError> {
+        self.invoke(
+            operation,
+            &CallRequest {
+                input: encode(input)?,
+                ..CallRequest::default()
+            },
+        )
+        .await
+    }
+
+    /// Preview a mutation without creating a plan.
+    pub async fn dry_run(
+        &self,
+        operation: &str,
+        input: &impl Serialize,
+    ) -> Result<Impact, ApiError> {
+        Ok(self.read(operation, input).await?.output)
+    }
+
+    /// Prepare a reviewable mutation. This never approves or applies it.
+    pub async fn plan(&self, operation: &str, input: &impl Serialize) -> Result<Plan, ApiError> {
+        Ok(self
+            .invoke(
+                operation,
+                &CallRequest {
+                    input: encode(input)?,
+                    mode: Mode::Plan,
+                    ..CallRequest::default()
+                },
+            )
+            .await?
+            .output)
+    }
+
+    /// Apply a reviewed plan. Pass `None` to derive a stable key from the plan.
+    /// Reuse the key on an uncertain commit to retrieve its receipt. One-time
+    /// credentials cannot be recovered by retry.
+    pub async fn apply<T: DeserializeOwned>(
+        &self,
+        operation: &str,
+        input: &impl Serialize,
+        plan_id: PlanId,
+        idempotency_key: Option<OperationId>,
+    ) -> Result<CallResponse<T>, ApiError> {
+        self.invoke(
+            operation,
+            &CallRequest {
+                input: encode(input)?,
+                mode: Mode::Apply,
+                plan_id: Some(plan_id),
+                idempotency_key,
+                cursor: None,
+            },
+        )
+        .await
+    }
+
+    fn endpoint(&self, path: &str) -> Url {
+        let mut url = self.base.clone();
+        url.set_path(path);
+        url
+    }
+
+    fn uses_cookie(&self) -> bool {
+        match self.auth {
+            Auth::Default => cfg!(target_arch = "wasm32"),
+            Auth::Bearer(_) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Auth::Cookie(_) => true,
+        }
+    }
+
+    async fn post(&self, path: &str, login: bool) -> Result<RequestBuilder, ApiError> {
+        let mut request = self.http.post(self.endpoint(path));
+        if self.uses_cookie() && !login {
+            let csrf: CsrfToken = self
+                .send(self.http.get(self.endpoint("/v1/session/csrf")))
+                .await?;
+            request = request.header("x-atoll-csrf", sensitive(&csrf.csrf)?);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                request = request.header("origin", self.base.origin().ascii_serialization());
+            }
+        }
+        Ok(request)
+    }
+
+    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+        let mut request = match &self.auth {
+            Auth::Bearer(token) => request.bearer_auth(token),
+            #[cfg(not(target_arch = "wasm32"))]
+            Auth::Cookie(secret) => {
+                if !secret
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    return Err(invalid("Invalid session cookie"));
+                }
+                request.header("cookie", sensitive(&format!("atoll_session={secret}"))?)
+            }
+            Auth::Default => request,
+        };
+        if let Some(scope) = &self.scope {
+            request = request.header(
+                "x-atoll-scope",
+                serde_json::to_string(scope).map_err(|_| invalid("Invalid scope"))?,
+            );
+        }
+        #[cfg(target_arch = "wasm32")]
+        let request = if self.uses_cookie() {
+            request.fetch_credentials_same_origin()
+        } else {
+            request.fetch_credentials_omit()
+        };
+        let response = request
+            .timeout(Duration::from_secs(35))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_builder() {
+                    invalid("Invalid request")
+                } else {
+                    unavailable()
+                }
+            })?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| unavailable())?;
+        if !status.is_success() {
+            return Err(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                if status.is_server_error() {
+                    unavailable()
+                } else {
+                    protocol()
+                }
+            }));
+        }
+        serde_json::from_slice(&bytes).map_err(|_| protocol())
+    }
+}
+
+fn encode(input: &impl Serialize) -> Result<serde_json::Value, ApiError> {
+    serde_json::to_value(input).map_err(|_| invalid("Cannot encode operation input"))
+}
+
+fn sensitive(value: &str) -> Result<HeaderValue, ApiError> {
+    let mut header = HeaderValue::from_str(value).map_err(|_| invalid("Invalid credential"))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidInput, message)
+}
+
+fn protocol() -> ApiError {
+    ApiError::new(ErrorCode::Internal, "Unexpected API response")
+}
+
+fn unavailable() -> ApiError {
+    let mut error = ApiError::new(ErrorCode::Unavailable, "API connection unavailable");
+    error.retryable = true;
+    error
+}

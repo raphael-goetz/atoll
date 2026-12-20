@@ -5,37 +5,35 @@ use std::{
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Call, Context, Descriptor, Mode, Operation, PrincipalKind, Response, Risk,
+    Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
+    Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
     encode,
 };
 
-atoll_types::define_id!(PlanId, "plan");
+/// Scope-bearing outbox record. Only committed changes carrying an explicit
+/// boundary are candidates for live delivery or replay.
+#[derive(Serialize, Deserialize)]
+pub struct Applied {
+    /// Stable identity independent of client-chosen, scoped retry keys.
+    pub id: OperationId,
+    /// Registered operation whose permission protects this event.
+    pub operation: String,
+    /// Exact resource boundary checked during commit.
+    pub scope: String,
+    /// Additional subject restriction for changes to personal resources.
+    pub subject: Option<String>,
+    /// Audit and receipt correlation.
+    pub request_id: OperationId,
+}
 
-/// Reviewable effects of a change. Include only information the requester may see.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct Impact {
-    /// Domain-specific field changes, including before and after values.
-    pub changes: Value,
-    /// Stable references to affected resources.
-    pub resources: Vec<String>,
-    /// Expected number of affected players, if known.
-    pub affected_players: Option<u64>,
-    /// Unresolved warnings to review.
-    pub warnings: Vec<String>,
-    /// Estimated cost or resource consumption.
-    pub cost: Option<String>,
-    /// Migration requirements and expected disruption.
-    pub migration: Option<String>,
-    /// Required human decisions. Unknown approval policies fail closed.
-    pub approvals: Vec<String>,
-    /// Recovery or rollback instructions.
-    pub recovery: Vec<String>,
+impl Applied {
+    /// Outbox topic for committed registry mutations.
+    pub const TOPIC: &'static str = "operation.applied";
 }
 
 /// The deterministic result of inspecting a mutation against one snapshot.
@@ -44,19 +42,6 @@ pub struct Preview {
     /// This value contributes to the digest but is never sent to the caller.
     pub observed: Value,
     /// The public dry-run result.
-    pub impact: Impact,
-}
-
-/// A reviewable plan. Apply with the same operation, identity, scope and input.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct Plan {
-    /// Opaque reference to pass back on apply.
-    pub plan_id: PlanId,
-    /// BLAKE3 digest of the request, preconditions, effects and expiry.
-    pub digest: String,
-    /// UTC instant after which the caller must plan again.
-    pub expires_at: Timestamp,
-    /// Effects to review before applying.
     pub impact: Impact,
 }
 
@@ -69,6 +54,8 @@ pub trait Mutation: Operation {
     const ONE_TIME_OUTPUT: bool = false;
     /// Require a staff confirmation even for non-production changes.
     const HUMAN_CONFIRMATION: bool = false;
+    /// Restrict committed event metadata to the acting principal.
+    const PRIVATE_EVENTS: bool = false;
 
     /// Stage expensive work outside the exclusive transaction on apply.
     /// Verify any staged preconditions again inside the transaction.
@@ -421,7 +408,16 @@ impl WriteServices {
                 };
                 let output = encode(output)?;
                 self.audit.record(tx, &event)?;
-                tx.append("operation.applied", (O::NAME, ctx.request_id))?;
+                tx.append(
+                    Applied::TOPIC,
+                    Applied {
+                        id: OperationId::generate(),
+                        operation: O::NAME.into(),
+                        scope: ctx.principal.scope.clone(),
+                        subject: O::PRIVATE_EVENTS.then(|| ctx.principal.id.clone()),
+                        request_id: ctx.request_id,
+                    },
+                )?;
                 let receipt = Receipt {
                     request,
                     plan_id,

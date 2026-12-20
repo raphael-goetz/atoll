@@ -1,0 +1,4012 @@
+{
+  "components": {
+    "headers": {
+      "TraceId": {
+        "description": "Request correlation ID",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/OperationId"
+        }
+      }
+    },
+    "parameters": {
+      "Confirmation": {
+        "description": "Protected apply only. A staff reviewer must explicitly confirm the exact plan digest.",
+        "in": "header",
+        "name": "x-atoll-confirm-plan",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Origin": {
+        "description": "The configured trusted origin is required for cookie requests that POST or upgrade.",
+        "in": "header",
+        "name": "Origin",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Scope": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Scope"
+            }
+          }
+        },
+        "description": "Exact resource scope. Omit for an installation-wide request.",
+        "in": "header",
+        "name": "x-atoll-scope"
+      }
+    },
+    "responses": {
+      "Failure": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        },
+        "description": "Request rejected or execution failed. Inspect code, details and retryable.",
+        "headers": {
+          "x-trace-id": {
+            "$ref": "#/components/headers/TraceId"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "$defs": {
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Shared failure response for every operation surface.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ApiError/$defs/ErrorCode",
+            "description": "Stable category for programmatic handling."
+          },
+          "details": {
+            "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+            "properties": {
+              "field_paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "guidance": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "trace_id": {
+                "$ref": "#/components/schemas/ApiError/$defs/OperationId"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "A human-readable explanation safe to disclose to the caller.",
+            "type": "string"
+          },
+          "retryable": {
+            "description": "Whether retrying the same request may succeed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "details",
+          "retryable"
+        ],
+        "title": "ApiError",
+        "type": "object"
+      },
+      "CallRequest": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "Execution phase. Queries simply execute in every mode.",
+            "oneOf": [
+              {
+                "const": "dry_run",
+                "description": "Validate and preview the effects without creating a plan.",
+                "type": "string"
+              },
+              {
+                "const": "plan",
+                "description": "Issue an immutable, expiring plan.",
+                "type": "string"
+              },
+              {
+                "const": "apply",
+                "description": "Attempt to commit a previously issued plan.",
+                "type": "string"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A v1 operation invocation. Omitting the mode can never commit a mutation.",
+        "else": {
+          "properties": {
+            "idempotency_key": {
+              "type": "null"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "mode": {
+              "const": "apply"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallRequest/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Continue a bounded read with the same arguments."
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallRequest/$defs/OperationId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reuse this request ID to recover the receipt of an uncertain apply."
+          },
+          "input": {
+            "default": {},
+            "description": "Operation-specific JSON, defaulting to an empty object."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/CallRequest/$defs/Mode",
+            "default": "dry_run",
+            "description": "Execution phase."
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallRequest/$defs/PlanId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Required for applying mutations."
+          }
+        },
+        "title": "CallRequest",
+        "type": "object"
+      },
+      "CallResponse": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Successful invocation. Outputs may contain one-time credential material.",
+        "properties": {
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallResponse/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass this handle back with unchanged input to retrieve the next page."
+          },
+          "output": {
+            "description": "Operation-specific result, dry-run impact or plan."
+          },
+          "result_ref": {
+            "description": "Immutable content reference for the complete list behind a paginated\nread. All pages of one result carry the same BLAKE3 digest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "description": "Concise registry description of the result.",
+            "type": "string"
+          },
+          "trace_id": {
+            "$ref": "#/components/schemas/CallResponse/$defs/OperationId",
+            "description": "Correlation ID for this request and its receipt."
+          }
+        },
+        "required": [
+          "output",
+          "trace_id",
+          "summary",
+          "next_cursor"
+        ],
+        "title": "CallResponse",
+        "type": "object"
+      },
+      "CsrfToken": {
+        "description": "Session-bound proof required on cookie-authenticated POST requests.",
+        "properties": {
+          "csrf": {
+            "description": "Submit in the X-Atoll-CSRF header.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "csrf"
+        ],
+        "title": "CsrfToken",
+        "type": "object"
+      },
+      "EventAck": {
+        "additionalProperties": false,
+        "description": "Acknowledge one delivered event in order.",
+        "properties": {
+          "cursor": {
+            "description": "Cursor of the oldest unacknowledged event.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cursor"
+        ],
+        "title": "EventAck",
+        "type": "object"
+      },
+      "EventFrame": {
+        "$defs": {
+          "ApiError": {
+            "description": "Shared failure response for every operation surface.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/EventFrame/$defs/ErrorCode",
+                "description": "Stable category for programmatic handling."
+              },
+              "details": {
+                "description": "Operation-specific, redacted diagnostic data, or `null` if absent.",
+                "properties": {
+                  "field_paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "guidance": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "trace_id": {
+                    "$ref": "#/components/schemas/EventFrame/$defs/OperationId"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "A human-readable explanation safe to disclose to the caller.",
+                "type": "string"
+              },
+              "retryable": {
+                "description": "Whether retrying the same request may succeed.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "EventEnvelope": {
+            "description": "Public metadata of one committed mutation. No operation arguments or results.",
+            "properties": {
+              "cursor": {
+                "description": "Persist after processing and pass as the exclusive resume position.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/EventFrame/$defs/OperationId",
+                "description": "Immutable event identity, independent of user-supplied request keys."
+              },
+              "operation": {
+                "description": "Dotted operation name.",
+                "type": "string"
+              },
+              "topic": {
+                "description": "Outbox topic.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "cursor",
+              "operation",
+              "topic"
+            ],
+            "type": "object"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Server-to-client WebSocket message.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/EventFrame/$defs/EventEnvelope",
+            "description": "Committed change.",
+            "properties": {
+              "type": {
+                "const": "event",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The acknowledgement window was exhausted. Reconnect from the last processed event.",
+            "properties": {
+              "after": {
+                "description": "Last acknowledged cursor as observed by the server.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "reset",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "after"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/EventFrame/$defs/ApiError",
+            "description": "Terminal subscription failure.",
+            "properties": {
+              "type": {
+                "const": "error",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "EventFrame"
+      },
+      "EventSubscription": {
+        "additionalProperties": false,
+        "description": "Request a stream of authorized committed changes to one registered operation.",
+        "properties": {
+          "after": {
+            "default": 0,
+            "description": "Exclusive outbox position. Zero starts at the beginning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operation": {
+            "description": "Dotted mutation name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "EventSubscription",
+        "type": "object"
+      },
+      "EventTicket": {
+        "description": "Short-lived single-use WebSocket upgrade credential.",
+        "properties": {
+          "ticket": {
+            "description": "Offer as a ticket-prefixed subprotocol, never in the request URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "title": "EventTicket",
+        "type": "object"
+      },
+      "Impact": {
+        "description": "Reviewable effects of a change. Include only information the requester may see.",
+        "properties": {
+          "affected_players": {
+            "description": "Expected number of affected players, if known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "approvals": {
+            "description": "Required human decisions. Unknown approval policies fail closed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "description": "Domain-specific field changes, including before and after values."
+          },
+          "cost": {
+            "description": "Estimated cost or resource consumption.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "migration": {
+            "description": "Migration requirements and expected disruption.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "description": "Recovery or rollback instructions.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "description": "Stable references to affected resources.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "Unresolved warnings to review.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "changes",
+          "resources",
+          "affected_players",
+          "warnings",
+          "cost",
+          "migration",
+          "approvals",
+          "recovery"
+        ],
+        "title": "Impact",
+        "type": "object"
+      },
+      "OperationId": {
+        "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "OperationId",
+        "type": "string"
+      },
+      "OperationPage": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "OperationDescriptor": {
+            "description": "Machine-readable operation metadata. Schemas describe the wire types in\ntheir actual direction, including asymmetric serde attributes.",
+            "properties": {
+              "capability": {
+                "description": "Required grant.",
+                "type": "string"
+              },
+              "description": {
+                "description": "Detailed usage and effects.",
+                "type": "string"
+              },
+              "idempotent": {
+                "description": "Whether repeated calls have the same effect.",
+                "type": "boolean"
+              },
+              "input_schema": {
+                "description": "JSON Schema for operation-specific arguments."
+              },
+              "name": {
+                "description": "Stable dotted name.",
+                "type": "string"
+              },
+              "output_schema": {
+                "description": "JSON Schema for query or apply results."
+              },
+              "risk": {
+                "$ref": "#/components/schemas/OperationPage/$defs/Risk",
+                "description": "Strongest possible effect."
+              },
+              "summary": {
+                "description": "Short discovery label.",
+                "type": "string"
+              },
+              "supports_plan": {
+                "description": "Mutations support dry-run, plan and explicit apply together.",
+                "type": "boolean"
+              },
+              "version": {
+                "description": "Contract version.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "version",
+              "summary",
+              "description",
+              "capability",
+              "risk",
+              "idempotent",
+              "supports_plan",
+              "input_schema",
+              "output_schema"
+            ],
+            "type": "object"
+          },
+          "Risk": {
+            "description": "Consequence of executing an operation.",
+            "oneOf": [
+              {
+                "const": "read",
+                "description": "Does not change authoritative state.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "Changes state after planning.",
+                "type": "string"
+              },
+              {
+                "const": "destructive",
+                "description": "Removes data or causes difficult-to-reverse effects.",
+                "type": "string"
+              },
+              {
+                "const": "production",
+                "description": "Affects the live network.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/OperationPage/$defs/OperationDescriptor"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationPage/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "Plan": {
+        "$defs": {
+          "Impact": {
+            "description": "Reviewable effects of a change. Include only information the requester may see.",
+            "properties": {
+              "affected_players": {
+                "description": "Expected number of affected players, if known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "approvals": {
+                "description": "Required human decisions. Unknown approval policies fail closed.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "changes": {
+                "description": "Domain-specific field changes, including before and after values."
+              },
+              "cost": {
+                "description": "Estimated cost or resource consumption.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "migration": {
+                "description": "Migration requirements and expected disruption.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recovery": {
+                "description": "Recovery or rollback instructions.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "resources": {
+                "description": "Stable references to affected resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "warnings": {
+                "description": "Unresolved warnings to review.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "changes",
+              "resources",
+              "affected_players",
+              "warnings",
+              "cost",
+              "migration",
+              "approvals",
+              "recovery"
+            ],
+            "type": "object"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A reviewable plan. Apply with the same operation, identity, scope and input.",
+        "properties": {
+          "digest": {
+            "description": "BLAKE3 digest of the request, preconditions, effects and expiry.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Plan/$defs/Timestamp",
+            "description": "UTC instant after which the caller must plan again."
+          },
+          "impact": {
+            "$ref": "#/components/schemas/Plan/$defs/Impact",
+            "description": "Effects to review before applying."
+          },
+          "plan_id": {
+            "$ref": "#/components/schemas/Plan/$defs/PlanId",
+            "description": "Opaque reference to pass back on apply."
+          }
+        },
+        "required": [
+          "plan_id",
+          "digest",
+          "expires_at",
+          "impact"
+        ],
+        "title": "Plan",
+        "type": "object"
+      },
+      "Scope": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A single network.",
+            "properties": {
+              "network": {
+                "$ref": "#/components/schemas/Scope/$defs/NetworkId"
+              }
+            },
+            "required": [
+              "network"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A single group.",
+            "properties": {
+              "group": {
+                "$ref": "#/components/schemas/Scope/$defs/GroupId"
+              }
+            },
+            "required": [
+              "group"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A single content namespace.",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Scope"
+      },
+      "account.create.Input": {
+        "additionalProperties": false,
+        "description": "Staff account setup.",
+        "properties": {
+          "display_name": {
+            "description": "Name shown in staff tools.",
+            "type": "string"
+          },
+          "handle": {
+            "description": "Unique login name.",
+            "type": "string"
+          },
+          "password": {
+            "description": "Initial secret.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle",
+          "display_name",
+          "password"
+        ],
+        "title": "CreateAccount",
+        "type": "object"
+      },
+      "account.create.Output": {
+        "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "AccountId",
+        "type": "string"
+      },
+      "account.disable.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Select the account to disable.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/account.disable.Input/$defs/AccountId",
+            "description": "Staff identity."
+          }
+        },
+        "required": [
+          "account_id"
+        ],
+        "title": "DisableAccount",
+        "type": "object"
+      },
+      "account.disable.Output": {
+        "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "AccountId",
+        "type": "string"
+      },
+      "account.list.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for ListAccounts.",
+        "title": "ListAccounts",
+        "type": "object"
+      },
+      "account.list.Output": {
+        "$defs": {
+          "Account": {
+            "description": "Staff directory entry. Excludes all credential material.",
+            "properties": {
+              "assignments": {
+                "description": "Current role grants.",
+                "items": {
+                  "$ref": "#/components/schemas/account.list.Output/$defs/Assignment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/account.list.Output/$defs/Timestamp",
+                "description": "First creation time."
+              },
+              "display_name": {
+                "description": "Staff-facing name.",
+                "type": "string"
+              },
+              "handle": {
+                "description": "Canonical login name.",
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/account.list.Output/$defs/AccountId",
+                "description": "Stable identity."
+              },
+              "last_login": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last successful login."
+              },
+              "state": {
+                "$ref": "#/components/schemas/account.list.Output/$defs/AccountState",
+                "description": "Whether credentials are usable."
+              }
+            },
+            "required": [
+              "id",
+              "handle",
+              "display_name",
+              "state",
+              "created_at",
+              "last_login",
+              "assignments"
+            ],
+            "type": "object"
+          },
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AccountState": {
+            "description": "Staff sign-in state.",
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "Staff may authenticate.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "All credentials are invalid.",
+                "type": "string"
+              }
+            ]
+          },
+          "Assignment": {
+            "additionalProperties": false,
+            "description": "Grant a named role at one boundary.",
+            "properties": {
+              "role": {
+                "description": "Built-in or custom role.",
+                "type": "string"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/Scope"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Omit for an installation-wide assignment."
+              }
+            },
+            "required": [
+              "role",
+              "scope"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/account.list.Output/$defs/Account"
+        },
+        "title": "Array_of_Account",
+        "type": "array"
+      },
+      "audit.query.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Result of an audited request.",
+            "oneOf": [
+              {
+                "const": "success",
+                "description": "A mutation committed or a privileged read succeeded.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "Authentication or authorization failed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The operation failed for another reason.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Exact-match filters combined with AND, in reverse commit order. A bounded\nscan can return a short or empty page. Follow the cursor until it is absent.",
+        "properties": {
+          "actor": {
+            "default": null,
+            "description": "Opaque actor identifier.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "delegation": {
+            "default": null,
+            "description": "Opaque delegation reference.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.query.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Inclusive UTC lower bound."
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.query.Input/$defs/PrincipalKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Principal type."
+          },
+          "limit": {
+            "default": null,
+            "description": "Maximum records to return, from 1 to 100. Defaults to 50.",
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "operation": {
+            "default": null,
+            "description": "Registered operation name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.query.Input/$defs/Outcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Result category."
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.query.Input/$defs/OperationId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Request to trace."
+          },
+          "scope": {
+            "default": null,
+            "description": "Exact authorization scope.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "default": null,
+            "description": "Opaque target reference.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.query.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exclusive UTC upper bound."
+          }
+        },
+        "title": "AuditQuery",
+        "type": "object"
+      },
+      "audit.query.Output": {
+        "$defs": {
+          "AuditMetadata": {
+            "description": "Allowlisted metadata. Never include request bodies, results, or error messages.",
+            "properties": {
+              "approved_by": {
+                "description": "Opaque identifier of the staff member who approved a protected action.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "description": "Fingerprint of the reviewed plan.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plan_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.query.Output/$defs/PlanId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Reviewed plan for a managed mutation."
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.query.Output/$defs/ErrorCode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stable error category for an unsuccessful attempt."
+              },
+              "risk": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.query.Output/$defs/Risk"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Declared risk of the operation."
+              }
+            },
+            "required": [
+              "risk",
+              "plan_id",
+              "digest",
+              "approved_by",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AuditRow": {
+            "description": "One immutable, redacted record in commit order.",
+            "properties": {
+              "actor": {
+                "description": "Opaque identifier of the acting principal.",
+                "type": "string"
+              },
+              "delegation": {
+                "description": "Opaque reference to the delegation, if applicable.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/PrincipalKind",
+                "description": "Which type of identity acted."
+              },
+              "metadata": {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/AuditMetadata",
+                "description": "Reviewed plan and redacted decision details."
+              },
+              "operation": {
+                "description": "Registered operation name.",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/Outcome",
+                "description": "Whether the action succeeded, was denied, or otherwise failed."
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/OperationId",
+                "description": "Identifier shared with the operation result and related events."
+              },
+              "scope": {
+                "description": "Authorization scope under which access was checked.",
+                "type": "string"
+              },
+              "target": {
+                "description": "Opaque resource reference or resource class.",
+                "type": "string"
+              },
+              "timestamp": {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/Timestamp",
+                "description": "UTC time of the event."
+              }
+            },
+            "required": [
+              "actor",
+              "kind",
+              "delegation",
+              "operation",
+              "scope",
+              "target",
+              "request_id",
+              "timestamp",
+              "outcome",
+              "metadata"
+            ],
+            "type": "object"
+          },
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Result of an audited request.",
+            "oneOf": [
+              {
+                "const": "success",
+                "description": "A mutation committed or a privileged read succeeded.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "Authentication or authorization failed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The operation failed for another reason.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Risk": {
+            "description": "Consequence of executing an operation.",
+            "oneOf": [
+              {
+                "const": "read",
+                "description": "Does not change authoritative state.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "Changes state after planning.",
+                "type": "string"
+              },
+              {
+                "const": "destructive",
+                "description": "Removes data or causes difficult-to-reverse effects.",
+                "type": "string"
+              },
+              {
+                "const": "production",
+                "description": "Affects the live network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/audit.query.Output/$defs/AuditRow"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "auth.login.Input": {
+        "additionalProperties": false,
+        "description": "Password exchange. The source is always supplied by the transport.",
+        "properties": {
+          "handle": {
+            "description": "Staff handle.",
+            "type": "string"
+          },
+          "password": {
+            "description": "Login secret.",
+            "type": "string"
+          },
+          "second_factor": {
+            "description": "Optional proof for the installation's second-factor policy.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "handle",
+          "password"
+        ],
+        "title": "Login",
+        "type": "object"
+      },
+      "auth.login.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Credential returned exactly once.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/auth.login.Output/$defs/AccountId",
+            "description": "Staff subject."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/auth.login.Output/$defs/Timestamp",
+            "description": "Current lifetime boundary."
+          },
+          "id": {
+            "$ref": "#/components/schemas/auth.login.Output/$defs/TokenId",
+            "description": "Non-secret reference for auditing and revocation."
+          },
+          "token": {
+            "description": "Returned once to non-browser callers without an Origin header.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
+      },
+      "auth.logout.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for Logout.",
+        "title": "Logout",
+        "type": "object"
+      },
+      "auth.logout.Output": {
+        "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "TokenId",
+        "type": "string"
+      },
+      "role.assign.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/role.assign.Input/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/role.assign.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Change one role assignment.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/role.assign.Input/$defs/AccountId",
+            "description": "Staff identity."
+          },
+          "remove": {
+            "default": false,
+            "description": "Remove the matching assignment instead of adding it.",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "Role to grant or remove.",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/role.assign.Input/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact boundary of this grant."
+          }
+        },
+        "required": [
+          "account_id",
+          "role"
+        ],
+        "title": "AssignRole",
+        "type": "object"
+      },
+      "role.assign.Output": {
+        "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "AccountId",
+        "type": "string"
+      },
+      "role.create.Input": {
+        "additionalProperties": false,
+        "description": "Named, immutable set of exact capabilities.",
+        "properties": {
+          "capabilities": {
+            "description": "Dotted operation grants.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "name": {
+            "description": "Unique role name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "capabilities"
+        ],
+        "title": "Role",
+        "type": "object"
+      },
+      "role.create.Output": {
+        "title": "string",
+        "type": "string"
+      },
+      "role.list.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for ListRoles.",
+        "title": "ListRoles",
+        "type": "object"
+      },
+      "role.list.Output": {
+        "$defs": {
+          "Role": {
+            "additionalProperties": false,
+            "description": "Named, immutable set of exact capabilities.",
+            "properties": {
+              "capabilities": {
+                "description": "Dotted operation grants.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "name": {
+                "description": "Unique role name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "capabilities"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/role.list.Output/$defs/Role"
+        },
+        "title": "Array_of_Role",
+        "type": "array"
+      },
+      "system.info.Input": {
+        "additionalProperties": false,
+        "description": "No parameters are required to inspect the running installation.",
+        "title": "SystemInfoInput",
+        "type": "object"
+      },
+      "system.info.Output": {
+        "description": "Build and runtime information for this control process.",
+        "properties": {
+          "build": {
+            "description": "Build target and assertion profile, without host-specific identifiers.",
+            "type": "string"
+          },
+          "operation_count": {
+            "description": "Number of operation definitions visible to this caller.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uptime_seconds": {
+            "description": "Whole seconds since the registry started.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "description": "Atoll workspace version.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "build",
+          "uptime_seconds",
+          "operation_count"
+        ],
+        "title": "SystemInfoOutput",
+        "type": "object"
+      },
+      "token.create.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/token.create.Input/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/token.create.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenKind": {
+            "description": "Permitted machine credential audiences. Sessions are issued only by login.",
+            "oneOf": [
+              {
+                "const": "api",
+                "description": "Personal API client.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Node process.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Game server process.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Exact delegation request. No implicit capabilities are added.",
+        "properties": {
+          "capabilities": {
+            "description": "Requested subset of the issuer's current grants.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/token.create.Input/$defs/Timestamp",
+            "description": "Explicit expiry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/token.create.Input/$defs/TokenKind",
+            "description": "Required credential audience."
+          },
+          "label": {
+            "description": "Operator-facing description.",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/token.create.Input/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact scope. Omit for installation-wide use."
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "capabilities",
+          "expires_at"
+        ],
+        "title": "CreateToken",
+        "type": "object"
+      },
+      "token.create.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Credential returned exactly once.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/token.create.Output/$defs/AccountId",
+            "description": "Staff subject."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/token.create.Output/$defs/Timestamp",
+            "description": "Current lifetime boundary."
+          },
+          "id": {
+            "$ref": "#/components/schemas/token.create.Output/$defs/TokenId",
+            "description": "Non-secret reference for auditing and revocation."
+          },
+          "token": {
+            "description": "Bearer secret. Never log or cache in a receipt.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "token",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
+      },
+      "token.list.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for ListTokens.",
+        "title": "ListTokens",
+        "type": "object"
+      },
+      "token.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/token.list.Output/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/token.list.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TokenInfo": {
+            "description": "Safe inventory entry without the secret or its hash.",
+            "properties": {
+              "capabilities": {
+                "description": "Maximum delegated grants, further limited by live policy.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/token.list.Output/$defs/Timestamp",
+                "description": "Time of issue."
+              },
+              "expires_at": {
+                "$ref": "#/components/schemas/token.list.Output/$defs/Timestamp",
+                "description": "Expiry instant."
+              },
+              "id": {
+                "$ref": "#/components/schemas/token.list.Output/$defs/TokenId",
+                "description": "Credential reference."
+              },
+              "issuer": {
+                "$ref": "#/components/schemas/token.list.Output/$defs/AccountId",
+                "description": "Staff member who delegated access."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/token.list.Output/$defs/TokenKind",
+                "description": "Intended audience."
+              },
+              "label": {
+                "description": "Operator-facing description.",
+                "type": "string"
+              },
+              "last_used": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/token.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last successful authentication."
+              },
+              "revoked_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/token.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Explicit revocation time."
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/token.list.Output/$defs/Scope"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Resource restriction."
+              }
+            },
+            "required": [
+              "id",
+              "issuer",
+              "kind",
+              "label",
+              "capabilities",
+              "scope",
+              "created_at",
+              "expires_at",
+              "last_used",
+              "revoked_at"
+            ],
+            "type": "object"
+          },
+          "TokenKind": {
+            "description": "Permitted machine credential audiences. Sessions are issued only by login.",
+            "oneOf": [
+              {
+                "const": "api",
+                "description": "Personal API client.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Node process.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Game server process.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/token.list.Output/$defs/TokenInfo"
+        },
+        "title": "Array_of_TokenInfo",
+        "type": "array"
+      },
+      "token.revoke.Input": {
+        "$defs": {
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Revoke a personal or service token.",
+        "properties": {
+          "token_id": {
+            "$ref": "#/components/schemas/token.revoke.Input/$defs/TokenId",
+            "description": "Non-secret credential reference."
+          }
+        },
+        "required": [
+          "token_id"
+        ],
+        "title": "RevokeToken",
+        "type": "object"
+      },
+      "token.revoke.Output": {
+        "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "TokenId",
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "description": "API credentials only",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "csrf": {
+        "description": "Fetch the session-bound value from GET /v1/session/csrf.",
+        "in": "header",
+        "name": "x-atoll-csrf",
+        "type": "apiKey"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "atoll_session",
+        "type": "apiKey"
+      },
+      "ticket": {
+        "description": "Offer atoll.v1 and ticket.<ticket> using a single-use event ticket.",
+        "in": "header",
+        "name": "Sec-WebSocket-Protocol",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Atoll management API",
+    "version": "1"
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/events": {
+      "get": {
+        "description": "Offer both subprotocols. Acknowledge each event cursor. Reconnect with a new ticket after a reset.",
+        "operationId": "events",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket established using atoll.v1",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "ticket": []
+          }
+        ],
+        "summary": "Upgrade to a resumable event stream",
+        "x-client-message": {
+          "$ref": "#/components/schemas/EventAck"
+        },
+        "x-server-message": {
+          "$ref": "#/components/schemas/EventFrame"
+        }
+      }
+    },
+    "/v1/events/ticket": {
+      "post": {
+        "operationId": "eventTicket",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventTicket"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Authorize one WebSocket subscription"
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "required": [
+                    "openapi",
+                    "info",
+                    "paths"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "Describe the authorized API surface"
+      }
+    },
+    "/v1/operations": {
+      "get": {
+        "operationId": "discover",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "description": "Opaque continuation returned by the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationPage"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "List operations available to this principal"
+      }
+    },
+    "/v1/operations/account.create": {
+      "post": {
+        "description": "Create a staff account without any assigned roles",
+        "operationId": "account.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/account.create.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/account.create.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create a staff account without any assigned roles",
+        "x-capability": "auth.admin",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/account.disable": {
+      "post": {
+        "description": "Disable a staff account and invalidate its credentials",
+        "operationId": "account.disable",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/account.disable.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/account.disable.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Disable a staff account and invalidate its credentials",
+        "x-capability": "auth.admin",
+        "x-idempotent": false,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/account.list": {
+      "post": {
+        "description": "Inspect staff accounts and role assignments",
+        "operationId": "account.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/account.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/account.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect staff accounts and role assignments",
+        "x-capability": "auth.admin",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/audit.query": {
+      "post": {
+        "description": "Inspect a filtered page of redacted audit events",
+        "operationId": "audit.query",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/audit.query.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/audit.query.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect a filtered page of redacted audit events",
+        "x-capability": "audit.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/auth.login": {
+      "post": {
+        "description": "Verify staff credentials and issue a session once",
+        "operationId": "auth.login",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/auth.login.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/auth.login.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Successful browser apply sets or expires the HttpOnly staff session cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [],
+        "summary": "Verify staff credentials and issue a session once",
+        "x-capability": "auth.login",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/auth.logout": {
+      "post": {
+        "description": "Revoke the current staff session",
+        "operationId": "auth.logout",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/auth.logout.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/auth.logout.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Successful browser apply sets or expires the HttpOnly staff session cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Revoke the current staff session",
+        "x-capability": "auth.logout",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/role.assign": {
+      "post": {
+        "description": "Grant or remove one role in the specified scope",
+        "operationId": "role.assign",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/role.assign.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/role.assign.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Grant or remove one role in the specified scope",
+        "x-capability": "auth.admin",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/role.create": {
+      "post": {
+        "description": "Define an immutable custom role",
+        "operationId": "role.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/role.create.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/role.create.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Define an immutable custom role",
+        "x-capability": "auth.admin",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/role.list": {
+      "post": {
+        "description": "Inspect built-in and custom roles",
+        "operationId": "role.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/role.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/role.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect built-in and custom roles",
+        "x-capability": "auth.admin",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/system.info": {
+      "post": {
+        "description": "Return the version, build target, uptime and number of registered operations.",
+        "operationId": "system.info",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/system.info.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/system.info.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect the running Atoll installation",
+        "x-capability": "system.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/token.create": {
+      "post": {
+        "description": "Issue a scoped credential once",
+        "operationId": "token.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/token.create.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/token.create.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Issue a scoped credential once",
+        "x-capability": "auth.tokens",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/token.list": {
+      "post": {
+        "description": "List your delegated credentials without their secrets",
+        "operationId": "token.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/token.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/token.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List your delegated credentials without their secrets",
+        "x-capability": "auth.tokens",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/token.revoke": {
+      "post": {
+        "description": "Revoke one of your credentials immediately",
+        "operationId": "token.revoke",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/token.revoke.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/token.revoke.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Revoke one of your credentials immediately",
+        "x-capability": "auth.tokens",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/session/csrf": {
+      "get": {
+        "operationId": "sessionCsrf",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsrfToken"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Fetch the current session's CSRF proof"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    },
+    {
+      "session": []
+    }
+  ]
+}

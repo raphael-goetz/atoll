@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, marker::PhantomData};
 
 use atoll_store::{ReadTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, GroupId, NetworkId, Page, Timestamp, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, Page, Timestamp, TokenId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -14,17 +14,7 @@ use crate::{
     audit::{AuditQuery, AuditRow},
 };
 
-/// Exact resource boundary. An omitted assignment scope grants installation-wide access.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Scope {
-    /// A single network.
-    Network(NetworkId),
-    /// A single group.
-    Group(GroupId),
-    /// A single content namespace.
-    Namespace(String),
-}
+pub use atoll_types::Scope;
 
 /// Named, immutable set of exact capabilities.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -226,6 +216,8 @@ pub trait Contract: DeserializeOwned + JsonSchema + Send + 'static {
     const ONE_TIME: bool = false;
     /// Changes permissions and requires a staff confirmation.
     const CONFIRM: bool = false;
+    /// Only this subject may receive events about their own credentials.
+    const PRIVATE_EVENTS: bool = false;
 }
 
 macro_rules! contract {
@@ -257,7 +249,8 @@ contract!(
     "auth.logout",
     "auth.logout",
     Write,
-    "Revoke the current staff session"
+    "Revoke the current staff session",
+    PRIVATE_EVENTS
 );
 contract!(
     CreateAccount,
@@ -318,6 +311,7 @@ contract!(
     "auth.tokens",
     Write,
     "Issue a scoped credential once",
+    PRIVATE_EVENTS,
     ONE_TIME,
     CONFIRM
 );
@@ -336,6 +330,7 @@ contract!(
     "auth.tokens",
     Write,
     "Revoke one of your credentials immediately",
+    PRIVATE_EVENTS,
     CONFIRM
 );
 contract!(
@@ -398,6 +393,7 @@ impl<S: Change<I>, I: Contract> Mutation for Handler<S, I> {
     const SENSITIVE_INPUT: bool = I::SENSITIVE;
     const ONE_TIME_OUTPUT: bool = I::ONE_TIME;
     const HUMAN_CONFIRMATION: bool = I::CONFIRM;
+    const PRIVATE_EVENTS: bool = I::PRIVATE_EVENTS;
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         ctx.service::<S>()?.prepare(ctx, input)
     }

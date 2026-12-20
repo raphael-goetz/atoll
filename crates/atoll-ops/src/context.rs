@@ -9,7 +9,6 @@ use atoll_store::WriteTx;
 use atoll_types::{ApiError, ErrorCode, OperationId, TokenId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::{Plan, PlanId};
 
@@ -174,11 +173,22 @@ impl Context {
     /// Attach an explicit staff confirmation from a trusted interactive
     /// surface. Never construct this from a reviewer ID in the request body.
     /// The registry rechecks both parties in the commit transaction.
-    pub fn with_approval(mut self, plan: &Plan, reviewer: &Principal) -> Self {
+    pub fn with_approval(self, plan: &Plan, reviewer: &Principal) -> Self {
+        self.with_confirmation(plan.plan_id, &plan.digest, reviewer)
+    }
+
+    /// Bind an interactive staff confirmation to the exact plan shown to the
+    /// reviewer. Apply verifies the digest against the stored plan in the write transaction.
+    pub fn with_confirmation(
+        mut self,
+        plan_id: PlanId,
+        digest: &str,
+        reviewer: &Principal,
+    ) -> Self {
         self.approval = Some(Approval {
             reviewer: reviewer.clone(),
-            plan_id: plan.plan_id,
-            digest: plan.digest.clone(),
+            plan_id,
+            digest: digest.to_owned(),
         });
         self
     }
@@ -211,15 +221,8 @@ impl Context {
     }
 
     /// Correlate a transport or operation error with this request.
-    pub fn annotate(&self, mut error: ApiError) -> ApiError {
-        match &mut error.details {
-            Value::Null => error.details = json!({ "trace_id": self.request_id }),
-            Value::Object(map) => {
-                map.insert("trace_id".into(), json!(self.request_id));
-            }
-            details => error.details = json!({ "trace_id": self.request_id, "cause": details }),
-        }
-        error
+    pub fn annotate(&self, error: ApiError) -> ApiError {
+        error.with_trace(self.request_id)
     }
 
     pub(crate) fn check_deadline(&self) -> Result<(), ApiError> {

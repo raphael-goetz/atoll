@@ -1,0 +1,192 @@
+# Atoll management API v1
+
+The [OpenAPI 3.1 document](openapi.json) describes the full installation
+catalog, including login. A running host serves only the operations the current
+credential can discover. Changes to the registry flow through
+[the HTTP adapter](../../crates/atoll-api/src/lib.rs) and
+[the typed client](../../crates/atoll-client/src/lib.rs).
+
+## Start a private host
+
+Run the first command once, offline. Supply the first owner's password at
+the hidden prompt. Both commands default to the same control directory.
+
+```sh
+atoll auth bootstrap
+atoll api serve
+```
+
+The [listener](../../crates/atoll/src/serve.rs) defaults to loopback port
+8080. Use `--data-dir` on both commands to select another store. An explicit
+`--listen` takes a socket address. Non-loopback listeners require
+`--tls-cert` and `--tls-key` with a PEM certificate chain and private key.
+Set `--origin` to the exact public browser origin when a hostname or reverse
+proxy differs from the listener. Serve Studio and the API on the same origin.
+The host ignores forwarding headers for login throttling. With `--json`,
+the readiness line contains the bound port and a TLS boolean.
+
+## Authenticate
+
+Use one identity per request. A delegated API credential goes in the
+Authorization header with the Bearer scheme. Node, server and agent
+credentials have different audiences. A staff session travels in the
+`atoll_session` cookie. Send an optional JSON-encoded `Scope` in
+`X-Atoll-Scope` for an exact resource boundary, such as
+`{"namespace":"build"}`. Omit it for global administration. An unrecognized
+or out-of-scope credential never falls back to local access.
+
+Only `POST /v1/operations/auth.login` accepts an anonymous invocation.
+Plan with the handle, password and optional second factor in `input`, then
+apply with the identical input and the returned plan ID. For native callers
+without Origin, the applied result contains a one-time session secret.
+Read credential inputs from a protected pipe or file, and keep the result
+out of logs, shell history and shared output. In a browser, the configured
+Origin must match. The server removes the session secret from JSON and sets
+an HttpOnly, SameSite=Strict cookie scoped to `/v1`, with Secure on HTTPS.
+Applying `auth.logout` revokes the session and expires the browser cookie.
+
+For cookie-authenticated POSTs, send the configured Origin and the `csrf`
+value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
+the session secret. The client handles it automatically. Responses use
+`Cache-Control: no-store`. See [staff authentication](../../crates/atoll-auth/README.md)
+and [request policy](../../crates/atoll-api/src/access.rs).
+
+## Discover and invoke
+
+| Request | Successful result |
+| --- | --- |
+| `GET /v1/operations` | `items` of authorized descriptors in name order and `next_cursor` |
+| `GET /v1/openapi.json` | OpenAPI paths and schemas for the caller |
+| `POST /v1/operations/{name}` | `output`, registry `summary`, `trace_id`, `next_cursor` and optional `result_ref` |
+| `GET /v1/session/csrf` | Proof for the current session |
+| `POST /v1/events/ticket` | Single-use upgrade credential for one operation and cursor |
+| `GET /v1/events` | Authorized WebSocket upgrade |
+
+Use JSON objects and `Content-Type: application/json`. For example, send
+this body to `POST /v1/operations/system.info` with an authenticated client.
+
+```json
+{"input": {}, "mode": "dry_run"}
+```
+
+Reads execute in every mode. A mutation defaults to `dry_run` and returns
+an impact. `plan` returns the impact, digest, expiry and `plan_id`. Send
+`apply` with that ID, the unchanged input and a saved `idempotency_key`
+of type `OperationId`. The client defaults the key to the plan's ULID with
+the operation prefix. Repeating an authorized apply with the same key
+returns the same receipt. Changed input conflicts. Credentials are issued
+once and cannot be recovered by retry. For protected changes, show the
+entire plan to a staff reviewer before sending its exact digest in
+`X-Atoll-Confirm-Plan`. The authenticated staff session supplies the
+reviewer's identity. An API credential cannot approve a plan.
+
+Request the next discovery page with `?cursor=` and the URL-encoded handle.
+For a read, send the handle as the outer `cursor` and keep `input` unchanged.
+This also applies to `audit.query`. Continue until `next_cursor` is null,
+even after an empty page. The [adapter](../../crates/atoll-api/src/pages.rs)
+binds handles to the credential, subject, scope, operation and query for
+five minutes. A restart invalidates handles. For paginated arrays,
+`result_ref` identifies the entire serialized list by BLAKE3 digest. A
+changed result requires a fresh query. A reference grants no read access.
+
+The default request budget is 256 KiB of JSON, 240 requests per minute
+with continuous refill and 16 concurrent requests or streams per subject.
+Discovery and top-level lists default to 100 items per page. Hosts can
+override these defaults with `Api::with_limits`.
+
+## Failures and retries
+
+Every response includes `X-Trace-Id`. Errors use the shared
+[ApiError](../../crates/atoll-types/src/error.rs) envelope with `code`,
+`message`, `retryable` and redacted `details`. Look for `details.trace_id`,
+`details.guidance` and, on field validation, `details.field_paths`.
+Preserve the apply key when retrying an uncertain commit.
+
+| HTTP | Meaning |
+| --- | --- |
+| 400, 405, 413, 415, 422 | Invalid input, method, size, media type or envelope |
+| 401, 403 | Missing or invalid authentication, or access denied |
+| 404 | Unknown route or operation |
+| 409 | Conflict, changed result or expired plan |
+| 429 | Rate or concurrency limit |
+| 500, 503 | Internal or unavailable service |
+
+## Follow committed events
+
+1. POST `{"operation":"role.assign","after":0}` to `/v1/events/ticket`
+   with normal request authentication. Choose a mutation you may invoke.
+   The cursor is exclusive. Zero requests the entire eligible history.
+2. Within 15 seconds, offer the protocols `atoll.v1` and `ticket.<ticket>`
+   in that order on `/v1/events`. The server selects only `atoll.v1`.
+   Session tickets require the configured Origin on upgrade. Keep tickets
+   out of URLs and logs.
+3. An `event` frame contains `id`, `cursor`, `topic` and `operation`. Save
+   the cursor after processing. Acknowledge each event in order with a JSON
+   object containing its `cursor`. Positions can jump over unrelated events.
+   Use the stable event ID to deduplicate after a consumer crash.
+4. An unacknowledged window of 32 events for five seconds causes a
+   `reset` with the last acknowledged `after`, followed by close. Acquire a
+   fresh ticket from the last processed cursor. Revocation sends a terminal
+   `error` and closes the stream. A cursor confers no authority.
+
+The [stream](../../crates/atoll-api/src/events.rs) reads the committed
+outbox independently per socket. It checks the grant on upgrade, during
+replay, before every delivery and while idle. Only scoped `operation.applied`
+records for that operation qualify. Credential changes can be restricted
+to their actor. Legacy records without scope and unrelated topics are
+excluded. The [client](../../crates/atoll-client/src/events.rs) acknowledges
+delivery, reconnects with bounded exponential backoff and resumes from the
+last cursor returned by `recv`. Consumers own durable progress across restarts.
+
+## Use the CLI or Rust client
+
+Set `ATOLL_SERVER` to the API origin and supply `ATOLL_TOKEN` or
+`ATOLL_SESSION` through the process environment. The `--server` and
+`--token` flags override the corresponding variables. Prefer the environment
+to keep credentials out of process arguments. Without a configured server,
+the CLI uses its limited local context.
+
+```sh
+atoll ops list
+atoll ops describe system.info
+atoll ops call system.info --json
+atoll ops call audit.query --input @query.json --json
+atoll ops call role.assign --input - --plan
+atoll ops call role.assign --input @assignment.json --review
+```
+
+`--review` fetches a fresh plan, displays its effects and requires an
+interactive staff confirmation. For ordinary changes, use `--plan` followed
+by `--apply` with the plan ID. Override the retry key with
+`--idempotency-key`, select a resource with `--scope` and continue reads with
+`--cursor`. Machine output goes to stdout and errors to stderr. Remote calls
+return the full response envelope in JSON mode.
+
+| Exit | [CLI category](../../crates/atoll/src/main.rs) |
+| --- | --- |
+| 0 | Success |
+| 1 | Internal failure |
+| 2 | Command usage |
+| 3 | Authentication or permission denied |
+| 4 | Not found |
+| 5 | Conflict |
+| 6 | Rate limited or unavailable |
+| 7 | Validation |
+
+In Rust, construct `atoll_client::Client::new` with the API origin. Use
+`bearer` for an API credential, `cookie` for a native staff session, or
+the default same-origin browser session. `discover_page`, `read`, `dry_run`,
+`plan`, `apply`, `invoke` and `events` work on Tokio and browser WASM.
+See the [live transport tests](../../crates/atoll-api/tests/live.rs) for
+typed calls and subscriptions.
+
+## Review a contract change
+
+After reviewing the registry and wire schemas, regenerate the offline
+document and run the [drift and schema checks](../../crates/atoll-api/tests/openapi.rs).
+
+```sh
+ATOLL_BLESS_OPENAPI=1 cargo test -p atoll-api --test openapi openapi_snapshot
+cargo test -p atoll-api --test openapi
+cargo check -p atoll-client -p atoll-types --target wasm32-unknown-unknown
+```
