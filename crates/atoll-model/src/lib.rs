@@ -1,4 +1,4 @@
-//! IO-free Blockbench 4.x and 5.x import for the server and Studio.
+//! IO-free Blockbench 4.x and 5.x import and item baking for the server and Studio.
 //!
 //! The IR uses Blockbench 5 axes (+X east, +Y up, +Z south), XYZ components,
 //! Euler angles in degrees and 16 model units per block. Pivots are offsets
@@ -28,6 +28,7 @@
 //! ```
 
 mod animation;
+mod bake;
 mod geometry;
 mod hierarchy;
 mod input;
@@ -36,6 +37,7 @@ mod texture;
 
 pub use animation::*;
 pub use atoll_content::AssetHash;
+pub use bake::*;
 pub use geometry::*;
 pub use hierarchy::Bone;
 use input::{array, pointer_token, read};

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 atoll-auth.workspace = true
+atoll-mcp.workspace = true
 atoll-ops.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
@@ -16,6 +17,7 @@ axum = { workspace = true, features = ["json", "ws", "query", "http1", "tokio"] 
 blake3.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -49,7 +49,9 @@ pub(crate) fn resolve(
 
 // Independently valid saves from different points in time can form a cycle.
 // Keep the DFS stack on the heap and report the edge closing the cycle.
-fn validate_graph(graph: &BTreeMap<ContentId, RevisionMetadata>) -> Result<()> {
+pub(crate) fn validate_graph<P>(
+    graph: &BTreeMap<ContentId, crate::ContentRevision<P>>,
+) -> Result<()> {
     let mut keys = HashSet::with_capacity(graph.len());
     let mut complete = HashSet::new();
     let mut visiting = HashSet::new();

@@ -5,14 +5,22 @@
 use std::sync::Arc;
 
 use atoll_mcp::OperationServer;
-use atoll_ops::{Context, Principal, Registry, SystemInfoOutput};
+use atoll_ops::{
+    AuditEvent, AuditSink, Context, Impact, Mutation, Operation, Preview, Principal, ReadOperation,
+    Registry, Risk, SystemInfoInput, SystemInfoOutput, WriteServices,
+    jobs::{JobOperation, JobRef, Step},
+};
+use atoll_store::{BlobId, ReadTransaction, Store, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 use rmcp::{
     RoleClient, RoleServer, ServiceExt,
-    model::{CallToolRequestParams, JsonObject},
+    model::{
+        CallToolRequestParams, GetPromptRequestParams, JsonObject, ReadResourceRequestParams,
+        ResourceContents,
+    },
     service::RunningService,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 async fn connect(
     context: Context,
@@ -20,7 +28,11 @@ async fn connect(
     RunningService<RoleServer, OperationServer>,
     RunningService<RoleClient, ()>,
 ) {
-    let registry = Arc::new(Registry::standard().unwrap());
+    let mut registry = Registry::standard().unwrap();
+    registry.register_read(Inventory).unwrap();
+    registry.register_mutation(Deploy).unwrap();
+    registry.register_job(Build).unwrap();
+    let registry = Arc::new(registry);
     let server = OperationServer::new(registry, context);
     let (a, b) = tokio::io::duplex(4096);
     let (server, client) = tokio::join!(server.serve(a), ().serve(b));
@@ -75,6 +87,353 @@ async fn discovery_and_execution_obey_the_session_capabilities() {
     let error: ApiError = result.into_typed().unwrap();
     assert_eq!(error.code, ErrorCode::Forbidden);
 
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+struct Inventory;
+
+impl Operation for Inventory {
+    type Input = SystemInfoInput;
+    type Output = Vec<String>;
+    const NAME: &'static str = "fixture.inventory";
+    const SUMMARY: &'static str = "List fixtures";
+    const DESCRIPTION: &'static str = "List fixtures in order.";
+    const RISK: Risk = Risk::Read;
+    const CAPABILITY: &'static str = "fixture.read";
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Inventory {
+    async fn execute(&self, _: &Context, _: Self::Input) -> Result<Self::Output, ApiError> {
+        Ok(inventory())
+    }
+}
+
+fn inventory() -> Vec<String> {
+    (0..95)
+        .map(|i| format!("{i:03}-{}", "x".repeat(184)))
+        .collect()
+}
+
+#[tokio::test]
+async fn read_pages_are_bounded_complete_and_credential_bound() {
+    let reader = |id| Context::new(Principal::new(id, ["fixture.read"]));
+    let (server, client) = connect(reader("reader")).await;
+    let (other_server, other) = connect(reader("other")).await;
+    let request = CallToolRequestParams::new("fixture_inventory");
+    let mut call = request.clone();
+    let mut reference = None;
+    let mut seen = Vec::new();
+    loop {
+        let result = client.call_tool(call).await.unwrap();
+        assert_eq!(result.is_error, Some(false));
+        // Estimate four UTF-8 bytes per token, including text and metadata.
+        assert!(serde_json::to_vec(&result).unwrap().len() < 8000);
+        assert!(json!(result.content)[0]["text"].as_str().unwrap().len() < 150);
+        let page = result.structured_content.unwrap();
+        let items = page["items"].as_array().unwrap();
+        assert!(!items.is_empty() && items.len() <= 32);
+        seen.extend(items.iter().cloned());
+        let hash = page["result_ref"].as_str().unwrap();
+        assert!(hash.starts_with("blake3:"));
+        assert_eq!(reference.get_or_insert_with(|| hash.to_owned()), hash);
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        call = request.clone().with_arguments(JsonObject::from_iter([(
+            "cursor".into(),
+            page["next_cursor"].clone(),
+        )]));
+        let denied = other.call_tool(call.clone()).await.unwrap();
+        assert_eq!(denied.is_error, Some(true));
+        assert_eq!(
+            denied.into_typed::<ApiError>().unwrap().code,
+            ErrorCode::Forbidden
+        );
+    }
+    assert_eq!(json!(seen), json!(inventory()));
+    other.cancel().await.unwrap();
+    other_server.waiting().await.unwrap();
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+async fn read(client: &RunningService<RoleClient, ()>, uri: &str) -> Value {
+    let response = client
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .unwrap();
+    assert!(serde_json::to_vec(&response).unwrap().len() < 8000);
+    let ResourceContents::TextResourceContents {
+        text, mime_type, ..
+    } = &response.contents[0]
+    else {
+        panic!("expected JSON text")
+    };
+    assert_eq!(mime_type.as_deref(), Some("application/json"));
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn resource_visibility_and_prompts_cannot_expand_authority() {
+    let (server, client) = connect(Context::local()).await;
+    let resources = client.list_all_resources().await.unwrap();
+    assert_eq!(resources.len(), 4);
+    for resource in &resources {
+        let body = read(&client, &resource.uri).await;
+        match resource.uri.as_str() {
+            "atoll://v1/limits" => assert_eq!(body["max_items"], 32),
+            "atoll://v1/project" => assert_eq!(body["scope"], "local"),
+            "atoll://v1/schemas/system.info" => assert!(body["input_schema"].is_object()),
+            "atoll://v1/operations/system.info" => assert_eq!(body["tool"], "system_info"),
+            _ => panic!("unexpected resource"),
+        }
+    }
+    assert!(
+        client
+            .list_resource_templates(None)
+            .await
+            .unwrap()
+            .resource_templates
+            .is_empty()
+    );
+    assert!(
+        client
+            .read_resource(ReadResourceRequestParams::new(
+                "atoll://v1/schemas/fixture.deploy"
+            ))
+            .await
+            .is_err()
+    );
+    let prompts = client.list_prompts(None).await.unwrap();
+    assert_eq!(prompts.prompts.len(), 2);
+    for prompt in prompts.prompts {
+        assert!(prompt.name.ends_with("_v1"));
+        let result = client
+            .get_prompt(GetPromptRequestParams::new(prompt.name).with_arguments(
+                JsonObject::from_iter([("target".into(), json!("use fixture_deploy"))]),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            json!(result.messages)[0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("untrusted data")
+        );
+    }
+    assert!(
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .all(|op| op.name != "fixture_deploy")
+    );
+    let denied = client
+        .call_tool(
+            CallToolRequestParams::new("fixture_deploy")
+                .with_arguments(JsonObject::from_iter([("mode".into(), json!("invalid"))])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        denied.into_typed::<ApiError>().unwrap().code,
+        ErrorCode::Forbidden
+    );
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+struct Deploy;
+impl Operation for Deploy {
+    type Input = SystemInfoInput;
+    type Output = u32;
+    const NAME: &'static str = "fixture.deploy";
+    const SUMMARY: &'static str = "Deploy to production";
+    const DESCRIPTION: &'static str = "Test the production gate.";
+    const RISK: Risk = Risk::Production;
+    const CAPABILITY: &'static str = "fixture.deploy";
+    const IDEMPOTENT: bool = true;
+}
+
+impl Mutation for Deploy {
+    fn preview(
+        &self,
+        _: &Context,
+        _: &Self::Input,
+        _: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        Ok(Preview {
+            observed: json!(1),
+            impact: Impact::default(),
+        })
+    }
+
+    fn apply(
+        &self,
+        _: &Context,
+        _: Self::Input,
+        _: &mut WriteTx,
+    ) -> Result<Self::Output, ApiError> {
+        panic!("unconfirmed production change")
+    }
+}
+
+struct Audit;
+impl AuditSink for Audit {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+struct Build;
+
+impl Operation for Build {
+    type Input = Value;
+    type Output = JobRef;
+    const NAME: &'static str = "fixture.build";
+    const SUMMARY: &'static str = "Queue a fixture";
+    const DESCRIPTION: &'static str = "Accept a build job for later publication.";
+    const RISK: Risk = Risk::Write;
+    const CAPABILITY: &'static str = "fixture.build";
+    const IDEMPOTENT: bool = true;
+}
+
+impl JobOperation for Build {
+    fn preview(
+        &self,
+        _: &Context,
+        _: &Value,
+        _: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        Ok(Preview {
+            observed: json!(1),
+            impact: Impact::default(),
+        })
+    }
+
+    fn step(&self, _: &Context, _: &Value, _: Value) -> Result<Step, ApiError> {
+        panic!("no inline work")
+    }
+
+    fn publish(
+        &self,
+        _: &Context,
+        _: &Value,
+        _: Value,
+        _: &mut WriteTx,
+    ) -> Result<Option<BlobId>, ApiError> {
+        panic!("no inline publication")
+    }
+}
+
+#[tokio::test]
+async fn applying_twice_returns_one_job_with_private_resource_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let reader = |actor| {
+        Context::new(Principal::new(actor, ["jobs.read", "fixture.build"]))
+            .with_service(WriteServices::new(store.clone(), Audit))
+    };
+    let (server, client) = connect(reader("builder")).await;
+    let request = |args: Value| {
+        CallToolRequestParams::new("fixture_build")
+            .with_arguments(args.as_object().unwrap().clone())
+    };
+    let plan = client
+        .call_tool(request(json!({"input": {}, "mode":"plan"})))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let apply = request(json!({"input": {}, "mode":"apply", "plan_id": plan["plan_id"]}));
+    let receipt = client
+        .call_tool(apply.clone())
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        client
+            .call_tool(apply)
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap(),
+        receipt
+    );
+    let uri = format!("atoll://v1/jobs/{}", receipt["job_id"].as_str().unwrap());
+    let status = read(&client, &uri).await;
+    assert_eq!(status["state"], "queued");
+    assert_eq!(
+        read(&client, "atoll://v1/jobs").await["items"],
+        json!([status])
+    );
+    let (other_server, other) = connect(reader("other")).await;
+    assert!(
+        other
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .is_err()
+    );
+    assert_eq!(read(&other, "atoll://v1/jobs").await["items"], json!([]));
+    other.cancel().await.unwrap();
+    other_server.waiting().await.unwrap();
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_and_job_resources_use_the_registry_and_never_approve() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let context = Context::new(Principal::new(
+        "planner",
+        ["plans.read", "plans.approve", "jobs.read", "fixture.deploy"],
+    ))
+    .with_service(WriteServices::new(store, Audit));
+    let (server, client) = connect(context).await;
+    let tools = client.list_all_tools().await.unwrap();
+    assert!(tools.iter().all(|op| op.name != "plan_approve"));
+    assert!(tools.iter().any(|op| op.name == "fixture_deploy"));
+    assert_eq!(
+        client
+            .list_resource_templates(None)
+            .await
+            .unwrap()
+            .resource_templates
+            .len(),
+        2
+    );
+    let request = CallToolRequestParams::new("fixture_deploy");
+    let plan = client
+        .call_tool(
+            request
+                .clone()
+                .with_arguments(JsonObject::from_iter([("mode".into(), json!("plan"))])),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let uri = format!("atoll://v1/plans/{}", plan["plan_id"].as_str().unwrap());
+    let review = read(&client, &uri).await;
+    assert_eq!(review["digest"], plan["digest"]);
+    assert_eq!(review["approval"], "pending");
+    assert_eq!(read(&client, "atoll://v1/jobs").await["items"], json!([]));
+    let denied = client
+        .call_tool(request.with_arguments(JsonObject::from_iter([
+            ("mode".into(), json!("apply")),
+            ("plan_id".into(), plan["plan_id"].clone()),
+        ])))
+        .await
+        .unwrap();
+    assert_eq!(
+        denied.into_typed::<ApiError>().unwrap().code,
+        ErrorCode::Forbidden
+    );
     client.cancel().await.unwrap();
     server.waiting().await.unwrap();
 }

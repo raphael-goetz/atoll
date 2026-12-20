@@ -1,0 +1,56 @@
+<button class="ui-btn" type="button" data-size="md" data-variant="primary" aria-busy="true" aria-disabled="true">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM12 6v6l4 2">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span class="ui-btn-reserve" aria-hidden="true">Save</span>
+<span>Saving</span>
+</span>
+</button>
+<button class="ui-btn" type="button" data-size="md" data-variant="neutral" data-square="true" aria-label="Search">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 10a6.5 6.5 0 1 1 13 0 6.5 6.5 0 1 1-13 0ZM15 15l6 6">
+</path>
+</svg>
+</button>
+<button class="ui-btn" type="button" data-size="md" data-variant="neutral" aria-pressed="true">
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 12l5 5L20 6">
+</path>
+</svg>
+<span class="ui-btn-text">
+<span>Running</span>
+</span>
+</button>
+<div class="ui-field" data-size="md">
+<label for="name">Name (required)</label>
+<div class="ui-input-row">
+<div class="ui-field-box">
+<input id="name" name="name" type="text" value="" required=true aria-invalid="true" aria-describedby="name-error"/>
+</div>
+</div>
+<span class="ui-field-error" id="name-error" role="alert">Enter a name.</span>
+</div>
+<div class="ui-field" data-size="md">
+<label for="group">Group</label>
+<div class="ui-field-box" data-trailing="true">
+<select id="group" name="group" value="lobby">
+<option value="lobby" selected=true>Lobby</option>
+</select>
+<svg class="ui-icon" data-directional="false" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 9l7 7 7-7">
+</path>
+</svg>
+</div>
+</div>
+<div class="ui-tabs">
+<h3 id="group-tabs-heading" class="ui-sr-only" tabindex="-1">Group details</h3>
+<div class="ui-tablist" role="tablist" aria-labelledby="group-tabs-heading">
+<button id="group-tabs-tab-one" class="ui-tab" type="button" role="tab" aria-selected="true" aria-controls="group-tabs-panel-one" tabindex="0">Overview</button>
+<button id="group-tabs-tab-two" class="ui-tab" type="button" role="tab" aria-selected="false" aria-controls="group-tabs-panel-two" tabindex="-1">Logs</button>
+</div>
+<div id="group-tabs-panel-one" role="tabpanel" aria-labelledby="group-tabs-tab-one" tabindex="0">Server status</div>
+<div id="group-tabs-panel-two" role="tabpanel" aria-labelledby="group-tabs-tab-two" hidden=true tabindex="-1">
+</div>
+</div>

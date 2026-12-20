@@ -13,11 +13,20 @@ workspace = true
 [dependencies]
 atoll-ops.workspace = true
 atoll-types.workspace = true
-rmcp.workspace = true
+blake3.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 schemars.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "time"] }
+url.workspace = true
 
 [dev-dependencies]
-rmcp = { workspace = true, features = ["client"] }
-tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+atoll-store.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt"] }

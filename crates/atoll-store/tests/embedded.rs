@@ -169,3 +169,27 @@ fn unreadable_json_never_replaces_a_row_or_blocks_the_outbox() -> Result<()> {
     assert_eq!(store.write(|tx| tx.append("valid", 0))?, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn subscribe_after_a_snapshot_includes_intervening_commits() -> Result<()> {
+    use atoll_store::EventStream;
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let tail = store.read(|snapshot| {
+        let start = snapshot.outbox_tail()?;
+        store.write(|tx| {
+            assert_eq!(tx.outbox_tail()?, start);
+            let seq = tx.append("intervening", ())?;
+            assert_eq!(tx.outbox_tail()?, seq);
+            Ok(())
+        })?;
+        assert_eq!(snapshot.outbox_tail()?, start);
+        Ok(start)
+    })?;
+    let mut stream = store.subscribe_from(tail);
+    drop(store);
+    assert_eq!(stream.recv().await?.unwrap().topic, "intervening");
+    assert_eq!(stream.recv().await?, None);
+    Ok(())
+}
