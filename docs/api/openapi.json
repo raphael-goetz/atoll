@@ -36424,6 +36424,1083 @@
         "title": "SanctionPage",
         "type": "object"
       },
+      "social.friend.Input": {
+        "$defs": {
+          "FriendAction": {
+            "description": "Friendship and unilateral block transitions.",
+            "oneOf": [
+              {
+                "const": "request",
+                "description": "Request a new friendship.",
+                "type": "string"
+              },
+              {
+                "const": "accept",
+                "description": "Accept an incoming request.",
+                "type": "string"
+              },
+              {
+                "const": "refuse",
+                "description": "Decline an incoming request.",
+                "type": "string"
+              },
+              {
+                "const": "remove",
+                "description": "End a friendship or withdraw an outgoing request.",
+                "type": "string"
+              },
+              {
+                "const": "block",
+                "description": "Sever the relationship and prevent contact in both directions.",
+                "type": "string"
+              },
+              {
+                "const": "unblock",
+                "description": "Remove only the caller's block. Previous relationships stay removed.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "One change to a relationship. The authenticated principal supplies the actor.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/social.friend.Input/$defs/FriendAction",
+            "description": "Requested transition."
+          },
+          "target": {
+            "$ref": "#/components/schemas/social.friend.Input/$defs/PlayerRef",
+            "description": "Other player in this network."
+          }
+        },
+        "required": [
+          "target",
+          "action"
+        ],
+        "title": "FriendChange",
+        "type": "object"
+      },
+      "social.friend.Output": {
+        "$defs": {
+          "InviteOutcome": {
+            "description": "Cross-server invitation state. Denied contacts reveal no cause or identity.",
+            "oneOf": [
+              {
+                "const": "pending",
+                "description": "An invitation awaits a decision until its deadline.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The invitation cannot be offered or delivered.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "The deadline passed before acceptance.",
+                "type": "string"
+              },
+              {
+                "const": "accepted",
+                "description": "The recipient joined the party.",
+                "type": "string"
+              },
+              {
+                "const": "revoked",
+                "description": "The leader withdrew the invitation.",
+                "type": "string"
+              },
+              {
+                "const": "declined",
+                "description": "The recipient refused the invitation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Receipt for a committed operation. The registry stores it under the scoped\nrequest ID, so a retry never creates a second invitation or event.",
+        "properties": {
+          "invite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/social.friend.Output/$defs/InviteOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Offer outcome when this command concerned an invitation."
+          },
+          "revision": {
+            "description": "Network change sequence at commit.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "invite"
+        ],
+        "title": "SocialReceipt",
+        "type": "object"
+      },
+      "social.hide.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A staff concealment decision independent of player preferences.",
+        "properties": {
+          "hidden": {
+            "description": "Suppress this identity in all social projections.",
+            "type": "boolean"
+          },
+          "target": {
+            "$ref": "#/components/schemas/social.hide.Input/$defs/PlayerRef",
+            "description": "Network-local subject."
+          }
+        },
+        "required": [
+          "target",
+          "hidden"
+        ],
+        "title": "Hide",
+        "type": "object"
+      },
+      "social.hide.Output": {
+        "$defs": {
+          "InviteOutcome": {
+            "description": "Cross-server invitation state. Denied contacts reveal no cause or identity.",
+            "oneOf": [
+              {
+                "const": "pending",
+                "description": "An invitation awaits a decision until its deadline.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The invitation cannot be offered or delivered.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "The deadline passed before acceptance.",
+                "type": "string"
+              },
+              {
+                "const": "accepted",
+                "description": "The recipient joined the party.",
+                "type": "string"
+              },
+              {
+                "const": "revoked",
+                "description": "The leader withdrew the invitation.",
+                "type": "string"
+              },
+              {
+                "const": "declined",
+                "description": "The recipient refused the invitation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Receipt for a committed operation. The registry stores it under the scoped\nrequest ID, so a retry never creates a second invitation or event.",
+        "properties": {
+          "invite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/social.hide.Output/$defs/InviteOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Offer outcome when this command concerned an invitation."
+          },
+          "revision": {
+            "description": "Network change sequence at commit.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "invite"
+        ],
+        "title": "SocialReceipt",
+        "type": "object"
+      },
+      "social.inspect.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Inspect one player's visible presence.",
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/social.inspect.Input/$defs/PlayerRef",
+            "description": "Network-local subject."
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "social.inspect.Output": {
+        "$defs": {
+          "Category": {
+            "description": "Public destination category, without a route, game phase or session proof.",
+            "oneOf": [
+              {
+                "const": "lobby",
+                "description": "Hub or social space.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Waiting, playing or watching.",
+                "type": "string"
+              },
+              {
+                "const": "queue",
+                "description": "Admission or matchmaking queue.",
+                "type": "string"
+              }
+            ]
+          },
+          "Presence": {
+            "description": "Visible status for a known player.",
+            "properties": {
+              "destination": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/social.inspect.Output/$defs/Category"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent when offline or awaiting a confirmed activity after a move."
+              },
+              "online": {
+                "description": "The registry has confirmed an open session.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "online",
+              "destination"
+            ],
+            "type": "object"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/social.inspect.Output/$defs/Presence"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Nullable_Presence"
+      },
+      "social.lookup.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Inspect one player's visible presence.",
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/social.lookup.Input/$defs/PlayerRef",
+            "description": "Network-local subject."
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "social.lookup.Output": {
+        "$defs": {
+          "Category": {
+            "description": "Public destination category, without a route, game phase or session proof.",
+            "oneOf": [
+              {
+                "const": "lobby",
+                "description": "Hub or social space.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Waiting, playing or watching.",
+                "type": "string"
+              },
+              {
+                "const": "queue",
+                "description": "Admission or matchmaking queue.",
+                "type": "string"
+              }
+            ]
+          },
+          "Presence": {
+            "description": "Visible status for a known player.",
+            "properties": {
+              "destination": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/social.lookup.Output/$defs/Category"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent when offline or awaiting a confirmed activity after a move."
+              },
+              "online": {
+                "description": "The registry has confirmed an open session.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "online",
+              "destination"
+            ],
+            "type": "object"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/social.lookup.Output/$defs/Presence"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Nullable_Presence"
+      },
+      "social.overview.Input": {
+        "additionalProperties": false,
+        "description": "Read the authenticated player's own social state.",
+        "title": "Overview",
+        "type": "object"
+      },
+      "social.overview.Output": {
+        "$defs": {
+          "Category": {
+            "description": "Public destination category, without a route, game phase or session proof.",
+            "oneOf": [
+              {
+                "const": "lobby",
+                "description": "Hub or social space.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Waiting, playing or watching.",
+                "type": "string"
+              },
+              {
+                "const": "queue",
+                "description": "Admission or matchmaking queue.",
+                "type": "string"
+              }
+            ]
+          },
+          "InviteId": {
+            "pattern": "^inv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PartyId": {
+            "pattern": "^pty_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PartyInvite": {
+            "description": "One offer. An old response cannot consume a replacement invitation.",
+            "properties": {
+              "expires_at": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/Timestamp",
+                "description": "Exclusive deadline on the authority's clock."
+              },
+              "id": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/InviteId",
+                "description": "Single-use invitation generation."
+              },
+              "inviter": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef",
+                "description": "Leader who issued the invitation."
+              },
+              "party": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/PartyId",
+                "description": "Party to join."
+              },
+              "recipient": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef",
+                "description": "Only this player can accept or decline."
+              }
+            },
+            "required": [
+              "id",
+              "party",
+              "inviter",
+              "recipient",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "PartyView": {
+            "description": "Player-facing projection. Hidden and blocked identities are omitted.",
+            "properties": {
+              "invites": {
+                "description": "Pending offers to visible recipients, for the leader only.",
+                "items": {
+                  "$ref": "#/components/schemas/social.overview.Output/$defs/PartyInvite"
+                },
+                "type": "array"
+              },
+              "leader": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent if the leader is hidden from the viewer."
+              },
+              "members": {
+                "description": "Visible members in join order, including the viewer.",
+                "items": {
+                  "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              },
+              "muted": {
+                "description": "Visible members with a local party mute.",
+                "items": {
+                  "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              },
+              "party": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/PartyId",
+                "description": "Party identity."
+              },
+              "revision": {
+                "description": "Current membership revision, independent of pending invitations.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "party",
+              "revision",
+              "leader",
+              "members",
+              "muted",
+              "invites"
+            ],
+            "type": "object"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Preferences": {
+            "additionalProperties": false,
+            "description": "Player-controlled social settings. Staff concealment is a separate host fact.",
+            "properties": {
+              "follow": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/Visibility",
+                "description": "Who can follow this player as their party leader."
+              },
+              "friend_requests": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/Visibility",
+                "description": "Who can send this player a friend request."
+              },
+              "invites": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/Visibility",
+                "description": "Who can invite this player to a party."
+              },
+              "messages": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/Visibility",
+                "description": "Who can send this player messages."
+              },
+              "visibility": {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/Visibility",
+                "description": "Who can discover this player's presence."
+              }
+            },
+            "required": [
+              "visibility",
+              "friend_requests",
+              "invites",
+              "messages",
+              "follow"
+            ],
+            "type": "object"
+          },
+          "Presence": {
+            "description": "Visible status for a known player.",
+            "properties": {
+              "destination": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/social.overview.Output/$defs/Category"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent when offline or awaiting a confirmed activity after a move."
+              },
+              "online": {
+                "description": "The registry has confirmed an open session.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "online",
+              "destination"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Visibility": {
+            "description": "Which other players may see a presence or initiate an action.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Any otherwise eligible player.",
+                "type": "string"
+              },
+              {
+                "const": "friends",
+                "description": "An accepted friend, in either direction.",
+                "type": "string"
+              },
+              {
+                "const": "nobody",
+                "description": "No other player.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "A viewer-specific snapshot. An omitted person must not be inferred from counts.",
+        "properties": {
+          "blocked": {
+            "description": "The caller's own block list, excluding concealed identities.",
+            "items": {
+              "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+            },
+            "type": "array"
+          },
+          "friends": {
+            "description": "Accepted friends currently visible to this player.",
+            "items": {
+              "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+            },
+            "type": "array"
+          },
+          "incoming": {
+            "description": "Visible incoming friend requests.",
+            "items": {
+              "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+            },
+            "type": "array"
+          },
+          "invites": {
+            "description": "Actionable offers, filtered again at delivery and acceptance.",
+            "items": {
+              "$ref": "#/components/schemas/social.overview.Output/$defs/PartyInvite"
+            },
+            "type": "array"
+          },
+          "outgoing": {
+            "description": "Visible outgoing friend requests.",
+            "items": {
+              "$ref": "#/components/schemas/social.overview.Output/$defs/PlayerRef"
+            },
+            "type": "array"
+          },
+          "party": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/social.overview.Output/$defs/PartyView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's current party, if any."
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/social.overview.Output/$defs/Preferences",
+            "description": "The player's own settings."
+          },
+          "presence": {
+            "$ref": "#/components/schemas/social.overview.Output/$defs/Presence",
+            "description": "The player's own status."
+          },
+          "revision": {
+            "description": "Opaque version of the player's own row, zero before the first change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "preferences",
+          "presence",
+          "friends",
+          "incoming",
+          "outgoing",
+          "blocked",
+          "party",
+          "invites"
+        ],
+        "title": "SocialView",
+        "type": "object"
+      },
+      "social.party.Input": {
+        "$defs": {
+          "InviteId": {
+            "pattern": "^inv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InviteRequest": {
+            "additionalProperties": false,
+            "description": "The authenticated party leader requests delivery to one network-local player.",
+            "properties": {
+              "recipient": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/PlayerRef",
+                "description": "Intended recipient."
+              }
+            },
+            "required": [
+              "recipient"
+            ],
+            "type": "object"
+          },
+          "PartyId": {
+            "pattern": "^pty_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A player acts on their own party or a specific incoming offer.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Start a party as its sole member and leader.",
+            "properties": {
+              "action": {
+                "const": "create",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Offer a place without reserving it.",
+            "properties": {
+              "action": {
+                "const": "invite",
+                "type": "string"
+              },
+              "request": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/InviteRequest",
+                "description": "Cross-server delivery request."
+              }
+            },
+            "required": [
+              "action",
+              "request"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Join while the offer and its policy are still valid.",
+            "properties": {
+              "action": {
+                "const": "accept",
+                "type": "string"
+              },
+              "invite": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/InviteId",
+                "description": "Exact invitation generation."
+              },
+              "party": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/PartyId",
+                "description": "Party named on the offer."
+              }
+            },
+            "required": [
+              "action",
+              "party",
+              "invite"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Refuse a pending offer.",
+            "properties": {
+              "action": {
+                "const": "decline",
+                "type": "string"
+              },
+              "invite": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/InviteId",
+                "description": "Exact invitation generation."
+              },
+              "party": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/PartyId",
+                "description": "Party named on the offer."
+              }
+            },
+            "required": [
+              "action",
+              "party",
+              "invite"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Withdraw an offer as leader.",
+            "properties": {
+              "action": {
+                "const": "revoke",
+                "type": "string"
+              },
+              "invite": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/InviteId",
+                "description": "Exact invitation generation."
+              }
+            },
+            "required": [
+              "action",
+              "invite"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Leave, choosing a successor if necessary.",
+            "properties": {
+              "action": {
+                "const": "leave",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Expel another member as leader.",
+            "properties": {
+              "action": {
+                "const": "kick",
+                "type": "string"
+              },
+              "member": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/PlayerRef",
+                "description": "Member to remove."
+              }
+            },
+            "required": [
+              "action",
+              "member"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Hand leadership to another member.",
+            "properties": {
+              "action": {
+                "const": "transfer",
+                "type": "string"
+              },
+              "member": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/PlayerRef",
+                "description": "New leader."
+              }
+            },
+            "required": [
+              "action",
+              "member"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End the party and cancel all invitations.",
+            "properties": {
+              "action": {
+                "const": "disband",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Manage a member's party chat mute independently of network sanctions.",
+            "properties": {
+              "action": {
+                "const": "mute",
+                "type": "string"
+              },
+              "member": {
+                "$ref": "#/components/schemas/social.party.Input/$defs/PlayerRef",
+                "description": "Member to moderate."
+              },
+              "muted": {
+                "description": "Whether party chat is locally muted.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "action",
+              "member",
+              "muted"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "PartyAction"
+      },
+      "social.party.Output": {
+        "$defs": {
+          "InviteOutcome": {
+            "description": "Cross-server invitation state. Denied contacts reveal no cause or identity.",
+            "oneOf": [
+              {
+                "const": "pending",
+                "description": "An invitation awaits a decision until its deadline.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The invitation cannot be offered or delivered.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "The deadline passed before acceptance.",
+                "type": "string"
+              },
+              {
+                "const": "accepted",
+                "description": "The recipient joined the party.",
+                "type": "string"
+              },
+              {
+                "const": "revoked",
+                "description": "The leader withdrew the invitation.",
+                "type": "string"
+              },
+              {
+                "const": "declined",
+                "description": "The recipient refused the invitation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Receipt for a committed operation. The registry stores it under the scoped\nrequest ID, so a retry never creates a second invitation or event.",
+        "properties": {
+          "invite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/social.party.Output/$defs/InviteOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Offer outcome when this command concerned an invitation."
+          },
+          "revision": {
+            "description": "Network change sequence at commit.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "invite"
+        ],
+        "title": "SocialReceipt",
+        "type": "object"
+      },
+      "social.preferences.Input": {
+        "$defs": {
+          "Visibility": {
+            "description": "Which other players may see a presence or initiate an action.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Any otherwise eligible player.",
+                "type": "string"
+              },
+              {
+                "const": "friends",
+                "description": "An accepted friend, in either direction.",
+                "type": "string"
+              },
+              {
+                "const": "nobody",
+                "description": "No other player.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Player-controlled social settings. Staff concealment is a separate host fact.",
+        "properties": {
+          "follow": {
+            "$ref": "#/components/schemas/social.preferences.Input/$defs/Visibility",
+            "description": "Who can follow this player as their party leader."
+          },
+          "friend_requests": {
+            "$ref": "#/components/schemas/social.preferences.Input/$defs/Visibility",
+            "description": "Who can send this player a friend request."
+          },
+          "invites": {
+            "$ref": "#/components/schemas/social.preferences.Input/$defs/Visibility",
+            "description": "Who can invite this player to a party."
+          },
+          "messages": {
+            "$ref": "#/components/schemas/social.preferences.Input/$defs/Visibility",
+            "description": "Who can send this player messages."
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/social.preferences.Input/$defs/Visibility",
+            "description": "Who can discover this player's presence."
+          }
+        },
+        "required": [
+          "visibility",
+          "friend_requests",
+          "invites",
+          "messages",
+          "follow"
+        ],
+        "title": "Preferences",
+        "type": "object"
+      },
+      "social.preferences.Output": {
+        "$defs": {
+          "InviteOutcome": {
+            "description": "Cross-server invitation state. Denied contacts reveal no cause or identity.",
+            "oneOf": [
+              {
+                "const": "pending",
+                "description": "An invitation awaits a decision until its deadline.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The invitation cannot be offered or delivered.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "The deadline passed before acceptance.",
+                "type": "string"
+              },
+              {
+                "const": "accepted",
+                "description": "The recipient joined the party.",
+                "type": "string"
+              },
+              {
+                "const": "revoked",
+                "description": "The leader withdrew the invitation.",
+                "type": "string"
+              },
+              {
+                "const": "declined",
+                "description": "The recipient refused the invitation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Receipt for a committed operation. The registry stores it under the scoped\nrequest ID, so a retry never creates a second invitation or event.",
+        "properties": {
+          "invite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/social.preferences.Output/$defs/InviteOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Offer outcome when this command concerned an invitation."
+          },
+          "revision": {
+            "description": "Network change sequence at commit.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "invite"
+        ],
+        "title": "SocialReceipt",
+        "type": "object"
+      },
       "system.info.Input": {
         "additionalProperties": false,
         "description": "No parameters are required to inspect the running installation.",
@@ -54895,6 +55972,778 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.friend": {
+      "post": {
+        "description": "Manage your friendships, requests and blocks",
+        "operationId": "social.friend",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/social.friend.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/social.friend.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Manage your friendships, requests and blocks",
+        "x-capability": "social.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.hide": {
+      "post": {
+        "description": "Hide or restore a player's social identity in this network",
+        "operationId": "social.hide",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/social.hide.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/social.hide.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Hide or restore a player's social identity in this network",
+        "x-capability": "social.moderate",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.inspect": {
+      "post": {
+        "description": "Returns no presence for unknown or hidden players.",
+        "operationId": "social.inspect",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/social.inspect.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/social.inspect.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect network presence with staff visibility rules",
+        "x-capability": "social.inspect",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.lookup": {
+      "post": {
+        "description": "Returns no presence for unknown or hidden players.",
+        "operationId": "social.lookup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/social.lookup.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/social.lookup.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Look up presence visible to your linked player",
+        "x-capability": "social.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.overview": {
+      "post": {
+        "description": "Read your visible social contacts, invitations and party",
+        "operationId": "social.overview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/social.overview.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/social.overview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read your visible social contacts, invitations and party",
+        "x-capability": "social.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.party": {
+      "post": {
+        "description": "Manage your party, invitations and group mutes",
+        "operationId": "social.party",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/social.party.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/social.party.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Manage your party, invitations and group mutes",
+        "x-capability": "social.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/social.preferences": {
+      "post": {
+        "description": "Update your social preferences and presence visibility",
+        "operationId": "social.preferences",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/social.preferences.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/social.preferences.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Update your social preferences and presence visibility",
+        "x-capability": "social.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

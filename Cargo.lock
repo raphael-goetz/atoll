@@ -389,6 +389,7 @@ dependencies = [
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
+ "atoll-social",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",
@@ -677,6 +678,7 @@ dependencies = [
  "atoll-mapgen",
  "atoll-moderation",
  "atoll-pack",
+ "atoll-social",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -795,6 +797,15 @@ dependencies = [
 [[package]]
 name = "atoll-social"
 version = "0.0.0"
+dependencies = [
+ "atoll-moderation",
+ "atoll-store",
+ "atoll-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "atoll-store"

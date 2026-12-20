@@ -16,6 +16,7 @@ atoll-pack.workspace = true
 atoll-kraken.workspace = true
 atoll-moderation.workspace = true
 atoll-mapgen.workspace = true
+atoll-social.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 atoll-world.workspace = true

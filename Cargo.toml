@@ -41,6 +41,7 @@ atoll-kraken = { path = "crates/atoll-kraken" }
 atoll-import = { path = "crates/atoll-import" }
 atoll-moderation = { path = "crates/atoll-moderation" }
 atoll-chat = { path = "crates/atoll-chat" }
+atoll-social = { path = "crates/atoll-social" }
 atoll-auth = { path = "crates/atoll-auth" }
 atoll-api = { path = "crates/atoll-api" }
 atoll-client = { path = "crates/atoll-client" }

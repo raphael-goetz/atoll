@@ -89,6 +89,19 @@ the current authority before serving a restored snapshot. Full backup
 execution and restore verification belong to roadmap step 97. Restoring an
 older database alone also restores its outdated privacy state.
 
+## Social relationships and presence
+
+The [social owner](../../crates/atoll-social/src/privacy.rs) exports the
+player's settings, visible relationship and invitation counts, and whether
+they belong to a party. It omits other players, routes, staff concealment and
+party identifiers. Network-keyed address selectors stay private to the current
+session and are deleted on transfer, disconnect or erasure. Erasure removes
+the player's current state, references on
+other accounts, incoming and outgoing invitations and party membership. The
+same transaction updates leadership and the deadline index. The retention
+sweep applies the [invitation and reconnect deadlines](../../crates/atoll-social/README.md).
+Social outbox events contain no player references.
+
 ## Sanctions and enforcement
 
 The [sanctions owner](../../crates/atoll-moderation/src/decisions/privacy.rs)
@@ -204,7 +217,8 @@ free text and archive bodies out of logs, diagnostics and metric labels.
 
 The built-in inventory covers player tables and indexes, accounts and
 passwords, interactive and delegated credentials, audit rows, sanctions and
-their enforcement replicas, Kraken drafts,
+their enforcement replicas, social relationships, parties, presence and
+deadlines, Kraken drafts,
 briefs, release and mutation history, rollout attribution, privacy files
 and expiry metadata, and operation
 plans, receipts and jobs. Declare each new table in the owning domain,

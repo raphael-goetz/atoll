@@ -23,6 +23,7 @@ pub(crate) mod plans;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod social;
 mod system;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
