@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_content::{AssetRef, ContentId, ContentSet, Key};
+use atoll_content::{AssetRef, ContentId, ContentSet, Definition, Key};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -54,6 +54,42 @@ pub struct VanillaFallback {
 
 fn invalid(path: impl Into<String>, message: &str) -> Diagnostic {
     Diagnostic::error(DiagnosticCode::InvalidLayer, path, message)
+}
+
+/// Item models are always in the base ZIP. The authored fallback must agree
+/// with any independently supplied layer configuration for that item.
+pub(super) fn fallbacks(
+    content: &ContentSet,
+    required: bool,
+    configured: &[VanillaFallback],
+) -> Result<Vec<VanillaFallback>, Diagnostic> {
+    let mut result: BTreeMap<_, _> = configured.iter().map(|f| (f.id, f.clone())).collect();
+    if !required {
+        for entry in &content.entries {
+            let Definition::Item(item) = &entry.definition else {
+                continue;
+            };
+            if let Some(fallback) = &item.fallback {
+                let authored = VanillaFallback {
+                    id: entry.id,
+                    layer: "base".into(),
+                    material: fallback.material.clone(),
+                    label: fallback.label.clone(),
+                };
+                if result
+                    .get(&entry.id)
+                    .is_some_and(|other| other != &authored)
+                {
+                    return Err(invalid(
+                        "/fallbacks",
+                        "Layer fallback conflicts with an item definition",
+                    ));
+                }
+                result.insert(entry.id, authored);
+            }
+        }
+    }
+    Ok(result.into_values().collect())
 }
 
 pub(super) fn validate<'a>(

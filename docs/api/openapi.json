@@ -4476,6 +4476,3453 @@
         "title": "Assignment",
         "type": "object"
       },
+      "item.get.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/item.get.Input/$defs/ContentId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.get.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id"
+        ],
+        "title": "GetInput",
+        "type": "object"
+      },
+      "item.get.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "AttributeModifier": {
+            "additionalProperties": false,
+            "description": "One named modifier on a vanilla attribute.",
+            "properties": {
+              "amount": {
+                "description": "Signed amount added or used as a multiplier.",
+                "format": "double",
+                "type": "number"
+              },
+              "attribute": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+                "description": "Attribute registry key."
+              },
+              "id": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+                "description": "Modifier key, unique within this attribute."
+              },
+              "operation": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/AttributeOperation",
+                "description": "How to combine the amount with the base value."
+              },
+              "slot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/EquipmentSlot"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Restrict the modifier to one slot, or apply in any slot if absent."
+              }
+            },
+            "required": [
+              "id",
+              "attribute",
+              "amount",
+              "operation",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "AttributeOperation": {
+            "description": "Arithmetic used for an attribute modifier.",
+            "oneOf": [
+              {
+                "const": "add_value",
+                "description": "Add a flat amount.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_base",
+                "description": "Add a fraction of the base value.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_total",
+                "description": "Add a fraction of the accumulated total.",
+                "type": "string"
+              }
+            ]
+          },
+          "Consumable": {
+            "additionalProperties": false,
+            "description": "Simple consumption without potion effects or arbitrary payloads.",
+            "properties": {
+              "animation": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/ConsumeAnimation",
+                "description": "Client use animation and matching generic sound."
+              },
+              "consume_particles": {
+                "description": "Show particles during use.",
+                "type": "boolean"
+              },
+              "consume_seconds": {
+                "description": "Time until the action completes.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "consume_seconds",
+              "animation",
+              "consume_particles"
+            ],
+            "type": "object"
+          },
+          "ConsumeAnimation": {
+            "description": "Supported consumption actions.",
+            "oneOf": [
+              {
+                "const": "eat",
+                "description": "Ordinary food.",
+                "type": "string"
+              },
+              {
+                "const": "drink",
+                "description": "Drinking from a container.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CustomModelData": {
+            "additionalProperties": false,
+            "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
+            "properties": {
+              "colors": {
+                "default": [],
+                "description": "Packed color values.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "flags": {
+                "default": [],
+                "description": "Boolean conditions.",
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              "floats": {
+                "default": [],
+                "description": "Numeric values, in selector index order.",
+                "items": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "strings": {
+                "default": [],
+                "description": "String selectors.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "floats",
+              "flags",
+              "strings",
+              "colors"
+            ],
+            "type": "object"
+          },
+          "EquipmentSlot": {
+            "description": "A single equipment slot.",
+            "oneOf": [
+              {
+                "const": "main_hand",
+                "description": "Primary hand.",
+                "type": "string"
+              },
+              {
+                "const": "off_hand",
+                "description": "Secondary hand.",
+                "type": "string"
+              },
+              {
+                "const": "feet",
+                "description": "Boots.",
+                "type": "string"
+              },
+              {
+                "const": "legs",
+                "description": "Leggings.",
+                "type": "string"
+              },
+              {
+                "const": "chest",
+                "description": "Chestplate or wings.",
+                "type": "string"
+              },
+              {
+                "const": "head",
+                "description": "Helmet.",
+                "type": "string"
+              },
+              {
+                "const": "body",
+                "description": "Body armor on an animal.",
+                "type": "string"
+              },
+              {
+                "const": "saddle",
+                "description": "Saddle on a mount.",
+                "type": "string"
+              }
+            ]
+          },
+          "Equippable": {
+            "additionalProperties": false,
+            "description": "Equipment settings for a wearable item.",
+            "properties": {
+              "slot": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/EquipmentSlot",
+                "description": "Where the item is worn or held."
+              },
+              "sound": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom sound event on equip."
+              }
+            },
+            "required": [
+              "slot",
+              "sound"
+            ],
+            "type": "object"
+          },
+          "Food": {
+            "additionalProperties": false,
+            "description": "Nutritional properties of an item.",
+            "properties": {
+              "can_always_eat": {
+                "default": false,
+                "description": "Allow consumption at full hunger.",
+                "type": "boolean"
+              },
+              "nutrition": {
+                "description": "Hunger points restored.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saturation": {
+                "description": "Saturation points restored.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "nutrition",
+              "saturation",
+              "can_always_eat"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "additionalProperties": false,
+            "description": "A custom stack's appearance and behavior, separate from its permanent ID.",
+            "properties": {
+              "components": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/ItemComponents",
+                "default": {
+                  "attribute_modifiers": [],
+                  "consumable": null,
+                  "custom_model_data": null,
+                  "durability": null,
+                  "enchantable": null,
+                  "enchantment_glint_override": null,
+                  "equippable": null,
+                  "food": null,
+                  "max_stack_size": null,
+                  "rarity": null,
+                  "tool": null,
+                  "unbreakable": false,
+                  "use_cooldown": null,
+                  "use_remainder": null
+                },
+                "description": "Overrides applied to the base material."
+              },
+              "display_name": {
+                "description": "Localizable name shown on the stack.",
+                "items": {
+                  "$ref": "#/components/schemas/item.get.Output/$defs/TextSpan"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "fallback": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/ItemFallback"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Readable presentation when the optional base pack is unavailable."
+              },
+              "lore": {
+                "default": [],
+                "description": "Tooltip lines in display order.",
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/TextSpan"
+                  },
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+                "description": "Base item from the vanilla registry."
+              },
+              "model": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/AssetRef",
+                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+              },
+              "tags": {
+                "default": [],
+                "description": "Distinct server-side classification keys.",
+                "items": {
+                  "$ref": "#/components/schemas/item.get.Output/$defs/Key"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "translations": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/item.get.Output/$defs/ItemTooltip"
+                },
+                "default": {},
+                "description": "Complete tooltip overrides by canonical locale, such as de or de-AT.",
+                "maxProperties": 64,
+                "type": "object"
+              }
+            },
+            "required": [
+              "display_name",
+              "lore",
+              "translations",
+              "material",
+              "model",
+              "components",
+              "tags",
+              "fallback"
+            ],
+            "type": "object"
+          },
+          "ItemComponents": {
+            "additionalProperties": false,
+            "description": "Item component overrides. Durability implies a stack size of one.",
+            "if": {
+              "properties": {
+                "durability": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "durability"
+              ]
+            },
+            "properties": {
+              "attribute_modifiers": {
+                "default": [],
+                "description": "Attribute changes while equipped.",
+                "items": {
+                  "$ref": "#/components/schemas/item.get.Output/$defs/AttributeModifier"
+                },
+                "type": "array"
+              },
+              "consumable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/Consumable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Eating or drinking action. Food defaults to ordinary eating."
+              },
+              "custom_model_data": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/CustomModelData"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional tint, condition or dispatch inputs for the selected model."
+              },
+              "durability": {
+                "default": null,
+                "description": "Maximum damage the item can sustain.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantable": {
+                "default": null,
+                "description": "Enchantability value at the enchanting table.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantment_glint_override": {
+                "default": null,
+                "description": "Force the enchanted shimmer on or off.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "equippable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/Equippable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Equipment slot and sound."
+              },
+              "food": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/Food"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hunger and saturation restored when consumed."
+              },
+              "max_stack_size": {
+                "default": null,
+                "description": "Maximum items in a stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rarity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/Rarity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Tooltip rarity override."
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/Tool"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Mining behavior."
+              },
+              "unbreakable": {
+                "default": false,
+                "description": "Prevent loss of durability.",
+                "type": "boolean"
+              },
+              "use_cooldown": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/UseCooldown"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Delay before reuse."
+              },
+              "use_remainder": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Custom item returned to the user on consumption, such as a bottle."
+              }
+            },
+            "required": [
+              "max_stack_size",
+              "enchantment_glint_override",
+              "rarity",
+              "unbreakable",
+              "custom_model_data",
+              "food",
+              "consumable",
+              "equippable",
+              "tool",
+              "durability",
+              "enchantable",
+              "attribute_modifiers",
+              "use_cooldown",
+              "use_remainder"
+            ],
+            "then": {
+              "properties": {
+                "max_stack_size": {
+                  "maximum": 1
+                }
+              }
+            },
+            "type": "object"
+          },
+          "ItemFallback": {
+            "additionalProperties": false,
+            "description": "Client-only presentation requiring no downloaded resources.",
+            "properties": {
+              "label": {
+                "description": "Readable plain-text label of at most 256 UTF-8 bytes.",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+                "description": "Vanilla item to show."
+              }
+            },
+            "required": [
+              "material",
+              "label"
+            ],
+            "type": "object"
+          },
+          "ItemTooltip": {
+            "additionalProperties": false,
+            "description": "One localized name and ordered lore, selected together.",
+            "properties": {
+              "display_name": {
+                "description": "Localized, styled name.",
+                "items": {
+                  "$ref": "#/components/schemas/item.get.Output/$defs/TextSpan"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "lore": {
+                "default": [],
+                "description": "Localized tooltip lines.",
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/TextSpan"
+                  },
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "type": "array"
+              }
+            },
+            "required": [
+              "display_name",
+              "lore"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "Rarity": {
+            "description": "Vanilla tooltip rarity.",
+            "oneOf": [
+              {
+                "const": "common",
+                "description": "Ordinary item.",
+                "type": "string"
+              },
+              {
+                "const": "uncommon",
+                "description": "Uncommon item.",
+                "type": "string"
+              },
+              {
+                "const": "rare",
+                "description": "Rare item.",
+                "type": "string"
+              },
+              {
+                "const": "epic",
+                "description": "Epic item.",
+                "type": "string"
+              }
+            ]
+          },
+          "TextSpan": {
+            "additionalProperties": false,
+            "description": "A styled run of text. Colors use six hexadecimal RGB digits after `#`.",
+            "oneOf": [
+              {
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              },
+              {
+                "properties": {
+                  "translate": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "translate"
+                ]
+              }
+            ],
+            "properties": {
+              "bold": {
+                "default": false,
+                "description": "Use a bold face.",
+                "type": "boolean"
+              },
+              "color": {
+                "description": "Optional RGB foreground.",
+                "pattern": "^#[0-9A-Fa-f]{6}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom font, or the default client font when absent."
+              },
+              "italic": {
+                "default": false,
+                "description": "Use an italic face.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "translate": {
+                "description": "Localization key, mutually exclusive with `text`.",
+                "pattern": "\\S",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "translate",
+              "color",
+              "bold",
+              "italic",
+              "font"
+            ],
+            "type": "object"
+          },
+          "Tool": {
+            "additionalProperties": false,
+            "description": "Mining defaults and ordered exceptions.",
+            "properties": {
+              "damage_per_block": {
+                "description": "Durability spent per mined block.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "default_mining_speed": {
+                "description": "Mining speed when no rule matches.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rules": {
+                "default": [],
+                "description": "Rules in descending priority.",
+                "items": {
+                  "$ref": "#/components/schemas/item.get.Output/$defs/ToolRule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "default_mining_speed",
+              "damage_per_block",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "ToolRule": {
+            "additionalProperties": false,
+            "description": "Mining behavior for one tag from the block registry.",
+            "properties": {
+              "block_tag": {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+                "description": "Namespaced tag without the leading hash."
+              },
+              "correct_for_drops": {
+                "description": "Allow harvesting blocks that require the matching tool.",
+                "type": "boolean"
+              },
+              "speed": {
+                "description": "Mining speed for matching blocks.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "block_tag",
+              "speed",
+              "correct_for_drops"
+            ],
+            "type": "object"
+          },
+          "UseCooldown": {
+            "additionalProperties": false,
+            "description": "Cooldown imposed after using an item.",
+            "properties": {
+              "group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional group shared by multiple items."
+              },
+              "seconds": {
+                "description": "Positive duration in seconds.",
+                "exclusiveMinimum": 0,
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds",
+              "group"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "An authored item plus its release-specific model and normalized overrides.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/item.get.Output/$defs/ContentId",
+            "description": "Permanent logical identity."
+          },
+          "item": {
+            "$ref": "#/components/schemas/item.get.Output/$defs/Item",
+            "description": "Authored definition, including all translations and server-side tags."
+          },
+          "item_model": {
+            "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+            "description": "Retained, target-specific item definition selector."
+          },
+          "key": {
+            "$ref": "#/components/schemas/item.get.Output/$defs/Key",
+            "description": "Editable lookup key at this revision."
+          },
+          "patch": {
+            "$ref": "#/components/schemas/item.get.Output/$defs/ItemComponents",
+            "description": "Component patch with an explicit effective stack limit."
+          },
+          "schema_version": {
+            "description": "Payload schema understood by this release.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "schema_version",
+          "item",
+          "item_model",
+          "patch"
+        ],
+        "title": "RegisteredItem",
+        "type": "object"
+      },
+      "item.give.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "uint8",
+            "maximum": 99,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/item.give.Input/$defs/ContentId"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "player": {
+            "$ref": "#/components/schemas/item.give.Input/$defs/PlayerId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.give.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "player",
+          "id",
+          "count",
+          "locale"
+        ],
+        "title": "GiveInput",
+        "type": "object"
+      },
+      "item.give.Output": {
+        "$defs": {
+          "AttributeModifier": {
+            "additionalProperties": false,
+            "description": "One named modifier on a vanilla attribute.",
+            "properties": {
+              "amount": {
+                "description": "Signed amount added or used as a multiplier.",
+                "format": "double",
+                "type": "number"
+              },
+              "attribute": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
+                "description": "Attribute registry key."
+              },
+              "id": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
+                "description": "Modifier key, unique within this attribute."
+              },
+              "operation": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/AttributeOperation",
+                "description": "How to combine the amount with the base value."
+              },
+              "slot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/EquipmentSlot"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Restrict the modifier to one slot, or apply in any slot if absent."
+              }
+            },
+            "required": [
+              "id",
+              "attribute",
+              "amount",
+              "operation",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "AttributeOperation": {
+            "description": "Arithmetic used for an attribute modifier.",
+            "oneOf": [
+              {
+                "const": "add_value",
+                "description": "Add a flat amount.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_base",
+                "description": "Add a fraction of the base value.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_total",
+                "description": "Add a fraction of the accumulated total.",
+                "type": "string"
+              }
+            ]
+          },
+          "Consumable": {
+            "additionalProperties": false,
+            "description": "Simple consumption without potion effects or arbitrary payloads.",
+            "properties": {
+              "animation": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/ConsumeAnimation",
+                "description": "Client use animation and matching generic sound."
+              },
+              "consume_particles": {
+                "description": "Show particles during use.",
+                "type": "boolean"
+              },
+              "consume_seconds": {
+                "description": "Time until the action completes.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "consume_seconds",
+              "animation",
+              "consume_particles"
+            ],
+            "type": "object"
+          },
+          "ConsumeAnimation": {
+            "description": "Supported consumption actions.",
+            "oneOf": [
+              {
+                "const": "eat",
+                "description": "Ordinary food.",
+                "type": "string"
+              },
+              {
+                "const": "drink",
+                "description": "Drinking from a container.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CustomModelData": {
+            "additionalProperties": false,
+            "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
+            "properties": {
+              "colors": {
+                "default": [],
+                "description": "Packed color values.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "flags": {
+                "default": [],
+                "description": "Boolean conditions.",
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              "floats": {
+                "default": [],
+                "description": "Numeric values, in selector index order.",
+                "items": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "strings": {
+                "default": [],
+                "description": "String selectors.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "floats",
+              "flags",
+              "strings",
+              "colors"
+            ],
+            "type": "object"
+          },
+          "EquipmentSlot": {
+            "description": "A single equipment slot.",
+            "oneOf": [
+              {
+                "const": "main_hand",
+                "description": "Primary hand.",
+                "type": "string"
+              },
+              {
+                "const": "off_hand",
+                "description": "Secondary hand.",
+                "type": "string"
+              },
+              {
+                "const": "feet",
+                "description": "Boots.",
+                "type": "string"
+              },
+              {
+                "const": "legs",
+                "description": "Leggings.",
+                "type": "string"
+              },
+              {
+                "const": "chest",
+                "description": "Chestplate or wings.",
+                "type": "string"
+              },
+              {
+                "const": "head",
+                "description": "Helmet.",
+                "type": "string"
+              },
+              {
+                "const": "body",
+                "description": "Body armor on an animal.",
+                "type": "string"
+              },
+              {
+                "const": "saddle",
+                "description": "Saddle on a mount.",
+                "type": "string"
+              }
+            ]
+          },
+          "Equippable": {
+            "additionalProperties": false,
+            "description": "Equipment settings for a wearable item.",
+            "properties": {
+              "slot": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/EquipmentSlot",
+                "description": "Where the item is worn or held."
+              },
+              "sound": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom sound event on equip."
+              }
+            },
+            "required": [
+              "slot",
+              "sound"
+            ],
+            "type": "object"
+          },
+          "Food": {
+            "additionalProperties": false,
+            "description": "Nutritional properties of an item.",
+            "properties": {
+              "can_always_eat": {
+                "default": false,
+                "description": "Allow consumption at full hunger.",
+                "type": "boolean"
+              },
+              "nutrition": {
+                "description": "Hunger points restored.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saturation": {
+                "description": "Saturation points restored.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "nutrition",
+              "saturation",
+              "can_always_eat"
+            ],
+            "type": "object"
+          },
+          "ItemComponents": {
+            "additionalProperties": false,
+            "description": "Item component overrides. Durability implies a stack size of one.",
+            "if": {
+              "properties": {
+                "durability": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "durability"
+              ]
+            },
+            "properties": {
+              "attribute_modifiers": {
+                "default": [],
+                "description": "Attribute changes while equipped.",
+                "items": {
+                  "$ref": "#/components/schemas/item.give.Output/$defs/AttributeModifier"
+                },
+                "type": "array"
+              },
+              "consumable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Consumable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Eating or drinking action. Food defaults to ordinary eating."
+              },
+              "custom_model_data": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/CustomModelData"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional tint, condition or dispatch inputs for the selected model."
+              },
+              "durability": {
+                "default": null,
+                "description": "Maximum damage the item can sustain.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantable": {
+                "default": null,
+                "description": "Enchantability value at the enchanting table.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantment_glint_override": {
+                "default": null,
+                "description": "Force the enchanted shimmer on or off.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "equippable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Equippable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Equipment slot and sound."
+              },
+              "food": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Food"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hunger and saturation restored when consumed."
+              },
+              "max_stack_size": {
+                "default": null,
+                "description": "Maximum items in a stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rarity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Rarity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Tooltip rarity override."
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Tool"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Mining behavior."
+              },
+              "unbreakable": {
+                "default": false,
+                "description": "Prevent loss of durability.",
+                "type": "boolean"
+              },
+              "use_cooldown": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/UseCooldown"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Delay before reuse."
+              },
+              "use_remainder": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Custom item returned to the user on consumption, such as a bottle."
+              }
+            },
+            "required": [
+              "max_stack_size",
+              "enchantment_glint_override",
+              "rarity",
+              "unbreakable",
+              "custom_model_data",
+              "food",
+              "consumable",
+              "equippable",
+              "tool",
+              "durability",
+              "enchantable",
+              "attribute_modifiers",
+              "use_cooldown",
+              "use_remainder"
+            ],
+            "then": {
+              "properties": {
+                "max_stack_size": {
+                  "maximum": 1
+                }
+              }
+            },
+            "type": "object"
+          },
+          "ItemIdentity": {
+            "additionalProperties": false,
+            "description": "The exact fields owned by Atoll in `minecraft:custom_data`.",
+            "properties": {
+              "atoll:id": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/ContentId",
+                "description": "Permanent content ID. No key, material or model participates in identity."
+              },
+              "atoll:schema_version": {
+                "description": "Definition schema, independent of the release and authoring revision.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "atoll:id",
+              "atoll:schema_version"
+            ],
+            "type": "object"
+          },
+          "ItemRun": {
+            "additionalProperties": false,
+            "description": "A non-interactive Java component. Font references have been resolved.",
+            "properties": {
+              "bold": {
+                "description": "Bold decoration.",
+                "type": "boolean"
+              },
+              "color": {
+                "description": "Optional RGB foreground.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Resolved font resource."
+              },
+              "italic": {
+                "description": "Italic decoration.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "translate": {
+                "description": "Client translation key, mutually exclusive with literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "bold",
+              "italic"
+            ],
+            "type": "object"
+          },
+          "ItemStack": {
+            "additionalProperties": false,
+            "description": "Complete engine-independent custom stack. Deserialization grants no rights.\nValidate the full patch before using any field to authorize a write.",
+            "properties": {
+              "count": {
+                "description": "Number of identical items in this stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "custom_data": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/ItemIdentity",
+                "description": "Persisted identity component."
+              },
+              "display_name": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/ItemText",
+                "description": "Localized `minecraft:item_name`."
+              },
+              "item_model": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
+                "description": "Value of `minecraft:item_model`."
+              },
+              "lore": {
+                "description": "Localized `minecraft:lore`.",
+                "items": {
+                  "$ref": "#/components/schemas/item.give.Output/$defs/ItemText"
+                },
+                "type": "array"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
+                "description": "Non-air vanilla base."
+              },
+              "patch": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/ItemComponents",
+                "description": "All overrides other than identity, model, name and lore."
+              }
+            },
+            "required": [
+              "custom_data",
+              "material",
+              "count",
+              "item_model",
+              "patch",
+              "display_name",
+              "lore"
+            ],
+            "type": "object"
+          },
+          "ItemText": {
+            "additionalProperties": false,
+            "description": "A Java text component with a neutral parent to isolate sibling styles.",
+            "properties": {
+              "extra": {
+                "description": "Ordered, resolved runs.",
+                "items": {
+                  "$ref": "#/components/schemas/item.give.Output/$defs/ItemRun"
+                },
+                "type": "array"
+              },
+              "text": {
+                "const": "",
+                "description": "Empty root text in canonical tooltips.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "extra"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "Rarity": {
+            "description": "Vanilla tooltip rarity.",
+            "oneOf": [
+              {
+                "const": "common",
+                "description": "Ordinary item.",
+                "type": "string"
+              },
+              {
+                "const": "uncommon",
+                "description": "Uncommon item.",
+                "type": "string"
+              },
+              {
+                "const": "rare",
+                "description": "Rare item.",
+                "type": "string"
+              },
+              {
+                "const": "epic",
+                "description": "Epic item.",
+                "type": "string"
+              }
+            ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Tool": {
+            "additionalProperties": false,
+            "description": "Mining defaults and ordered exceptions.",
+            "properties": {
+              "damage_per_block": {
+                "description": "Durability spent per mined block.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "default_mining_speed": {
+                "description": "Mining speed when no rule matches.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rules": {
+                "default": [],
+                "description": "Rules in descending priority.",
+                "items": {
+                  "$ref": "#/components/schemas/item.give.Output/$defs/ToolRule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "default_mining_speed",
+              "damage_per_block",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "ToolRule": {
+            "additionalProperties": false,
+            "description": "Mining behavior for one tag from the block registry.",
+            "properties": {
+              "block_tag": {
+                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
+                "description": "Namespaced tag without the leading hash."
+              },
+              "correct_for_drops": {
+                "description": "Allow harvesting blocks that require the matching tool.",
+                "type": "boolean"
+              },
+              "speed": {
+                "description": "Mining speed for matching blocks.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "block_tag",
+              "speed",
+              "correct_for_drops"
+            ],
+            "type": "object"
+          },
+          "UseCooldown": {
+            "additionalProperties": false,
+            "description": "Cooldown imposed after using an item.",
+            "properties": {
+              "group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional group shared by multiple items."
+              },
+              "seconds": {
+                "description": "Positive duration in seconds.",
+                "exclusiveMinimum": 0,
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds",
+              "group"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "locale": {
+            "type": "string"
+          },
+          "player": {
+            "$ref": "#/components/schemas/item.give.Output/$defs/PlayerId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.give.Output/$defs/ReleaseId"
+          },
+          "stack": {
+            "$ref": "#/components/schemas/item.give.Output/$defs/ItemStack"
+          }
+        },
+        "required": [
+          "release",
+          "player",
+          "locale",
+          "stack"
+        ],
+        "title": "GivePlan",
+        "type": "object"
+      },
+      "item.list.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/item.list.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "ListInput",
+        "type": "object"
+      },
+      "item.list.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ItemSummary": {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/item.list.Output/$defs/ContentId"
+              },
+              "item_model": {
+                "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+              },
+              "key": {
+                "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "material",
+              "item_model"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/item.list.Output/$defs/ItemSummary"
+        },
+        "title": "Array_of_ItemSummary",
+        "type": "array"
+      },
+      "item.lookup.Input": {
+        "$defs": {
+          "AttributeModifier": {
+            "additionalProperties": false,
+            "description": "One named modifier on a vanilla attribute.",
+            "properties": {
+              "amount": {
+                "description": "Signed amount added or used as a multiplier.",
+                "format": "double",
+                "type": "number"
+              },
+              "attribute": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
+                "description": "Attribute registry key."
+              },
+              "id": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
+                "description": "Modifier key, unique within this attribute."
+              },
+              "operation": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/AttributeOperation",
+                "description": "How to combine the amount with the base value."
+              },
+              "slot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/EquipmentSlot"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Restrict the modifier to one slot, or apply in any slot if absent."
+              }
+            },
+            "required": [
+              "id",
+              "attribute",
+              "amount",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "AttributeOperation": {
+            "description": "Arithmetic used for an attribute modifier.",
+            "oneOf": [
+              {
+                "const": "add_value",
+                "description": "Add a flat amount.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_base",
+                "description": "Add a fraction of the base value.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_total",
+                "description": "Add a fraction of the accumulated total.",
+                "type": "string"
+              }
+            ]
+          },
+          "Consumable": {
+            "additionalProperties": false,
+            "description": "Simple consumption without potion effects or arbitrary payloads.",
+            "properties": {
+              "animation": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/ConsumeAnimation",
+                "description": "Client use animation and matching generic sound."
+              },
+              "consume_particles": {
+                "description": "Show particles during use.",
+                "type": "boolean"
+              },
+              "consume_seconds": {
+                "description": "Time until the action completes.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "consume_seconds",
+              "animation",
+              "consume_particles"
+            ],
+            "type": "object"
+          },
+          "ConsumeAnimation": {
+            "description": "Supported consumption actions.",
+            "oneOf": [
+              {
+                "const": "eat",
+                "description": "Ordinary food.",
+                "type": "string"
+              },
+              {
+                "const": "drink",
+                "description": "Drinking from a container.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CustomModelData": {
+            "additionalProperties": false,
+            "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
+            "properties": {
+              "colors": {
+                "default": [],
+                "description": "Packed color values.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "flags": {
+                "default": [],
+                "description": "Boolean conditions.",
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              "floats": {
+                "default": [],
+                "description": "Numeric values, in selector index order.",
+                "items": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "strings": {
+                "default": [],
+                "description": "String selectors.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "EquipmentSlot": {
+            "description": "A single equipment slot.",
+            "oneOf": [
+              {
+                "const": "main_hand",
+                "description": "Primary hand.",
+                "type": "string"
+              },
+              {
+                "const": "off_hand",
+                "description": "Secondary hand.",
+                "type": "string"
+              },
+              {
+                "const": "feet",
+                "description": "Boots.",
+                "type": "string"
+              },
+              {
+                "const": "legs",
+                "description": "Leggings.",
+                "type": "string"
+              },
+              {
+                "const": "chest",
+                "description": "Chestplate or wings.",
+                "type": "string"
+              },
+              {
+                "const": "head",
+                "description": "Helmet.",
+                "type": "string"
+              },
+              {
+                "const": "body",
+                "description": "Body armor on an animal.",
+                "type": "string"
+              },
+              {
+                "const": "saddle",
+                "description": "Saddle on a mount.",
+                "type": "string"
+              }
+            ]
+          },
+          "Equippable": {
+            "additionalProperties": false,
+            "description": "Equipment settings for a wearable item.",
+            "properties": {
+              "slot": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/EquipmentSlot",
+                "description": "Where the item is worn or held."
+              },
+              "sound": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom sound event on equip."
+              }
+            },
+            "required": [
+              "slot"
+            ],
+            "type": "object"
+          },
+          "Food": {
+            "additionalProperties": false,
+            "description": "Nutritional properties of an item.",
+            "properties": {
+              "can_always_eat": {
+                "default": false,
+                "description": "Allow consumption at full hunger.",
+                "type": "boolean"
+              },
+              "nutrition": {
+                "description": "Hunger points restored.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saturation": {
+                "description": "Saturation points restored.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "nutrition",
+              "saturation"
+            ],
+            "type": "object"
+          },
+          "ItemComponents": {
+            "additionalProperties": false,
+            "description": "Item component overrides. Durability implies a stack size of one.",
+            "if": {
+              "properties": {
+                "durability": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "durability"
+              ]
+            },
+            "properties": {
+              "attribute_modifiers": {
+                "default": [],
+                "description": "Attribute changes while equipped.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Input/$defs/AttributeModifier"
+                },
+                "type": "array"
+              },
+              "consumable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Consumable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Eating or drinking action. Food defaults to ordinary eating."
+              },
+              "custom_model_data": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/CustomModelData"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional tint, condition or dispatch inputs for the selected model."
+              },
+              "durability": {
+                "default": null,
+                "description": "Maximum damage the item can sustain.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantable": {
+                "default": null,
+                "description": "Enchantability value at the enchanting table.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantment_glint_override": {
+                "default": null,
+                "description": "Force the enchanted shimmer on or off.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "equippable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Equippable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Equipment slot and sound."
+              },
+              "food": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Food"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hunger and saturation restored when consumed."
+              },
+              "max_stack_size": {
+                "default": null,
+                "description": "Maximum items in a stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rarity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Rarity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Tooltip rarity override."
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Tool"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Mining behavior."
+              },
+              "unbreakable": {
+                "default": false,
+                "description": "Prevent loss of durability.",
+                "type": "boolean"
+              },
+              "use_cooldown": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/UseCooldown"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Delay before reuse."
+              },
+              "use_remainder": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Custom item returned to the user on consumption, such as a bottle."
+              }
+            },
+            "then": {
+              "properties": {
+                "max_stack_size": {
+                  "maximum": 1
+                }
+              }
+            },
+            "type": "object"
+          },
+          "ItemIdentity": {
+            "additionalProperties": false,
+            "description": "The exact fields owned by Atoll in `minecraft:custom_data`.",
+            "properties": {
+              "atoll:id": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/ContentId",
+                "description": "Permanent content ID. No key, material or model participates in identity."
+              },
+              "atoll:schema_version": {
+                "description": "Definition schema, independent of the release and authoring revision.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "atoll:id",
+              "atoll:schema_version"
+            ],
+            "type": "object"
+          },
+          "ItemRun": {
+            "additionalProperties": false,
+            "description": "A non-interactive Java component. Font references have been resolved.",
+            "properties": {
+              "bold": {
+                "description": "Bold decoration.",
+                "type": "boolean"
+              },
+              "color": {
+                "description": "Optional RGB foreground.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Resolved font resource."
+              },
+              "italic": {
+                "description": "Italic decoration.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "translate": {
+                "description": "Client translation key, mutually exclusive with literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "bold",
+              "italic"
+            ],
+            "type": "object"
+          },
+          "ItemStack": {
+            "additionalProperties": false,
+            "description": "Complete engine-independent custom stack. Deserialization grants no rights.\nValidate the full patch before using any field to authorize a write.",
+            "properties": {
+              "count": {
+                "description": "Number of identical items in this stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "custom_data": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemIdentity",
+                "description": "Persisted identity component."
+              },
+              "display_name": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemText",
+                "description": "Localized `minecraft:item_name`."
+              },
+              "item_model": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
+                "description": "Value of `minecraft:item_model`."
+              },
+              "lore": {
+                "description": "Localized `minecraft:lore`.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemText"
+                },
+                "type": "array"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
+                "description": "Non-air vanilla base."
+              },
+              "patch": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemComponents",
+                "description": "All overrides other than identity, model, name and lore."
+              }
+            },
+            "required": [
+              "custom_data",
+              "material",
+              "count",
+              "item_model",
+              "patch",
+              "display_name",
+              "lore"
+            ],
+            "type": "object"
+          },
+          "ItemText": {
+            "additionalProperties": false,
+            "description": "A Java text component with a neutral parent to isolate sibling styles.",
+            "properties": {
+              "extra": {
+                "description": "Ordered, resolved runs.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemRun"
+                },
+                "type": "array"
+              },
+              "text": {
+                "const": "",
+                "description": "Empty root text in canonical tooltips.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "extra"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "Rarity": {
+            "description": "Vanilla tooltip rarity.",
+            "oneOf": [
+              {
+                "const": "common",
+                "description": "Ordinary item.",
+                "type": "string"
+              },
+              {
+                "const": "uncommon",
+                "description": "Uncommon item.",
+                "type": "string"
+              },
+              {
+                "const": "rare",
+                "description": "Rare item.",
+                "type": "string"
+              },
+              {
+                "const": "epic",
+                "description": "Epic item.",
+                "type": "string"
+              }
+            ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Tool": {
+            "additionalProperties": false,
+            "description": "Mining defaults and ordered exceptions.",
+            "properties": {
+              "damage_per_block": {
+                "description": "Durability spent per mined block.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "default_mining_speed": {
+                "description": "Mining speed when no rule matches.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rules": {
+                "default": [],
+                "description": "Rules in descending priority.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Input/$defs/ToolRule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "default_mining_speed",
+              "damage_per_block"
+            ],
+            "type": "object"
+          },
+          "ToolRule": {
+            "additionalProperties": false,
+            "description": "Mining behavior for one tag from the block registry.",
+            "properties": {
+              "block_tag": {
+                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
+                "description": "Namespaced tag without the leading hash."
+              },
+              "correct_for_drops": {
+                "description": "Allow harvesting blocks that require the matching tool.",
+                "type": "boolean"
+              },
+              "speed": {
+                "description": "Mining speed for matching blocks.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "block_tag",
+              "speed",
+              "correct_for_drops"
+            ],
+            "type": "object"
+          },
+          "UseCooldown": {
+            "additionalProperties": false,
+            "description": "Cooldown imposed after using an item.",
+            "properties": {
+              "group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional group shared by multiple items."
+              },
+              "seconds": {
+                "description": "Positive duration in seconds.",
+                "exclusiveMinimum": 0,
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "locale": {
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.lookup.Input/$defs/ReleaseId"
+          },
+          "stack": {
+            "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemStack"
+          }
+        },
+        "required": [
+          "release",
+          "locale",
+          "stack"
+        ],
+        "title": "LookupInput",
+        "type": "object"
+      },
+      "item.lookup.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "AttributeModifier": {
+            "additionalProperties": false,
+            "description": "One named modifier on a vanilla attribute.",
+            "properties": {
+              "amount": {
+                "description": "Signed amount added or used as a multiplier.",
+                "format": "double",
+                "type": "number"
+              },
+              "attribute": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+                "description": "Attribute registry key."
+              },
+              "id": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+                "description": "Modifier key, unique within this attribute."
+              },
+              "operation": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/AttributeOperation",
+                "description": "How to combine the amount with the base value."
+              },
+              "slot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/EquipmentSlot"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Restrict the modifier to one slot, or apply in any slot if absent."
+              }
+            },
+            "required": [
+              "id",
+              "attribute",
+              "amount",
+              "operation",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "AttributeOperation": {
+            "description": "Arithmetic used for an attribute modifier.",
+            "oneOf": [
+              {
+                "const": "add_value",
+                "description": "Add a flat amount.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_base",
+                "description": "Add a fraction of the base value.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_total",
+                "description": "Add a fraction of the accumulated total.",
+                "type": "string"
+              }
+            ]
+          },
+          "Consumable": {
+            "additionalProperties": false,
+            "description": "Simple consumption without potion effects or arbitrary payloads.",
+            "properties": {
+              "animation": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/ConsumeAnimation",
+                "description": "Client use animation and matching generic sound."
+              },
+              "consume_particles": {
+                "description": "Show particles during use.",
+                "type": "boolean"
+              },
+              "consume_seconds": {
+                "description": "Time until the action completes.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "consume_seconds",
+              "animation",
+              "consume_particles"
+            ],
+            "type": "object"
+          },
+          "ConsumeAnimation": {
+            "description": "Supported consumption actions.",
+            "oneOf": [
+              {
+                "const": "eat",
+                "description": "Ordinary food.",
+                "type": "string"
+              },
+              {
+                "const": "drink",
+                "description": "Drinking from a container.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CustomModelData": {
+            "additionalProperties": false,
+            "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
+            "properties": {
+              "colors": {
+                "default": [],
+                "description": "Packed color values.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "flags": {
+                "default": [],
+                "description": "Boolean conditions.",
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              "floats": {
+                "default": [],
+                "description": "Numeric values, in selector index order.",
+                "items": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "strings": {
+                "default": [],
+                "description": "String selectors.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "floats",
+              "flags",
+              "strings",
+              "colors"
+            ],
+            "type": "object"
+          },
+          "EquipmentSlot": {
+            "description": "A single equipment slot.",
+            "oneOf": [
+              {
+                "const": "main_hand",
+                "description": "Primary hand.",
+                "type": "string"
+              },
+              {
+                "const": "off_hand",
+                "description": "Secondary hand.",
+                "type": "string"
+              },
+              {
+                "const": "feet",
+                "description": "Boots.",
+                "type": "string"
+              },
+              {
+                "const": "legs",
+                "description": "Leggings.",
+                "type": "string"
+              },
+              {
+                "const": "chest",
+                "description": "Chestplate or wings.",
+                "type": "string"
+              },
+              {
+                "const": "head",
+                "description": "Helmet.",
+                "type": "string"
+              },
+              {
+                "const": "body",
+                "description": "Body armor on an animal.",
+                "type": "string"
+              },
+              {
+                "const": "saddle",
+                "description": "Saddle on a mount.",
+                "type": "string"
+              }
+            ]
+          },
+          "Equippable": {
+            "additionalProperties": false,
+            "description": "Equipment settings for a wearable item.",
+            "properties": {
+              "slot": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/EquipmentSlot",
+                "description": "Where the item is worn or held."
+              },
+              "sound": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom sound event on equip."
+              }
+            },
+            "required": [
+              "slot",
+              "sound"
+            ],
+            "type": "object"
+          },
+          "Food": {
+            "additionalProperties": false,
+            "description": "Nutritional properties of an item.",
+            "properties": {
+              "can_always_eat": {
+                "default": false,
+                "description": "Allow consumption at full hunger.",
+                "type": "boolean"
+              },
+              "nutrition": {
+                "description": "Hunger points restored.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saturation": {
+                "description": "Saturation points restored.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "nutrition",
+              "saturation",
+              "can_always_eat"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "additionalProperties": false,
+            "description": "A custom stack's appearance and behavior, separate from its permanent ID.",
+            "properties": {
+              "components": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/ItemComponents",
+                "default": {
+                  "attribute_modifiers": [],
+                  "consumable": null,
+                  "custom_model_data": null,
+                  "durability": null,
+                  "enchantable": null,
+                  "enchantment_glint_override": null,
+                  "equippable": null,
+                  "food": null,
+                  "max_stack_size": null,
+                  "rarity": null,
+                  "tool": null,
+                  "unbreakable": false,
+                  "use_cooldown": null,
+                  "use_remainder": null
+                },
+                "description": "Overrides applied to the base material."
+              },
+              "display_name": {
+                "description": "Localizable name shown on the stack.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Output/$defs/TextSpan"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "fallback": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/ItemFallback"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Readable presentation when the optional base pack is unavailable."
+              },
+              "lore": {
+                "default": [],
+                "description": "Tooltip lines in display order.",
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/TextSpan"
+                  },
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+                "description": "Base item from the vanilla registry."
+              },
+              "model": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetRef",
+                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+              },
+              "tags": {
+                "default": [],
+                "description": "Distinct server-side classification keys.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Output/$defs/Key"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "translations": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/item.lookup.Output/$defs/ItemTooltip"
+                },
+                "default": {},
+                "description": "Complete tooltip overrides by canonical locale, such as de or de-AT.",
+                "maxProperties": 64,
+                "type": "object"
+              }
+            },
+            "required": [
+              "display_name",
+              "lore",
+              "translations",
+              "material",
+              "model",
+              "components",
+              "tags",
+              "fallback"
+            ],
+            "type": "object"
+          },
+          "ItemComponents": {
+            "additionalProperties": false,
+            "description": "Item component overrides. Durability implies a stack size of one.",
+            "if": {
+              "properties": {
+                "durability": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "durability"
+              ]
+            },
+            "properties": {
+              "attribute_modifiers": {
+                "default": [],
+                "description": "Attribute changes while equipped.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Output/$defs/AttributeModifier"
+                },
+                "type": "array"
+              },
+              "consumable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/Consumable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Eating or drinking action. Food defaults to ordinary eating."
+              },
+              "custom_model_data": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/CustomModelData"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional tint, condition or dispatch inputs for the selected model."
+              },
+              "durability": {
+                "default": null,
+                "description": "Maximum damage the item can sustain.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantable": {
+                "default": null,
+                "description": "Enchantability value at the enchanting table.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantment_glint_override": {
+                "default": null,
+                "description": "Force the enchanted shimmer on or off.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "equippable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/Equippable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Equipment slot and sound."
+              },
+              "food": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/Food"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hunger and saturation restored when consumed."
+              },
+              "max_stack_size": {
+                "default": null,
+                "description": "Maximum items in a stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rarity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/Rarity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Tooltip rarity override."
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/Tool"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Mining behavior."
+              },
+              "unbreakable": {
+                "default": false,
+                "description": "Prevent loss of durability.",
+                "type": "boolean"
+              },
+              "use_cooldown": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/UseCooldown"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Delay before reuse."
+              },
+              "use_remainder": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Custom item returned to the user on consumption, such as a bottle."
+              }
+            },
+            "required": [
+              "max_stack_size",
+              "enchantment_glint_override",
+              "rarity",
+              "unbreakable",
+              "custom_model_data",
+              "food",
+              "consumable",
+              "equippable",
+              "tool",
+              "durability",
+              "enchantable",
+              "attribute_modifiers",
+              "use_cooldown",
+              "use_remainder"
+            ],
+            "then": {
+              "properties": {
+                "max_stack_size": {
+                  "maximum": 1
+                }
+              }
+            },
+            "type": "object"
+          },
+          "ItemFallback": {
+            "additionalProperties": false,
+            "description": "Client-only presentation requiring no downloaded resources.",
+            "properties": {
+              "label": {
+                "description": "Readable plain-text label of at most 256 UTF-8 bytes.",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+                "description": "Vanilla item to show."
+              }
+            },
+            "required": [
+              "material",
+              "label"
+            ],
+            "type": "object"
+          },
+          "ItemTooltip": {
+            "additionalProperties": false,
+            "description": "One localized name and ordered lore, selected together.",
+            "properties": {
+              "display_name": {
+                "description": "Localized, styled name.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Output/$defs/TextSpan"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "lore": {
+                "default": [],
+                "description": "Localized tooltip lines.",
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/TextSpan"
+                  },
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "type": "array"
+              }
+            },
+            "required": [
+              "display_name",
+              "lore"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "Rarity": {
+            "description": "Vanilla tooltip rarity.",
+            "oneOf": [
+              {
+                "const": "common",
+                "description": "Ordinary item.",
+                "type": "string"
+              },
+              {
+                "const": "uncommon",
+                "description": "Uncommon item.",
+                "type": "string"
+              },
+              {
+                "const": "rare",
+                "description": "Rare item.",
+                "type": "string"
+              },
+              {
+                "const": "epic",
+                "description": "Epic item.",
+                "type": "string"
+              }
+            ]
+          },
+          "TextSpan": {
+            "additionalProperties": false,
+            "description": "A styled run of text. Colors use six hexadecimal RGB digits after `#`.",
+            "oneOf": [
+              {
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              },
+              {
+                "properties": {
+                  "translate": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "translate"
+                ]
+              }
+            ],
+            "properties": {
+              "bold": {
+                "default": false,
+                "description": "Use a bold face.",
+                "type": "boolean"
+              },
+              "color": {
+                "description": "Optional RGB foreground.",
+                "pattern": "^#[0-9A-Fa-f]{6}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom font, or the default client font when absent."
+              },
+              "italic": {
+                "default": false,
+                "description": "Use an italic face.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "translate": {
+                "description": "Localization key, mutually exclusive with `text`.",
+                "pattern": "\\S",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "translate",
+              "color",
+              "bold",
+              "italic",
+              "font"
+            ],
+            "type": "object"
+          },
+          "Tool": {
+            "additionalProperties": false,
+            "description": "Mining defaults and ordered exceptions.",
+            "properties": {
+              "damage_per_block": {
+                "description": "Durability spent per mined block.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "default_mining_speed": {
+                "description": "Mining speed when no rule matches.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rules": {
+                "default": [],
+                "description": "Rules in descending priority.",
+                "items": {
+                  "$ref": "#/components/schemas/item.lookup.Output/$defs/ToolRule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "default_mining_speed",
+              "damage_per_block",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "ToolRule": {
+            "additionalProperties": false,
+            "description": "Mining behavior for one tag from the block registry.",
+            "properties": {
+              "block_tag": {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+                "description": "Namespaced tag without the leading hash."
+              },
+              "correct_for_drops": {
+                "description": "Allow harvesting blocks that require the matching tool.",
+                "type": "boolean"
+              },
+              "speed": {
+                "description": "Mining speed for matching blocks.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "block_tag",
+              "speed",
+              "correct_for_drops"
+            ],
+            "type": "object"
+          },
+          "UseCooldown": {
+            "additionalProperties": false,
+            "description": "Cooldown imposed after using an item.",
+            "properties": {
+              "group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional group shared by multiple items."
+              },
+              "seconds": {
+                "description": "Positive duration in seconds.",
+                "exclusiveMinimum": 0,
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds",
+              "group"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "An authored item plus its release-specific model and normalized overrides.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/item.lookup.Output/$defs/ContentId",
+            "description": "Permanent logical identity."
+          },
+          "item": {
+            "$ref": "#/components/schemas/item.lookup.Output/$defs/Item",
+            "description": "Authored definition, including all translations and server-side tags."
+          },
+          "item_model": {
+            "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+            "description": "Retained, target-specific item definition selector."
+          },
+          "key": {
+            "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
+            "description": "Editable lookup key at this revision."
+          },
+          "patch": {
+            "$ref": "#/components/schemas/item.lookup.Output/$defs/ItemComponents",
+            "description": "Component patch with an explicit effective stack limit."
+          },
+          "schema_version": {
+            "description": "Payload schema understood by this release.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "schema_version",
+          "item",
+          "item_model",
+          "patch"
+        ],
+        "title": "RegisteredItem",
+        "type": "object"
+      },
+      "item.preview.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/item.preview.Input/$defs/ContentId"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.preview.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release",
+          "id",
+          "locale"
+        ],
+        "title": "PreviewInput",
+        "type": "object"
+      },
+      "item.preview.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/item.preview.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/item.preview.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "ItemRun": {
+            "additionalProperties": false,
+            "description": "A non-interactive Java component. Font references have been resolved.",
+            "properties": {
+              "bold": {
+                "description": "Bold decoration.",
+                "type": "boolean"
+              },
+              "color": {
+                "description": "Optional RGB foreground.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.preview.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Resolved font resource."
+              },
+              "italic": {
+                "description": "Italic decoration.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "translate": {
+                "description": "Client translation key, mutually exclusive with literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "bold",
+              "italic"
+            ],
+            "type": "object"
+          },
+          "ItemText": {
+            "additionalProperties": false,
+            "description": "A Java text component with a neutral parent to isolate sibling styles.",
+            "properties": {
+              "extra": {
+                "description": "Ordered, resolved runs.",
+                "items": {
+                  "$ref": "#/components/schemas/item.preview.Output/$defs/ItemRun"
+                },
+                "type": "array"
+              },
+              "text": {
+                "const": "",
+                "description": "Empty root text in canonical tooltips.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "extra"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "description": "Localized presentation and the source and client model references.",
+        "properties": {
+          "display_name": {
+            "$ref": "#/components/schemas/item.preview.Output/$defs/ItemText",
+            "description": "Rendered name."
+          },
+          "item_model": {
+            "$ref": "#/components/schemas/item.preview.Output/$defs/Key",
+            "description": "Allocated item definition selector."
+          },
+          "lore": {
+            "description": "Rendered lore in display order.",
+            "items": {
+              "$ref": "#/components/schemas/item.preview.Output/$defs/ItemText"
+            },
+            "type": "array"
+          },
+          "model": {
+            "$ref": "#/components/schemas/item.preview.Output/$defs/AssetRef",
+            "description": "Frozen Java or Blockbench asset."
+          }
+        },
+        "required": [
+          "model",
+          "item_model",
+          "display_name",
+          "lore"
+        ],
+        "title": "ItemPreview",
+        "type": "object"
+      },
       "job.cancel.Input": {
         "$defs": {
           "JobId": {
@@ -20683,6 +24130,436 @@
         "x-idempotent": false,
         "x-risk": "destructive",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.get": {
+      "post": {
+        "description": "Return the published definition, allocated selector and compiled component patch.",
+        "operationId": "item.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect one custom item by permanent ID",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.give": {
+      "post": {
+        "description": "Validate the count and build one canonical stack for the specified recipient. No delivery occurs in any mode.",
+        "operationId": "item.give",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.give.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.give.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Plan a custom item grant without changing inventory",
+        "x-capability": "content.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.list": {
+      "post": {
+        "description": "Return active IDs, editable keys, materials and model selectors in permanent ID order.",
+        "operationId": "item.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List custom items in a published release",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.lookup": {
+      "post": {
+        "description": "Check the stack against the published release and locale before returning the registered item.",
+        "operationId": "item.lookup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.lookup.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.lookup.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Validate a complete stack and identify its definition",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.preview": {
+      "post": {
+        "description": "Return display name and lore components together with the source model and selector.",
+        "operationId": "item.preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.preview.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.preview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Render an item tooltip in a viewer locale",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

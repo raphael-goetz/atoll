@@ -286,6 +286,7 @@ fn stage(
             "limit the content key to 256 bytes",
         ));
     }
+    crate::builtin::check_key(&row)?;
     if tx
         .get(storage::KEYS, &(n, row.key.clone()))?
         .is_some_and(|r| r.value != id)

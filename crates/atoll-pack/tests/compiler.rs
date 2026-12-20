@@ -8,7 +8,7 @@ use std::{
 
 use atoll_content::{
     ContentId, ContentSet, Definition, DiagnosticCode as ContentCode, EquipmentSlot, Equippable,
-    Severity,
+    ItemView, Severity,
 };
 use atoll_pack::compiler::{
     CompileOptions, CompiledPack, ConflictPolicy, DiagnosticCode, LayerAssets, OptionalLayer,
@@ -551,6 +551,8 @@ fn split_stack_preserves_base_art_and_hashes_each_download_independently() {
     first.verify().unwrap();
     let manifest = &first.manifest;
     assert_eq!(manifest.fallbacks, fallbacks);
+    let items = manifest.item_registry(&first.registry).unwrap();
+    assert!(items.get(id(1)).unwrap().item.fallback.is_none());
     assert_eq!(manifest.target, CURRENT.profile());
     assert_eq!(manifest.compiler_version, env!("CARGO_PKG_VERSION"));
     assert!(manifest.compiler_revision > 0);
@@ -703,6 +705,56 @@ fn legacy_allocations_can_seed_a_rebuild_but_do_not_authenticate_new_downloads()
     )
     .unwrap();
     assert_eq!(rebuilt, pack);
+}
+
+#[test]
+fn configured_base_fallback_is_validated_without_rewriting_the_source() {
+    let (set, blobs) = fixture();
+    let build = |fallbacks: &[VanillaFallback]| {
+        compile(
+            &set,
+            &blobs,
+            CompileOptions {
+                required: false,
+                fallbacks,
+                ..CompileOptions::new(CURRENT)
+            },
+        )
+    };
+    let pack = build(&[vanilla("base")]).unwrap();
+    let manifest = &pack.manifest;
+    assert_eq!(
+        manifest.source_revision,
+        build(&[]).unwrap().manifest.source_revision
+    );
+    let items = manifest.item_registry(&pack.registry).unwrap();
+    let stack = items.stack(id(1), 2, "en").unwrap();
+    assert!(
+        matches!(items.view(&stack, false), ItemView::Vanilla(view, 2)
+        if view.material.as_str() == "minecraft:bell" && view.label == "Festival bell")
+    );
+
+    for field in ["material", "label"] {
+        let mut fallback = vanilla("base");
+        if field == "material" {
+            fallback.material = "minecraft:unknown_material".parse().unwrap();
+        } else {
+            fallback.label = "§aBell".into();
+        }
+        let error = build(std::slice::from_ref(&fallback)).unwrap_err();
+        let path = format!("/fallbacks/0/{field}");
+        assert_eq!(error.diagnostics[0].path, path);
+
+        // Even a matching manifest and registry must pass the pinned item checks.
+        let mut edited = manifest.clone();
+        edited.fallbacks[0] = fallback;
+        let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
+        registry["fallbacks"] = json!(edited.fallbacks);
+        let bytes = serde_json::to_vec(&registry).unwrap();
+        edited.registry.blake3 = BlobId::digest(&bytes);
+        edited.registry.size = bytes.len() as u64;
+        assert_eq!(edited.item_registry(&bytes).unwrap_err().path, path);
+    }
 }
 
 #[test]

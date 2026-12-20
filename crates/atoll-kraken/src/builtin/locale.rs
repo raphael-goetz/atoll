@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_content::rich_text::{Kind, Rendered, Template, Value, Values, valid_placeholder};
+use atoll_content::rich_text::{
+    Kind, Rendered, Template, Value, Values, normalize_locale, valid_placeholder,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -49,39 +51,8 @@ pub struct Message {
     pub text: Localized,
 }
 
-// Bound work before normalizing client input. Java also has four-letter
-// language codes and nonstandard qualifiers such as sah_sah.
-fn normalize(locale: &str) -> Option<String> {
-    if locale.len() > 9 {
-        return None;
-    }
-    let (language, region) = match locale.split_once(['-', '_']) {
-        Some((language, region)) => (language, Some(region)),
-        None => (locale, None),
-    };
-    if !(2..=4).contains(&language.len()) || !language.bytes().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let mut tag = language.to_ascii_lowercase();
-    if let Some(region) = region {
-        if !((2..=4).contains(&region.len()) && region.bytes().all(|c| c.is_ascii_alphabetic())
-            || region.len() == 3 && region.bytes().all(|c| c.is_ascii_digit()))
-        {
-            return None;
-        }
-        tag.push('-');
-        if region.len() == 4 {
-            tag.push_str(&region[..1].to_ascii_uppercase());
-            tag.push_str(&region[1..].to_ascii_lowercase());
-        } else {
-            tag.push_str(&region.to_ascii_uppercase());
-        }
-    }
-    Some(tag)
-}
-
 fn check_tag(tag: &str, path: &str) -> Result<(), Problem> {
-    if normalize(tag).as_deref() != Some(tag) {
+    if normalize_locale(tag).as_deref() != Some(tag) {
         return Err(Problem::new(
             path,
             "use a locale such as en, de-AT or es-419",
@@ -252,7 +223,7 @@ impl CompiledText {
         locale: &str,
         values: &Values,
     ) -> Result<Rendered, Problem> {
-        let (path, template) = normalize(locale)
+        let (path, template) = normalize_locale(locale)
             .and_then(|tag| {
                 policy.find(&tag, &mut BTreeSet::new(), |key| self.translations.get(key))
             })

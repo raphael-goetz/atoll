@@ -1,0 +1,153 @@
+# Custom items and the inventory hook
+
+This is the step 35A contract for CT-002, CT-003, CT-012, CT-022–024 and the
+item side of RT-019. The [registry](../../crates/atoll-content/src/items/registry.rs)
+is pure Rust. Part B owns Java encoding, inventory transactions and delivery.
+
+## Author a definition
+
+Install `Kraken::register_items()` once per network. The call is idempotent and
+separate from the five presentation schemas. Use the existing
+[Kraken drafts](kraken-operations.md) with schema `atoll.item`, version 1.
+Kraken supplies the permanent `ContentId`, editable namespaced key, schema
+version and revision. A rename or tooltip edit keeps the ID. A new item must
+get a fresh ID even when it uses a retired item's old key.
+
+A payload for `port:token` could look like this. Replace the illustrative digest
+with the BLAKE3 of the imported model.
+
+```json
+{
+  "material": "minecraft:paper",
+  "model": {
+    "path": "port:models/token.json",
+    "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "display_name": [{"text": "Harbor token", "color": "#F0C770"}],
+  "lore": [[{"text": "Valid for one crossing."}]],
+  "translations": {
+    "de": {
+      "display_name": [{"text": "Hafenmarke", "color": "#F0C770"}],
+      "lore": [[{"text": "Gilt für eine Überfahrt."}]]
+    }
+  },
+  "components": {
+    "max_stack_size": 16,
+    "rarity": "uncommon",
+    "enchantment_glint_override": true
+  },
+  "tags": ["port:currency"],
+  "fallback": {"material": "minecraft:gold_nugget", "label": "Harbor token"}
+}
+```
+
+[Item validation](../../crates/atoll-content/src/items/mod.rs) reports JSON
+Pointers relative to the payload. A frozen set prefixes them with
+`/entries/<index>/definition/data`. Use a literal `text` or a client
+`translate` key per span. The requested Java locale is normalized, e.g.
+`de_at` becomes `de-AT`. The registry selects an exact translation, then
+the language, then the packaged name and lore together. It resolves font IDs
+to pack resource keys and preserves client translation components.
+Custom font and equip sound references require registered `atoll.font` and
+`atoll.sound` families with the matching content payloads. Tags remain on
+the server.
+
+The [material snapshot test](../../crates/atoll-content/tests/materials.rs)
+compares the offline profile with `vendor/pumpkin/assets/items.json`.
+It retains resource names, stack limits and the presence of max damage.
+On a reviewed Java pin change, regenerate it with
+`ATOLL_BLESS_MATERIALS=1 cargo test -p atoll-content --test materials`.
+Review schema changes separately with
+`ATOLL_BLESS_CONTENT=1 cargo test -p atoll-content --test schemas`.
+
+## Freeze, compile and load
+
+1. In `Kraken::submit_with`, pass the frozen graph and the approved asset map
+   to [`Kraken::item_content`](../../crates/atoll-kraken/src/builtin/item.rs).
+   It reads exact payload digests, including proposed revisions and typed
+   dependencies. Supply model, texture and other resource bindings by full
+   path. Do this on a worker outside the simulation tick.
+2. Compile the resulting set with the same target's last successful
+   `CompileOptions::previous`. Keep allocations across removals. A retained
+   selector cannot move to another ID. The compiler emits
+   `assets/<namespace>/items/<path>.json` for the allocated selector and
+   the referenced geometry under `models/`. See the
+   [static Blockbench limits](../../crates/atoll-pack/README.md#custom-items).
+   The Java 1.21.4 target is a compiler fixture only.
+3. Verify the complete build, retain the input assets and pin the ZIPs,
+   private registry, manifest and allocation digest with the candidate.
+   Stage the reviewed build under the resulting release ID and scope.
+   [Publish](../api/README.md#publish-and-download-packs) before serving item
+   operations. The [integration test](../../crates/atoll-ops/tests/items.rs)
+   exercises draft, build, release, host and lookup.
+4. Load `PackManifest::item_registry` from trusted manifest and registry
+   bytes, or use `PackHost::item_registry` for a published release. Keep
+   this immutable registry with the release and target. Switch the whole
+   set at a safe boundary. Rebuild compiler revisions before 3 using their
+   retained allocations to supply the new item bindings.
+
+## RT-019 pre-write contract
+
+The adapter calls `registry.validate(&incoming, locale)` **before** a creative
+slot write, inventory move, craft, drop, pickup or same-release restore.
+For a release change use the storage procedure below. This check is synchronous
+and needs no store, network or engine access.
+
+1. Pin the server's registry and locale for the transaction. Classify any
+   Atoll marker, allocated selector or expected custom slot as custom. Reject
+   missing or malformed identity, including an attempt to strip the ID and
+   keep the appearance. Ordinary vanilla stacks stay on the vanilla path.
+2. Decode the complete stack without loss. Bind `custom_data` to
+   `minecraft:custom_data` with `atoll:id` and `atoll:schema_version`.
+   Match material and count, `minecraft:item_model`, `minecraft:item_name`,
+   `minecraft:lore` and the entire typed patch. Reject duplicate components,
+   removals, unknown fields, unsupported subfields and extra custom data before
+   conversion. Never discard an unsupported component to make a stack match.
+3. The patch sets an explicit effective stack limit. Authored durability
+   maps to `minecraft:max_damage` and requires a single item. The pinned
+   [material profile](../../crates/atoll-content/src/items/materials.json)
+   supplies omitted limits and identifies damageable carriers. Food without
+   an explicit consumption action gets ordinary eating. Resolve equip sounds
+   with `registry.sound`. For `use_remainder`, build the referenced stack
+   at count one from this registry. On input validate the entire nested stack
+   and count before reducing it to a reference. Enforce decoding limits and
+   reject cycles. Model data floats, flags, strings and colors are independent
+   presentation inputs. Only the logical ID selects behavior.
+4. On `StackError`, abort the transaction and resynchronize affected slots.
+   On success use only the returned canonical stack. Check the expected
+   server-owned item ID and quantity, source and destination slots, recipe,
+   ownership and permissions separately. A valid stack alone cannot authorize
+   creation, duplication or an action. Validate all affected stacks before
+   committing any slot. Recheck the release and inventory version at commit.
+   Reject unmodeled mutable state, including arbitrary current damage. Future
+   support for wear must verify it against the server's prior state.
+
+## Saves and viewer state
+
+Persist the complete canonical stack and retain the trusted source release,
+target and rendering locale alongside it. On load call
+`current.restore(&saved, &source, saved_locale, current_locale)`. This
+validates against the source before rebuilding the same ID and count with
+the new material, model, components and tooltip. A known-source forgery
+fails even when the destination definition has been deleted.
+
+Keep `RestoredItem::Inert` with the original provenance in storage, outside
+usable inventory. An absent definition, incompatible schema or lower stack
+limit cannot activate or truncate an old save. If the source registry is
+unavailable or the bytes use an unknown format, retain the original bytes
+in quarantine. Retry with the original source after rollback to a compatible
+release, restoration of the definition or an explicit migration. Never
+resolve by editable key, vanilla material or model.
+
+Wait for `PackSession::active() == Some(release)` before presenting content.
+For each viewer pass `session.item_models_usable(release)` to
+`registry.view(&validated_stack, models_usable)`. The result selects the
+packed stack, the configured vanilla material and plain label with the same
+count, or no presentation. The server retains the canonical stack throughout.
+A client echo of a fallback cannot grant an item. Reconcile viewer actions
+against the server's slot and session. A pending or failed required pack
+keeps the session held. Refresh views after a successful optional download.
+
+The [stack tests](../../crates/atoll-content/tests/items.rs) cover stale and
+forged inputs, locale changes, tombstones and revival. The
+[session tests](../../crates/atoll-pack/tests/offer.rs) cover readiness.

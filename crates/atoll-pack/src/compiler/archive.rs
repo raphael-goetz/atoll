@@ -1,7 +1,11 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
-use atoll_content::{ContentId, ContentSet, Definition, SCHEMA_VERSION};
+use atoll_content::{
+    ContentId, ContentSet, Definition, ItemComponents, ItemFallback, ItemRegistry, Key,
+    SCHEMA_VERSION,
+};
 use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
@@ -10,12 +14,13 @@ use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter, write::Sim
 
 use super::{
     Allocations, CompileOptions, Diagnostic, DiagnosticCode, Files, TargetProfile, VanillaFallback,
-    canonical_json, layers, render::Renderer,
+    canonical_json, layers,
+    render::{Renderer, file},
 };
 
 // Increment when archive or registry generation changes independently of the
-// workspace version. Revision 2 binds the ordered pack stack to the registry.
-const COMPILER_REVISION: u32 = 2;
+// workspace version. Revision 3 binds compiled item patches to their carriers.
+const COMPILER_REVISION: u32 = 3;
 
 // Step 33 records predate the versioned stack. Keep their allocations readable
 // for a rebuild, but only accept registries binding all downloads for hosting.
@@ -103,6 +108,9 @@ pub struct PackManifest {
     pub content_revisions: BTreeMap<ContentId, BlobId>,
     /// Retain this table for the next release.
     pub allocations: Allocations,
+    /// Active custom items' vanilla materials. Retired IDs reserve only selectors.
+    #[serde(default)]
+    pub item_carriers: BTreeMap<ContentId, Key>,
     /// Baked Blockbench display graphs, keyed by rig or furniture content ID.
     /// Each value uses the shared `atoll_model::RuntimeRig` JSON Schema.
     pub rigs: BTreeMap<ContentId, RuntimeRig>,
@@ -147,6 +155,7 @@ struct Registry {
     content: ContentSet,
     target: TargetProfile,
     allocations: Allocations,
+    item_patches: BTreeMap<ContentId, ItemComponents>,
     rigs: BTreeMap<ContentId, RuntimeRig>,
     compiler_version: String,
     compiler_revision: u32,
@@ -186,6 +195,55 @@ fn revisions(set: &ContentSet) -> Result<BTreeMap<ContentId, BlobId>, Diagnostic
         .collect()
 }
 
+fn compile_items(
+    content: &ContentSet,
+    allocations: &Allocations,
+    fallbacks: &[VanillaFallback],
+) -> Result<ItemRegistry, Diagnostic> {
+    // Apply optional base settings to the runtime projection only. Keep the
+    // source digests and serialized content tied to the original definitions.
+    let base: BTreeMap<_, _> = fallbacks
+        .iter()
+        .enumerate()
+        .filter(|(_, fallback)| fallback.layer == "base")
+        .map(|(index, fallback)| (fallback.id, (index, fallback)))
+        .collect();
+    let mut effective = Cow::Borrowed(content);
+    let mut origins = Vec::new();
+    if !base.is_empty() {
+        for (index, entry) in effective.to_mut().entries.iter_mut().enumerate() {
+            if let Definition::Item(item) = &mut entry.definition
+                && item.fallback.is_none()
+                && let Some(&(source, fallback)) = base.get(&entry.id)
+            {
+                item.fallback = Some(ItemFallback {
+                    material: fallback.material.clone(),
+                    label: fallback.label.clone(),
+                });
+                origins.push((index, source));
+            }
+        }
+    }
+    ItemRegistry::compile(&effective, &allocations.item_models).map_err(|error| {
+        for (index, source) in origins {
+            let prefix = format!("/entries/{index}/definition/data/fallback/");
+            if let Some(field) = error.path.strip_prefix(&prefix) {
+                return Diagnostic::error(
+                    DiagnosticCode::InvalidLayer,
+                    format!("/fallbacks/{source}/{field}"),
+                    error.message,
+                );
+            }
+        }
+        Diagnostic {
+            severity: error.severity,
+            code: DiagnosticCode::Content(error.code),
+            path: error.path,
+            message: error.message,
+        }
+    })
+}
+
 pub(super) fn package(
     mut renderer: Renderer<'_>,
     options: &CompileOptions<'_>,
@@ -222,12 +280,21 @@ pub(super) fn package(
     let content_revisions = revisions(&snapshot)?;
     let allocations = renderer.plan.allocations;
     let allocation_revision = BlobId::digest(&encode(&allocations)?);
-    let mut fallbacks = options.fallbacks.to_vec();
-    fallbacks.sort_by_key(|fallback| fallback.id);
+    let fallbacks = layers::fallbacks(&snapshot, options.required, options.fallbacks)?;
+    let items = compile_items(&snapshot, &allocations, options.fallbacks)?;
+    let item_carriers = items
+        .iter()
+        .map(|entry| (entry.id, entry.item.material.clone()))
+        .collect();
+    let item_patches = items
+        .iter()
+        .map(|entry| (entry.id, entry.patch.clone()))
+        .collect();
     let data = Registry {
         content: snapshot,
         target: renderer.profile.clone(),
         allocations,
+        item_patches,
         rigs: renderer.rigs,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
         compiler_revision: COMPILER_REVISION,
@@ -246,6 +313,7 @@ pub(super) fn package(
         source_revision,
         content_revisions,
         allocations: data.allocations,
+        item_carriers,
         rigs: data.rigs,
         allocation_revision,
         files: members,
@@ -341,6 +409,16 @@ impl PackManifest {
                 .ok_or_else(|| integrity("/files"))?;
             verify_members(zip, files)?;
         }
+        self.item_registry(registry).map(|_| ())
+    }
+
+    /// Load the authoritative items from the private registry of this trusted
+    /// manifest. Recheck the frozen source, target, allocations and every patch
+    /// without needing to reopen the already verified ZIPs on a server.
+    pub fn item_registry(&self, registry: &[u8]) -> Result<ItemRegistry, Diagnostic> {
+        if self.target != self.target.target.profile() {
+            return Err(integrity("/target"));
+        }
         if Artifact::new(registry) != self.registry {
             return Err(integrity("/registry"));
         }
@@ -353,6 +431,8 @@ impl PackManifest {
         }
         if data.rigs != self.rigs
             || data.target != self.target
+            || data.compiler_revision != COMPILER_REVISION
+            || data.schema_version != SCHEMA_VERSION
             || data.compiler_version != self.compiler_version
             || data.compiler_revision != self.compiler_revision
             || data.schema_version != self.schema_version
@@ -374,7 +454,32 @@ impl PackManifest {
                 )
             }),
             &self.fallbacks,
-        )
+        )?;
+        if layers::fallbacks(&data.content, self.required, &self.fallbacks)? != self.fallbacks {
+            return Err(integrity("/fallbacks"));
+        }
+        let items = compile_items(&data.content, &data.allocations, &self.fallbacks)?;
+        if items
+            .iter()
+            .map(|entry| (&entry.id, &entry.item.material))
+            .ne(&self.item_carriers)
+        {
+            return Err(integrity("/item_carriers"));
+        }
+        if items
+            .iter()
+            .map(|entry| (&entry.id, &entry.patch))
+            .ne(&data.item_patches)
+        {
+            return Err(integrity("/registry/item_patches"));
+        }
+        for entry in items.iter() {
+            let path = file(entry.item_model.as_str(), "items", ".json");
+            if !self.files.contains_key(&path) {
+                return Err(integrity(&format!("/allocations/item_models/{}", entry.id)));
+            }
+        }
+        Ok(items)
     }
 }
 
