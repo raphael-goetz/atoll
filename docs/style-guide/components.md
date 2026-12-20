@@ -8,6 +8,7 @@ Start with the task the user needs to complete. These pages describe the compone
 |---|---|---|
 | [Foundation](components/foundation.md) | Themes, type, the island mark, wordmark and icon set | `#foundation`, `#icons` |
 | [Controls](components/controls.md) | Buttons, form fields, choices, toggles, tabs and validation | `#controls` |
+| [Advanced forms](components/forms.md) | Dates, time, colors, file selection, tags, multiple choices, inline edits and error summaries | `#forms` |
 | [Display and feedback](components/display.md) | Cards, tags, badges, alerts, avatars, progress, empty states and loading states | `#display` |
 | [Tables and charts](components/data.md) | Tables, numeric readings, charts, sparklines and counters | `#data` |
 | [Navigation](components/navigation.md) | App shell, navigation, breadcrumbs, pagination, steps and timelines | `#navigation` |

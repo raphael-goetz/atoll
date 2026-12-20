@@ -6,6 +6,7 @@
 mod controls;
 mod data;
 mod display;
+mod forms;
 mod icons;
 mod overlay;
 mod palette;
@@ -20,6 +21,7 @@ pub(crate) use controls::focus as focus_id;
 pub use controls::*;
 pub use data::*;
 pub use display::*;
+pub use forms::*;
 pub use icons::*;
 pub use overlay::*;
 pub use palette::*;
@@ -69,6 +71,7 @@ pub fn stylesheet() -> String {
         controls::CSS,
         controls::checks::CSS,
         controls::slider::CSS,
+        &forms::stylesheet(),
         data::CSS,
         &display::stylesheet(),
         data::TABLE_CSS,
