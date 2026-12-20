@@ -124,7 +124,7 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-slider-track::before {
     content:""; position:absolute; inset:0;
-    border:var(--stroke-strong,2px) solid var(--game-face-edge,rgb(255 255 255 / 0.4));
+    border:var(--stroke-strong) solid var(--game-face-edge);
 }
 .ui-slider-fill {
     inset-inline:calc(var(--thumb-size) / 2 + var(--low-edge)) calc(var(--thumb-size) / 2 + var(--high-edge));

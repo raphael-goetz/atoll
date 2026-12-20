@@ -93,8 +93,8 @@ pub(super) const CSS: &str = r#"
 .ui-notice[data-tone=success] { background:var(--success-soft); color:var(--success) }
 .ui-notice[data-tone=danger] { background:var(--danger-soft); color:var(--danger) }
 .ui-notice[data-tone=warning] {
-    background:var(--tag-yellow,#ffdf40); color:var(--on-tag-yellow,#141414);
-    --focus:var(--on-tag-yellow,#141414);
+    background:var(--tag-yellow); color:var(--on-tag-yellow);
+    --focus:var(--on-tag-yellow);
 }
 .ui-notice-main { flex:1; display:flex; flex-direction:column; gap:var(--space-3) }
 .ui-banner { align-items:center; padding-block:var(--space-4) }
@@ -103,16 +103,16 @@ pub(super) const CSS: &str = r#"
 .ui-notice-copy { display:grid; gap:var(--space-1) }
 .ui-notice-kind {
     display:inline-flex; gap:var(--space-1); align-items:center;
-    font:400 1rem/1.25 var(--font-pixel,ui-monospace); text-transform:uppercase;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
 }
-.ui-notice-title { font:400 1.5rem/1.1 var(--font-display,ui-monospace); letter-spacing:normal }
-.ui-notice-actions > a { color:inherit }
-.ui-notice-actions > .ui-btn[data-variant=quiet]:not(:hover,:active) { color:inherit }
-.ui-notice > .ui-btn:is(:hover,.ui-preview-hover > .ui-notice > *) {
-    background:var(--raised); border-color:var(--card-edge-hover,var(--text));
+.ui-notice-title { font:400 1.5rem/1.1 var(--font-display); letter-spacing:normal }
+.ui-notice-actions > a:not(.ui-btn) { color:inherit }
+.ui-notice-actions > .ui-btn:is([data-variant=quiet],[data-variant=ghost],[data-variant=link]):not(:hover,:active,:disabled,[aria-disabled=true]) {
+    color:inherit;
 }
-.ui-notice > .ui-btn:is(:active,.ui-preview-press > .ui-notice > *) {
-    background:var(--action-pressed); color:var(--on-action); border-color:var(--action-edge);
+.ui-preview-hover > .ui-notice > .ui-btn { border-color:var(--edge-strong) }
+.ui-preview-press > .ui-notice > .ui-btn {
+    color:var(--accent); background:var(--selected); border-color:var(--accent);
 }
 .ui-preview-focus > .ui-notice > .ui-btn {
     outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset);

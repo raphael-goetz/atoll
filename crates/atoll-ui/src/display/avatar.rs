@@ -96,9 +96,9 @@ pub(super) const CSS: &str = r#"
 .ui-avatar {
     --avatar-size:3rem;
     display:inline-grid; place-items:center; position:relative; flex:none; vertical-align:middle;
-    outline:1px solid var(--card-edge,var(--border)); outline-offset:-1px;
+    outline:var(--stroke-hairline) solid var(--card-edge); outline-offset:calc(-1 * var(--stroke-hairline));
     inline-size:var(--avatar-size); aspect-ratio:1; color:var(--text); background:var(--raised);
-    font:400 calc(var(--avatar-size) * .46)/1 var(--font-display,ui-monospace)
+    font:400 calc(var(--avatar-size) * .46)/1 var(--font-display)
 }
 .ui-avatar-sm {--avatar-size:2rem}
 .ui-avatar-lg {--avatar-size:5rem}
@@ -107,8 +107,8 @@ pub(super) const CSS: &str = r#"
 }
 .ui-avatar-status {
     position:absolute; inset-inline-end:calc(-1 * var(--space-1)); inset-block-end:calc(-1 * var(--space-1));
-    display:grid; place-items:center; inline-size:18px; block-size:18px; border-radius:50%;
-    background:var(--muted); color:var(--canvas); border:var(--stroke-strong,2px) solid var(--canvas)
+    display:grid; place-items:center; inline-size:18px; block-size:18px; border-radius:var(--radius-pill);
+    background:var(--muted); color:var(--canvas); border:var(--stroke-strong) solid var(--canvas)
 }
 .ui-avatar-status .ui-icon {stroke-width:3}
 .ui-avatar-status[data-tone=success] {background:var(--success); color:var(--success-soft)}
@@ -116,7 +116,7 @@ pub(super) const CSS: &str = r#"
 .ui-avatar-status[data-tone=danger] {background:var(--danger); color:var(--danger-soft)}
 .ui-avatar-status[data-tone=info] {background:var(--info); color:var(--info-soft)}
 @media (forced-colors:active) {
-    .ui-avatar, .ui-avatar-status {outline:1px solid CanvasText}
+    .ui-avatar, .ui-avatar-status {outline:var(--stroke-hairline) solid CanvasText}
 }
 "#;
 

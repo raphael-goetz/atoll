@@ -122,9 +122,9 @@ pub(super) const CSS: &str = r#"
     display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline;
     gap:var(--space-1) var(--space-3)
 }
-.ui-readout-label > :last-child {font:var(--type-code); color:var(--text)}
+.ui-readout-label > :last-child {font:var(--type-code); letter-spacing:var(--tracking-code); color:var(--text)}
 .ui-readout-track {
-    block-size:var(--space-3); background:var(--raised); border:1px solid var(--edge);
+    block-size:var(--space-3); background:var(--raised); border:var(--stroke-hairline) solid var(--edge);
     overflow:hidden; color:var(--text)
 }
 .ui-readout-track > span {display:block; block-size:100%; background:currentColor}
@@ -132,12 +132,13 @@ pub(super) const CSS: &str = r#"
 .ui-progress [aria-valuenow] > span {transition:width var(--motion-base) var(--ease-standard)}
 .ui-progress[data-variant=pixel] .ui-readout-track {
     position:relative; block-size:var(--space-4); color:var(--success); background:var(--success-soft);
-    border:var(--stroke-strong,2px) solid var(--edge-strong,var(--edge))
+    border:var(--stroke-strong) solid var(--edge-strong)
 }
 .ui-progress[data-variant=pixel] .ui-readout-track::after {
     content:""; position:absolute; inset:0;
-    background:linear-gradient(to right,var(--canvas) 1px,transparent 1px calc(100% - 1px),
-        var(--canvas) calc(100% - 1px)) 0 0 / 5% 100%
+    background:linear-gradient(to right,var(--canvas) var(--stroke-hairline),
+        transparent var(--stroke-hairline) calc(100% - var(--stroke-hairline)),
+        var(--canvas) calc(100% - var(--stroke-hairline))) 0 0 / 5% 100%
 }
 .ui-progress .ui-readout-track:not([aria-valuenow]) > span {
     width:25%; transform:translateX(150%); animation:ui-progress-travel calc(5 * var(--motion-base)) linear infinite alternate

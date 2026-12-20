@@ -23,7 +23,7 @@ mod gallery;
 #[cfg(feature = "gallery")]
 pub use gallery::*;
 
-/// Minimum control geometry. Labels can wrap and targets expand for touch.
+/// Minimum control geometry. Actions stay on one line and targets expand for touch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ControlSize {
     /// Dense toolbars and table actions.
@@ -139,7 +139,7 @@ pub fn Button(
     let content = rsx! {
         if let Some(glyph) = leading { Icon { glyph } }
         if !square {
-            span { class: "ui-btn-text",
+            span { class: "ui-btn-text", title: "{name}",
                 if pending.is_some() {
                     span { class: "ui-btn-reserve", aria_hidden: "true", "{label}" }
                 }
@@ -333,7 +333,7 @@ pub(crate) const CSS: &str = r#"
 :is(.ui-btn,.ui-field,.ui-tabs)[data-size=sm] { --control-height:var(--size-sm); --control-padding:var(--space-3) }
 :is(.ui-btn,.ui-field,.ui-tabs)[data-size=lg] { --control-height:var(--size-lg); --control-padding:var(--space-4) }
 .ui-btn, .ui-tab, .ui-field > label, .ui-field-label, .ui-field-inline > label {
-    font:400 1rem/1.25 var(--font-pixel,ui-monospace),monospace;
+    font:var(--type-label);
     letter-spacing:var(--tracking-label); text-transform:uppercase;
 }
 .ui-btn, .ui-game-face {
@@ -341,13 +341,15 @@ pub(crate) const CSS: &str = r#"
     position:relative; padding:var(--space-1) var(--control-padding);
 }
 .ui-btn {
-    min-block-size:var(--control-height); max-inline-size:100%; min-inline-size:var(--size-sm);
-    cursor:pointer; color:var(--text); background:var(--card,var(--raised));
-    border:var(--stroke-hairline) solid var(--card-edge,var(--border)); border-radius:0;
-    overflow-wrap:anywhere; text-align:center; text-decoration:none;
+    min-block-size:var(--control-height); max-inline-size:100%; min-inline-size:var(--ui-target);
+    cursor:pointer; color:var(--text); background:var(--raised);
+    border:var(--stroke-hairline) solid var(--border); border-radius:var(--radius-control);
+    white-space:nowrap; overflow-wrap:normal; text-align:center; text-decoration:none;
 }
-.ui-btn-text { display:grid; min-inline-size:0 }
-.ui-btn-text > span { grid-area:1 / 1 }
+.ui-btn:not([data-square]) { min-inline-size:max(var(--ui-target), min(100%, 4.5rem)) }
+/* The full name remains in the accessibility tree and the label's native tooltip. */
+.ui-btn-text { display:grid; min-inline-size:0; grid-template-columns:minmax(0,1fr) }
+.ui-btn-text > span { grid-area:1 / 1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ui-btn-reserve { visibility:hidden }
 .ui-btn[data-full] { inline-size:100% }
 .ui-btn[data-square] {
@@ -360,14 +362,14 @@ pub(crate) const CSS: &str = r#"
 .ui-btn[data-variant=link] { color:var(--accent); text-decoration:underline; text-underline-offset:0.25em }
 .ui-btn[data-variant=primary] { color:var(--on-action); background:var(--action); border-color:var(--action-edge) }
 .ui-btn[data-variant=destructive] {
-    background:var(--tag-red,#bb2437); border-color:var(--tag-red,#bb2437); color:var(--on-tag-red,white);
+    background:var(--tag-red); border-color:var(--tag-red); color:var(--on-tag-red);
 }
 .ui-btn[aria-pressed=true] { color:var(--accent); background:var(--selected); border-color:var(--accent) }
 .ui-btn:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) {
     border-color:var(--edge-strong,var(--text));
 }
 .ui-btn:is([data-variant=quiet],[data-variant=ghost],[data-variant=link]):not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) {
-    background:var(--card,var(--raised));
+    background:var(--raised);
 }
 .ui-btn[data-variant=primary]:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) { background:var(--action-hover) }
 .ui-btn:not(:disabled,[aria-disabled=true],[data-variant=game]):is(:active,.ui-preview-press > *) {
@@ -385,17 +387,17 @@ pub(crate) const CSS: &str = r#"
     --game-depth:var(--space-1h);
     --game-height:calc(var(--control-height) + var(--space-4));
     min-block-size:var(--game-height); align-items:stretch; padding:0 0 var(--game-depth);
-    background:var(--game-frame,rgb(24 89 184 / 0.4)); border:var(--stroke-strong,2px) solid var(--card-edge,var(--border));
+    background:var(--game-frame); border:var(--stroke-strong) solid var(--card-edge);
     transition:padding var(--motion-base) var(--ease-standard), border-color var(--motion-base) var(--ease-standard);
 }
 .ui-game-face {
-    flex:auto; color:white; background:var(--game-accent,#1859b8);
-    border:var(--stroke-strong,2px) solid var(--game-face-edge,rgb(255 255 255 / 0.4));
-    text-shadow:var(--shadow-pixel-text,2px 2px 0 rgb(0 0 0 / 0.5));
+    flex:auto; color:light-dark(var(--on-action),var(--text)); background:var(--game-accent);
+    border:var(--stroke-strong) solid var(--game-face-edge);
+    text-shadow:var(--shadow-pixel-text);
 }
 .ui-game-frame[data-square] { inline-size:var(--game-height); block-size:var(--game-height) }
 .ui-btn[data-square] .ui-game-face { padding:0 }
-.ui-btn:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) .ui-game-face { border-color:white }
+.ui-btn:not(:disabled,[aria-disabled=true]):is(:hover,.ui-preview-hover > *) .ui-game-face { border-color:currentColor }
 .ui-game-frame:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *) {
     padding-block:var(--game-depth) 0;
 }
@@ -420,8 +422,9 @@ pub(crate) const CSS: &str = r#"
     content:attr(aria-label); position:absolute; inset-block-start:calc(100% + var(--space-1h));
     z-index:var(--layer-popover); inline-size:max-content; max-inline-size:min(24ch, 50vw);
     padding:var(--space-1h) var(--space-2); background:var(--raised); color:var(--text);
-    border:1px solid var(--edge); border-radius:0; text-transform:none;
-    font:var(--type-caption); letter-spacing:var(--tracking-caption); animation:ui-control-pop var(--motion-base) var(--ease-standard)
+    border:var(--stroke-hairline) solid var(--edge); border-radius:var(--radius-sm); text-transform:none;
+    white-space:normal; overflow-wrap:anywhere; font:var(--type-body); letter-spacing:var(--tracking-body);
+    animation:ui-control-pop var(--motion-base) var(--ease-standard)
 }
 .ui-btn[data-square]:not([data-tip-dismissed],[aria-expanded=true]):hover::before {
     content:""; position:absolute; inset:100% 0 auto; block-size:var(--space-2)
@@ -443,9 +446,9 @@ pub(crate) const CSS: &str = r#"
 .ui-field :where(input:not([type=checkbox],[type=radio],[type=range]),textarea,select),
 .ui-text-area[data-mirror]::after {
     inline-size:100%; min-inline-size:var(--ui-target); min-block-size:var(--control-height);
-    padding:calc(var(--space-1) - var(--field-extra)) calc(var(--control-padding) - var(--field-extra)); border-radius:0;
+    padding:calc(var(--space-1) - var(--field-extra)) calc(var(--control-padding) - var(--field-extra)); border-radius:var(--radius-control);
     border:var(--stroke-hairline) solid var(--edge); color:var(--text); background:var(--canvas);
-    font:var(--type-body); font-family:var(--font-body,var(--font-ui)); letter-spacing:var(--tracking-body);
+    font:var(--type-body); letter-spacing:var(--tracking-body);
     transition:border-color var(--motion-base) var(--ease-standard);
 }
 .ui-field-box > :is(input,select) {
@@ -476,11 +479,16 @@ pub(crate) const CSS: &str = r#"
 }
 .ui .ui-field :is(input,textarea,select)[aria-invalid=true] { border-color:var(--danger) }
 .ui-field-help, .ui-field-error, .ui-field-count {
-    font:var(--type-caption); letter-spacing:var(--tracking-caption); color:var(--muted);
+    font:var(--type-body); letter-spacing:var(--tracking-body); color:var(--muted);
 }
 .ui-field-count { text-align:end; font-variant-numeric:tabular-nums }
 .ui-field-error { color:var(--danger) }
 .ui-input-row { display:flex; gap:var(--space-2); align-items:center; min-inline-size:0 }
+/* Reserve the reveal action's full width. Only the input yields in a narrow field. */
+.ui-input-row:has(> .ui-btn:not([data-square])) {
+    display:grid; grid-template-columns:minmax(0,1fr) max-content; grid-auto-flow:column; grid-auto-columns:max-content;
+}
+.ui-input-row > .ui-btn:not([data-square]) { min-inline-size:max-content }
 .ui-field-box { flex:1 1 auto; min-inline-size:0; position:relative; display:flex; align-items:center }
 .ui-field-box > svg { position:absolute; pointer-events:none; color:var(--muted); inset-inline-start:var(--control-padding) }
 .ui-field-box[data-leading] input { padding-inline-start:calc(var(--control-padding) + var(--icon-inline) + var(--space-2) - var(--field-extra)) }
@@ -491,21 +499,21 @@ pub(crate) const CSS: &str = r#"
     position:absolute; inset-block-start:calc(100% + var(--space-1)); inset-inline:0;
     z-index:var(--layer-popover); max-block-size:min(320px, var(--room, 50dvh)); overflow:auto;
     padding:var(--space-1); background:var(--surface); color:var(--text);
-    border:var(--stroke-strong,2px) solid var(--edge); border-radius:0;
+    border:var(--stroke-strong) solid var(--edge); border-radius:var(--radius-panel);
 }
 .ui-combo-popup[data-above=true] { inset-block:auto calc(100% + var(--space-1)) }
 .ui-combo-popup ul { padding:0; margin:0; list-style:none }
 .ui-combo-popup li {
     display:flex; align-items:center; gap:var(--space-2); cursor:pointer; padding:var(--space-1) var(--space-3);
-    min-block-size:var(--size-md); border-radius:0;
+    min-block-size:var(--size-md); border-radius:var(--radius-control); scroll-margin-block:var(--space-1);
 }
 .ui-combo-popup li:hover { background:var(--raised) }
 .ui-combo-popup li[aria-selected=true] { background:var(--selected); color:var(--accent) }
-.ui-combo-popup li[data-active=true] { outline:var(--stroke-focus) solid var(--focus); outline-offset:-2px }
+.ui-combo-popup li[data-active=true] { position:relative; outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
 .ui-combo-popup li[aria-disabled=true] { color:var(--muted); background:var(--canvas); cursor:default }
 .ui-combo-message { padding:var(--space-2); display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2) }
 .ui-control-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:var(--space-4); align-items:start }
-.ui-control-columns { gap:var(--space-6); border-block-start:1px solid var(--border); padding-block:var(--space-4) }
+.ui-control-columns { gap:var(--space-6); border-block-start:var(--stroke-hairline) solid var(--border); padding-block:var(--space-4) }
 .ui-control-columns h4, .ui-action-line > strong { color:var(--muted); font:var(--type-code) }
 .ui-action-line > strong { flex:0 0 6rem }
 .ui-control-samples h3:not(:first-child) { margin-block-start:var(--space-4) }
@@ -523,11 +531,11 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-tab {
     --tab-depth:var(--space-1h);
-    position:relative; isolation:isolate; flex:none; cursor:pointer;
+    position:relative; isolation:isolate; flex:none; cursor:pointer; white-space:nowrap; min-inline-size:max-content;
     min-block-size:calc(var(--control-height) + var(--space-3));
     color:var(--text); background:var(--surface);
     padding:var(--space-1) var(--control-padding) calc(var(--space-1) + var(--tab-depth));
-    border:var(--stroke-strong,2px) solid var(--card-edge,var(--border)); border-radius:0;
+    border:var(--stroke-strong) solid var(--card-edge); border-radius:var(--radius-control);
 }
 .ui-tab::before {
     content:""; position:absolute; inset:0 0 var(--tab-depth); z-index:-1;
@@ -556,13 +564,13 @@ pub(crate) const CSS: &str = r#"
 }
 @media (pointer:coarse) {
     .ui :is(.ui-btn,.ui-field,.ui-tabs) { --control-height:var(--size-lg) }
-    .ui .ui-combo-popup li, .ui .ui-tab, .ui .ui-btn { min-block-size:var(--size-lg); min-inline-size:var(--size-lg) }
+    .ui .ui-combo-popup li { min-block-size:var(--size-lg); min-inline-size:var(--size-lg) }
 }
 @media (forced-colors:active) {
     .ui .ui-btn, .ui .ui-game-face, .ui .ui-field :is(input,textarea,select) { border-color:ButtonText }
     .ui .ui-tab[aria-selected=true], .ui .ui-btn[aria-pressed=true] { border-color:Highlight }
     .ui-tab[aria-selected=true]::after { background:Highlight; forced-color-adjust:none }
-    .ui-combo-popup li[data-active=true] { outline:2px solid Highlight; outline-offset:-2px }
+    .ui-combo-popup li[data-active=true] { outline-color:Highlight }
     .ui-btn[aria-busy=true] .ui-icon:first-child path { visibility:visible }
     .ui-btn-progress { forced-color-adjust:none; color:ButtonText }
 }
@@ -603,9 +611,9 @@ mod tests {
         for cue in [
             ".ui-game-frame:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *)",
             "padding-block:var(--game-depth) 0",
-            "var(--game-frame,",
-            "var(--game-face-edge,",
-            "var(--shadow-pixel-text,",
+            "var(--game-frame)",
+            "var(--game-face-edge)",
+            "var(--shadow-pixel-text)",
         ] {
             assert!(CSS.contains(cue), "{cue}");
         }
@@ -677,6 +685,32 @@ mod tests {
         assert!(html.contains("aria-invalid=\"true\""));
         assert!(html.contains(">Show</span>"));
         assert!(!html.contains("private-draft"));
+    }
+
+    #[test]
+    fn narrow_fields_reserve_the_reveal_action_and_long_labels_keep_their_full_name() {
+        let html = render(|| {
+            rsx! {
+                PasswordField { id: "key", label: "Access key", value: "", on_edit: |_| {} }
+                Button { label: "Open all network settings", href: "#settings" }
+                Button { label: "Apply", pending: "Applying the selected changes" }
+            }
+        });
+        for label in [
+            "Show",
+            "Open all network settings",
+            "Applying the selected changes",
+        ] {
+            assert!(html.contains(&format!(r#"class="ui-btn-text" title="{label}""#)));
+            assert!(html.contains(&format!(">{label}</span>")));
+        }
+        for cue in [
+            "grid-template-columns:minmax(0,1fr) max-content",
+            ".ui-input-row > .ui-btn:not([data-square]) { min-inline-size:max-content }",
+            "white-space:nowrap; overflow:hidden; text-overflow:ellipsis",
+        ] {
+            assert!(CSS.contains(cue), "{cue}");
+        }
     }
 
     #[test]

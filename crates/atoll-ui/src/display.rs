@@ -111,21 +111,21 @@ const CSS: &str = r#"
 .ui-tag {
     display:inline-block; max-inline-size:100%; vertical-align:middle; overflow-wrap:anywhere;
     padding:var(--space-half) var(--space-2); text-transform:uppercase;
-    font:400 1rem/1.25 var(--font-pixel,ui-monospace)
+    font:var(--type-label); letter-spacing:var(--tracking-label)
 }
-.ui-tag-sm {font-size:.875rem; padding-inline:var(--space-1h)}
-.ui-tag-neutral {background:var(--tag-neutral,var(--raised)); color:var(--on-tag-neutral,var(--text))}
-.ui-tag-red {background:var(--tag-red,#ff525d); color:var(--on-tag-red,#141414)}
-.ui-tag-blue {background:var(--tag-blue,#469bff); color:var(--on-tag-blue,#141414)}
-.ui-tag-yellow {background:var(--tag-yellow,#ffdf40); color:var(--on-tag-yellow,#141414)}
-.ui-tag-green {background:var(--tag-green,#23dc96); color:var(--on-tag-green,#141414)}
-.ui-tag-pink {background:var(--tag-pink,#ff62ad); color:var(--on-tag-pink,#141414)}
-.ui-tag-amber {background:var(--tag-amber,#ffb22e); color:var(--on-tag-amber,#141414)}
+.ui-tag-sm {font:var(--type-eyebrow); letter-spacing:var(--tracking-eyebrow); padding-inline:var(--space-1h)}
+.ui-tag-neutral {background:var(--tag-neutral); color:var(--on-tag-neutral)}
+.ui-tag-red {background:var(--tag-red); color:var(--on-tag-red)}
+.ui-tag-blue {background:var(--tag-blue); color:var(--on-tag-blue)}
+.ui-tag-yellow {background:var(--tag-yellow); color:var(--on-tag-yellow)}
+.ui-tag-green {background:var(--tag-green); color:var(--on-tag-green)}
+.ui-tag-pink {background:var(--tag-pink); color:var(--on-tag-pink)}
+.ui-tag-amber {background:var(--tag-amber); color:var(--on-tag-amber)}
 .ui .ui-kbd {
     display:inline-block; max-inline-size:100%; min-inline-size:1.75em; text-align:center;
-    border:1px solid var(--edge); border-block-end-width:var(--stroke-strong,2px); border-radius:0;
+    border:var(--stroke-hairline) solid var(--edge); border-block-end-width:var(--stroke-strong); border-radius:var(--radius-sm);
     padding:var(--space-half) var(--space-1h); background:var(--raised); color:var(--text);
-    font:400 .875rem/1.25 var(--font-mono,ui-monospace)
+    font:var(--type-code); letter-spacing:var(--tracking-code)
 }
 .ui-divider {
     margin:0; border:0; background:var(--border); inline-size:100%; block-size:var(--stroke-hairline);
@@ -139,14 +139,14 @@ const CSS: &str = r#"
 }
 .ui-key-value > div + div {border-block-start:var(--stroke-hairline) solid var(--border)}
 .ui-key-value dt {color:var(--muted)}
-.ui-key-value dd {margin:0; font:var(--type-code); text-align:end}
+.ui-key-value dd {margin:0; font:var(--type-code); letter-spacing:var(--tracking-code); text-align:end}
 @container ui-key-value (width < 18rem) {
     .ui-key-value > div {grid-template-columns:minmax(0,1fr); gap:var(--space-1)}
     .ui-key-value dd {text-align:start}
 }
 @media (forced-colors:active) {
     .ui-divider {background:CanvasText; forced-color-adjust:none}
-    .ui-tag {outline:1px solid CanvasText}
+    .ui-tag {outline:var(--stroke-hairline) solid CanvasText}
 }
 "#;
 

@@ -235,36 +235,21 @@ pub fn Skeleton() -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-.ui-card,.ui-data-table,.ui-stat,.ui-chart {
-    min-inline-size:0; max-inline-size:100%; color:var(--text); background:var(--surface);
-    border:1px solid var(--border); border-radius:var(--radius-panel); padding:var(--space-5);
-    overflow-wrap:anywhere; display:grid; grid-template-columns:minmax(0,1fr);
-    gap:var(--space-4); align-content:start;
-}
-.ui-card[data-compact=true],.ui-stat,.ui-chart {padding:var(--space-4)}
-:is(.ui-card,.ui-stat)[data-linked=true] {
-    position:relative; isolation:isolate; border-color:var(--edge);
-    transition:background-color var(--motion-fast) var(--ease-exit);
-}
-.ui-stretched::after {content:""; position:absolute; inset:0; z-index:1; border-radius:var(--radius-panel)}
-:is(.ui-card,.ui-stat):has(.ui-stretched:hover) {background:var(--raised); transition-timing-function:var(--ease-standard)}
-:is(.ui-card,.ui-stat):has(.ui-stretched:active) {background:var(--selected)}
-.ui-card[data-linked=true] :is(button,input,summary,select,textarea,a:not(.ui-stretched)),.ui-card-action {position:relative; z-index:2}
-.ui-card-action {margin-inline-start:auto}
-.ui-card[data-linked] {
+.ui-card {
     --card-padding:var(--space-6);
-    padding:var(--card-padding); border-radius:0; border-color:var(--card-edge,var(--border));
-    background:var(--card,var(--surface)); transition:border-color var(--motion-base) var(--ease-standard)
+    min-inline-size:0; max-inline-size:100%; color:var(--text); background:var(--card);
+    border:var(--stroke-hairline) solid var(--card-edge); border-radius:var(--radius-panel); padding:var(--card-padding);
+    overflow-wrap:anywhere; display:grid; grid-template-columns:minmax(0,1fr);
+    gap:var(--space-4); align-content:start; transition:border-color var(--motion-base) var(--ease-standard)
 }
 .ui-card[data-compact=true] {--card-padding:var(--space-4)}
-.ui-card[data-linked]:is(:hover,:focus-within),.ui-preview-hover > .ui-card[data-linked] {
-    border-color:var(--card-edge-hover,var(--text)); background:var(--card,var(--surface))
-}
-.ui-card:has(.ui-stretched:active),.ui-preview-press > .ui-card[data-linked] {
-    border-color:var(--text); background:var(--card,var(--surface))
-}
+.ui-card[data-linked=true] {position:relative; isolation:isolate}
 .ui-card .ui-stretched {color:inherit; max-inline-size:100%}
-.ui-card .ui-stretched::after {border-radius:0}
+.ui-card .ui-stretched::after {content:""; position:absolute; inset:0; z-index:1}
+.ui-card[data-linked=true] :is(button,input,summary,select,textarea,a:not(.ui-stretched)),.ui-card-action {position:relative; z-index:2}
+.ui-card-action {margin-inline-start:auto}
+.ui-card:is(:hover,:focus-within),.ui-preview-hover > .ui-card {border-color:var(--card-edge-hover)}
+.ui-card:has(.ui-stretched:active),.ui-preview-press > .ui-card {border-color:var(--text)}
 .ui-preview-focus > .ui-card .ui-stretched {
     outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)
 }
@@ -280,22 +265,20 @@ pub(crate) const CSS: &str = r#"
 .ui-card > footer {display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2)}
 .ui-card > footer > * {max-inline-size:100%}
 .ui-card-head .ui-data-heading,.ui-empty .ui-data-heading {
-    font:400 1.875rem/1.05 var(--font-display,ui-monospace); letter-spacing:normal
+    font:var(--type-subhead); letter-spacing:var(--tracking-subhead); line-height:1.05
 }
 .ui-card[data-compact=true] > .ui-card-head > .ui-data-heading,.ui-empty[data-compact=true] > .ui-data-heading {
     font-size:1.5rem
 }
-.ui-card-head,.ui-data-toolbar,.ui-chart-head,.ui-chart-legend,.ui-data-paging,.ui-stat-change {
-    display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)
-}
-:where(.ui-card-head,.ui-data-toolbar,.ui-chart-head,.ui-chart-legend,.ui-data-paging,.ui-stat-change) > * {max-inline-size:100%}
+.ui-card-head {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)}
+.ui-card-head > * {max-inline-size:100%}
 .ui-data-heading {margin:0; font:var(--type-subhead); letter-spacing:var(--tracking-subhead)}
-.ui-data-caption,.ui-stat-change,.ui-sample-axis,.ui-chart-readout,.ui-data-table thead,.ui-data-paging,.ui-samples thead {
-    color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); font-variant-numeric:tabular-nums
+.ui-data-caption {
+    color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; font-variant-numeric:tabular-nums
 }
 .ui-status-pill,.ui-badge {
     display:inline-flex; align-items:center; gap:var(--space-1h); max-inline-size:100%; inline-size:fit-content;
-    font:400 .875rem/1.25 var(--font-pixel,ui-monospace); text-transform:uppercase;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
     background:var(--raised); color:var(--text); border:var(--stroke-hairline) solid var(--border);
     padding:var(--space-half) var(--space-1h); min-block-size:var(--space-5);
     overflow-wrap:anywhere; vertical-align:middle
@@ -386,6 +369,7 @@ mod tests {
         assert_eq!(html.matches("scope=\"row\"").count(), 25);
         assert!(html.contains("1–25 of 27"));
         assert!(html.contains("aria-busy=\"true\""));
+        assert!(html.contains("role=\"status\">Loading rows…"));
         assert_eq!(html.matches("class=\"ui-skeleton\"").count(), 5);
         assert_eq!(
             html.matches("class=\"ui-skeleton\" aria-hidden=\"true\"")

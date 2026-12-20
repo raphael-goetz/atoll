@@ -1,12 +1,13 @@
 # Studio navigation
 
-Use one `AppShell` inside `UiRoot`. Keep it mounted between routes. Pass the committed URL as `route`, the page name as `title`, and only the destinations and commands the operator may read. Keep permissions and write confirmation in the operation owner.
+Mount one `AppShell` inside [the UI root](foundation.md). A host serving the stylesheet separately can put `class="ui"` on the application root. Keep the shell mounted between routes. Pass the committed URL as `route`, the page name as `title`, and only the destinations and commands the operator may read. Keep permissions and write confirmation in the operation owner.
 
 The shell puts a skip link first. Its target is the single page heading. The header spans the workspace and sidebar, so the centered links stay put when the rail changes width. A second line keeps the current location, environment and connection visible. On phones the network replaces the breadcrumb trail in this line. The sheet includes parent pages.
 
 ## Header and sidebar
 
-- `TopBar` takes an optional `wordmark` element. The default pairs the island with the Studio name. Keep the mark compact and provide accessible text. The main action opens command search. Ctrl+K and Command+K also open it outside modal dialogs.
+- `TopBar` takes an optional `wordmark` element. The default pairs a 32px `IslandMark` with a 16px `AtollWordmark`. Both are decorative and share the accessible text “Atoll Studio”. The main action opens command search. Ctrl+K and Command+K also open it outside modal dialogs.
+- Keep network and group names, accordion titles, completed steps and view choices short. Their buttons show one line. If space runs out, the label keeps its full accessible text and the button provides a native tooltip.
 - The unscrolled bar uses a translucent canvas. Scrolling the main pane switches it to an opaque band. When using the bar alone, update `scrolled` from the scroll owner.
 - Supply `groups` to share one directory between Explore and the mobile sheet. Set `descriptions` to a map from destination URL to short, localized descriptions. Standard glyphs have fallback copy. Other links fall back to their group name. The optional settings link also appears in the directory.
 - `tools` replaces the default Copilot and Activity actions. The slot moves into the mobile sheet while it is open. Keep durable state in the owner. A standalone bar without `groups` delegates mobile navigation to the existing `on_menu` callback. Pass `external_menu_open` for its expanded state and `sidebar_id` for the desktop toggle's target.

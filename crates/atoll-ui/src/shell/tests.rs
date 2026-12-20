@@ -56,7 +56,8 @@ fn shell_links_and_disclosures_share_committed_scope() {
     for marker in [
         "Island workshop",
         "Preview terrain",
-        "Tidepool",
+        "title=\"Tidepool\"",
+        "class=\"ui-nav-label\">Tidepool</span>",
         "Preview",
         "Connected",
         "aria-label=\"Primary\"",
@@ -86,6 +87,8 @@ fn open_sheet_retains_directory_and_tools_once() {
     });
     assert_controls(&html);
     assert!(html.contains("data-scrolled=\"true\""));
+    assert_eq!(html.matches("class=\"ui-wordmark\"").count(), 1);
+    assert_eq!(html.matches(">Atoll Studio</span>").count(), 1);
     assert!(html.contains("aria-haspopup=\"dialog\" aria-expanded=\"true\""));
     assert!(html.contains("aria-modal=\"true\""));
     assert_eq!(html.matches("Tools slot").count(), 1);

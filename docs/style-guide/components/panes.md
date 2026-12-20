@@ -13,7 +13,7 @@ A frame takes a display `title`, optional accessible `label`, optional `actions`
 
 ## Console and logs
 
-Keep the target, environment and connection visible above the terminal. Use a near-black terminal in both themes, with monospace text, muted times and square severity tags. Pair every state with text. The command prompt and navigation sit outside the scrolling transcript.
+Keep the target, environment and connection visible above the terminal. The transcript uses the dark palette in both themes, with monospace text, muted times and square severity tags. This keeps the fixed chat colors readable. The scroll region’s focus ring follows the surrounding theme. The command prompt and navigation sit outside the scrolling transcript.
 
 Both viewers follow the latest output by default. Upward scrolling, starting a selection, searching or choosing Pause freezes a snapshot. The log region announces additions politely while following and switches off when paused. The pending count sits outside that region. Announce count reads it on request. Jump to latest and Follow resume explicitly and clear the search. State, severity, source and time filters survive the jump. An initial query or `start_paused` opens a frozen view.
 

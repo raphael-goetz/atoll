@@ -242,7 +242,7 @@ fn MenuButton(
                             opening.set((!open).then(Opening::default));
                         }
                     },
-                    span { class: "ui-btn-text", "{label}" }
+                    span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
                     Icon { glyph: if context { Glyph::More } else { Glyph::ChevronDown } }
                 }
             }
@@ -436,7 +436,7 @@ fn MenuLevel(
                                 } else if let Some(icon) = item.icon {
                                     Icon { glyph: icon }
                                 }
-                                span { class: "ui-menu-label", "{item.label}" }
+                                span { class: "ui-menu-label", title: "{item.label}", "{item.label}" }
                                 if let Some(shortcut) = &item.shortcut { kbd { "{shortcut}" } }
                                 if let Some(checked) = checked {
                                     span { class: "ui-menu-check", aria_hidden: "true",
@@ -468,18 +468,18 @@ pub(super) const CSS: &str = r#"
 .ui .ui-menu-item {
   display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; text-align:start;
   inline-size:100%; min-block-size:max(var(--size-md),var(--ui-target)); padding:var(--space-1h) var(--space-2);
-  font:400 1rem/1.25 var(--font-pixel,ui-monospace); text-transform:uppercase;
-  color:var(--text); background:transparent; border-radius:0;
-  border-inline-start:var(--stroke-strong,2px) solid transparent; scroll-margin-block:var(--space-1)
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  color:var(--text); background:transparent; border-radius:var(--radius-control);
+  border-inline-start:var(--stroke-strong) solid transparent; scroll-margin-block:var(--space-1)
 }
-.ui-menu-label { flex:1 1 5rem }
+.ui-menu-label { flex:1 1 5rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ui .ui-menu-item kbd {
-  font:400 1rem/1.125 var(--font-pixel,ui-monospace); background:var(--canvas); border:1px solid var(--edge);
-  color:inherit; border-radius:0; text-transform:uppercase; overflow-wrap:anywhere; max-inline-size:100%
+  font:var(--type-label); letter-spacing:var(--tracking-label); background:var(--canvas); border:var(--stroke-hairline) solid var(--edge);
+  color:inherit; border-radius:var(--radius-sm); text-transform:uppercase; white-space:normal; overflow-wrap:anywhere; max-inline-size:100%
 }
-.ui-menu-check { display:grid; place-items:center; border:1px solid var(--edge); inline-size:18px; block-size:18px }
+.ui-menu-check { display:grid; place-items:center; border:var(--stroke-hairline) solid var(--edge); inline-size:18px; block-size:18px }
 .ui .ui-menu-item[aria-checked=true] .ui-menu-check { background:var(--action); color:var(--on-action); border-color:var(--action-edge) }
-.ui .ui-menu-item[aria-disabled=true] { color:var(--muted); cursor:default }
+.ui .ui-menu-item[aria-disabled=true] { color:var(--muted); background:var(--canvas); border-color:var(--border); cursor:default }
 .ui .ui-menu-item:not([aria-disabled=true]):hover,
 .ui-force-hover .ui-menu-root > .ui-menu-panel > .ui-menu-entry:first-child > .ui-menu-item {
   background:var(--raised); border-inline-start-color:var(--card-edge-hover,var(--text))
@@ -488,9 +488,8 @@ pub(super) const CSS: &str = r#"
 .ui-force-active .ui-menu-root > .ui-menu-panel > .ui-menu-entry:first-child > .ui-menu-item {
   background:var(--selected); border-inline-start-color:currentColor
 }
-.ui .ui-menu-item:focus-visible,
 .ui-force-focus .ui-menu-root > .ui-menu-panel > .ui-menu-entry:first-child > .ui-menu-item {
-  outline:2px solid var(--focus); outline-offset:2px
+  outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)
 }
 .gallery .ui-menu-panel { overflow:visible }
 "#;
@@ -536,6 +535,8 @@ mod tests {
             "aria-checked=\"false\"",
             "aria-disabled=\"true\"",
             "aria-keyshortcuts=\"F2\"",
+            "class=\"ui-btn-text\" title=\"Tools\"",
+            "class=\"ui-menu-label\" title=\"Show grid\"",
             "<kbd>F2</kbd>",
             "class=\"ui-floating ui-menu-panel\"",
             "class=\"ui-icon\"",

@@ -31,15 +31,19 @@ The owner handles `TableIntent` and supplies the next selection through
 row actions separate from navigation and selection. Hold incoming records
 outside the current list until the owner handles `ShowNewRows`.
 
-Use `ReadState::Loading` for the first fetch, `Stale` with a last-confirmed time
-for an interruption and `Failed` for an unavailable result. The table offers
+Use `ReadState::Loading` for the first fetch. A status message stays outside the
+busy table while five placeholder rows reserve space. Sorting is disabled until
+the fetch completes. Use `Stale` with a last-confirmed time for an interruption
+and `Failed` for an unavailable result. The table offers
 **Retry** on failure and **Clear filters** for a filtered empty result. Pass
 `empty` to provide a first-use action.
 
 The sticky header uses uppercase pixel labels. Alternating canvas bands and
-hairlines separate records. IDs and quantities use the mono face and tabular
-figures. Keep the named scroll region focusable so a wide table can scroll
-without widening the page.
+hairlines separate records. Row selectors use the same native checkboxes and
+radio styling as [form controls](controls.md). The hit area is 32px or 44px on
+coarse pointers. IDs and quantities use the mono face and tabular figures.
+Keep the named scroll region focusable so a wide table can scroll without
+widening the page.
 
 ## Chart and Sparkline
 

@@ -70,7 +70,7 @@ fn Preview() -> Element {
     rsx! {
         div { class: "gallery-preview",
             header {
-                div { class: "ui-row", IslandMark { size: 32 } AtollWordmark { size: 16 } }
+                StudioBrand {}
                 nav { aria_label: "Preview size and theme",
                     for (mode, icon) in [("dark", Glyph::Moon), ("light", Glyph::Sun)] {
                         div { class: "gallery-modes",
@@ -168,17 +168,28 @@ struct Family(&'static str, &'static str, Glyph, fn() -> Element);
 
 const FAMILIES: &[Family] = &[
     Family("foundation", "Foundations", Glyph::Sun, FoundationGallery),
-    Family("data", "Data and status", Glyph::Overview, DataGallery),
     Family("controls", "Controls", Glyph::Settings, ControlsGallery),
+    Family(
+        "display",
+        "Display and feedback",
+        Glyph::Activity,
+        DisplayGallery,
+    ),
+    Family("data", "Tables and charts", Glyph::Overview, DataGallery),
     Family("navigation", "Navigation", Glyph::Menu, NavigationExamples),
-    Family("dialogs", "Dialogs and drawers", Glyph::Chat, Dialogs),
-    Family("feedback", "Feedback", Glyph::Activity, Feedback),
+    Family(
+        "overlays",
+        "Overlays and toasts",
+        Glyph::Chat,
+        OverlayExamples,
+    ),
     Family(
         "operations",
         "Code, console and live logs",
         Glyph::Terminal,
         PanesGallery,
     ),
+    Family("sections", "Page sections", Glyph::Map, SectionsGallery),
     Family("icons", "Icon set", Glyph::Box, IconGallery),
 ];
 
@@ -211,43 +222,6 @@ fn Catalog() -> Element {
                     nav { aria_label:"Gallery sections",
                         for Family(id, title, _, _) in FAMILIES {
                             a { href:"#{id}", "{title}" }
-                section { class:"ui-stack", id:"data",
-                    h2 { "Data and status" }
-                    DataGallery {}
-                }
-                section { class:"ui-stack", id:"display", h2 { "Display and feedback" } DisplayGallery {} }
-                section { class:"ui-stack", id:"controls", h2 { "Controls" } ControlsGallery {} }
-                section { class:"ui-stack", id:"navigation",
-                    h2 { "Navigation" }
-                    NavigationGallery {}
-                    div { class:"ui-row",
-                        ThemeToggle {theme:Theme::Dark, on_change: |_| {}}
-                        ThemeToggle {theme:Theme::Light, on_change: |_| {}}
-                    }
-                    for connection in [Connection::Reconnecting {last_updated:"08:41 UTC".into()}, Connection::Offline {last_updated:"08:41 UTC".into()}] {
-                        TopBar { scope: scope(), connection, current: "Lobby", ancestors: vec![link("Servers","#groups-title",Glyph::Servers)],
-                            collapsed:true, on_collapse: |_| {}, on_menu: |_| {}, on_search: |_| {}, on_action: |_| {} }
-                    }
-                    div { class: "ui-row gallery-rail",
-                        div { class: "ui-permanent",
-                            Sidebar { id: "rail", groups: groups(), current: "#navigation", on_follow: |_| {} }
-                        }
-                        p { class: "ui-caption", "Collapsed navigation · 64 px" }
-                    }
-                    div { class: "gallery-pair",
-                        CommandPalette { id:"palette", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
-                        CommandPalette { id:"empty-palette", initial_query:"Cove", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
-                    }
-                }
-                section { class:"ui-stack", id:"dialogs", h2 { "Dialogs and drawers" } Dialogs {} }
-                OverlaysGallery {}
-                section { class:"ui-stack", id:"feedback", h2 { "Feedback" } Feedback {} }
-                section { class:"ui-stack", id:"operations", h2 { "Code, console and live logs" } PanesGallery {} }
-                section { class:"ui-stack", id:"icons", h2 { "Icon set" }
-                    div { class:"ui-row", IslandMark {size:16} IslandMark {size:24} IslandMark {} }
-                    div { class:"gallery-icons",
-                        for glyph in Glyph::ALL {
-                            div { class:"ui-caption", Icon { glyph:*glyph, size:24 } "{glyph:?}" }
                         }
                     }
                 }
@@ -258,7 +232,6 @@ fn Catalog() -> Element {
                     }
                 }
                 a { href:"#ui-page-title", class:"ui-row", Icon { glyph:Glyph::ArrowUp } "Back to top" }
-                SectionsGallery {}
                 p { class:"ui-caption", "Static examples with fictional data. Application actions are inactive." }
             }
         }
@@ -275,8 +248,8 @@ fn FoundationGallery() -> Element {
                 p { "Explore a network of islands, from the first lobby to a live game." }
                 code { "lobby-04 / 20.0 TPS" }
                 div { class:"ui-row",
-                    for tone in ["neutral", "red", "blue", "yellow", "green", "pink", "amber"] {
-                        span { class:"ui-eyebrow", color:"var(--on-tag-{tone})", background:"var(--tag-{tone})", "{tone}" }
+                    for tone in [TagTone::Neutral, TagTone::Red, TagTone::Blue, TagTone::Yellow, TagTone::Green, TagTone::Pink, TagTone::Amber] {
+                        Tag { tone, label: "{tone:?}" }
                     }
                 }
             }
@@ -329,6 +302,8 @@ fn IconGallery() -> Element {
 #[component]
 fn NavigationExamples() -> Element {
     rsx! {
+        NavigationGallery {}
+        h3 { "Connection states" }
         for connection in [Connection::Reconnecting {last_updated:"08:41 UTC".into()}, Connection::Offline {last_updated:"08:41 UTC".into()}] {
             TopBar { scope: scope(), connection, current: "Lobby", ancestors: vec![link("Servers","#groups-title",Glyph::Servers)],
                 collapsed:true, on_collapse: |_| {}, on_menu: |_| {}, on_search: |_| {}, on_action: |_| {} }
@@ -339,10 +314,22 @@ fn NavigationExamples() -> Element {
             }
             p { class: "ui-caption", "Collapsed navigation · 64 px" }
         }
+    }
+}
+
+#[component]
+fn OverlayExamples() -> Element {
+    rsx! {
+        OverlaysGallery {}
+        h3 { "Search results and empty search" }
         div { class: "gallery-pair",
             CommandPalette { id:"palette", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
             CommandPalette { id:"empty-palette", initial_query:"Cove", commands: commands(), on_select: |_| {}, on_dismiss: |_| {} }
         }
+        h3 { id: "dialogs", "Review states and drawers" }
+        Dialogs {}
+        h3 { id: "feedback", "Notification queues" }
+        Feedback {}
     }
 }
 
@@ -465,7 +452,7 @@ const GALLERY_CSS: &str = r##"
    the shell so measuring the viewport cannot influence its layout. */
 #viewport { display:none }
 #viewport:target { display:block; position:fixed; inset:auto auto var(--space-2) var(--space-2);
-  z-index:var(--layer-toast); padding:var(--space-2); border:1px solid var(--edge);
+  z-index:var(--layer-toast); padding:var(--space-2); border:var(--stroke-hairline) solid var(--edge);
   border-radius:var(--radius-control); color:var(--text); background:var(--surface); pointer-events:none }
 #viewport::after { content:"outside the 320px and 390px checks" }
 @media (width:320px) { #viewport::after { content:"320px" } }
@@ -475,11 +462,12 @@ const GALLERY_CSS: &str = r##"
 }
 .gallery-preview { height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr) }
 .gallery-preview > header,.gallery-preview nav,.gallery-modes,.gallery-switch { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) }
-.gallery-preview > header { padding:var(--space-3) var(--space-6); justify-content:space-between; border-bottom:1px solid var(--border) }
+.gallery-preview > header { padding:var(--space-3) var(--space-6); justify-content:space-between; border-bottom:var(--stroke-hairline) solid var(--border) }
 .gallery-preview nav { gap:var(--space-6) }
 .gallery-modes > span { margin-inline-end:var(--space-1) }
-.gallery-preview nav a,.gallery-switch a { text-decoration:none; font:var(--type-label); text-transform:uppercase;
-  justify-content:center; padding-inline:var(--space-3); color:var(--text); border:1px solid var(--border); background:var(--raised) }
+.gallery-preview nav a,.gallery-switch a { text-decoration:none; font:var(--type-label); letter-spacing:var(--tracking-label);
+  text-transform:uppercase; white-space:nowrap; justify-content:center; padding-inline:var(--space-3);
+  color:var(--text); border:var(--stroke-hairline) solid var(--border); background:var(--raised) }
 .gallery-preview nav a:hover,.gallery-switch a:hover { border-color:var(--edge-strong) }
 .gallery-preview .ui-mark { color:var(--tag-yellow) }
 .gallery-preview [id^=desktop] iframe { min-width:100% }
@@ -499,15 +487,14 @@ html[data-theme=light] .gallery-switch a[href="light.html"],
 .gallery-index { display:none }
 .gallery-index nav { display:grid; gap:var(--space-1) }
 .gallery-foundation,.gallery-themes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:var(--space-4) }
-.gallery-foundation > div,.gallery-themes > div { background:var(--card); padding:var(--space-6); border:1px solid var(--card-edge); align-items:start }
-.gallery-foundation .ui-eyebrow { padding:var(--space-1) var(--space-2) }
+.gallery-foundation > div,.gallery-themes > div { background:var(--card); padding:var(--space-6); border:var(--stroke-hairline) solid var(--card-edge); align-items:start }
 .gallery-foundation code { color:var(--muted) }
 .gallery-themes { grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr)) }
 .gallery-themes .ui-theme-picker { margin:0 }
 .gallery-themes > div { background:var(--canvas-band) }
 .gallery .ui-main > section { min-inline-size:0; scroll-margin-block-start:calc(var(--layout-bar) + var(--space-4)) }
-.gallery .ui-main > section + section { margin-block-start:var(--space-8); border-block-start:1px solid var(--border); padding-block-start:var(--space-8) }
-.gallery .ui-main > section:target > h2 { text-decoration:underline var(--accent) 2px; text-underline-offset:var(--space-1) }
+.gallery .ui-main > section + section { margin-block-start:var(--space-8); border-block-start:var(--stroke-hairline) solid var(--border); padding-block-start:var(--space-8) }
+.gallery .ui-main > section:target > h2 { text-decoration:underline var(--accent) var(--stroke-strong); text-underline-offset:var(--space-1) }
 .gallery .ui-main .ui-bar { position:static }
 .gallery .gallery-rail .ui-permanent { display:block; position:static; inline-size:var(--layout-rail); block-size:auto }
 .gallery-pair,.gallery-drawers,.gallery-icons { display:grid; inline-size:100%; gap:var(--space-4); grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr)); align-items:start }
@@ -587,6 +574,11 @@ mod tests {
         let mut ids = BTreeSet::new();
         for id in attributes(&html, "id") {
             assert!(ids.insert(id), "duplicate ID {id}");
+        }
+        for href in attributes(&html, "href") {
+            if let Some(id) = href.strip_prefix('#') {
+                assert!(ids.contains(id), "missing gallery destination {href}");
+            }
         }
         for key in [
             "for",

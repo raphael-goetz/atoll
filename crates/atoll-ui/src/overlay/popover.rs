@@ -42,7 +42,7 @@ pub fn Popover(
                 id: trigger, r#type: "button", class: "ui-btn", "data-size": "md", "data-variant": "neutral",
                 aria_haspopup: "dialog", aria_expanded: "{open}", aria_controls: open.then(|| format!("{id}-panel")),
                 disabled, onclick: move |_| if !disabled { expanded.set(!open); },
-                span { class: "ui-btn-text", "{label}" }
+                span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
                 Icon { glyph: if open { Glyph::ChevronUp } else { Glyph::ChevronDown } }
             }
             if open {

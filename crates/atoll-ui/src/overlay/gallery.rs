@@ -72,8 +72,7 @@ pub fn OverlaysGallery() -> Element {
         target: "Lobby".into(),
     };
     rsx! {
-        section { class: "ui-stack ui-overlay-samples", id: "overlays",
-            h2 { "Overlays" }
+        div { class: "ui-stack ui-overlay-samples",
             h3 { "Confirmations and forms" }
             div { class: "gallery-pair",
                 div { class: "ui-force-focus",

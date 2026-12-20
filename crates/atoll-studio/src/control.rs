@@ -577,8 +577,8 @@ fn GroupTable(rows: Vec<Row>) -> Element {
                     caption { class: "ui-sr-only", "Running and desired servers by group, with instance lifecycle counts" }
                     thead { tr {
                         th { scope: "col", "Group" }
-                        th { scope: "col", "Running / desired" }
-                        th { scope: "col", "Players" }
+                        th { scope: "col", "data-numeric": "true", "Running / desired" }
+                        th { scope: "col", "data-numeric": "true", "Players" }
                         th { scope: "col", class: "studio-group-phases", "Instance states" }
                     } }
                     tbody {
@@ -592,8 +592,8 @@ fn GroupTable(rows: Vec<Row>) -> Element {
                                         {phases(&row.counts)}
                                     }
                                 }
-                                td { "{row.counts.running} / {row.desired}" }
-                                td { {players(row.counts.instances.iter())} }
+                                td { "data-numeric": "true", "{row.counts.running} / {row.desired}" }
+                                td { "data-numeric": "true", {players(row.counts.instances.iter())} }
                                 td { class: "studio-group-phases", {phases(&row.counts)} }
                             }
                         }

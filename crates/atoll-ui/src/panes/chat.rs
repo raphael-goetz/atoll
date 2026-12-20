@@ -183,17 +183,25 @@ mod tests {
                 ((value + 0.055) / 1.055).powf(2.4)
             }
         };
-        for ink in PALETTE {
-            let prefix = format!("--chat-{}: #", ink.token);
-            let hex = css.split_once(&prefix).unwrap().1;
-            let white = f64::from(ink.white) / 100.0;
+        let luminance = |palette: &str, name: &str, white: f64| {
+            let prefix = format!("--{name}: #");
+            let hex = palette.split_once(&prefix).unwrap().1;
             let channel = |start: usize| {
                 let byte = u8::from_str_radix(&hex[start..start + 2], 16).unwrap();
                 linear((f64::from(byte) * (1.0 - white) + 255.0 * white).round())
             };
-            let luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
-            for background in [0x0a, 0x26] {
-                let ratio = (luminance + 0.05) / (linear(f64::from(background)) + 0.05);
+            0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+        };
+        let dark = css.split_once("[data-theme=\"dark\"] {").unwrap().1;
+        let backgrounds = ["canvas", "raised"].map(|name| luminance(dark, name, 0.0));
+        for ink in PALETTE {
+            let text = luminance(
+                css,
+                &format!("chat-{}", ink.token),
+                f64::from(ink.white) / 100.0,
+            );
+            for background in backgrounds {
+                let ratio = (text + 0.05) / (background + 0.05);
                 assert!(ratio >= 4.5, "{} has contrast {ratio}", ink.token);
             }
         }

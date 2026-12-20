@@ -26,10 +26,10 @@ pub fn Stepper(
                         li { key: "{index}", aria_current: (index == current).then_some("step"),
                             if index < current {
                                 if let Some(revisit) = on_revisit {
-                                    button { r#type: "button", class: "ui-step", disabled,
+                                    button { r#type: "button", class: "ui-step", disabled, title: step.clone(),
                                         onclick: move |_| revisit.call(index),
                                         Icon { glyph: Glyph::Check }
-                                        span { span { class: "ui-sr-only", "Revisit completed step, " } "{step}" }
+                                        span { class: "ui-nav-label", span { class: "ui-sr-only", "Revisit completed step, " } "{step}" }
                                     }
                                 } else {
                                     span { class: "ui-step",
@@ -93,6 +93,7 @@ pub fn Timeline(
         section { class: "ui-timeline", aria_label: label, "data-stacked": "{stacked}",
             if let ReadState::Loading = &events {
                 p { role: "status", "Loading events…" }
+                div { aria_busy: "true", crate::Skeleton {} }
             } else if let ReadState::Failed { message } = &events {
                 div { class: "ui-row",
                     p { role: "alert", "{message}" }
@@ -147,8 +148,8 @@ pub(crate) const CSS: &str = r#"
 .ui-stepper ol { gap: var(--space-2); grid-template-columns: repeat(auto-fit,minmax(min(100%,11rem),1fr)) }
 .ui-step { display: flex; align-items: center; gap: var(--space-3); inline-size: 100%; block-size: 100%;
   min-block-size: var(--size-lg); padding: var(--space-2) var(--space-3); text-align: start;
-  background: var(--canvas-band,var(--surface)); border: 1px solid var(--border); border-radius: 0;
-  color: var(--muted); font: var(--type-body); letter-spacing: var(--tracking-body) }
+  background: var(--canvas-band); border: var(--stroke-hairline) solid var(--border);
+  color: var(--muted); font: var(--type-body); letter-spacing: var(--tracking-body); text-transform: none }
 .ui-step-index,.ui-step .ui-icon { inline-size: var(--space-5); flex: none; text-align: center }
 .ui-step-index { font-family: var(--font-mono,monospace) }
 .ui-stepper [aria-current=step] .ui-step { background: var(--action); color: var(--on-action); border-color: var(--action-edge) }
@@ -161,28 +162,28 @@ pub(crate) const CSS: &str = r#"
 @container steps (width < 560px) {
   .ui-stepper ol { grid-template-columns: minmax(0,1fr) }
   .ui-stepper ol:has([aria-current]) li:not([aria-current],:has(button)),.ui-step-index { display: none }
-  .ui-step-position { display: block; font: 400 1rem/1.3 var(--font-pixel,ui-monospace); text-transform: uppercase }
+  .ui-step-position { display: block; font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
 }
 .ui-timeline { container: events / inline-size }
 .ui-timeline-list { --timeline-inset: var(--space-8); position: relative; align-items: start;
   padding-inline-start: var(--timeline-inset); gap: var(--space-6); grid-template-columns: minmax(0,1fr) }
 .ui-timeline > p + .ui-timeline-list { margin-block-start: var(--space-4) }
 .ui-timeline-list::before { content: ""; position: absolute; inset-block: var(--space-3) 0;
-  inset-inline-start: var(--space-2); border-inline-start: 1px solid var(--edge) }
-.ui-timeline-card { position: relative; background: var(--card,var(--surface)); border: 1px solid var(--card-edge,var(--border));
+  inset-inline-start: var(--space-2); border-inline-start: var(--stroke-hairline) solid var(--edge) }
+.ui-timeline-card { position: relative; background: var(--card); border: var(--stroke-hairline) solid var(--card-edge);
   transition: border-color var(--motion-base) var(--ease-standard) }
 .ui-timeline-card:is(:hover,:focus-within),.ui-preview-hover .ui-timeline-card { border-color: var(--card-edge-hover,var(--text)) }
 .ui-timeline-card::before { content: ""; position: absolute; inset-block-start: var(--space-3);
-  inset-inline-start: calc(var(--space-1) - var(--timeline-inset) - 1px);
+  inset-inline-start: calc(var(--space-1) - var(--timeline-inset) - var(--stroke-hairline));
   inline-size: var(--space-2); block-size: var(--space-2); background: var(--text); outline: var(--space-1) solid var(--canvas) }
 .ui-timeline-heading,.ui-timeline-detail { padding: var(--space-6); gap: var(--space-3) }
-.ui-timeline-heading { display: flex; align-items: center; flex-wrap: wrap; border-block-end: 1px solid var(--border) }
+.ui-timeline-heading { display: flex; align-items: center; flex-wrap: wrap; border-block-end: var(--stroke-hairline) solid var(--border) }
 .ui-timeline-heading > div { flex: 1 1 8rem }
 .ui-timeline-icon { display: grid; place-items: center; inline-size: var(--space-12); min-block-size: var(--space-12);
   background: var(--raised); font-family: var(--font-mono,monospace) }
 .ui-timeline-heading h3 { font: 400 1.75rem/1.05 var(--font-display,sans-serif); letter-spacing: normal }
-.ui-timeline-stamp { border: 1px solid var(--border); padding: var(--space-half) var(--space-2);
-  font: 400 1rem/1.25 var(--font-pixel,ui-monospace); text-transform: uppercase }
+.ui-timeline-stamp { border: var(--stroke-hairline) solid var(--border); padding: var(--space-half) var(--space-2);
+  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
 .ui-timeline-detail { display: grid; justify-items: start; grid-template-columns: minmax(0,1fr) }
 .ui-timeline-card p { color: var(--muted) }
 @container events (width >= 768px) {
@@ -190,15 +191,15 @@ pub(crate) const CSS: &str = r#"
     padding-inline-start: 0; gap: var(--space-10) calc(2 * var(--timeline-inset)) }
   .ui-timeline[data-stacked=false] .ui-timeline-list::before { inset-inline-start: 50% }
   .ui-timeline[data-stacked=false] .ui-timeline-card:nth-child(odd)::before {
-    inset-inline-start: calc(100% + var(--timeline-inset) - var(--space-1) + 1px) }
+    inset-inline-start: calc(100% + var(--timeline-inset) - var(--space-1) + var(--stroke-hairline)) }
   .ui-timeline[data-stacked=false] .ui-timeline-card:nth-child(even)::before { display: none }
 }
 @container events (width < 480px) {
   .ui-timeline-heading,.ui-timeline-detail { padding: var(--space-4) }
 }
 @media (forced-colors: active) {
-  .ui-stepper [aria-current=step] .ui-step { border: 2px solid Highlight }
-  .ui-timeline-card::before { border: 2px solid CanvasText }
+  .ui-stepper [aria-current=step] .ui-step { border: var(--stroke-strong) solid Highlight }
+  .ui-timeline-card::before { border: var(--stroke-strong) solid CanvasText }
 }
 "#;
 
@@ -271,6 +272,16 @@ pub(crate) fn ProgressGallery() -> Element {
 mod tests {
     use super::*;
     use dioxus::ssr::render_element;
+
+    #[test]
+    fn loading_history_announces_progress_outside_the_busy_placeholder() {
+        let html = render_element(rsx! {
+            Timeline { label: "Events", events: ReadState::Loading }
+        });
+        let (status, placeholder) = html.split_once("aria-busy=\"true\"").unwrap();
+        assert!(status.contains("role=\"status\">Loading events…"));
+        assert!(placeholder.contains("class=\"ui-skeleton\" aria-hidden=\"true\""));
+    }
 
     #[test]
     fn only_completed_steps_can_be_revisited() {

@@ -407,8 +407,8 @@ pub(crate) const CSS: &str = r#"
  --toast-stripe: var(--tag-neutral,var(--edge)); --toast-icon: var(--text);
  display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; gap: var(--space-3);
  padding: var(--space-3); background: var(--card,var(--surface)); color: var(--text);
- border: var(--stroke-strong,2px) solid var(--card-edge,var(--border)); border-radius: 0;
- border-inline-start: var(--space-1) solid var(--toast-stripe); touch-action: pan-y pinch-zoom;
+ border: var(--stroke-strong) solid var(--card-edge); border-radius: var(--radius-panel);
+ border-inline-start-color: var(--toast-stripe); touch-action: pan-y pinch-zoom;
  transition: border-color var(--motion-base) var(--ease-standard);
  animation: ui-notice-in var(--motion-base) var(--ease-standard) }
 .ui-toast[data-tone=success] { --toast-stripe: var(--tag-green,var(--success)); --toast-icon: var(--success) }
@@ -418,8 +418,8 @@ pub(crate) const CSS: &str = r#"
 .ui-toast:is(:hover,:focus-within,.ui-toast-hover *) {
  border-block-color: var(--card-edge-hover,var(--edge)); border-inline-end-color: var(--card-edge-hover,var(--edge)) }
 .ui-toast > svg { margin-block-start: var(--space-1); color: var(--toast-icon) }
-.ui-toast strong { display: block; font: 400 1.5rem/1.1 var(--font-display,ui-monospace); letter-spacing: normal }
-.ui-toast p { margin-block-start: var(--space-1); color: var(--muted); font: var(--type-body) }
+.ui-toast strong { display: block; font: var(--type-subhead); letter-spacing: var(--tracking-subhead) }
+.ui-toast p { margin-block-start: var(--space-1); color: var(--muted); font: var(--type-body); letter-spacing: var(--tracking-body) }
 .ui-toast .ui-btn:not([data-square]) { margin-block-start: var(--space-2) }
 .ui-toast-focus .ui-toast > .ui-btn { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
 .ui-toast-active .ui-toast > .ui-btn { background: var(--selected); color: var(--accent) }
@@ -569,6 +569,6 @@ mod tests {
         assert!(html.contains("Retry"));
         assert!(!html.contains("Notice 4"));
         assert!(CSS.contains("var(--tag-red,"));
-        assert!(CSS.contains("border-radius: 0"));
+        assert!(CSS.contains("border-radius: var(--radius-panel)"));
     }
 }

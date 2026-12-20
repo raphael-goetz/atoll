@@ -1,12 +1,15 @@
 use super::*;
+use crate::AtollWordmark;
 
+/// The compact island and wordmark pair used in the shell and sign-in header.
+/// The two decorative drawings share one accessible name.
 #[component]
-pub(super) fn Wordmark() -> Element {
+pub fn StudioBrand() -> Element {
     rsx! {
         div { class: "ui-brand",
             IslandMark {}
-            span { class: "ui-nav-name", "Atoll" }
-            span { class: "ui-sr-only", " Studio" }
+            AtollWordmark { size: 16, decorative: true }
+            span { class: "ui-sr-only", "Atoll Studio" }
         }
     }
 }
@@ -141,9 +144,10 @@ fn focus_edge(_id: String, _key: Key) {
 #[component]
 fn NetworkButton(name: String, on_press: EventHandler<()>) -> Element {
     rsx! {
-        button { class: "ui-network", r#type: "button", aria_label: "Switch network, {name}",
+        button { class: "ui-network", r#type: "button", aria_label: "Switch network, {name}", title: name.clone(),
             aria_haspopup: "dialog", onclick: move |_| on_press.call(()),
-            "{name}" Icon { glyph: Glyph::ChevronDown }
+            span { class: "ui-nav-label", "{name}" }
+            Icon { glyph: Glyph::ChevronDown }
         }
     }
 }
@@ -183,7 +187,7 @@ pub fn TopBar(
     let tools = tools.unwrap_or_else(|| rsx! {
         Actions { connected, on_action: move |action| { mobile.set(false); on_action.call(action); } }
     });
-    let wordmark = wordmark.unwrap_or_else(|| rsx! { Wordmark {} });
+    let wordmark = wordmark.unwrap_or_else(|| rsx! { StudioBrand {} });
     let id = id.unwrap_or_else(|| format!("ui-bar-{}", dioxus::core::current_scope_id().0));
     let managed = groups.is_some();
     let mut groups = groups.unwrap_or_default();

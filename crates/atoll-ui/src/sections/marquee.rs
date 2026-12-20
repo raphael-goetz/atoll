@@ -69,8 +69,8 @@ pub(super) const CSS: &str = r#"
 .ui-marquee-label { display:flex; inline-size:fit-content; max-inline-size:100%;
   min-block-size:var(--ui-target); gap:var(--space-2); align-items:center; cursor:pointer;
   margin:0 0 var(--space-2) auto; color:var(--muted);
-  font:400 1rem/1.3 var(--font-pixel,ui-monospace); text-transform:uppercase }
-.ui-marquee-label span { display:grid; border:1px solid currentColor; flex:none }
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase }
+.ui-marquee-label span { display:grid; border:var(--stroke-hairline) solid currentColor; flex:none }
 .ui-marquee-pause:not(:checked) + .ui-marquee-label svg { visibility:hidden }
 .ui-marquee-label:hover,.ui-preview-hover .ui-marquee-label { color:var(--text) }
 .ui-marquee-label:active,.ui-preview-press .ui-marquee-label { background:var(--raised) }
@@ -82,7 +82,7 @@ pub(super) const CSS: &str = r#"
   :where(.ui-marquee-pause:not(:checked)) ~ .ui-marquee-frame {
     display:flex; flex-direction:var(--marquee-axis); overflow:clip }
   :where(.ui-marquee:not(:hover,:focus-within) .ui-marquee-pause:not(:checked)) ~ .ui-marquee-frame {
-    mask-image:linear-gradient(var(--marquee-mask),transparent,#000 12%,#000 88%,transparent) }
+    mask-image:linear-gradient(var(--marquee-mask),transparent,currentColor 12%,currentColor 88%,transparent) }
   :where(.ui-marquee-pause:not(:checked)) ~ .ui-marquee-frame .ui-marquee-set {
     display:flex; flex:none; flex-wrap:nowrap; justify-content:space-around;
     min-inline-size:100%; padding-inline-end:var(--marquee-gap);
@@ -105,16 +105,16 @@ pub(super) const CSS: &str = r#"
   .ui-marquee-pause,.ui-marquee-label { display:none }
 }
 .ui-testimonial { inline-size:min(100%,24rem); padding:var(--space-6); color:var(--text);
-  background:var(--card,var(--raised)); border:1px solid var(--card-edge,var(--border)) }
+  background:var(--card); border:var(--stroke-hairline) solid var(--card-edge) }
 .ui-marquee .ui-testimonial { inline-size:min(100cqi,24rem) }
-.ui-testimonial:hover,.ui-preview-hover .ui-testimonial { border-color:var(--card-edge-hover,var(--edge)) }
+.ui-testimonial:hover,.ui-preview-hover .ui-testimonial { border-color:var(--card-edge-hover) }
 .ui-testimonial figcaption { display:flex; align-items:center; gap:var(--space-4); flex-wrap:wrap }
 .ui-testimonial figcaption div { flex:1 1 8rem }
 .ui-testimonial img { image-rendering:pixelated; object-fit:cover; flex:none }
-.ui-testimonial-name { display:block; font:400 1.875rem/1 var(--font-display,ui-monospace) }
+.ui-testimonial-name { display:block; font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
 .ui-testimonial-role { display:block; margin-block-start:var(--space-1); text-transform:uppercase;
-  color:var(--muted); font:400 1rem/1.3 var(--font-pixel,ui-monospace) }
-.ui-testimonial blockquote { margin:var(--space-5) 0 0; font:400 1.125rem/1.55 var(--font-body,system-ui) }
+  color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption) }
+.ui-testimonial blockquote { margin:var(--space-5) 0 0; font:var(--type-body); font-size:1.125rem; letter-spacing:var(--tracking-body) }
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -228,10 +228,9 @@ fn reveal_offset(start: f64, length: f64, available: i32) -> i32 {
 pub(crate) const CSS: &str = r#"
 .ui-pane {
   min-inline-size:0; color:var(--text); background:var(--card,var(--surface));
-  border:1px solid var(--card-edge,var(--border)); border-radius:0;
+  border:var(--stroke-hairline) solid var(--card-edge); border-radius:var(--radius-panel);
   font-variant-numeric:tabular-nums; container:ui-pane / inline-size;
 }
-.ui-pane :is(.ui-btn,input,textarea,select),.ui-code-block .ui-btn { border-radius:0 }
 .ui-pane:fullscreen {
   display:flex; flex-direction:column; inline-size:100%; block-size:100%; overflow:auto; border:0;
 }
@@ -243,24 +242,25 @@ pub(crate) const CSS: &str = r#"
 .ui-pane-bar,.ui-pane-foot {
   min-block-size:var(--layout-toolbar); padding:var(--space-1h) var(--space-3);
 }
-.ui-pane-bar { border-block-end:1px solid var(--card-edge,var(--border)) }
+.ui-pane-bar { border-block-end:var(--stroke-hairline) solid var(--card-edge,var(--border)) }
 .ui-pane-filters { background:var(--surface); padding-block:var(--space-3) }
-.ui-pane-foot { border-block-start:1px solid var(--border); min-block-size:var(--size-md) }
-.ui-pane-bar > *, .ui-pane-foot > *, .ui-pane-tools > * { max-inline-size:100%; overflow-wrap:anywhere }
+.ui-pane-foot { border-block-start:var(--stroke-hairline) solid var(--border); min-block-size:var(--size-md) }
+.ui-pane-bar > *, .ui-pane-foot > *, .ui-pane-tools > * { max-inline-size:100% }
 .ui-pane-bar h3 {
   font:400 1.75rem/1 var(--font-display,ui-monospace); letter-spacing:normal;
   margin:0; margin-inline-end:auto;
 }
-.ui-pane-meta { color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption) }
+.ui-pane-meta { color:var(--muted); font:var(--type-body); letter-spacing:var(--tracking-body) }
+.ui-pane-tools .ui-pane-meta:not(.ui-copy-status) { font:var(--type-code); letter-spacing:var(--tracking-code) }
 .ui-copy-status:empty { position:absolute }
 .ui-pane-bar > .ui-field { flex-flow:row wrap; align-items:center }
 .ui-pane-field { display:flex; align-items:center; gap:var(--space-1h); flex-wrap:wrap }
 .ui-pane-field,.ui-pane-filters .ui-field label,.ui-log-level {
-  font:400 1rem/1.125 var(--font-pixel,ui-monospace); letter-spacing:normal; text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
 }
 .ui-pane-field :is(input,textarea) {
-  color:var(--text); background:var(--canvas); border:1px solid var(--edge);
-  border-radius:0; min-inline-size:var(--ui-target); max-inline-size:100%; text-transform:none;
+  color:var(--text); background:var(--canvas); border:var(--stroke-hairline) solid var(--edge);
+  min-inline-size:var(--ui-target); max-inline-size:100%; text-transform:none;
   min-block-size:var(--ui-target); padding-inline:var(--space-3);
   font:var(--type-body); letter-spacing:var(--tracking-body);
 }
@@ -274,14 +274,16 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-pane-body {
   background:var(--canvas); min-block-size:200px; max-block-size:max(200px,45dvh);
-  overflow:auto; padding:var(--space-3); border-radius:0; overscroll-behavior:contain;
+  overflow:auto; padding:var(--space-3); overscroll-behavior:contain;
 }
 .ui-pane pre { margin:0 }
 .ui-pane [data-wrap=false] :is(.ui-plain,.ui-line,.ui-log-message),
 .ui-pane [data-wrap=false] .ui-pane-code { white-space:pre; overflow-wrap:normal }
 .ui-pane [data-wrap=true] :is(.ui-plain,.ui-line,.ui-log-message,.ui-pane-code) { white-space:pre-wrap; overflow-wrap:anywhere }
 .ui-pane mark { background:var(--selected); color:var(--accent); text-decoration:underline }
-.ui-pane [data-match=true] { background:var(--raised); outline:2px solid var(--focus); outline-offset:-2px }
+.ui-pane [data-match=true] {
+  background:var(--raised); outline:var(--stroke-hairline) solid var(--edge); outline-offset:calc(-1 * var(--stroke-hairline));
+}
 .ui-pane .ui-code-gutter { position:absolute; inset-inline-start:0; inline-size:var(--space-12); text-align:end; user-select:none; color:var(--muted) }
 .ui-line { display:block; min-block-size:1lh; position:relative; padding-inline-start:var(--layout-bar) }
 .ui-line[data-active=true] { background:var(--raised) }
@@ -300,16 +302,15 @@ pub(crate) const CSS: &str = r#"
   color:transparent; caret-color:var(--text);
 }
 .ui-code-error { text-decoration:underline wavy var(--danger); text-decoration-skip-ink:none }
-.ui-terminal {
-  --term-text:#fafafa; --term-muted:#a1a1a1; --term-highlight:#262626;
-  color-scheme:dark; color:var(--term-text); background:#0a0a0a; user-select:text;
-}
+/* Keep the scroll region's focus ring on the surrounding palette. The
+   transcript inside uses the dark palette for its fixed chat inks. */
+.ui-terminal { background:var(--chat-black); user-select:text }
 .ui-terminal[aria-live=polite] { overflow-anchor:none }
+.ui-terminal-content { color:var(--text); background:var(--canvas) }
 .ui-terminal pre { color:inherit }
-.ui-terminal time,.ui-log-source { color:var(--term-muted) }
-.ui-terminal [data-match=true] { background:var(--term-highlight); outline-color:var(--term-muted) }
+.ui-terminal time,.ui-log-source { color:var(--muted) }
 .ui-terminal mark,.ui-terminal ::selection {
-  background:var(--tag-yellow,#ffda44); color:var(--on-tag-yellow,#0a0a0a)
+  background:var(--tag-yellow); color:var(--on-tag-yellow)
 }
 .ui-pane-jump { justify-content:flex-end; background:var(--canvas-band,var(--surface)) }
 .ui-pane-jump .ui-pane-meta { margin-inline-end:auto }
@@ -322,19 +323,19 @@ pub(crate) const CSS: &str = r#"
   display:grid; grid-template-columns: max(96px,10ch) max(88px,11ch) max(144px,16ch) minmax(0,1fr);
   align-items:baseline; gap:var(--space-2); overflow-wrap:anywhere; padding-block:var(--space-half);
 }
-.ui-log-gap { color:var(--chat-gold); border-block:1px dashed var(--term-muted); margin-block:var(--space-2) }
+.ui-log-gap { color:var(--chat-gold); border-block:var(--stroke-hairline) dashed var(--muted); margin-block:var(--space-2) }
 .ui-log-level {
   display:inline-flex; align-items:center; gap:var(--space-1); justify-self:start;
-  padding:1px var(--space-1h); border-radius:0;
-  color:var(--on-tag-neutral,#fafafa); background:var(--tag-neutral,#383838);
+  padding:var(--space-half) var(--space-1h);
+  color:var(--on-tag-neutral); background:var(--tag-neutral);
 }
 .ui-log-level:is([data-level=Info],[data-level=Running]) {
-  color:var(--on-tag-blue,#080808); background:var(--tag-blue,#5ca5ff);
+  color:var(--on-tag-blue); background:var(--tag-blue);
 }
-.ui-log-level[data-level=Warning] { color:var(--on-tag-yellow,#080808); background:var(--tag-yellow,#ffda44) }
-.ui-log-level[data-level=Completed] { color:var(--on-tag-green,#080808); background:var(--tag-green,#37dc92) }
+.ui-log-level[data-level=Warning] { color:var(--on-tag-yellow); background:var(--tag-yellow) }
+.ui-log-level[data-level=Completed] { color:var(--on-tag-green); background:var(--tag-green) }
 .ui-log-level:is([data-level=Error],[data-level=Failed]) {
-  color:var(--on-tag-red,#080808); background:var(--tag-red,#ff616a);
+  color:var(--on-tag-red); background:var(--tag-red);
 }
 @container ui-pane (width < 768px) {
   .ui-pane-filters > .ui-field,.ui-pane-field:not(.ui-console-prompt) { flex:1 1 100% }
@@ -351,7 +352,7 @@ pub(crate) const CSS: &str = r#"
   .ui-code-editor:has(textarea:focus-visible) { outline-color:Highlight }
   .ui-code-editor pre { visibility:hidden }
   .ui-code-editor textarea { color:CanvasText; caret-color:CanvasText }
-  .ui-pane [data-match=true] { border-inline-start:2px solid Highlight }
+  .ui-pane [data-match=true] { border-inline-start:var(--stroke-strong) solid Highlight }
 }
 "#;
 
@@ -480,10 +481,15 @@ mod rendered {
             assert!(log.contains("tabindex=\"0\"") && log.contains("aria-live=\"polite\""));
             assert!(log.contains("aria-relevant=\"additions\""));
         }
+        assert_eq!(
+            html.matches("class=\"ui-terminal-content\" data-theme=\"dark\"")
+                .count(),
+            2
+        );
         assert!(html.contains("role=\"toolbar\" aria-label=\"Console controls\""));
         assert!(html.contains("role=\"toolbar\" aria-label=\"Log controls\""));
         assert!(html.contains("Copy history") && html.contains("Copy page"));
-        assert_eq!(html.matches("Full screen").count(), 2);
+        assert_eq!(html.matches(">Full screen<").count(), 2);
         assert!(html.contains("data-level=\"Completed\"") && html.contains("--chat-green"));
         assert!(!html.contains("Jump to latest") && !html.contains('§'));
     }

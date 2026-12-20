@@ -61,7 +61,7 @@ fn project(root: &Value) -> Result<String> {
                 keys.symmetric_difference(&current)
             );
             // Only an explicit System preference should follow the OS.
-            css.push_str("\n@media (prefers-color-scheme: light) {\n  [data-theme=\"system\"],\n  :root:not([data-theme]):has(.ui-theme-picker[data-preference=\"system\"]) {\n");
+            css.push_str("\n@media (prefers-color-scheme: light) {\n  [data-theme=\"system\"] {\n");
             for property in properties.lines() {
                 writeln!(css, "  {property}")?;
             }
@@ -342,7 +342,7 @@ mod tests {
             .1;
         let (properties, rest) = light.split_once("}\n").context("end of light palette")?;
         let media = rest
-            .split_once("@media (prefers-color-scheme: light) {\n  [data-theme=\"system\"],\n  :root:not([data-theme]):has(.ui-theme-picker[data-preference=\"system\"]) {\n")
+            .split_once("@media (prefers-color-scheme: light) {\n  [data-theme=\"system\"] {\n")
             .context("automatic light palette")?
             .1;
         assert!(

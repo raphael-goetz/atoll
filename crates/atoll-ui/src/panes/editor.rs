@@ -365,32 +365,32 @@ pub(crate) const EDITOR_CSS: &str = r#"
 .ui-code-token[data-token=comment] { color:var(--muted) }
 .ui-code-state {
   display:inline-flex; align-items:center; gap:var(--space-1);
-  font:var(--type-caption); color:var(--muted);
+  font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; color:var(--muted);
 }
 .ui-code-state[data-unsaved=true] { color:var(--warning) }
 .ui-code-block {
   margin:0; inline-size:100%; min-inline-size:0; max-inline-size:100%; contain:inline-size;
-  background:var(--card,var(--surface)); color:var(--text); border-radius:0;
-  border:1px solid var(--card-edge,var(--border));
+  background:var(--card); color:var(--text); border-radius:var(--radius-panel);
+  border:var(--stroke-hairline) solid var(--card-edge,var(--border));
 }
 .ui-code-block figcaption,.ui-code-block [role=toolbar] {
   display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2);
 }
 .ui-code-block figcaption {
-  padding-inline:var(--space-3); border-block-end:1px solid var(--border);
+  padding-inline:var(--space-3); border-block-end:var(--stroke-hairline) solid var(--border);
   min-block-size:var(--layout-toolbar); justify-content:space-between;
 }
 .ui-code-block [role=toolbar] { padding-block:var(--space-1h); overflow-wrap:anywhere }
 .ui-code-language,.ui-code-tab {
-  font:400 1rem/1.25 var(--font-pixel,ui-monospace); text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
   overflow-wrap:anywhere;
 }
 .ui-code-language { color:var(--muted) }
 .ui-code-tab {
   align-self:stretch; display:flex; align-items:center; padding:var(--space-2);
-  border-block-end:2px solid var(--accent);
+  border-block-end:var(--stroke-strong) solid var(--accent);
 }
-.ui-code-tab[data-filename=true] { font:var(--type-code); text-transform:none }
+.ui-code-tab[data-filename=true] { font:var(--type-code); letter-spacing:var(--tracking-code); text-transform:none }
 .ui-code-scroll {
   margin:0; padding-block:var(--space-3); max-inline-size:100%; overflow-x:auto;
   overscroll-behavior-inline:contain; background:var(--canvas); tab-size:2;
@@ -402,7 +402,7 @@ pub(crate) const EDITOR_CSS: &str = r#"
 }
 .ui-code-row {
   display:block; position:relative; min-block-size:1lh;
-  padding-inline:var(--layout-bar) var(--space-3); border-inline-start:3px solid transparent;
+  padding-inline:var(--layout-bar) var(--space-3); border-inline-start:var(--stroke-strong) solid transparent;
 }
 .ui-code-row .ui-code-gutter {
   position:absolute; inset-inline-start:0; inline-size:var(--space-12); text-align:end;

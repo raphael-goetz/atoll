@@ -42,8 +42,8 @@ fn tags_have_stable_color_and_size_classes() {
             assert!(html.contains(&format!("ui-tag ui-tag-{color} ui-tag-{suffix}")));
             assert!(html.contains(">Maps</span>"));
         }
-        assert!(CSS.contains(&format!("var(--tag-{color},")));
-        assert!(CSS.contains(&format!("var(--on-tag-{color},")));
+        assert!(CSS.contains(&format!("var(--tag-{color})")));
+        assert!(CSS.contains(&format!("var(--on-tag-{color})")));
     }
 }
 

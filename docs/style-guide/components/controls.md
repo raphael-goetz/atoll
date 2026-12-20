@@ -7,7 +7,7 @@ Use the components exported by `atoll_ui`. The caller owns the draft, selection 
 | Intent | `ButtonVariant` | Treatment |
 | --- | --- | --- |
 | Main next step | `Primary` | Solid action fill and contrasting ink |
-| Alternative action | `Secondary` | Flat card fill and hairline border |
+| Alternative action | `Secondary` | Raised surface fill and hairline border |
 | Confirm a destructive change | `Destructive` | Red fill and an explicit verb such as “Delete map” |
 | Toolbar command | `Ghost` | Transparent at rest |
 | Inline action | `Link` | Underlined label |
@@ -16,6 +16,8 @@ Use the components exported by `atoll_ui`. The caller owns the draft, selection 
 `Neutral` remains the default and looks like `Secondary`. `Quiet` looks like `Ghost`. All variants accept `ControlSize::Small`, `Medium` (default) or `Large`. Use `full_width` for a single action across a narrow column. A square `icon_only` action requires an `icon` and a meaningful `label`. The label also appears on hover or keyboard focus. Escape dismisses the hint.
 
 Use `Button { label: "Create group", on_press: ... }` for a command. The default type is button. Set `submit: true` only for form submission. A button with `href` renders a real link in any variant. The visual `Link` variant alone leaves the element a button.
+
+Keep button labels on one line. Let a row of actions wrap between buttons. When a translated label exceeds the available width, the visible text ends with an ellipsis and the native tooltip and accessible name retain the full label. In a password field, the input gives the Show or Hide action its full width.
 
 The game button has a 2px translucent frame and a solid face with its own 2px light edge. Its label has a hard offset text shadow. Pressing moves the face down 6px by transferring the frame's bottom padding to the top. The outer target and adjacent controls stay put.
 

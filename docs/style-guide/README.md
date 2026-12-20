@@ -136,7 +136,15 @@ Use a 4px grid. The number in `--space-6` means six steps, or 24px. Use 2px for 
 | 768–1199px | 64px rail | 8 | 16px | 24px |
 | <768px | 288px drawer capped to viewport | 4 | 12px | 16px |
 
-Keep a 60px bar and cap regular workspaces at 1600px. Editors can use the full width. Fold an inspector into a drawer before the main view becomes unreadable. Let long tables and code scroll inside labeled regions. Stack layers in order from base (0), sticky (10), popover (20), scrim (30), dialog (40) to toast (50).
+Give the header's first row at least 60px. Let the bar grow to fit the scope, connection state and wrapped tools. Cap regular workspaces at 1600px. Editors can use the full width. Fold an inspector into a drawer before the main view becomes unreadable. Let long tables and code scroll inside labeled regions. Stack layers in order from base (0), sticky (10), popover (20), scrim (30), dialog (40) to toast (50).
+
+## Shared interaction states
+
+Use the [shared button](components/controls.md) for actions and button-style links. Keep its label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
+
+Use muted ink, canvas fill and a fine border for a disabled control. Preserve the label's opacity and explain why an action is unavailable. Use native `disabled` where possible. If a disabled action must remain discoverable by keyboard, set `aria-disabled` and block activation.
+
+Keep the current target focused during a write. Mark the action `aria-busy` and `aria-disabled`, reserve its space and expose a progress name. For a read, mark only the updating region busy. Keep the last confirmed value and timestamp visible while refreshing.
 
 Use `--motion-fast` (150ms) for hover and press, `--motion-base` (200ms) for small surfaces and `--motion-slow` (300ms) for a first reveal. Enter with `--ease-standard` and leave with `--ease-exit`. Limit a first reveal to a slight blur, fade and 4px shift. Offer pause for marquees. Never delay focus, telemetry or keyboard input. Reduced motion uses 0ms, disables transitions and animation, and shows the final state. Honor that preference in Rust render loops too.
 

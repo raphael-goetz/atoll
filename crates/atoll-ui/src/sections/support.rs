@@ -113,10 +113,10 @@ pub fn Footer(
 pub(super) const CSS: &str = r#"
 .ui-team-card {
   display:flex; flex-direction:column; align-items:center; gap:var(--space-2);
-  text-align:center; padding:var(--space-6); color:var(--text); background:var(--card,var(--raised));
-  border:1px solid var(--card-edge,var(--border));
+  text-align:center; padding:var(--space-6); color:var(--text); background:var(--card);
+  border:var(--stroke-hairline) solid var(--card-edge);
 }
-.ui-team-card:is(:hover,:focus-within,.ui-preview-hover *,.ui-preview-focus *) { border-color:var(--card-edge-hover,var(--edge)) }
+.ui-team-card:is(:hover,:focus-within,.ui-preview-hover *,.ui-preview-focus *) { border-color:var(--card-edge-hover) }
 @media (prefers-reduced-motion:no-preference) {
   .ui-team-card { transition:border-color var(--motion-base) var(--ease-standard) }
 }
@@ -124,32 +124,33 @@ pub(super) const CSS: &str = r#"
   inline-size:clamp(4rem,8vw,5rem); max-inline-size:100%; block-size:auto; aspect-ratio:1;
   object-fit:cover; image-rendering:pixelated; margin-block-end:var(--space-3);
 }
-.ui-team-name,.ui-footer-heading { margin:0; font:400 1.875rem/1 var(--font-display,ui-monospace); letter-spacing:normal }
-.ui-team-role { color:var(--muted); font:400 1rem/1.35 var(--font-pixel,ui-monospace); text-transform:uppercase }
+.ui-team-name,.ui-footer-heading { margin:0; font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+.ui-team-role { color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase }
 .ui-team-links { display:flex; flex-wrap:wrap; justify-content:center; gap:var(--space-3); margin-block-start:auto; padding-block-start:var(--space-2) }
 .ui-team-card > *,.ui-team-links > * { max-inline-size:100% }
 
-.ui-stats-band { padding-block:var(--space-12); background:var(--canvas-band,var(--surface)); color:var(--text) }
+.ui-stats-band { padding-block:var(--space-12); background:var(--canvas-band); color:var(--text) }
 .ui-stats-band dl {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));
   gap:var(--space-8) var(--space-4); text-align:center;
 }
 .ui-stats-band dl > div { display:grid; align-content:start; gap:var(--space-2) }
-.ui-stats-band dt { color:var(--muted); font:400 1rem/1.5 var(--font-body,system-ui) }
-.ui-stats-band dd { grid-row:1; font:400 clamp(2.5rem,5vw,3.75rem)/1 var(--font-display,ui-monospace); font-variant-numeric:tabular-nums }
+.ui-stats-band dt { color:var(--muted); font:var(--type-body); letter-spacing:var(--tracking-body) }
+.ui-stats-band dd { grid-row:1; font:var(--type-metric); font-size:clamp(2.5rem,5vw,3.75rem);
+  letter-spacing:var(--tracking-metric); font-variant-numeric:tabular-nums }
 
 .ui-logo-wall { display:flex; flex-wrap:wrap; gap:var(--space-6) var(--space-10); align-items:center; justify-content:center }
 .ui-logo-wall > * {
   display:inline-flex; align-items:center; justify-content:center; gap:var(--space-2);
-  max-inline-size:100%; font:400 1.75rem/1 var(--font-display,ui-monospace);
+  max-inline-size:100%; font:var(--type-subhead); letter-spacing:var(--tracking-subhead);
 }
 .ui-logo-wall img,.ui-footer-brand img { max-inline-size:100%; block-size:auto; image-rendering:pixelated }
 
 .ui-footer {
-  padding-block:var(--space-12); border-block-start:1px solid var(--border);
+  padding-block:var(--space-12); border-block-start:var(--stroke-hairline) solid var(--border);
   background-color:var(--canvas);
-  background-image:var(--glow-footer,radial-gradient(ellipse at 50% 130%,rgb(188 66 24 / .2),transparent 70%));
-  color:var(--text); font:400 1rem/1.5 var(--font-body,system-ui);
+  background-image:var(--glow-footer);
+  color:var(--text); font:var(--type-body); letter-spacing:var(--tracking-body);
 }
 .ui-footer-content { display:flex; flex-wrap:wrap; justify-content:space-between; gap:var(--space-10) }
 .ui-footer-brand { flex:0 1 20rem; display:grid; align-content:start; gap:var(--space-3) }
@@ -160,10 +161,10 @@ pub(super) const CSS: &str = r#"
 }
 .ui-footer-columns ul { list-style:none; margin:var(--space-2) 0 0; padding:0 }
 .ui-footer-columns a { max-inline-size:100%; min-block-size:max(var(--ui-target),var(--space-10)); text-decoration:none }
-.ui-footer-legal { margin-block-start:var(--space-12); padding-block-start:var(--space-6); border-block-start:1px solid var(--border) }
+.ui-footer-legal { margin-block-start:var(--space-12); padding-block-start:var(--space-6); border-block-start:var(--stroke-hairline) solid var(--border) }
 :is(.ui-footer,.ui-team-links,.ui-logo-wall) a:is(:hover,.ui-preview-hover *) { color:var(--text); text-decoration:underline }
-:is(.ui-footer,.ui-team-links,.ui-logo-wall) a:is(:focus-visible,.ui-preview-focus *) { outline:2px solid var(--focus); outline-offset:2px }
-:is(.ui-footer,.ui-team-links,.ui-logo-wall) a:is(:active,.ui-preview-press *) { color:var(--accent); text-decoration:underline; text-decoration-thickness:2px }
+:is(.ui-footer,.ui-team-links,.ui-logo-wall) a:is(.ui-preview-focus *) { outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
+:is(.ui-footer,.ui-team-links,.ui-logo-wall) a:is(:active,.ui-preview-press *) { color:var(--accent); text-decoration:underline; text-decoration-thickness:var(--stroke-strong) }
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

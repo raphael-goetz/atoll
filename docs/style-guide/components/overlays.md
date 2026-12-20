@@ -87,6 +87,6 @@ Actions always persist. The timer pauses during hover, keyboard focus and hidden
 
 ## Appearance and checks
 
-Use flat square panels, a 2 px card edge and a dark scrim. Display titles use `--font-display`. Menu labels, section labels and keycaps use `--font-pixel`. Keep descriptions in body text. Pair highlighted matches with an underline. Floating dialogs, drawers and sheets fill screens below 768 px. Reduced motion removes entry animations.
+Use flat square panels with `--stroke-strong` edges over `--scrim`. Dialog headings use `--type-metric`. Drawer, popover and toast titles use `--type-subhead`. Use the shared `Button` for dialog actions, including Cancel. Menu labels and keycaps use `--type-label`, and search groups use `--type-eyebrow`. Keep descriptions and command context in body text. Pair highlighted matches with an underline. Floating dialogs, drawers and sheets fill screens below 768 px. Reduced motion removes entry animations.
 
 Run `cargo xtask ui-gallery` and open `target/ui-gallery/index.html`. The catalog shows static open surfaces in normal flow. Check both themes at desktop, 320 px and 390 px, including long labels and 200% text sizing. In a running Studio view, verify initial focus, both Tab boundaries, nested Escape, return focus, backdrop drag, scroll lock, viewport flipping and paused toast dismissal. The static gallery alone cannot exercise browser events.

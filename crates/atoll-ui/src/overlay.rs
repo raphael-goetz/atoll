@@ -119,7 +119,7 @@ pub fn Modal(
             "ui-modal ui-modal-form",
             "input:enabled:not([type=hidden]),textarea:enabled,select:enabled",
         ),
-        ModalKind::Confirmation => ("ui-modal", "[data-cancel]:enabled"),
+        ModalKind::Confirmation => ("ui-modal", ".ui-panel-actions > button:first-child:enabled"),
     };
     let dismiss = move |_| {
         if !pending {
@@ -134,7 +134,7 @@ pub fn Modal(
             }
             div { class: "ui-panel-body", role: "region", aria_labelledby: "{id}-title", tabindex: "0", {children} }
             footer { class: "ui-panel-actions",
-                button { class: "ui-cancel", r#type: "button", "data-cancel": "", disabled: pending, onclick: move |_| dismiss(()), "Cancel" }
+                Button { label: "Cancel", disabled: pending, on_press: dismiss }
                 {actions}
             }
         }
@@ -326,34 +326,27 @@ pub(crate) const CSS: &str = r#"
 html:has(.ui dialog:modal),body:has(.ui dialog:modal) { overflow: hidden }
 .ui :where(.ui-modal,.ui-drawer,.ui-palette,.ui-floating) {
   color: var(--text); background: var(--card,var(--surface));
-  border: var(--stroke-strong,2px) solid var(--card-edge,var(--edge)); border-radius: 0;
+  border: var(--stroke-strong) solid var(--card-edge); border-radius: var(--radius-dialog);
   box-shadow: none; overscroll-behavior: contain; overflow-wrap: anywhere }
 .ui :where(.ui-modal,.ui-drawer,.ui-palette) {
   z-index: var(--layer-dialog); padding: var(--space-6); margin: auto;
   inline-size: min(480px, 100% - var(--space-8)); max-block-size: calc(100dvh - var(--space-8));
   overflow: auto; animation: ui-pop var(--motion-base) var(--ease-standard) }
-.ui dialog::backdrop { background: rgb(0 0 0 / 72%); animation: ui-pop var(--motion-base) var(--ease-standard) }
+.ui dialog::backdrop { background: var(--scrim); animation: ui-pop var(--motion-base) var(--ease-standard) }
 .ui dialog[open] { display: flex; flex-direction: column; gap: var(--space-5) }
 .ui .ui-modal-form,.ui .ui-palette { inline-size: min(var(--layout-palette), 100% - var(--space-8)) }
 .ui-panel-body { min-block-size: min(5rem,25dvh); overflow: auto; overscroll-behavior: contain;
   padding: var(--space-1); margin: calc(-1 * var(--space-1)) }
 .ui-panel-title,.ui-panel-actions { display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: var(--space-2) }
 .ui-panel-title { justify-content: space-between }
-.ui-panel-title h2 { flex: 1 1 0; font: 400 2.125rem/1.05 var(--font-display,ui-monospace);
-  letter-spacing: normal; text-wrap: balance }
+.ui-panel-title h2 { flex: 1 1 0; font: var(--type-metric); letter-spacing: var(--tracking-metric); text-wrap: balance }
 .ui-panel-actions { justify-content: flex-end }
-.ui-alert-description { color: var(--muted); font: var(--type-lead) }
-.ui-alert-dialog .ui-panel-actions { padding-block-start: var(--space-4); border-block-start: 1px solid var(--card-edge,var(--border)) }
-.ui-cancel,.ui-shell-action { min-block-size: max(var(--ui-target),var(--size-md)); padding-inline: calc(var(--space-3) + var(--space-half));
-  border: 1px solid var(--edge); border-radius: 0; background: var(--surface) }
-.ui .ui-cancel { font: 400 1rem/1.25 var(--font-pixel,ui-monospace); text-transform: uppercase; letter-spacing: normal }
+.ui-alert-description { color: var(--muted); font: var(--type-lead); letter-spacing: var(--tracking-lead) }
+.ui-alert-dialog .ui-panel-actions { padding-block-start: var(--space-4); border-block-start: var(--stroke-hairline) solid var(--card-edge) }
 .ui-overlay-samples .ui-force-focus .ui-panel-actions > button:first-child {
   outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
-.ui-overlay-samples .ui-force-hover .ui-cancel { background: var(--raised); border-color: var(--edge-strong,var(--text)) }
-.ui-overlay-samples .ui-force-active .ui-cancel { background: var(--selected) }
-.ui :is(.ui-cancel,.ui-shell-action):enabled:hover { background: var(--raised); border-color: var(--edge-strong,var(--text)) }
-.ui :is(.ui-cancel,.ui-shell-action):enabled:active { background: var(--selected) }
-.ui :is(.ui-cancel,.ui-shell-action):disabled { background: var(--canvas); border-color: var(--border); color: var(--muted) }
+.ui-overlay-samples .ui-force-hover .ui-panel-actions > button:first-child:enabled { border-color: var(--edge-strong) }
+.ui-overlay-samples .ui-force-active .ui-panel-actions > button:first-child:enabled { background: var(--selected) }
 .ui dialog.ui-drawer { --drawer-width: var(--layout-inspector); --drawer-x: var(--space-4); --drawer-y: 0px;
   inset: 0; margin: 0; margin-inline-start: auto; gap: 0; padding: 0;
   inline-size: min(100%, var(--drawer-width)); max-inline-size: 100%; block-size: 100dvh; max-block-size: 100dvh;
@@ -369,10 +362,10 @@ html:has(.ui dialog:modal),body:has(.ui dialog:modal) { overflow: hidden }
   block-size: fit-content; max-block-size: 80dvh; margin: auto 0 0 }
 .ui dialog.ui-sheet-top { margin: 0 0 auto; --drawer-y: calc(-1 * var(--space-4)) }
 .ui dialog.ui-drawer[data-docked=true] { position: static; block-size: 100%; animation: none }
-.ui-drawer .ui-panel-title h2,.ui-popover .ui-panel-title h2 { font-size: 1.75rem }
+.ui-drawer .ui-panel-title h2,.ui-popover .ui-panel-title h2 { font: var(--type-subhead); letter-spacing: var(--tracking-subhead) }
 .ui-drawer :is(.ui-panel-title,.ui-panel-actions) { padding: var(--space-2) var(--space-4);
-  min-block-size: var(--layout-bar); border-block-end: 1px solid var(--card-edge,var(--border)) }
-.ui-drawer .ui-panel-actions { border-block-start: 1px solid var(--card-edge,var(--border)); border-block-end: 0 }
+  min-block-size: var(--layout-bar); border-block-end: var(--stroke-hairline) solid var(--card-edge) }
+.ui-drawer .ui-panel-actions { border-block-start: var(--stroke-hairline) solid var(--card-edge); border-block-end: 0 }
 .ui-drawer .ui-panel-body { flex: 1 1 auto; padding: var(--space-4); margin: 0 }
 .ui-floating { position: fixed; top: 0; left: 0; z-index: var(--layer-popover); margin: 0;
   max-inline-size: calc(100vw - var(--space-4)); max-block-size: calc(100dvh - var(--space-4));
@@ -495,9 +488,10 @@ mod tests {
         for rule in [
             "html:has(.ui dialog:modal)",
             "dialog::backdrop",
-            "var(--stroke-strong,2px)",
-            "var(--font-display,",
-            "border-radius: 0",
+            "var(--stroke-strong)",
+            "var(--type-metric)",
+            "border-radius: var(--radius-dialog)",
+            "background: var(--scrim)",
             "block-size: 100dvh",
             "prefers-reduced-motion",
         ] {

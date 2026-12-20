@@ -3,6 +3,12 @@
 #[path = "../../crates/atoll-studio/src/style.rs"]
 mod style;
 
+// Exercise the exact allowlist used by directory hosting and embed-studio
+// without bringing the server runtime into the UI build.
+#[cfg(test)]
+#[path = "../../crates/atoll/src/assets.rs"]
+mod host_assets;
+
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -347,6 +353,7 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
         let mut count = 0;
         let mut fonts = BTreeSet::new();
         let mut stylesheet = String::new();
+        let served = host_assets::names(site.path())?;
         for entry in fs::read_dir(site.path())? {
             let path = entry?.path();
             if path.ends_with("index.html") {
@@ -359,7 +366,12 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
                 .and_then(|n| n.to_str())
                 .context("asset name")?;
             assert!(name.starts_with(&format!("studio-{digest}.")));
+            assert!(
+                served.iter().any(|asset| asset == name),
+                "host skips {name}"
+            );
             if name.ends_with(".woff2") {
+                assert_eq!(host_assets::content_type(name), Some("font/woff2"));
                 assert!(data.starts_with(b"wOF2"));
                 fonts.insert(name.to_owned());
                 continue;

@@ -24,6 +24,8 @@ Use `UiRoot { theme, children }` once. The default is `Theme::Dark`. It embeds t
 
 ## Marks and icons
 
+Use `StudioBrand {}` for the compact identity in the shell and sign-in header. It pairs a 32px island with a 16px wordmark and exposes a single “Atoll Studio” name.
+
 `IslandMark { size }` is decorative and defaults to 32px. Its 16 × 16 grid shows a palm, sun, shore and waves. Give a mark-only link its own accessible name. `AtollWordmark { size }` uses the height in pixels and a 36 × 8 grid. The default is 24px high. Its accessible name is “Atoll”. Set `decorative: true` only if nearby text or a named parent already supplies that name.
 
 | Height | Island width | Wordmark width |

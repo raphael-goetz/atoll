@@ -26,7 +26,8 @@
     .brand .ui-mark { color:var(--tag-yellow) }
     header { position:relative; isolation:isolate; overflow:hidden; background:var(--canvas-band) }
     header .landscape,header::after { position:absolute; inset:0; inline-size:100%; block-size:100%; z-index:-1 }
-    header::after { content:""; background:var(--overlay-hero),rgb(0 0 0 / 55%) }
+    header .landscape { filter:brightness(.36) }
+    header::after { content:""; background:var(--overlay-hero) }
     nav { padding-top:var(--space-8); justify-content:space-between; gap:var(--space-6) }
     nav > .row { gap:var(--space-8) }
     nav > .row a { display:inline-flex; align-items:center; color:var(--text); text-decoration:none }
@@ -35,8 +36,9 @@
     .hero p { color:var(--action); font:var(--type-lead); max-inline-size:24rem; text-wrap:balance }
     .hero .row { justify-content:center; gap:var(--space-4); margin-top:var(--space-1) }
     .action,.game,.tag,dt,.caption { font:var(--type-label); text-transform:uppercase; letter-spacing:var(--tracking-label) }
+    .action,.game { white-space:nowrap; flex-wrap:nowrap }
     .action { justify-content:center; min-block-size:48px; padding:var(--space-2) var(--space-5);
-      background:var(--action); color:var(--on-action); border:1px solid var(--action-edge); text-decoration:none }
+      background:var(--action); color:var(--on-action); border:var(--stroke-hairline) solid var(--action-edge); text-decoration:none }
     nav .action { min-block-size:var(--size-md); padding:var(--space-1) var(--space-3) }
     .action:hover { background:var(--action-hover) }
     .action:active { background:var(--action-pressed) }
@@ -56,14 +58,14 @@
     .pair,.panels { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-6); inline-size:100% }
     .pair { align-items:center; gap:var(--space-16) }
     .panels { margin-block:var(--space-4) }
-    .sample,.board { padding:var(--space-6); border:1px solid var(--card-edge); background:var(--card); color:var(--text) }
+    .sample,.board { padding:var(--space-6); border:var(--stroke-hairline) solid var(--card-edge); background:var(--card); color:var(--text) }
     .sample:hover { border-color:var(--card-edge-hover) }
     .sample .row:first-child { width:100%; justify-content:space-between }
     .sample .caption,.board dt { color:var(--muted) }
     .sample .status { background:var(--success-soft); color:var(--success); padding:4px 8px }
     .swatches { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); width:100% }
     .swatches div { text-align:center; font:var(--type-caption); text-transform:uppercase }
-    .swatches div::before { content:""; display:block; height:56px; margin-block-end:var(--space-2); background:var(--swatch); border:1px solid var(--border) }
+    .swatches div::before { content:""; display:block; height:56px; margin-block-end:var(--space-2); background:var(--swatch); border:var(--stroke-hairline) solid var(--border) }
     .board { display:grid; gap:var(--space-5) }
     .board dt { margin-block-end:var(--space-2) }
     .lead { font:var(--type-lead) }
@@ -71,7 +73,7 @@
     .scale { display:flex; align-items:end; gap:var(--space-3); flex-wrap:wrap }
     .scale code { display:grid; justify-items:center; gap:var(--space-2) }
     .scale code::before { content:""; inline-size:var(--space-5); block-size:var(--step); background:var(--tag-amber) }
-    .game { display:flex; align-items:end; color:white; text-decoration:none; border:var(--stroke-strong) solid var(--border);
+    .game { display:flex; align-items:end; color:var(--text); text-decoration:none; border:var(--stroke-strong) solid var(--border);
       background:var(--game-frame); padding-block-end:6px; min-block-size:54px }
     .game span { flex:1; text-align:center; padding:10px 24px; background:var(--game-accent);
       border:var(--stroke-strong) solid var(--game-face-edge); text-shadow:var(--shadow-pixel-text) }
@@ -99,7 +101,7 @@
       section { padding-block:var(--space-12) }
     }
     @media (pointer:coarse) { a,summary,nav .action { min-block-size:var(--size-lg) } }
-    @media (forced-colors:active) { .game span { text-shadow:none } .tag { border:1px solid CanvasText } }
+    @media (forced-colors:active) { .game span { text-shadow:none } .tag { border:var(--stroke-hairline) solid CanvasText } }
   </style>
 </head>
 <body>

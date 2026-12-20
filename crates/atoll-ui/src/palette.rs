@@ -237,34 +237,34 @@ pub(crate) const CSS: &str = r#"
 .ui dialog.ui-palette { gap: var(--space-3) }
 @media (width >= 768px) { .ui dialog.ui-palette { max-block-size: min(560px,80dvh) } }
 .ui-palette input { flex: none; min-block-size: var(--size-lg); padding: var(--space-2) var(--space-3);
-  background: var(--canvas); border: var(--stroke-strong,2px) solid var(--edge); border-radius: 0 }
+  background: var(--canvas); border: var(--stroke-hairline) solid var(--edge); border-radius: var(--radius-control) }
 .ui-palette input:hover,.ui-force-hover .ui-palette input { border-color: var(--edge-strong,var(--text)) }
 .ui-palette input:read-only { color: var(--muted); border-color: var(--border) }
 .ui-palette [role=alert] { color: var(--danger) }
 .ui-force-focus .ui-palette input { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
 .ui-palette [role=listbox] { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; min-block-size: var(--space-10) }
 .ui-palette [role=listbox]:empty { min-block-size: 0; flex: none }
-.ui-palette .ui-eyebrow { padding: var(--space-2) var(--space-3); font: 400 1rem/1.25 var(--font-pixel,ui-monospace);
-  letter-spacing: normal; color: var(--muted); text-transform: uppercase }
-.ui-palette [role=option] + .ui-eyebrow { margin-block-start: var(--space-2); border-block-start: 1px solid var(--card-edge,var(--border)) }
+.ui-palette .ui-eyebrow { padding: var(--space-2) var(--space-3) }
+.ui-palette [role=option] + .ui-eyebrow { margin-block-start: var(--space-2); border-block-start: var(--stroke-hairline) solid var(--card-edge) }
 .ui-palette [role=option] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); cursor: pointer;
   min-block-size: max(var(--ui-target),var(--space-10)); padding: var(--space-1) var(--space-3);
-  border: var(--stroke-strong,2px) solid transparent; border-radius: 0 }
+  border: var(--stroke-strong) solid transparent; border-radius: var(--radius-control) }
 .ui-palette [role=option]:hover,.ui-force-hover .ui-palette [role=option]:last-child {
   background: var(--raised); border-color: var(--card-edge-hover,var(--edge)) }
 .ui-palette [role=option][aria-selected=true] { background: var(--selected); border-inline-start-color: var(--focus); color: var(--text) }
-.ui-palette [role=option] strong { font: 600 0.9375rem/1.4 var(--font-body,system-ui) }
-.ui-palette [role=option] .ui-caption { margin-inline-end: auto; font: var(--type-body) }
+.ui-palette [role=option] strong { font: var(--type-body); font-weight: 600; letter-spacing: var(--tracking-body) }
+.ui-palette [role=option] .ui-caption { margin-inline-end: auto; font: var(--type-body); letter-spacing: var(--tracking-body); text-transform: none }
 .ui-palette [role=option][aria-selected=true] .ui-caption { color: inherit }
 .ui-palette mark { background: var(--tag-yellow,var(--action)); color: var(--on-tag-yellow,var(--on-action));
   text-decoration: underline; text-underline-offset: 0.1em }
 .ui-palette > .ui-row { justify-content: space-between }
 .ui-palette footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-block-size: var(--size-md);
-  padding-block-start: var(--space-3); border-block-start: 1px solid var(--card-edge,var(--border)); font: var(--type-body) }
+  padding-block-start: var(--space-3); border-block-start: var(--stroke-hairline) solid var(--card-edge);
+  font: var(--type-body); letter-spacing: var(--tracking-body); text-transform: none }
 .ui-palette footer > span { display: inline-flex; gap: var(--space-1h); align-items: center }
-.ui .ui-palette kbd,.ui-palette footer:not(:has(span)) { background: var(--canvas); color: var(--text); border-radius: 0;
-  border: 1px solid var(--edge); border-block-end-width: var(--stroke-strong,2px); padding: var(--space-half) var(--space-1h);
-  font: 400 1rem/1.25 var(--font-pixel,ui-monospace); letter-spacing: normal; text-transform: uppercase }
+.ui .ui-palette kbd,.ui-palette footer:not(:has(span)) { background: var(--canvas); color: var(--text); border-radius: var(--radius-sm);
+  border: var(--stroke-hairline) solid var(--edge); border-block-end-width: var(--stroke-strong); padding: var(--space-half) var(--space-1h);
+  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
 .ui-palette footer:not(:has(span)) { align-self: flex-start }
 "#;
 

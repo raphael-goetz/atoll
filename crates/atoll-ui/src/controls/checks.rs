@@ -153,7 +153,7 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-radio-choice:has(:disabled) { color:var(--muted); cursor:default }
 /* Keep the whole native input clickable, independently of the visible mark. */
-.ui-field input.ui-check {
+:is(.ui-field,.ui-row-selector) input.ui-check {
     --check-box:20px; --check-fill:var(--canvas); --check-edge:var(--edge); --check-ink:var(--text);
     appearance:none; display:inline-grid; place-items:center; flex:none;
     margin:0; padding:0; cursor:pointer; border:0; background:transparent;
@@ -163,17 +163,17 @@ pub(crate) const CSS: &str = r#"
 .ui-check::before, .ui-check::after { content:""; grid-area:1 / 1; pointer-events:none }
 .ui-check::before {
     inline-size:var(--check-box); block-size:var(--check-box); background:var(--check-fill);
-    border:var(--stroke-strong,2px) solid var(--check-edge);
+    border:var(--stroke-strong) solid var(--check-edge);
     transition:border-color var(--motion-base) var(--ease-standard);
 }
 .ui-check::after { background:var(--check-ink) }
 .ui-check:not([role=switch],:checked,[aria-checked=mixed])::after { display:none }
-.ui-field .ui-check:is(:checked,[aria-checked=mixed]) {
+:is(.ui-field,.ui-row-selector) .ui-check:is(:checked,[aria-checked=mixed]) {
     --check-fill:var(--action); --check-edge:var(--action-edge); --check-ink:var(--on-action);
 }
 .ui-check[type=checkbox]:not([role=switch]):checked::after {
     inline-size:12px; block-size:7px; background:transparent;
-    border:solid var(--check-ink); border-width:0 0 3px 3px; transform:translateY(-1px) rotate(-45deg);
+    border:solid var(--check-ink); border-width:0 0 var(--stroke-strong) var(--stroke-strong); transform:translateY(-1px) rotate(-45deg);
 }
 .ui-check[aria-checked=mixed]::after { inline-size:12px; block-size:4px }
 .ui-check[role=switch]::before { inline-size:var(--space-10); block-size:22px }
@@ -182,7 +182,7 @@ pub(crate) const CSS: &str = r#"
     transition:margin-inline var(--motion-base) var(--ease-standard);
 }
 .ui-check[role=switch]:checked::after { margin-inline:18px 0 }
-.ui-check[type=radio]::before, .ui-check[type=radio]::after { border-radius:50% }
+.ui-check[type=radio]::before, .ui-check[type=radio]::after { border-radius:var(--radius-pill) }
 .ui-check[type=radio]::after { inline-size:10px; block-size:10px }
 .ui-check:enabled:is(:hover,.ui-preview-hover *), .ui-radio-choice:hover .ui-check:enabled {
     --check-edge:var(--edge-strong,var(--text));
@@ -192,14 +192,14 @@ pub(crate) const CSS: &str = r#"
     outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset);
 }
 .ui-field input.ui-check[aria-invalid=true] { --check-edge:var(--danger) }
-.ui-field input.ui-check:disabled {
-    --check-fill:var(--canvas); --check-edge:var(--edge); --check-ink:var(--muted); cursor:default;
+:is(.ui-field,.ui-row-selector) input.ui-check:disabled {
+    --check-fill:var(--canvas); --check-edge:var(--border); --check-ink:var(--muted); cursor:default;
 }
 @media (forced-colors:active) {
-    .ui-field input.ui-check::before, .ui-field input.ui-check::after {
+    :is(.ui-field,.ui-row-selector) input.ui-check::before, :is(.ui-field,.ui-row-selector) input.ui-check::after {
         forced-color-adjust:none; --check-fill:Canvas; --check-ink:CanvasText; --check-edge:CanvasText;
     }
-    .ui-field input.ui-check:disabled::before, .ui-field input.ui-check:disabled::after {
+    :is(.ui-field,.ui-row-selector) input.ui-check:disabled::before, :is(.ui-field,.ui-row-selector) input.ui-check:disabled::after {
         --check-ink:GrayText; --check-edge:GrayText;
     }
 }

@@ -4,8 +4,8 @@
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, EmptyKind, EmptyState, Glyph, IslandMark, ReadState,
-    Skeleton, TextField, TextKind, WriteState,
+    Button, ButtonVariant, ControlSize, EmptyKind, EmptyState, Glyph, ReadState, Skeleton,
+    StudioBrand, TextField, TextKind, WriteState,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -218,7 +218,7 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
         main { class: "studio-entry",
             div { class: "studio-form ui-stack",
                 header { class: "ui-row",
-                    IslandMark { size: 36 } strong { "Atoll Studio" } Palette {}
+                    StudioBrand {} Palette {}
                 }
                 form { class: "ui-stack", method: "post", onsubmit: submit,
                     h1 { "Sign in" }
@@ -268,6 +268,8 @@ mod tests {
     #[test]
     fn entry_is_an_offline_setup_hint_and_a_single_login_form() {
         let html = dioxus::ssr::render_element(rsx! { LoginFixture {} });
+        assert_eq!(html.matches("class=\"ui-wordmark\"").count(), 1);
+        assert_eq!(html.matches(">Atoll Studio</span>").count(), 1);
         assert!(html.contains("atoll auth bootstrap"));
         assert!(html.contains("autocomplete=\"current-password\""));
         assert!(html.contains("type=\"submit\""));

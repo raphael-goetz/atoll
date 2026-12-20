@@ -182,6 +182,55 @@ fn styles_cover_both_input_modes_and_system_preferences() {
     }
 }
 
+#[test]
+fn component_families_share_label_focus_and_corner_tokens() {
+    let css = stylesheet();
+    let rules = css
+        .strip_prefix(include_str!("../../../design/tokens.css"))
+        .unwrap();
+    for (selector, declarations) in rules.split('}').filter_map(|s| s.rsplit_once('{')) {
+        let value = |name| {
+            declarations
+                .split(';')
+                .filter_map(|s| s.split_once(':'))
+                .find_map(|(key, value)| (key.trim() == name).then(|| value.trim()))
+        };
+        if value("text-transform") == Some("uppercase") {
+            assert!(
+                matches!(
+                    value("font"),
+                    Some("var(--type-label)" | "var(--type-caption)" | "var(--type-eyebrow)")
+                ),
+                "missing pixel label style in {selector}"
+            );
+        }
+        if value("outline").is_some_and(|s| s.contains("var(--focus)")) {
+            assert_eq!(
+                value("outline"),
+                Some("var(--stroke-focus) solid var(--focus)"),
+                "{selector}"
+            );
+            assert_eq!(
+                value("outline-offset"),
+                Some("var(--stroke-offset)"),
+                "{selector}"
+            );
+        }
+        if let Some(radius) = value("border-radius") {
+            assert!(
+                radius == "0" || radius.starts_with("var(--radius-"),
+                "unexpected {radius} in {selector}"
+            );
+            if radius == "var(--radius-pill)" {
+                assert!(
+                    selector.contains("[type=radio]") || selector.contains(".ui-avatar-status"),
+                    "{selector}"
+                );
+            }
+        }
+    }
+}
+
 // Look for a declaration on a particular selector, independent of formatting
 // or the order of other selectors in the same rule.
 fn assert_style(css: &str, selector: &str, property: &str, value: &str) {
@@ -189,13 +238,13 @@ fn assert_style(css: &str, selector: &str, property: &str, value: &str) {
         .split('}')
         .filter_map(|rule| rule.rsplit_once('{'))
         .any(|(head, body)| {
-            head.rsplit(['{', '/'])
-                .next()
-                .is_some_and(|group| group.split(',').any(|s| s.trim() == selector))
-                && body
-                    .split(';')
-                    .filter_map(|s| s.split_once(':'))
-                    .any(|(key, val)| key.trim() == property && val.trim() == value)
+            head.rsplit(['{', '/']).next().is_some_and(|group| {
+                // A functional selector such as :is() can contain commas.
+                group.trim() == selector || group.split(',').any(|s| s.trim() == selector)
+            }) && body
+                .split(';')
+                .filter_map(|s| s.split_once(':'))
+                .any(|(key, val)| key.trim() == property && val.trim() == value)
         });
     assert!(found, "missing {property} = {value} on {selector}");
 }
@@ -292,10 +341,21 @@ fn themed_native_controls_keep_their_full_keyboard_and_pointer_targets() {
             scheme,
         );
     }
+    assert_style(
+        &css,
+        ".ui-row-selector .ui-check",
+        "--control-height",
+        "var(--ui-target)",
+    );
     for axis in ["inline-size", "block-size"] {
-        assert_style(&css, ".ui-row-selector input", axis, "var(--ui-target)");
+        assert_style(
+            &css,
+            ":is(.ui-field,.ui-row-selector) input.ui-check",
+            axis,
+            "var(--control-height)",
+        );
     }
-    let ring = ".ui-row-selector input:focus-visible::before";
+    let ring = ".ui-check:enabled:is(:focus-visible,.ui-preview-focus *)";
     assert_style(
         &css,
         ring,
@@ -303,14 +363,19 @@ fn themed_native_controls_keep_their_full_keyboard_and_pointer_targets() {
         "var(--stroke-focus) solid var(--focus)",
     );
     assert_style(&css, ring, "outline-offset", "var(--stroke-offset)");
-    for kind in ["radio", "checkbox"] {
-        assert_style(
-            &css,
-            &format!(".ui-row-selector input[type={kind}]:checked::after"),
-            "content",
-            "\"\"",
-        );
-    }
+    assert_style(&css, ".ui-check::after", "content", "\"\"");
+    assert_style(
+        &css,
+        ".ui-check[type=radio]::after",
+        "border-radius",
+        "var(--radius-pill)",
+    );
+    assert_style(
+        &css,
+        ".ui-check[type=checkbox]:not([role=switch]):checked::after",
+        "border-width",
+        "0 0 var(--stroke-strong) var(--stroke-strong)",
+    );
 }
 
 #[test]

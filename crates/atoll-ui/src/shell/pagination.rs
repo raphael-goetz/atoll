@@ -94,15 +94,16 @@ pub(crate) const CSS: &str = r#"
 .ui-pagination ul { flex-wrap:wrap; padding:var(--space-1); margin:0; list-style:none }
 .ui-pagination li { flex:none }
 .ui-pagination a,.ui-page-gap { min-block-size:var(--page-size); min-inline-size:var(--page-size) }
-.ui-pagination a { padding-inline:var(--space-2); color:var(--text); border-radius:0; border:1px solid transparent;
-  text-decoration:none; text-transform:uppercase; font:400 1rem/1.25 var(--font-pixel,ui-monospace);
+.ui-pagination a { padding-inline:var(--space-2); color:var(--text); border:var(--stroke-hairline) solid transparent;
+  text-decoration:none; text-transform:uppercase; font:var(--type-label); letter-spacing:var(--tracking-label);
   font-variant-numeric:tabular-nums }
 .ui-pagination a[aria-current] { border-color:var(--edge); background:var(--raised); text-decoration:underline }
-.ui-pagination a[aria-disabled],.ui-page-gap { color:var(--muted) }
+.ui-page-gap { color:var(--muted) }
+.ui-pagination a[aria-disabled=true] { color:var(--muted); background:var(--canvas); border-color:var(--border) }
 .ui-pagination a[href]:hover,.ui-preview-hover .ui-page-next a {
   border-color:var(--edge-strong,var(--text)); background:var(--raised) }
 .ui-pagination a[href]:active,.ui-preview-press .ui-page-next a { background:var(--action); color:var(--on-action) }
-.ui-preview-focus .ui-page-next a { outline:2px solid var(--focus); outline-offset:2px }
+.ui-preview-focus .ui-page-next a { outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
 .ui-page-prev svg { scale:-1 1 }
 .ui-page-total { display:none }
 @container ui-pages (width < 40rem) { .ui-page-direction { display:none } }

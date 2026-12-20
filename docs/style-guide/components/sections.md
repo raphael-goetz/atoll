@@ -43,7 +43,7 @@ fn IslandGuide() -> Element {
             }
         }
         Footer {
-            brand: rsx! { div { class: "ui-row", IslandMark {} "Atoll" } },
+            brand: rsx! { div { class: "ui-row", IslandMark {} AtollWordmark {} } },
             columns: vec![FooterColumn {
                 heading: "Guides".into(),
                 links: vec![SectionLink::new("Host selection", "#setup")],
@@ -57,9 +57,10 @@ fn IslandGuide() -> Element {
 Give each section a stable fragment ID. A named `Section` takes the ID of
 its visible heading in `labelled_by`. Omit that prop for a purely visual
 group. `Hero` and `CtaBand` reserve the supplied ID and its `-title` suffix.
-Use trusted URLs in `SectionLink` and visible names that describe where they
-lead. Use a Studio `Button` in the section body for an operation or form
-submission.
+Use trusted URLs in `SectionLink` and short names that describe where they
+lead. Hero, feature row and closing actions use the [large button](controls.md)
+with an `href`, so their labels stay on one line. For an operation or form
+submission, place a `Button` with an action handler in the section body.
 
 ## Composition
 
@@ -67,7 +68,7 @@ submission.
 | --- | --- |
 | `Container` | Centers a column up to 64 rem wide with fluid side gutters. Use it alone on an existing background. |
 | `Section` | Adds a container, vertical padding and spacing between blocks. Alternate the default canvas with `band: true`. |
-| `SectionHeader` | Aligns to the start by default. Set `centered: true` for a short introduction. The optional eyebrow uses `SectionTone` with neutral, red, blue, yellow, green, pink or amber ink pairs. Spell out the category. |
+| `SectionHeader` | Aligns to the start by default. Set `centered: true` for a short introduction. The optional eyebrow renders a medium [`Tag`](display.md#short-labels). `SectionTone` is another name for `TagTone`. Spell out the category. |
 | `Hero` | Uses a full-width image or a decorative loop, a headline, a lead and up to two navigation links. On narrow screens the actions stack with the primary link first. |
 | `FeatureRow` | Pairs a 16∶9 illustration with a heading, copy and optional link. Adjacent rows alternate automatically. Set `media_first` to override the wide layout. Below 44 rem of available width, the image comes first. Use an empty `alt` for purely decorative art. |
 | `FeatureGrid` | Fits as many columns as the available width allows. Use `Feature` for a decorative icon and an explanation, or add `TeamCard` children. |
@@ -79,6 +80,11 @@ submission.
 | `Footer` | Mount after `main`. Supply a brand block, uniquely named `FooterColumn` groups and a legal line. Empty columns are omitted. |
 
 ## Motion and media
+
+`Hero` and `CtaBand` always use the dark palette over media. Both apply
+`--overlay-hero` and cap the brightness of the underlying artwork at 36%.
+Even a white frame at the transparent end of the gradient gives the heading
+and lead a contrast ratio of 6.41 to 1.
 
 For a silent clip pass `HeroMedia::Video { poster, src: Some(url) }`. Use
 `src: None` while the source is unavailable. The same still image sits behind

@@ -65,7 +65,7 @@ pub(super) fn Terminal(
                 }
                 previous_top.set(top);
             },
-            div { class: "ui-terminal-content", onresize: resize, {children} }
+            div { class: "ui-terminal-content", "data-theme": "dark", onresize: resize, {children} }
         }
         if paused {
             div { class: "ui-pane-foot ui-pane-jump",

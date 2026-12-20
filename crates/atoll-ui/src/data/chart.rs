@@ -608,15 +608,15 @@ pub(crate) use CSS as CHART_CSS;
 pub(crate) const CSS: &str = r#"
 .ui-stat,.ui-chart {
     display:grid; grid-template-columns:minmax(0,1fr); min-inline-size:0; max-inline-size:100%;
-    background:var(--surface); color:var(--text); border:1px solid var(--card-edge,var(--border));
-    border-radius:0; padding:var(--space-6); overflow-wrap:anywhere; gap:var(--space-4); align-content:start
+    background:var(--surface); color:var(--text); border:var(--stroke-hairline) solid var(--card-edge,var(--border));
+    border-radius:var(--radius-panel); padding:var(--space-6); overflow-wrap:anywhere; gap:var(--space-4); align-content:start
 }
 .ui-stat {gap:var(--space-2); min-block-size:120px; align-content:space-between; background:var(--canvas-band,var(--surface))}
 .ui-stat[data-linked=true] {
     position:relative; isolation:isolate; border-color:var(--card-edge,var(--edge));
     transition:border-color var(--motion-base) var(--ease-exit)
 }
-.ui-stat .ui-stretched::after {content:""; position:absolute; inset:0; z-index:1; border-radius:0}
+.ui-stat .ui-stretched::after {content:""; position:absolute; inset:0; z-index:1}
 .ui-stat:has(.ui-stretched:hover),.ui-data-hover .ui-stat[data-linked=true] {
     background:var(--canvas-band,var(--surface)); border-color:var(--card-edge-hover,var(--text));
     transition-timing-function:var(--ease-standard)
@@ -626,13 +626,13 @@ pub(crate) const CSS: &str = r#"
     outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)
 }
 .ui-stat h3,.ui-sample-axis,.ui-chart-data summary {
-    margin:0; color:var(--muted); font:400 1rem/1.3 var(--font-pixel,ui-monospace);
+    margin:0; color:var(--muted); font:var(--type-label);
     letter-spacing:var(--tracking-label); text-transform:uppercase; font-variant-numeric:tabular-nums
 }
 .ui-stat h3 a {color:var(--text)}
 .ui-stat-reading {display:flex; min-inline-size:0; align-items:center; justify-content:space-between; gap:var(--space-2)}
 .ui-stat-value,.ui-counter {
-    font:400 3rem/1 var(--font-display,ui-monospace); letter-spacing:normal;
+    font:var(--type-heading); line-height:1; letter-spacing:var(--tracking-heading);
     font-variant-numeric:tabular-nums; min-inline-size:0
 }
 .ui-stat > .ui-stat-value {font-size:2rem}
@@ -658,6 +658,8 @@ pub(crate) const CSS: &str = r#"
 @container ui-spark (width < 96px) {.ui-stat .ui-spark svg {display:none}}
 .ui-chart {margin:0; container:ui-chart / inline-size; font-variant-numeric:tabular-nums}
 .ui-chart-head {justify-content:space-between}
+/* Preserve the case of units and time zone identifiers. */
+.ui-chart-head .ui-data-caption {font:var(--type-body); letter-spacing:var(--tracking-body); text-transform:none}
 .ui-chart-legend {column-gap:var(--space-5)}
 .ui-chart-grid,.ui-chart-legend,.ui-chart-data,.ui-plot {
     min-inline-size:0; inline-size:100%; max-inline-size:100%
@@ -680,10 +682,10 @@ pub(crate) const CSS: &str = r#"
 .ui-spark .ui-trend {stroke-width:min(2,var(--chart-spark))}
 .ui-symbol {stroke:var(--mark); fill:var(--surface); stroke-width:2; stroke-linecap:square; stroke-linejoin:bevel}
 .ui-plot-bar {fill:var(--mark); shape-rendering:crispEdges}
-.ui-plot-zero {position:absolute; inline-size:100%; border-block-start:1px solid var(--edge)}
+.ui-plot-zero {position:absolute; inline-size:100%; border-block-start:var(--stroke-hairline) solid var(--edge)}
 .ui-plot-dot {position:absolute; width:10px; height:10px; transform:translate(-50%,-50%)}
 .ui-chart[data-kind=bar] .ui-plot-dot {background:var(--surface)}
-.ui-plot-guide {position:absolute; inline-size:100%; border-block-start:1px dashed var(--border)}
+.ui-plot-guide {position:absolute; inline-size:100%; border-block-start:var(--stroke-hairline) dashed var(--border)}
 .ui-sample-axis {display:flex; justify-content:space-between; gap:var(--space-2)}
 .ui-y-axis {flex-direction:column; text-align:end; margin-block:calc(-1 * var(--space-2))}
 .ui-x-axis {grid-column:2; direction:ltr}
@@ -698,9 +700,9 @@ pub(crate) const CSS: &str = r#"
 .ui-plot-zones span {flex:2}
 .ui-plot-zones span:is(:first-child,:last-child) {flex:1}
 .ui-chart[data-kind=bar] .ui-plot-zones span {flex:1}
-.ui-plot-cursor {position:absolute; inset-block:0; border-left:1px dashed var(--text); pointer-events:none}
+.ui-plot-cursor {position:absolute; inset-block:0; border-left:var(--stroke-hairline) dashed var(--text); pointer-events:none}
 .ui-chart-readout {
-    background:var(--raised); border:1px solid var(--edge); padding:var(--space-2); border-radius:0; color:var(--text);
+    background:var(--raised); border:var(--stroke-hairline) solid var(--edge); padding:var(--space-2); color:var(--text);
     font:var(--type-code); letter-spacing:var(--tracking-code); font-variant-numeric:tabular-nums
 }
 .ui-chart-data summary {cursor:pointer; color:var(--accent); inline-size:fit-content; max-inline-size:100%; padding-block:var(--space-1h)}

@@ -38,13 +38,12 @@ fn the_host_owns_main_and_the_page_has_one_title_and_a_named_footer_nav() {
     assert!(html.contains("class=\"ui-section-container\""));
     assert!(html.contains("data-band=\"true\""));
     assert!(html.contains("data-centered=\"true\""));
-    assert!(html.contains("data-tone=\"Yellow\">Setup</span>"));
-    assert_eq!(html.matches("class=\"ui-section-action\"").count(), 3);
-    assert_eq!(
-        html.matches("class=\"ui-band-actions\" data-theme=\"dark\"")
-            .count(),
-        2
-    );
+    assert!(html.contains("class=\"ui-tag ui-tag-yellow ui-tag-md\">Setup</span>"));
+    assert_eq!(html.matches("<a class=\"ui-btn\"").count(), 3);
+    assert_eq!(html.matches("data-variant=\"primary\"").count(), 2);
+    assert_eq!(html.matches("data-variant=\"secondary\"").count(), 1);
+    assert!(html.contains("class=\"ui-media-band ui-hero\" data-theme=\"dark\""));
+    assert!(html.contains("class=\"ui-media-band ui-cta-band\" data-theme=\"dark\""));
     assert_eq!(html.matches("alt=\"\"").count(), 2);
     assert!(!html.contains("<video"));
 }
@@ -89,8 +88,28 @@ fn a_decorative_loop_has_a_real_poster_and_a_still_image_control() {
 }
 
 #[test]
-fn fallback_chips_and_brightest_possible_media_meet_text_contrast() {
-    // Measure the component-owned fallbacks. The token checks cover the theme pairs.
+fn section_eyebrows_match_the_public_tag_for_every_tone() {
+    for tone in [
+        SectionTone::Neutral,
+        SectionTone::Red,
+        SectionTone::Blue,
+        SectionTone::Yellow,
+        SectionTone::Green,
+        SectionTone::Pink,
+        SectionTone::Amber,
+    ] {
+        let tag = dioxus::ssr::render_element(rsx! { Tag { label: "Guides", tone } });
+        let header = dioxus::ssr::render_element(rsx! {
+            SectionHeader { eyebrow: "Guides", title: "Setup", tone }
+        });
+        assert_eq!(header.matches(&tag).count(), 1);
+    }
+    let plain = dioxus::ssr::render_element(rsx! { SectionHeader { title: "Setup" } });
+    assert!(!plain.contains("ui-tag"));
+}
+
+#[test]
+fn media_bands_keep_the_dark_theme_text_legible_on_the_brightest_frame() {
     fn luminance(hex: &str) -> f64 {
         let [red, green, blue] = [0, 2, 4].map(|start| {
             let byte = u8::from_str_radix(&hex[start..start + 2], 16).unwrap();
@@ -104,25 +123,13 @@ fn fallback_chips_and_brightest_possible_media_meet_text_contrast() {
         0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 
-    let mut pairs = 0;
-    for rule in CSS
-        .lines()
-        .filter(|line| line.starts_with(".ui-section-tag[data-tone="))
-    {
-        let mut colors = rule.split('#').skip(1).map(luminance);
-        let fill = colors.next().unwrap();
-        let ink = colors.next().unwrap();
-        assert!(
-            (fill.max(ink) + 0.05) / (fill.min(ink) + 0.05) >= 4.5,
-            "{rule}"
-        );
-        pairs += 1;
-    }
-    assert_eq!(pairs, 6);
+    let sheet = crate::stylesheet();
+    let dark = sheet.split_once("[data-theme=\"dark\"] {").unwrap().1;
+    let text = dark.split_once("--text: #").unwrap().1;
     // White at 36% brightness rounds up to #5c5c5c even where the gradient is clear.
     assert!(hero::CSS.contains("filter:brightness(.36)"));
-    assert!(hero::CSS.contains(".ui-media-band .ui-section-lead { color:#eee }"));
-    assert!((luminance("eeeeee") + 0.05) / (luminance("5c5c5c") + 0.05) >= 4.5);
+    assert!(hero::CSS.contains(".ui-media-band .ui-section-lead { color:var(--text) }"));
+    assert!((luminance(text) + 0.05) / (luminance("5c5c5c") + 0.05) >= 4.5);
 }
 
 #[test]
@@ -148,7 +155,7 @@ fn rows_stack_image_first_and_bento_preserves_the_document_order() {
     assert!(html.contains("data-wide=\"true\"") && html.contains("data-wide=\"false\""));
     assert!(html.find(">One</h3>").unwrap() < html.find(">Two</h3>").unwrap());
     assert!(html.contains("href=\"#pier\""));
-    let css = crate::stylesheet();
+    let css = stylesheet();
     for cue in [
         "@container ui-feature (width >= 44rem)",
         ":nth-child(odd of .ui-feature-row)",
@@ -157,10 +164,10 @@ fn rows_stack_image_first_and_bento_preserves_the_document_order() {
         "@container ui-bento (width < 46rem)",
         ".ui-bento-grid > .ui-bento-card { grid-column:1/-1 }",
         "@container ui-section (width < 32rem)",
-        "var(--overlay-hero,",
-        "var(--glow-footer,",
-        "var(--canvas-band,",
-        "var(--card-edge-hover,",
+        "var(--overlay-hero)",
+        "var(--glow-footer)",
+        "var(--canvas-band)",
+        "var(--card-edge-hover)",
         "image-rendering:pixelated",
     ] {
         assert!(css.contains(cue), "missing {cue}");
@@ -179,9 +186,10 @@ fn gallery_keeps_every_destination_local_and_uses_original_inline_art() {
     for source in html.split(" src=\"").skip(1) {
         assert!(source.starts_with("data:image/svg+xml,"));
     }
-    for tone in ["Neutral", "Red", "Blue", "Yellow", "Green", "Pink", "Amber"] {
-        assert!(html.contains(&format!("data-tone=\"{tone}\"")));
+    for tone in ["neutral", "red", "blue", "yellow", "green", "pink", "amber"] {
+        assert!(html.contains(&format!("ui-tag ui-tag-{tone} ui-tag-md")));
     }
+    assert!(!html.contains("id=\"sections\""));
     assert!(!html.contains("<h1"));
     assert!(!html.contains("<main"));
     assert!(html.contains("<video") && !html.contains("<source "));

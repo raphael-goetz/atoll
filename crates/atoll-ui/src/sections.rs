@@ -1,6 +1,7 @@
 //! Page sections for public pages, onboarding and documentation. The page owner
 //! supplies the main landmark, unique IDs, trusted destinations and media.
 
+use crate::{Button, ButtonVariant, ControlSize, Tag};
 use dioxus::prelude::*;
 
 #[cfg(feature = "gallery")]
@@ -49,25 +50,8 @@ fn SectionTitle(level: SectionLevel, class: String, title: String, id: Option<St
     }
 }
 
-/// Eyebrow color. Put the category in the visible text as well.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SectionTone {
-    /// Neutral description.
-    #[default]
-    Neutral,
-    /// Red chip.
-    Red,
-    /// Blue chip.
-    Blue,
-    /// Yellow chip.
-    Yellow,
-    /// Green chip.
-    Green,
-    /// Pink chip.
-    Pink,
-    /// Amber chip.
-    Amber,
-}
+/// Section eyebrows use the same tones as [`Tag`].
+pub use crate::TagTone as SectionTone;
 
 /// An ordinary navigation destination supplied by the page owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +111,7 @@ pub fn SectionHeader(
     rsx! {
         div { class: "ui-section-header", "data-centered": "{centered}",
             if let Some(text) = eyebrow {
-                span { class: "ui-section-tag", "data-tone": "{tone:?}", "{text}" }
+                Tag { label: text, tone }
             }
             SectionTitle { level, class: "ui-section-title", title, id }
             if let Some(text) = lead {
@@ -139,10 +123,13 @@ pub fn SectionHeader(
 
 #[component]
 fn SectionAction(link: SectionLink, #[props(default)] secondary: bool) -> Element {
+    let variant = if secondary {
+        ButtonVariant::Secondary
+    } else {
+        ButtonVariant::Primary
+    };
     rsx! {
-        a { class: "ui-section-action", href: link.href, "data-secondary": "{secondary}",
-            "{link.label}"
-        }
+        Button { label: link.label, href: link.href, variant, size: ControlSize::Large }
     }
 }
 
@@ -157,48 +144,24 @@ const CSS: &str = r#"
   overflow-wrap:anywhere; container:ui-section / inline-size;
 }
 .ui-section { padding-block:clamp(var(--space-8), 7vw, var(--space-16)); background:var(--canvas); color:var(--text) }
-.ui-section[data-band=true] { background:var(--canvas-band, var(--surface)) }
+.ui-section[data-band=true] { background:var(--canvas-band) }
 .ui-section > .ui-section-container { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-8) }
 .ui-section-header { display:flex; flex-direction:column; align-items:flex-start; gap:var(--space-3); text-align:start }
 .ui-section-header[data-centered=true] { align-items:center; text-align:center }
 .ui-section-title,.ui-section-card-title {
-  margin:0; color:inherit; font:400 clamp(2.25rem, 5vw, 3rem)/.95 var(--font-display, system-ui);
-  letter-spacing:normal; text-wrap:balance;
+  margin:0; color:inherit; font:var(--type-heading); font-size:clamp(2.25rem, 5vw, 3rem);
+  letter-spacing:var(--tracking-heading); text-wrap:balance;
 }
-.ui-section-card-title { font-size:2rem; line-height:1 }
+.ui-section-card-title { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
 .ui-section-lead,.ui-section-copy {
-  max-inline-size:52ch; color:var(--muted); font:400 clamp(1rem, 2vw, 1.125rem)/1.55 var(--font-body, system-ui);
-  letter-spacing:normal; text-wrap:pretty;
+  max-inline-size:52ch; color:var(--muted); font:var(--type-body); font-size:clamp(1rem, 2vw, 1.125rem);
+  letter-spacing:var(--tracking-body); text-wrap:pretty;
 }
 .ui-section-header[data-centered=true] .ui-section-lead { max-inline-size:44ch }
-.ui-section-tag,.ui-section-action {
-  max-inline-size:100%; font:400 1rem/1.25 var(--font-pixel, ui-monospace);
-  text-transform:uppercase; letter-spacing:normal; overflow-wrap:anywhere;
-}
-.ui-section-tag { padding:var(--space-half) var(--space-2); background:var(--tag-neutral, var(--raised)); color:var(--on-tag-neutral, var(--text)) }
-.ui-section-tag[data-tone=Red] { background:var(--tag-red, #ff5252); color:var(--on-tag-red, #100000) }
-.ui-section-tag[data-tone=Blue] { background:var(--tag-blue, #488fff); color:var(--on-tag-blue, #00112e) }
-.ui-section-tag[data-tone=Yellow] { background:var(--tag-yellow, #ffdb39); color:var(--on-tag-yellow, #291e00) }
-.ui-section-tag[data-tone=Green] { background:var(--tag-green, #14db88); color:var(--on-tag-green, #002719) }
-.ui-section-tag[data-tone=Pink] { background:var(--tag-pink, #ff60ae); color:var(--on-tag-pink, #2a0017) }
-.ui-section-tag[data-tone=Amber] { background:var(--tag-amber, #ffb31e); color:var(--on-tag-amber, #2a1900) }
-.ui-section-action {
-  display:inline-flex; align-items:center; justify-content:center; text-align:center; text-decoration:none;
-  min-block-size:var(--space-12); padding:var(--space-2) var(--space-5); border:1px solid var(--action-edge);
-  color:var(--on-action); background:var(--action); border-radius:0;
-}
-.ui-section-action:is(:hover,.ui-preview-hover *) { background:var(--action-hover) }
-.ui-section-action:is(:active,.ui-preview-press *) { background:var(--action-pressed) }
-.ui-section-action[data-secondary=true] { background:var(--card, var(--raised)); color:var(--text); border-color:var(--card-edge, var(--edge)) }
-.ui-section-action[data-secondary=true]:is(:hover,.ui-preview-hover *) { border-color:var(--card-edge-hover, var(--text)) }
-.ui-section-action[data-secondary=true]:is(:active,.ui-preview-press *) { background:var(--surface) }
-.ui-section-action:is(:focus-visible,.ui-preview-focus *) { outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
+.ui-band-actions > .ui-btn,.ui-feature-body > .ui-btn { min-block-size:var(--space-12) }
 @media (prefers-reduced-motion: no-preference) {
   .ui-section-header { animation:ui-section-in var(--motion-slow) var(--ease-standard) }
   @keyframes ui-section-in { from { opacity:0; filter:blur(4px) } to { opacity:1; filter:blur(0) } }
-}
-@media (forced-colors: active) {
-  .ui-section-action,.ui-section-tag { border:1px solid ButtonText }
 }
 "#;
 

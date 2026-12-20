@@ -297,7 +297,9 @@ pub fn DataTable(
         section { class: "ui-data-table", "data-compact": "{compact}",
             div { class: "ui-data-toolbar",
                 h3 { id: "{id}-title", class: "ui-data-heading", tabindex: "-1", "{title}" }
-                if has_response {
+                if loading {
+                    span { class: "ui-data-caption", role: "status", "Loading rows…" }
+                } else if has_response {
                     span { class: "ui-data-caption", "{count} results" }
                 }
                 if let ReadState::Stale { last_updated, .. } = &rows {
@@ -341,7 +343,7 @@ pub fn DataTable(
                             if selectable {
                                 th { scope: "col", class: "ui-row-selector",
                                     if selection == TableSelection::Multiple {
-                                        input { id: "{id}-select-page", r#type: "checkbox", checked: all_selected, disabled: visible.is_empty(),
+                                        input { id: "{id}-select-page", class: "ui-check", r#type: "checkbox", checked: all_selected, disabled: visible.is_empty(),
                                             "data-mixed": "{mixed}",
                                             aria_checked: mixed.then_some("mixed"),
                                             aria_label: "Select all {title} on this page",
@@ -358,7 +360,7 @@ pub fn DataTable(
                                     "data-secondary": "{i > 0 && columns[i - 1].secondary}",
                                     "data-numeric": "{i > 0 && columns[i - 1].numeric}",
                                     aria_sort: sorting.filter(|s| s.column == i).map(TableSort::direction),
-                                    button { r#type: "button", class: "ui-sort",
+                                    button { r#type: "button", class: "ui-sort", disabled: loading,
                                         onclick: move |_| sort_by(i),
                                         "{label}"
                                         if let Some(order) = sorting.filter(|s| s.column == i) {
@@ -407,6 +409,7 @@ pub fn DataTable(
                                     if selectable {
                                         td { class: "ui-row-selector",
                                             input {
+                                                class: "ui-check",
                                                 r#type: if selection == TableSelection::Single { "radio" } else { "checkbox" },
                                                 name: "{id}-selection", value: "{row.id}", aria_label: "Select {row.label}",
                                                 checked: row.selected,
@@ -545,11 +548,11 @@ pub(crate) const CSS: &str = r#"
     padding:var(--space-1); scroll-padding-block-start:calc(var(--space-12) + 1em)
 }
 .ui-data-scroll table {inline-size:100%; min-inline-size:min-content; text-align:start; border-spacing:0; font-variant-numeric:tabular-nums}
-.ui-data-scroll th,.ui-data-scroll td {text-align:start; padding-inline:var(--space-4); block-size:44px; border-block-end:1px solid var(--border)}
+.ui-data-scroll th,.ui-data-scroll td {text-align:start; padding-inline:var(--space-4); block-size:var(--size-lg); border-block-end:var(--stroke-hairline) solid var(--border)}
 .ui-data-scroll thead th {
     position:sticky; inset-block-start:0; block-size:40px; z-index:var(--layer-sticky);
     background:var(--raised); color:var(--text); white-space:nowrap;
-    font:400 1rem/1.3 var(--font-pixel,ui-monospace); letter-spacing:var(--tracking-label); text-transform:uppercase
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase
 }
 .ui-data-scroll tbody tr {background:var(--canvas)}
 .ui-data-scroll tbody tr:nth-child(even) {background:var(--canvas-band,var(--surface))}
@@ -561,8 +564,8 @@ pub(crate) const CSS: &str = r#"
 .ui-data-table {
     display:grid; grid-template-columns:minmax(0,1fr); min-inline-size:0; max-inline-size:100%;
     container:ui-records / inline-size; gap:var(--space-2); padding:var(--space-4);
-    background:var(--surface); color:var(--text); border:1px solid var(--card-edge,var(--border));
-    border-radius:0; align-content:start; overflow-wrap:anywhere
+    background:var(--surface); color:var(--text); border:var(--stroke-hairline) solid var(--card-edge,var(--border));
+    border-radius:var(--radius-panel); align-content:start; overflow-wrap:anywhere
 }
 .ui-data-toolbar,.ui-data-paging {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)}
 :where(.ui-data-toolbar,.ui-data-paging) > * {max-inline-size:100%}
@@ -579,64 +582,35 @@ pub(crate) const CSS: &str = r#"
 .ui-data-table tbody tr:hover {transition-timing-function:var(--ease-standard)}
 .ui-data-table .ui-sort {
     display:inline-flex; align-items:center; gap:var(--space-1); font:inherit; letter-spacing:inherit; text-transform:inherit;
-    color:inherit; border-radius:0; white-space:nowrap;
+    color:inherit; white-space:nowrap;
     text-align:inherit; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px
 }
 .ui-data-table [aria-sort] .ui-sort {text-decoration-style:solid}
-.ui-data-table .ui-sort:hover,.ui-data-hover [aria-sort] .ui-sort {color:var(--accent); background:var(--canvas)}
-.ui-data-table .ui-sort:active,.ui-data-active [aria-sort] .ui-sort {background:var(--selected)}
+.ui-data-table .ui-sort:hover:enabled,.ui-data-hover [aria-sort] .ui-sort {color:var(--accent); background:var(--canvas)}
+.ui-data-table .ui-sort:active:enabled,.ui-data-active [aria-sort] .ui-sort {background:var(--selected)}
+.ui-data-table .ui-sort:disabled {color:var(--muted); text-decoration:none}
 .ui-data-focus [aria-sort] .ui-sort {outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)}
 .ui-data-table :is(.ui-row-selector,.ui-row-action) {inline-size:1%; text-align:center}
-/* Keep the native input as the whole hit target. Only its centered mark is 16px. */
-.ui-row-selector input {
-    appearance:none; display:inline-grid; place-items:center; vertical-align:middle;
-    inline-size:var(--ui-target); block-size:var(--ui-target); margin:0; padding:0;
-    background:transparent; border:0; cursor:pointer; accent-color:var(--accent);
-    --selector-ink:var(--canvas);
-}
-.ui-row-selector input::before,.ui-row-selector input::after {grid-area:1/1}
-.ui-row-selector input::before {
-    content:""; inline-size:var(--space-4); block-size:var(--space-4); background:var(--canvas);
-    border:var(--stroke-hairline) solid var(--edge); border-radius:0;
-    transition:border-color var(--motion-fast) var(--ease-exit);
-}
-.ui-row-selector input:enabled:is(:hover,:checked,[data-mixed=true])::before {
-    border-color:var(--accent); transition-timing-function:var(--ease-standard)
-}
-.ui-row-selector input[type=checkbox]:is(:checked,[data-mixed=true])::before {background:var(--accent)}
-.ui-row-selector input[type=checkbox]:checked::after {
-    content:""; inline-size:10px; block-size:var(--space-1h); transform:translateY(-1px) rotate(-45deg);
-    border-left:var(--space-half) solid var(--selector-ink); border-bottom:var(--space-half) solid var(--selector-ink)
-}
-.ui-row-selector input[data-mixed=true]:not(:checked)::after {
-    content:""; inline-size:var(--space-2); block-size:var(--space-half); background:var(--selector-ink)
-}
-.ui-row-selector input[type=radio]::before {border-radius:50%}
-.ui-row-selector input[type=radio]:checked::after {
-    content:""; inline-size:var(--space-2); block-size:var(--space-2); border-radius:50%; background:var(--accent)
-}
-.ui-row-selector input:disabled {cursor:default}
-.ui-row-selector input:disabled::before {border-color:var(--border)}
-/* Align the native focus outline with the inner mark on both target sizes. */
-.ui-row-selector input:focus-visible {outline-offset:calc((var(--space-4) - var(--ui-target)) / 2 + var(--stroke-offset))}
-.ui-row-selector input:focus-visible::before {outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset)}
+/* Share field controls' checked, mixed, disabled and keyboard states.
+   The table owns the hit target on compact rows and coarse pointers. */
+.ui-row-selector .ui-check {--control-height:var(--ui-target); vertical-align:middle}
 @supports not ((position-area:bottom) and (anchor-scope:--ui-tip)) {
     .ui-row-action .ui-btn[data-square]::after {inset-inline-end:0}
 }
-.ui-row-menu:not([hidden]) {display:grid; min-inline-size:min(10rem,52cqi); gap:var(--space-2); padding:var(--space-2); background:var(--surface); border:1px solid var(--border)}
-.ui-data-paging {justify-content:flex-end; padding:var(--space-1); color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption)}
+.ui-row-menu:not([hidden]) {display:grid; min-inline-size:min(10rem,52cqi); gap:var(--space-2); padding:var(--space-2); background:var(--surface); border:var(--stroke-hairline) solid var(--border)}
+.ui-data-paging {justify-content:flex-end; padding:var(--space-1); color:var(--muted); font:var(--type-code); letter-spacing:var(--tracking-code)}
 .ui-data-paging span {margin-inline-end:auto}
 .ui-data-paging button,.ui-row-details summary {
-    font:400 1rem/1.3 var(--font-pixel,ui-monospace); letter-spacing:var(--tracking-label); text-transform:uppercase
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase
 }
-.ui-data-paging button {padding-inline:var(--space-3); background:var(--raised); color:var(--text); border:1px solid var(--card-edge,var(--edge)); border-radius:0}
-.ui-data-paging button:hover {border-color:var(--card-edge-hover,var(--text))}
-.ui-data-paging button:active {background:var(--selected)}
+.ui-data-paging button {padding-inline:var(--space-3); background:var(--raised); color:var(--text); border:var(--stroke-hairline) solid var(--border)}
+.ui-data-paging button:hover:not([aria-disabled=true]) {border-color:var(--card-edge-hover,var(--text))}
+.ui-data-paging button:active:not([aria-disabled=true]) {background:var(--selected)}
 .ui-data-paging button[aria-disabled=true] {cursor:default; color:var(--muted); background:var(--canvas); border-color:var(--border)}
 .ui-row-details {display:none}
 .ui-row-details summary {cursor:pointer; color:var(--accent); inline-size:fit-content; max-inline-size:100%; padding-block:var(--space-1h)}
 .ui-row-details dl {display:grid; gap:var(--space-1); padding-block-end:var(--space-2)}
-.ui-row-details dt {color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption)}
+.ui-row-details dt {color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase}
 @container ui-records (width < 768px) {
     .ui-data-table [data-secondary=true] {display:none}
     .ui-row-details {display:block; margin-block:var(--space-1)}
@@ -650,13 +624,8 @@ pub(crate) const CSS: &str = r#"
     .ui-data-table .ui-data-scroll :is(td,th) {block-size:calc(var(--size-lg) + var(--space-2))}
 }
 @media (forced-colors:active) {
-    .ui-skeleton {border:1px solid GrayText}
-    .ui-data-table [data-selected=true] {outline:1px solid Highlight; outline-offset:-1px}
-    .ui-row-selector input {
-        --edge:ButtonText; --canvas:Canvas; --accent:Highlight; --selector-ink:HighlightText;
-        --border:GrayText; --focus:Highlight
-    }
-    .ui-row-selector input::before,.ui-row-selector input::after {forced-color-adjust:none}
+    .ui-skeleton {border:var(--stroke-hairline) solid GrayText}
+    .ui-data-table [data-selected=true] {outline:var(--stroke-hairline) solid Highlight; outline-offset:calc(-1 * var(--stroke-hairline))}
     .ui-data-paging button[aria-disabled=true] {color:GrayText}
 }
 "#;
@@ -690,6 +659,7 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
+        assert_eq!(html.matches("class=\"ui-check\"").count(), 5);
         assert_eq!(html.matches("type=\"checkbox\"").count(), 3);
         assert_eq!(html.matches("type=\"radio\"").count(), 2);
         assert_eq!(html.matches("data-mixed=\"true\"").count(), 1);
@@ -759,13 +729,7 @@ mod tests {
             ".ui-sort:hover",
             ".ui-sort:active",
             ".ui-row-selector,.ui-row-action",
-            ".ui-row-selector input::before",
-            "input:enabled:is(:hover,:checked,[data-mixed=true])",
-            "input[data-mixed=true]:not(:checked)::after",
-            "input[type=checkbox]:checked::after",
-            "input[type=radio]:checked::after",
-            "input:disabled::before",
-            "input:focus-visible::before",
+            ".ui-row-selector .ui-check {--control-height:var(--ui-target)",
             ".ui-row-action .ui-btn[data-square]::after",
             ".ui-row-menu:not([hidden])",
             ".ui-data-paging span",
@@ -782,8 +746,7 @@ mod tests {
             ".ui-data-table .ui-status-pill",
             "@media (pointer:coarse)",
             "@media (forced-colors:active)",
-            "forced-color-adjust:none",
-            ".ui-skeleton {border:1px solid GrayText}",
+            ".ui-skeleton {border:var(--stroke-hairline) solid GrayText}",
         ] {
             assert!(CSS.contains(rule), "missing table rule {rule}");
         }

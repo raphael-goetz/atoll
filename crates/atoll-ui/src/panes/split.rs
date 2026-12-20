@@ -220,7 +220,7 @@ pub(crate) const SPLIT_CSS: &str = r#"
   flex:1; display:grid; place-items:center; min-inline-size:var(--ui-target); min-block-size:var(--ui-target);
   cursor:col-resize; touch-action:none; user-select:none; color:var(--edge);
 }
-.ui-pane-grip::before { content:""; inline-size:6px; block-size:var(--space-8); border-inline:2px solid }
+.ui-pane-grip::before { content:""; inline-size:6px; block-size:var(--space-8); border-inline:var(--stroke-strong) solid }
 .ui-pane-grip:is(:hover,:focus-visible) { color:var(--text); background:var(--raised) }
 .ui-pane-grip[data-dragging=true] { color:var(--focus); background:var(--selected) }
 .ui-pane-pair[data-stacked=false] > .ui-pane-rail svg { rotate:-90deg }
@@ -230,7 +230,7 @@ pub(crate) const SPLIT_CSS: &str = r#"
 .ui-pane-pair[data-stacked=true] > .ui-pane-rail { flex-direction:row }
 .ui-pane-pair[data-stacked=true] > .ui-pane-rail > .ui-pane-grip { cursor:row-resize }
 .ui-pane-pair[data-stacked=true] > .ui-pane-rail > .ui-pane-grip::before {
-  inline-size:var(--space-8); block-size:6px; border-inline:0; border-block:2px solid;
+  inline-size:var(--space-8); block-size:6px; border-inline:0; border-block:var(--stroke-strong) solid;
 }
 /* Stack static previews before a resize observer can set the interactive axis. */
 @container ui-pane-split (width < 768px) {

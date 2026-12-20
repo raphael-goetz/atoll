@@ -120,13 +120,13 @@ pub fn Accordion(
                         button {
                             class: "ui-accordion-trigger", r#type: "button", id: "{id}-option-{item.id}",
                             aria_expanded: "{is_open(item)}", aria_controls: "{id}-panel-{item.id}",
-                            disabled: item.disabled,
+                            disabled: item.disabled, title: item.label.clone(),
                             onkeydown: keyboard(id.clone(), item.id.clone(), enabled.clone(), None),
                             onclick: {
                                 let key = item.id.clone();
                                 move |_| toggle(&mut open.write(), mode, &key)
                             },
-                            "{item.label}"
+                            span { class: "ui-nav-label", "{item.label}" }
                             Icon { glyph: if item.disabled { Glyph::Lock } else { Glyph::Plus }, size: 20 }
                         }
                     }
@@ -171,6 +171,7 @@ pub fn SegmentedControl(
                     class: "ui-segment", key: "{option.id}", id: "{id}-option-{option.id}",
                     r#type: "button", role: "radio", aria_checked: "{option.id == selected}",
                     tabindex: if stop == Some(&option.id) { "0" } else { "-1" }, disabled: option.disabled,
+                    title: option.label.clone(),
                     onkeydown: keyboard(id.clone(), option.id.clone(), enabled.clone(), Some(on_select)),
                     onclick: {
                         let key = option.id.clone();
@@ -178,7 +179,7 @@ pub fn SegmentedControl(
                         move |_| { if changed { on_select.call(key.clone()); } }
                     },
                     if option.disabled { Icon { glyph: Glyph::Lock } }
-                    "{option.label}"
+                    span { class: "ui-nav-label", "{option.label}" }
                 }
             }
         }
@@ -187,30 +188,30 @@ pub fn SegmentedControl(
 
 pub(crate) const CSS: &str = r#"
 .ui-accordion { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-4) }
-.ui-accordion-item { background: var(--card, var(--raised)); border: 1px solid var(--card-edge, var(--border));
+.ui-accordion-item { background: var(--card); border: var(--stroke-hairline) solid var(--card-edge);
   transition: border-color var(--motion-base) var(--ease-standard) }
 .ui-accordion-item:has(.ui-accordion-trigger:enabled:hover),.ui-switch-hover .ui-accordion-item { border-color: var(--card-edge-hover, var(--text)) }
 .ui-accordion-trigger {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
-  inline-size: 100%; padding: var(--space-4); text-align: start; border-radius: 0;
-  font: 400 1.75rem/1.1 var(--font-display, sans-serif); letter-spacing: normal }
+  inline-size: 100%; padding: var(--space-4); text-align: start; text-transform: none;
+  font: 400 1.75rem/1.1 var(--font-display); letter-spacing: var(--tracking-subhead) }
 .ui-accordion-trigger .ui-icon { color: var(--muted); transition: transform var(--motion-base) var(--ease-standard) }
 .ui-accordion-trigger[aria-expanded=true] .ui-icon { transform: rotate(45deg) }
 .ui-accordion-trigger:enabled:is(:hover,.ui-switch-hover .ui-accordion-trigger) { text-decoration: underline; text-underline-offset: var(--space-1) }
 .ui-accordion-trigger:enabled:is(:active,.ui-switch-active .ui-accordion-trigger) { background: var(--selected) }
 .ui-accordion-panel { padding: 0 var(--space-4) var(--space-4); color: var(--muted); font: var(--type-body); letter-spacing: var(--tracking-body) }
 .ui-segments { display: flex; flex-wrap: wrap; align-self: start; max-inline-size: 100%; gap: var(--space-1); padding: var(--space-1);
-  background: var(--canvas-band, var(--surface)); border: 1px solid var(--card-edge, var(--border)) }
+  background: var(--canvas-band); border: var(--stroke-hairline) solid var(--card-edge) }
 .ui-segment {
   position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: var(--space-1);
   min-block-size: max(var(--ui-target),var(--space-10)); padding: var(--space-2) var(--space-3);
-  font: 400 1rem/1.25 var(--font-pixel, ui-monospace); text-transform: uppercase; letter-spacing: normal;
-  border: 1px solid var(--card-edge, var(--border)); border-radius: 0; background: var(--raised) }
+  font: var(--type-label); text-transform: uppercase; letter-spacing: var(--tracking-label);
+  border: var(--stroke-hairline) solid var(--card-edge); background: var(--raised) }
 .ui-segment[aria-checked=true] { color: var(--on-action); background: var(--action); border-color: var(--action-edge) }
-.ui-segment[aria-checked=true]::after { content: ""; position: absolute; inset: auto 30% var(--space-half); border-block-end: 2px solid currentColor }
+.ui-segment[aria-checked=true]::after { content: ""; position: absolute; inset: auto 30% var(--space-half); border-block-end: var(--stroke-strong) solid currentColor }
 .ui-segment:enabled:is(:hover,.ui-switch-hover .ui-segment) { border-color: var(--card-edge-hover, var(--text)) }
 .ui-segment:enabled:is(:active,.ui-switch-active .ui-segment) { color: var(--on-action); background: var(--action-pressed) }
-.ui-segment:disabled,.ui-accordion-trigger:disabled { background: var(--canvas); color: var(--muted) }
+.ui-segment:disabled,.ui-accordion-trigger:disabled { background: var(--canvas); color: var(--muted); border-color: var(--border) }
 .ui-switch-focus :is(.ui-segment[aria-checked=true],.ui-accordion-trigger) { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
 .ui-switch-examples { display: grid; gap: var(--space-6); grid-template-columns: repeat(auto-fit,minmax(min(100%,24rem),1fr)) }
 @media (prefers-reduced-motion: no-preference) {

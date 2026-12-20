@@ -1,13 +1,13 @@
 use super::art::{Scene, avatar, landscape};
 use super::*;
-use crate::{Button, Glyph, Icon, IslandMark};
+use crate::{AtollWordmark, Glyph, Icon, IslandMark};
 
 /// A composed page and individual state samples for the static gallery.
 /// The host shell already owns the document's main landmark and h1.
 #[component]
 pub fn SectionsGallery() -> Element {
     rsx! {
-        section { id: "sections", aria_label: "Page sections",
+        div {
             Hero {
                 id: "sections-home", level: SectionLevel::H2, eyebrow: "Atoll Studio",
                 title: "Build a world for your crew",
@@ -71,7 +71,7 @@ pub fn SectionsGallery() -> Element {
                 image: landscape(Scene::Lagoon), action: SectionLink::new("Meet the crew", "#sections-crew") }
             Footer {
                 brand: rsx! {
-                    div { class: "ui-row ui-section-card-title", IslandMark {} "Atoll" }
+                    div { class: "ui-row", IslandMark {} AtollWordmark {} }
                     p { "A workspace for building and running your own network." }
                 },
                 columns: vec![

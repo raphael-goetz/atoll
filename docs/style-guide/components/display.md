@@ -50,7 +50,7 @@ pixel island. The compact layout aligns the message to the start of the row.
 
 | Component | Use |
 |---|---|
-| `Tag` | Name a category above a heading. `TagTone` supports Neutral, Red, Blue, Yellow, Green, Pink and Amber. Use `TagSize::Small` in dense rows or the default `Medium` for an eyebrow. |
+| `Tag` | Name a category above a heading. `TagTone` supports Neutral, Red, Blue, Yellow, Green, Pink and Amber. [Section headers](sections.md#composition) use the default `Medium` size. Use `TagSize::Small` in dense rows. It tightens padding and line height while keeping the pixel face at 1 rem. |
 | `Badge` | Identify a tier with a readable `label` and an optional `Rarity`. Omit the rarity for an unknown tier. |
 | `StatusPill` | Describe an operational state with a glyph and a name. The existing component name stays the same with square corners. An optional `label` overrides the state name. The owner announces significant changes once. |
 | `Kbd` | Show one key per `label`, with visible separators between simultaneous keys. Bind any shortcut on the actual control. |

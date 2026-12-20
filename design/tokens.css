@@ -264,8 +264,7 @@
 }
 
 @media (prefers-color-scheme: light) {
-  [data-theme="system"],
-  :root:not([data-theme]):has(.ui-theme-picker[data-preference="system"]) {
+  [data-theme="system"] {
     color-scheme: light;
     --canvas: #FFFFFF;
     --canvas-band: #F5F5F5;

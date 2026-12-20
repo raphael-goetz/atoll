@@ -199,8 +199,8 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui :where(a) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center }
 .ui :where(a:hover) { text-decoration-thickness: var(--stroke-strong) }
 .ui :where(button,select,summary) { cursor: pointer }
-.ui :where(button) { background: transparent; padding: 0; border: 0; border-radius: var(--radius-control) }
-.ui :where(button,input,textarea,select) { color: inherit; color-scheme: inherit; max-inline-size: 100%; overflow-wrap: anywhere; border-radius:var(--radius-control) }
+.ui :where(button) { background: transparent; padding: 0; border: 0; white-space: nowrap; overflow-wrap: normal }
+.ui :where(button,input,textarea,select) { color: inherit; color-scheme: inherit; max-inline-size: 100%; border-radius:var(--radius-control) }
 .ui :where(input,textarea,select) { font: var(--type-body); letter-spacing: var(--tracking-body) }
 .ui :where(input,textarea)::placeholder { color: var(--muted); opacity: 1 }
 .ui :where(a,button,summary,select,textarea,input:not([type=hidden]),[role=option]) {
@@ -209,7 +209,10 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
   transition-timing-function: var(--ease-exit) }
 .ui :where(a,button,summary,select,textarea,input,[role=option]):is(:hover,:active,:focus-visible) {
   transition-timing-function: var(--ease-standard) }
-.ui :disabled { cursor: default }
+.ui :is(:disabled,[aria-disabled=true]):not([aria-busy=true]) { cursor: default }
+.ui :where(:disabled,[aria-disabled=true]) { opacity: 1 }
+.ui :where(button,input,select,textarea):disabled { color: var(--muted); border-color: var(--border) }
+.ui :where(a,button,[role=button])[aria-busy=true] { cursor: progress }
 .ui :where([hidden]) { display: none !important }
 .ui :focus-visible { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
 .ui :where([tabindex],a,button,input,textarea,select,summary) { scroll-margin-block: calc(var(--layout-bar) + var(--space-2)) var(--space-2) }
@@ -228,7 +231,7 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-inline-size: 0 }
 .ui-row > *, .ui-stack > *, .ui-grid > * { max-inline-size: 100% }
 .ui-caption { font: var(--type-caption); letter-spacing: var(--tracking-caption); color: var(--muted); font-variant-numeric: tabular-nums; text-transform:uppercase }
-.ui kbd { border: 1px solid var(--border); padding: var(--space-half) var(--space-1h); border-radius: var(--radius-sm); background: var(--raised); color: var(--text) }
+.ui kbd { border: var(--stroke-hairline) solid var(--border); padding: var(--space-half) var(--space-1h); border-radius: var(--radius-sm); background: var(--raised); color: var(--text) }
 .ui-eyebrow { font: var(--type-eyebrow); letter-spacing: var(--tracking-eyebrow); color: var(--muted); text-transform: uppercase }
 .ui-pixel-shadow { text-shadow:var(--shadow-pixel-text) }
 .ui-pixelated { image-rendering:pixelated }
@@ -253,9 +256,9 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 @media (forced-colors: active) {
   .ui-pixel-shadow { text-shadow:none }
   .ui :focus-visible { outline-color: Highlight !important }
-  .ui :is([aria-selected=true],[aria-current=page],[aria-pressed=true]) { border: 2px solid Highlight !important }
+  .ui :is([aria-selected=true],[aria-current=page],[aria-pressed=true]) { border: var(--stroke-strong) solid Highlight !important }
   .ui :is(button,input,textarea,select) { border-color: ButtonText !important }
-  .ui :disabled { color: GrayText !important }
+  .ui :is(:disabled,[aria-disabled=true]):not([aria-busy=true]) { color: GrayText !important }
   .ui svg[aria-hidden=true]:not(.ui-icon,.ui-mark) :is(polyline,line,path) { stroke: CanvasText }
 }
 "#;
