@@ -9,3 +9,16 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+atoll-ui = { path = "../crates/atoll-ui", features = ["gallery"] }
+dioxus = { workspace = true, features = ["ssr"] }
+tempfile.workspace = true
+
+[[example]]
+name = "ui-gallery"
+test = true
