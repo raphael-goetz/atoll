@@ -72,6 +72,141 @@ The standalone process loads a static list at startup. Local
 connection limits are per proxy. Shared reservations and cross-proxy ownership
 belong to later [roadmap steps](../../docs/ROADMAP.md).
 
+## Network sanctions
+
+The local pair runs independently until you enable the optional
+`[sanctions]` table in [the example](atoll.example.toml). For a moderated
+network, configure **every** proxy and [require forwarding on every
+backend](../atoll-server/README.md#sanctions-on-managed-sessions). Keep the
+listener in online mode for public use. The [`atoll up` launcher](../atoll/src/up.rs)
+does not yet mount the authority or enroll its bundled proxy.
+
+1. In the control host, configure [staff authority and sanction
+   operations](../atoll-moderation/README.md#configure-staff-authority).
+   Use [`token.create`](../atoll-ops/src/auth.rs) to issue an expiring
+   `server` credential per proxy with `Scope::Network(network)` and
+   `moderation.read`. Store the returned secret in the proxy's `token_file`.
+   Register its **token ID** against the trusted proxy instance ID in a
+   `BTreeMap<TokenId, InstanceId>`.
+2. Merge [`atoll_proxy::sanctions::authority(store, network, bindings)`](src/sanctions/authority.rs)
+   into the control host's root Axum router. It serves `POST /sanctions`
+   using the same store and network as the operations. Bind this route to
+   loopback or protect it with TLS. Set `endpoint` to the HTTPS origin,
+   without a path, query or credentials. Plain HTTP requires a numeric
+   loopback address. The [integration tests](../atoll-testkit/tests/proxy/sanctions.rs)
+   show credential issuance and router setup.
+3. Give each proxy its own writable `data_dir`. Preserve the directory across
+   restarts and limit access to the proxy account. The cache contains
+   restricted policy data, one-shot delivery claims and a replay cursor.
+   Keep both credential files outside it. Use the same `address_key_file`
+   contents on every edge and when computing
+   [address selectors](../atoll-moderation/src/policy.rs). Generate 32
+   random bytes and encode them as 64 hex digits. Keep this key separate
+   from the forwarding secret. The [launcher](src/main.rs) reads each
+   credential as a single line at startup.
+4. Set `network` to the authority's network ID. Supply the control directory's
+   `group` and `instance` IDs on every `[[backends]]` entry for destination
+   checks. Set `freshness_ms` to the maximum age of a verified policy view
+   in milliseconds, at least 100. A shorter window limits the time an
+   isolated edge can admit players against an old view.
+
+The [command gate](src/commands.rs) checks ordinary chat, slash commands in
+chat, and signed and unsigned command packets. Direct and reply aliases use
+`direct`, including `msg`, `tell`, `w`, `reply`, `r`, `dm` and `whisper`.
+`say`, `me` and `tellraw` use `public`. `teammsg` and `tm` use `team`.
+`party chat`, `partychat` and `pc` use `party`. `clan chat`, `clanchat` and
+`cc` use `clan`. Confinement preserves the bare `/help` route. A wrapper
+such as `execute run` never receives the help exception.
+
+List each custom command and alias in `[sanctions.channels]`, keyed by
+lowercase command name without the slash. Map aliases to the same canonical
+channel used in sanction decisions. A namespaced key takes priority over an
+unqualified alias. Built-in mappings are reserved. These entries classify
+existing commands. They do not install commands on a backend.
+
+An embedding host can call [`Proxy::with_sanctions`](src/sanctions/mod.rs)
+and retain `Proxy::sanctions()` before serving. Its `cursor()` reports the
+last durable position. Its `status()` distinguishes synchronized, disconnected
+within the freshness window, catching up and stale. The edge resumes from
+the cursor after reconnect and repairs gaps before reporting synchronization.
+Existing sessions retain cached restrictions with local start and expiry
+times during an outage. A gap or stale policy blocks new admissions and moves.
+If the session authority is unavailable, the proxy cannot establish fresh
+ownership even within the grace period. A cached identity can still receive
+the applicable denial explanation. A restarted authority requires a fresh
+login before a player can transfer. A lost disconnect report can leave
+the registry showing the previous session until the next login. A newer
+login fences transfers from the previous epoch but does not close an older
+socket on another proxy. Both sockets still enforce the feed.
+
+### Admission and live delivery
+
+The [authority](src/sanctions/authority.rs) checks the enrolled credential,
+audience, grant and network on each request and checks authorization again
+before returning a feed page. An idle long poll ends with an authoritative
+read. On a gap or privacy reset, admissions remain fenced until the proxy
+can durably install a complete snapshot. The application stores each edge
+database under `data_dir/sanctions`. A monitoring handle can outlive the
+listener without keeping that database open. After cancelling a listener
+in process, await `EdgeStatus::closed()` before reusing its directory.
+
+After Java authentication the authority registers the player at the proxy
+holding area to resolve their network-local reference. The proxy uses its
+own instance ID for that area and the same ULID with a group prefix for
+its group. Reserve those IDs for the proxy. The authority confirms the
+owning epoch and returns a journal position before placement. The proxy
+waits for that position, checks every candidate before taking capacity and
+checks again before forwarding identity, finishing configuration and
+exposing the play login. Each confirmed backend attachment rotates the
+epoch. A native Transfer handshake requires fresh account authentication
+and ordinary admission. It grants no reservation or cookie-based access.
+
+The [socket monitor](src/sanctions/gate.rs) runs through backend switches
+and fallback. It responds to journal changes and rechecks timers every
+250 ms. Only the matching epoch can receive a kick. A blocked message is
+never forwarded. During a switch the proxy keeps the most recent pending
+mute notice until play resumes. Login refusals use the last known locale
+for that account on this listener, falling back to the recorded network
+default before client settings arrive. The recent identity cache is
+memory-only, holds at most 4,096 entries and clears on snapshot repair.
+
+### Measurements
+
+| Listener metric | Meaning |
+| --- | --- |
+| `atoll_proxy_sanction_feed_lag` | Last observed network head minus durable cursor, in revisions |
+| `atoll_proxy_sanction_cache_age_seconds` | Elapsed time since the authority observed the last complete view |
+| `atoll_proxy_sanction_synchronized` | One while caught up, connected and fresh, zero otherwise |
+| `atoll_proxy_sanction_disconnect_seconds` | Time from the latest blocking decision's issuance to the edge disconnect attempt, including any scheduled delay |
+
+Age and lag are unknown before the first corresponding observation.
+Clock-based latency requires synchronized clocks. The histogram uses
+issuance times received with pages or snapshots in this process. The
+[socket benchmark](../atoll-testkit/tests/proxy/sanctions.rs) independently
+measures the client receiving the disconnect and waits for both durable
+cursors on every trial. Run it with the following command.
+
+```sh
+cargo test -p atoll-testkit --test proxy live_ban_p99_across_two_proxies -- --ignored --nocapture
+```
+
+The step 82B run used the default test profile on one machine, with an
+embedded control store, two loopback proxies with separate on-disk caches
+and one forwarded Pumpkin lobby. Each of 100 sequential trials connected
+a new bot, alternating proxies, then issued one ban through the operations
+registry. Both proxies had to apply each decision and the bot had to receive
+the expected Java disconnect. All 200 cursor checks and 100 disconnects
+completed. Each row uses the 50th and 99th ordered samples.
+
+| Interval | p50 | p99 | Maximum |
+| --- | ---: | ---: | ---: |
+| Recorded decision to Java disconnect | 13.584 ms | 35.629 ms | 42.274 ms |
+| Start of apply to both durable cursors and Java disconnect | 18.188 ms | 38.541 ms | 44.410 ms |
+
+Both intervals must stay below one second at p99. The second includes
+operation execution and polling for the last durable cursor. Rerun under
+the intended network latency and concurrent load before sizing a deployment.
+
 ## Switching and recovery
 
 Authorized staff can use `/server <replica>` for themselves or
@@ -82,6 +217,8 @@ await `switches.switch(player_uuid, "lobby")`. This is a trusted Rust handle.
 The caller authorizes the requester. Requests address the current connection
 and have one queue slot per player. Completion means the proxy delivered
 the destination's play login. Every destination gets a fresh policy check.
+The same handle provides `quick_join`, `party_move` and `follow` for
+authorized moves. Each call checks one player's destination.
 
 The [session owner](src/session.rs) keeps the original connection playing
 through forwarding and the first valid configuration frame. A refusal or
@@ -113,7 +250,7 @@ The proxy sends Reset Chat in configuration and restores the session key
 announcement before the next play exchange. Protocol 779 has no way to import
 another backend's validator or acknowledge messages on a crashed connection.
 The proxy never re-signs messages or replays old messages or receipt offsets
-into the new validator. Signed commands pass through to the backend.
+into the new validator. Allowed signed commands pass through unchanged.
 
 Transport loss, interrupted configuration, the vanilla shutdown, full or
 timeout translations and Pumpkin's exact shutdown text `Server stopped`
@@ -148,7 +285,8 @@ The proxy listens locally by default. Status requires no external calls.
 Online login sends the username and session hash to Mojang's
 `sessionserver.mojang.com/session/minecraft/hasJoined` via HTTPS with
 rustls. Verification failure or unavailability denies access. The proxy also
-connects to the configured backend. It sends no external telemetry or update
+connects to the configured backend and, when enabled, the sanctions
+authority. It sends no external telemetry or update
 checks. See [the verifier](src/auth.rs) and [server build inputs](../atoll-server/README.md#build-inputs-and-offline-test).
 
 Java 26.4 changed the key packets. The [pinned exchange](../atoll-wire/src/exchange.rs)
@@ -179,9 +317,9 @@ large cipher jobs share four blocking-worker permits. In a one-second window,
 a client can send up to 2048 packets and 8 MiB decoded, and a backend up to
 16384 packets and 64 MiB decoded. Exceeding either limit closes that session.
 
-Embedding hosts can install an asynchronous `AdmissionPolicy` for each login
-and reconnect. A deny decision or loss of the subscribed policy closes the
-session. The standalone command has no sanctions service. Metrics are local
+Embedding hosts can install an asynchronous `AdmissionPolicy` alongside
+network sanctions. A deny decision or loss of the subscribed policy closes
+the session. Metrics are local
 to [the listener](src/metrics.rs). Use `Proxy::metrics().render_prometheus()`
 for counts, bytes, failure categories and login latency. It also exposes
 `atoll_proxy_switches_total`, `atoll_proxy_switch_failures_total`,

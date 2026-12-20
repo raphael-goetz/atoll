@@ -5,6 +5,7 @@
 //! The standalone binary uses [`StaticDirectory`] and [`MojangVerifier`].
 
 mod auth;
+mod commands;
 mod config;
 mod configuration;
 mod control;
@@ -12,6 +13,7 @@ mod directory;
 mod forwarding;
 mod metrics;
 mod placement;
+pub mod sanctions;
 mod session;
 mod transport;
 mod waiting;
@@ -30,6 +32,7 @@ use std::{
 };
 
 use atoll_observe::{MetricError, Registry};
+use atoll_types::moderation::Check;
 use atoll_wire::{
     PROTOCOL_VERSION, WireError,
     edge::{self, Intent},
@@ -81,6 +84,12 @@ pub enum ProxyError {
     /// The effective admission policy refused this connection.
     #[error("admission denied")]
     Denied,
+    /// Literal player-facing policy response. Never include it in diagnostics.
+    #[error("sanction policy denied access")]
+    Restricted(String),
+    /// Local enforcement storage unavailable.
+    #[error("sanction cache unavailable")]
+    Cache,
     /// Work or concurrency limit exhausted.
     #[error("connection limit exceeded")]
     Limit,
@@ -117,6 +126,7 @@ pub struct Proxy {
     directory: Arc<dyn BackendDirectory>,
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
+    sanctions: Option<sanctions::Edge>,
     rsa: Option<RsaKeys>,
     metrics: Metrics,
     online: AtomicU32,
@@ -127,6 +137,7 @@ pub struct Proxy {
 }
 
 struct Assignment<'a> {
+    gate: sanctions::Gate,
     proxy: &'a Proxy,
     backend: Backend,
     index: usize,
@@ -179,6 +190,7 @@ impl Proxy {
             directory,
             verifier,
             policy: None,
+            sanctions: None,
             rsa,
             metrics: Metrics::new()?,
             online: AtomicU32::new(0),
@@ -254,39 +266,45 @@ impl Proxy {
         }
     }
 
-    fn assign(&self, eligible: impl Fn(&Backend) -> bool) -> Result<Assignment<'_>, ProxyError> {
-        self.assign_from(0, eligible)
-    }
-
-    fn assign_from(
+    async fn assign_from(
         &self,
         start: usize,
+        identity: Option<&sanctions::Identity>,
+        action: Check,
         eligible: impl Fn(&Backend) -> bool,
     ) -> Result<Assignment<'_>, ProxyError> {
         let view = self.directory.snapshot();
         let entries = view.backends();
         let start = start.min(entries.len());
-        let mut assigned = self
-            .assigned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut failure = ProxyError::Backend;
         for index in (start..entries.len()).chain(0..start) {
             let b = &entries[index];
             if !eligible(b) {
                 continue;
             }
+            let gate = sanctions::Gate::new(identity, Some(b), action.clone());
+            if let Err(error) = gate.verify().await {
+                // Denied groups consume neither capacity nor the retry budget.
+                failure = error;
+                continue;
+            }
+            let mut assigned = self
+                .assigned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let key = (b.replica.clone(), b.generation);
             let count = assigned.get(&key).copied().unwrap_or_default();
             if b.available(count) {
                 assigned.insert(key, count + 1);
                 return Ok(Assignment {
+                    gate,
                     proxy: self,
                     backend: b.clone(),
                     index,
                 });
             }
         }
-        Err(ProxyError::Backend)
+        Err(failure)
     }
 
     fn current(&self, selected: &Backend) -> bool {
@@ -302,6 +320,8 @@ impl Proxy {
             b.replica == selected.replica
                 && b.generation == selected.generation
                 && b.endpoint == selected.endpoint
+                && b.group == selected.group
+                && b.instance == selected.instance
                 && b.lobby == selected.lobby
                 && b.release == selected.release
                 && b.available(others)
@@ -334,7 +354,8 @@ impl Proxy {
         mut client: Link,
         ip: IpAddr,
     ) -> Result<Option<Session<'a>>, ProxyError> {
-        match edge::handshake(&client.receive().await?)? {
+        let intent = edge::handshake(&client.receive().await?)?;
+        match intent {
             Intent::Status => {
                 client.transition(Phase::Status)?;
                 let packet = client.receive().await?;
@@ -350,8 +371,10 @@ impl Proxy {
                 client.send(edge::pong(&ping)?).await?;
                 return Ok(None);
             }
-            Intent::Login(PROTOCOL_VERSION) => client.transition(Phase::Login)?,
-            Intent::Login(_) => {
+            Intent::Login(PROTOCOL_VERSION) | Intent::Transfer(PROTOCOL_VERSION) => {
+                client.transition(Phase::Login)?
+            }
+            Intent::Login(_) | Intent::Transfer(_) => {
                 client.send(edge::incompatible_version()?).await?;
                 return Err(ProxyError::Version);
             }
@@ -367,8 +390,16 @@ impl Proxy {
             }
         };
         let prepared = async {
-            let registration = self.switches.register(&profile)?;
-            let target = self.initial(&profile, ip).await?;
+            let mut registration = self.switches.register(&profile)?;
+            if let Some(edge) = &self.sanctions {
+                registration.identity = Some(
+                    edge.login(&profile, ip, matches!(intent, Intent::Transfer(_)))
+                        .await?,
+                );
+            }
+            let target = self
+                .initial(&profile, ip, registration.identity.as_ref())
+                .await?;
             Ok::<_, ProxyError>((registration, target))
         }
         .await;
@@ -377,7 +408,7 @@ impl Proxy {
             Err(error) => {
                 let reason = match &error {
                     ProxyError::Denied => "Access denied",
-                    ProxyError::Refused(reason) => reason,
+                    ProxyError::Refused(reason) | ProxyError::Restricted(reason) => reason,
                     _ => "Backend unavailable",
                 };
                 client.send(edge::login_disconnect(reason)?).await?;

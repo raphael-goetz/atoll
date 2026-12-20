@@ -7,11 +7,15 @@ use std::{
     time::Duration,
 };
 
+use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
     WireError, limbo,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
-use tokio::time::{Instant, sleep_until};
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until, timeout},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -35,6 +39,7 @@ pub(super) struct Session<'a> {
 }
 
 struct Play<'a> {
+    warnings: Option<mpsc::Receiver<String>>,
     proxy: &'a Proxy,
     id: Uuid,
     client: Client,
@@ -59,6 +64,7 @@ impl<'a> Session<'a> {
         target: Target<'a>,
     ) -> Result<Self, ProxyError> {
         let client = Client {
+            pending_notice: None,
             link,
             state: ClientState::default(),
             limit: proxy.deadline(),
@@ -66,6 +72,7 @@ impl<'a> Session<'a> {
         };
         let mut session = Self {
             play: Play {
+                warnings: None,
                 proxy,
                 id: profile.id,
                 client,
@@ -78,7 +85,7 @@ impl<'a> Session<'a> {
             recent: Vec::new(),
             since: Instant::now(),
         };
-        match session.play.enter().await {
+        match session.play.enter(&mut session.registration).await {
             Err(ProxyError::Backend) => session.recover(true).await?,
             result => result?,
         }
@@ -86,6 +93,37 @@ impl<'a> Session<'a> {
     }
 
     pub(super) async fn run(mut self) -> Result<(), ProxyError> {
+        let Some(identity) = &self.registration.identity else {
+            return self.process().await;
+        };
+        let (sender, receiver) = mpsc::channel(32);
+        self.play.warnings = Some(receiver);
+        let monitor = identity.monitor(sender);
+        let (reason, issued) = tokio::select! {
+            biased;
+            result = monitor => result?,
+            result = self.process() => return result,
+        };
+        // The entire relay has stopped. A slow peer cannot stretch a live
+        // ban to the normal transport timeout or keep playing on the backend.
+        self.play.target.server = None;
+        let result = timeout(Duration::from_millis(250), self.play.disconnect(&reason)).await;
+        if let Some(elapsed) = issued.and_then(|at| Timestamp::now().duration_since(at))
+            && self
+                .play
+                .proxy
+                .metrics
+                .sanctions
+                .latency
+                .observe(elapsed.as_secs_f64())
+                .is_err()
+        {
+            tracing::warn!("Sanction latency observation rejected");
+        }
+        result.map_err(|_| ProxyError::Timeout)?
+    }
+
+    async fn process(&mut self) -> Result<(), ProxyError> {
         loop {
             let retry = self.play.waiting.as_ref().map(|w| w.retry);
             let request = self
@@ -115,6 +153,29 @@ impl<'a> Session<'a> {
                 waiting.later();
             }
         }
+        // Keep the original play stream usable while proving that the
+        // authority can still transfer this exact epoch. Never cut over on
+        // cached policy alone, even within the disconnection grace period.
+        if let Some(identity) = &self.registration.identity {
+            match self.play.relay(identity.checkpoint()).await {
+                Err(ProxyError::Backend) => {
+                    Self::report(request, Err(SwitchError::Unavailable));
+                    return self.recover(false).await;
+                }
+                Err(error) => return Err(error),
+                Ok(Err(error)) => {
+                    if request.is_some() {
+                        proxy.metrics.switch_failures.increment(1);
+                        if let ProxyError::Restricted(reason) = error {
+                            self.play.client.link.send(limbo::status(&reason)?).await?;
+                        }
+                    }
+                    Self::report(request, Err(SwitchError::Denied));
+                    return Ok(());
+                }
+                Ok(Ok(())) => {}
+            }
+        }
         let source = self
             .play
             .target
@@ -126,10 +187,22 @@ impl<'a> Session<'a> {
         } else {
             0
         };
-        let assignment = proxy.assign_from(cursor, |b| match replica {
-            Some(name) => b.replica == name && source.is_none_or(|old| old.endpoint != b.endpoint),
-            None => b.lobby && !self.excluded(b),
-        });
+        let action = request
+            .as_ref()
+            .map_or(Check::Fallback, |r| r.action.clone());
+        let assignment = proxy
+            .assign_from(
+                cursor,
+                self.registration.identity.as_ref(),
+                action,
+                |b| match replica {
+                    Some(name) => {
+                        b.replica == name && source.is_none_or(|old| old.endpoint != b.endpoint)
+                    }
+                    None => b.lobby && !self.excluded(b),
+                },
+            )
+            .await;
         let result = match assignment {
             Ok(assignment) => {
                 if replica.is_none()
@@ -145,7 +218,7 @@ impl<'a> Session<'a> {
                 );
                 let prepare = proxy.prepare(assignment, &self.profile, self.ip);
                 match self.play.relay(prepare).await {
-                    Ok(Ok((target, _))) => target.check().map(|()| target),
+                    Ok(Ok((target, _))) => target.check().await.map(|()| target),
                     Ok(Err(ProxyError::Refused(reason))) if replica.is_none() => {
                         return self
                             .play
@@ -182,7 +255,12 @@ impl<'a> Session<'a> {
                     proxy.metrics.switch_failures.increment(1);
                     tracing::debug!("Destination preparation failed, preserving current session");
                 }
-                let failure = if matches!(error, ProxyError::Denied) {
+                if request.is_some()
+                    && let ProxyError::Restricted(reason) = &error
+                {
+                    self.play.client.link.send(limbo::status(reason)?).await?;
+                }
+                let failure = if matches!(error, ProxyError::Denied | ProxyError::Restricted(_)) {
                     SwitchError::Denied
                 } else {
                     SwitchError::Unavailable
@@ -197,11 +275,11 @@ impl<'a> Session<'a> {
         tokio::select! {
             biased;
             () = revoked(&mut self.play.target.admission) => return Err(ProxyError::Denied),
-            result = self.play.client.leave_play(self.play.target.server.as_deref_mut()) => result?,
+            result = self.play.client.leave_play(self.play.target.server.as_deref_mut(), &self.play.target.gate) => result?,
         }
         self.play.waiting = None;
         self.play.target = target;
-        match self.play.enter().await {
+        match self.play.enter(&mut self.registration).await {
             Ok(()) => {
                 self.since = Instant::now();
                 proxy.metrics.switches.increment(1);
@@ -248,6 +326,12 @@ impl<'a> Session<'a> {
         let proxy = self.play.proxy;
         proxy.metrics.fallbacks.increment(1);
         tracing::debug!(failed_config, "Starting lobby fallback");
+        if let Some(identity) = &self.registration.identity {
+            match identity.checkpoint().await {
+                Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
+                result => result?,
+            }
+        }
         if self.since.elapsed() >= Duration::from_secs(10) {
             self.recent.clear();
         }
@@ -268,7 +352,14 @@ impl<'a> Session<'a> {
             }
             let target = if attempt < ATTEMPTS
                 && self.recent.len() <= ATTEMPTS
-                && let Ok(assignment) = proxy.assign(|b| b.lobby && !self.excluded(b))
+                && let Ok(assignment) = proxy
+                    .assign_from(
+                        0,
+                        self.registration.identity.as_ref(),
+                        Check::Fallback,
+                        |b| b.lobby && !self.excluded(b),
+                    )
+                    .await
             {
                 let key = (
                     assignment.backend.replica.clone(),
@@ -290,13 +381,29 @@ impl<'a> Session<'a> {
                     }
                 }
             } else {
-                proxy.waiting_room(&self.profile).await?
+                match proxy
+                    .waiting_room(
+                        &self.profile,
+                        self.registration.identity.as_ref(),
+                        Check::Fallback,
+                    )
+                    .await
+                {
+                    Ok(target) => target,
+                    Err(ProxyError::Restricted(reason)) => {
+                        return self.play.disconnect(&reason).await;
+                    }
+                    Err(error) => return Err(error),
+                }
             };
             if self.play.client.link.playing() {
-                self.play.client.leave_play(None).await?;
+                self.play
+                    .client
+                    .leave_play(None, &self.play.target.gate)
+                    .await?;
             }
             self.play.target = target;
-            match self.play.enter().await {
+            match self.play.enter(&mut self.registration).await {
                 Err(ProxyError::Backend) => failed_config = true,
                 result => {
                     self.since = Instant::now();
@@ -309,8 +416,23 @@ impl<'a> Session<'a> {
 }
 
 impl Play<'_> {
-    async fn enter(&mut self) -> Result<(), ProxyError> {
-        self.client.configure(&mut self.target).await?;
+    async fn disconnect(&mut self, reason: &str) -> Result<(), ProxyError> {
+        let packet = if self.client.link.playing() {
+            limbo::disconnect(reason)?
+        } else {
+            limbo::config_disconnect(reason)?
+        };
+        self.client.kick(packet, false).await
+    }
+
+    async fn enter(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
+        match self.client.configure(&mut self.target, registration).await {
+            Err(ProxyError::Restricted(reason)) => return self.disconnect(&reason).await,
+            result => result?,
+        }
+        if let Some(reason) = self.client.pending_notice.take() {
+            self.client.link.send(limbo::status(&reason)?).await?;
+        }
         if self.target.server.is_none() {
             let mut waiting = Waiting::new(self.proxy, self.id);
             waiting
@@ -328,6 +450,12 @@ impl Play<'_> {
         loop {
             let pulse = self.waiting.as_ref().map(|w| w.pulse);
             tokio::select! {
+                Some(message) = async {
+                    match &mut self.warnings {
+                        Some(inbox) => inbox.recv().await,
+                        None => pending().await,
+                    }
+                } => self.client.link.send(limbo::status(&message)?).await?,
                 () = revoked(&mut self.target.admission) => return Err(ProxyError::Denied),
                 outcome = &mut until => return Ok(outcome),
                 () = alarm(pulse) => {
@@ -354,7 +482,17 @@ impl Play<'_> {
     }
 
     async fn handle_player(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
-        match self.client.state.observe(&packet, true)? {
+        let kind = self.client.state.observe(&packet, true)?;
+        self.target.gate.set_locale(self.client.state.locale());
+        if let Some(reason) = self
+            .target
+            .gate
+            .blocked(kind, self.client.state.locale())
+            .await?
+        {
+            return self.client.link.send(limbo::status(&reason)?).await;
+        }
+        match kind {
             ClientPacket::Acknowledged => {
                 return Err(WireError::Invalid("unexpected configuration acknowledgement").into());
             }

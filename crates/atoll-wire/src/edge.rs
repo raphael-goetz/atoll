@@ -33,13 +33,15 @@ use crate::{
     exchange::SERVER_NAME, read_varint,
 };
 
-/// The only two supported entry paths. Transfers require separate admission.
+/// The client's requested entry path. No intent proves identity or admission.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
     /// Status works across versions.
     Status,
     /// The advertised gameplay protocol.
     Login(i32),
+    /// A native transfer must authenticate and pass admission again.
+    Transfer(i32),
 }
 
 /// Check the handshake and discard the untrusted virtual host.
@@ -52,6 +54,7 @@ pub fn handshake(packet: &[u8]) -> Result<Intent, WireError> {
     match hello.next_state {
         ConnectionState::Status => Ok(Intent::Status),
         ConnectionState::Login => Ok(Intent::Login(hello.protocol_version.0)),
+        ConnectionState::Transfer => Ok(Intent::Transfer(hello.protocol_version.0)),
         _ => Err(WireError::Invalid("unsupported handshake intent")),
     }
 }

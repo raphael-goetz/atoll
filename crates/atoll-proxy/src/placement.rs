@@ -1,6 +1,7 @@
 //! Reserve local capacity before dialing. A prepared connection owns its
 //! assignment until it fails, gets superseded, or disconnects.
 
+use atoll_types::moderation::Check;
 use std::{net::IpAddr, time::Duration};
 
 use atoll_wire::{
@@ -12,6 +13,7 @@ use tokio::{net::TcpStream, sync::watch, time::timeout};
 
 use crate::{
     Assignment, Backend, Profile, Proxy, ProxyError, forwarding, revoked,
+    sanctions::{Gate, Identity},
     transport::{Link, Peer, Phase, Side},
 };
 
@@ -37,12 +39,13 @@ impl Server<'_> {
 }
 
 pub(super) struct Target<'a> {
+    pub(super) gate: Gate,
     pub(super) server: Option<Box<Server<'a>>>,
     pub(super) admission: Option<watch::Receiver<bool>>,
 }
 
 impl Target<'_> {
-    pub(super) fn check(&self) -> Result<(), ProxyError> {
+    pub(super) async fn check(&self) -> Result<(), ProxyError> {
         if self
             .admission
             .as_ref()
@@ -53,7 +56,7 @@ impl Target<'_> {
         if self.server.as_ref().is_some_and(|server| !server.current()) {
             return Err(ProxyError::Backend);
         }
-        Ok(())
+        self.gate.verify().await
     }
 }
 
@@ -62,7 +65,14 @@ impl Proxy {
         Duration::from_millis(self.config.login_timeout_ms)
     }
 
-    pub(super) async fn waiting_room(&self, profile: &Profile) -> Result<Target<'_>, ProxyError> {
+    pub(super) async fn waiting_room(
+        &self,
+        profile: &Profile,
+        identity: Option<&Identity>,
+        action: Check,
+    ) -> Result<Target<'_>, ProxyError> {
+        let gate = Gate::new(identity, None, action);
+        gate.verify().await?;
         let admission = match &self.policy {
             None => None,
             Some(policy) => {
@@ -77,10 +87,11 @@ impl Proxy {
             }
         };
         let target = Target {
+            gate,
             server: None,
             admission,
         };
-        target.check()?;
+        target.check().await?;
         Ok(target)
     }
 
@@ -88,11 +99,16 @@ impl Proxy {
         &self,
         profile: &Profile,
         ip: IpAddr,
+        identity: Option<&Identity>,
     ) -> Result<(Target<'_>, Vec<u8>), ProxyError> {
         let mut failed = Vec::new();
+        let action = identity.map_or(Check::Login, Identity::initial);
         for _ in 0..ATTEMPTS {
-            let Ok(assignment) =
-                self.assign(|b| (failed.is_empty() || b.lobby) && !failed.contains(&b.replica))
+            let Ok(assignment) = self
+                .assign_from(0, identity, action.clone(), |b| {
+                    (failed.is_empty() || b.lobby) && !failed.contains(&b.replica)
+                })
+                .await
             else {
                 break;
             };
@@ -102,7 +118,7 @@ impl Proxy {
                 result => return result,
             }
         }
-        let target = self.waiting_room(profile).await?;
+        let target = self.waiting_room(profile, identity, action).await?;
         let properties: Vec<_> = profile
             .properties
             .iter()
@@ -119,7 +135,7 @@ impl Proxy {
 
     pub(super) async fn prepare<'a>(
         &'a self,
-        assignment: Assignment<'a>,
+        mut assignment: Assignment<'a>,
         profile: &Profile,
         ip: IpAddr,
     ) -> Result<(Target<'a>, Vec<u8>), ProxyError> {
@@ -140,18 +156,20 @@ impl Proxy {
             let (link, success, first) = tokio::select! {
                 biased;
                 () = revoked(&mut admission) => return Err(ProxyError::Denied),
-                result = self.forward(selected, profile, ip) => result?,
+                result = self.forward(selected, profile, ip, &assignment.gate) => result?,
             };
+            let gate = std::mem::take(&mut assignment.gate);
             let server = Server {
                 link,
                 assignment,
                 first: Some(first),
             };
             let target = Target {
+                gate,
                 server: Some(Box::new(server)),
                 admission,
             };
-            target.check()?;
+            target.check().await?;
             Ok((target, success))
         })
         .await
@@ -163,6 +181,7 @@ impl Proxy {
         selected: &Backend,
         profile: &Profile,
         ip: IpAddr,
+        gate: &Gate,
     ) -> Result<(Peer, Vec<u8>, Vec<u8>), ProxyError> {
         if !self.current(selected) {
             return Err(ProxyError::Backend);
@@ -190,6 +209,7 @@ impl Proxy {
         }
         // A missing or malformed forwarding query fails closed. Transport
         // failure after a valid query is a recoverable placement failure.
+        gate.verify().await?;
         let answer = forwarding::answer(&query, profile, ip, self.secret.as_bytes())?;
         backend
             .send(answer)

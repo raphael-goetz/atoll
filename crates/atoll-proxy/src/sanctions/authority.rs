@@ -1,0 +1,534 @@
+//! Control-host adapter for trusted edge replicas. The operation registry
+//! remains the only writer of sanctions. The authenticated server credential
+//! determines which proxy may report a connection or advance its epoch.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use atoll_auth::{
+    Authenticator, Scope,
+    players::{PlayerSession, Subject},
+};
+use atoll_moderation::{
+    decisions,
+    feed::{Feed, Page, Projection},
+};
+use atoll_ops::{Principal, PrincipalKind};
+use atoll_store::{Storage, Store};
+use atoll_types::{
+    ApiError, ErrorCode, InstanceId, NetworkId, PlayerId, Timestamp, TokenId,
+    moderation::{AddressRange, SanctionId, SanctionKind},
+    players::{Destination, PlayerRef, Profile, SessionEpoch},
+    sanctions::Explain,
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde::{Deserialize, Serialize};
+use tokio::{task::spawn_blocking, time::timeout};
+
+const READ: &str = "moderation.read";
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Request {
+    Read {
+        after: u64,
+        wait_ms: u64,
+    },
+    Snapshot,
+    Login {
+        player: PlayerId,
+        name: String,
+        addresses: BTreeSet<AddressRange>,
+    },
+    Checkpoint {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        after: u64,
+    },
+    Transfer {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        server: InstanceId,
+        addresses: BTreeSet<AddressRange>,
+    },
+    Disconnect {
+        player: PlayerId,
+        epoch: SessionEpoch,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Delivery<T> {
+    pub view: T,
+    pub decisions: BTreeMap<SanctionId, Timestamp>,
+}
+
+struct Host {
+    auth: Authenticator,
+    feed: Feed,
+    store: Store,
+    network: NetworkId,
+    proxies: BTreeMap<TokenId, InstanceId>,
+    // Login on any proxy supersedes the player's previous handle. Keep the
+    // proof in-process and serialize its replacement with registry updates.
+    sessions: Mutex<BTreeMap<PlayerId, PlayerSession>>,
+}
+
+/// Mount the enforcement feed and proxy session reports at POST /sanctions
+/// beside a control plane using the same store and network. Serve only over
+/// loopback or TLS. Bind each trusted proxy's server token ID explicitly.
+/// The token must have the network's `moderation.read` grant. Each request's
+/// `x-atoll-network` must match this host's network. A host restart requires
+/// a new authenticated login before a proxy can report a transfer.
+pub fn authority(
+    store: Store,
+    network: NetworkId,
+    proxies: BTreeMap<TokenId, InstanceId>,
+) -> Router {
+    let host = Host::new(store, network, proxies);
+    Router::new()
+        .route("/sanctions", post(handle))
+        .layer(DefaultBodyLimit::max(32 * 1024))
+        .with_state(Arc::new(host))
+}
+
+fn status(error: ApiError) -> StatusCode {
+    match error.code {
+        ErrorCode::Conflict => StatusCode::CONFLICT,
+        ErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+        ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+        _ => UNAVAILABLE,
+    }
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
+fn encode(value: impl Serialize) -> Result<Response, StatusCode> {
+    let bytes = serde_json::to_vec(&value).map_err(|_| UNAVAILABLE)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn handle(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    body: Result<Json<Request>, JsonRejection>,
+) -> Result<Response, StatusCode> {
+    let Json(request) = body.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let verifier = host.clone();
+    let (principal, proxy) = spawn_blocking(move || verifier.authenticate(headers))
+        .await
+        .map_err(|_| UNAVAILABLE)??;
+
+    // Never hold a storage transaction or a worker while the journal is idle.
+    // A timeout still requires a fresh authority read, including the head.
+    let mut page = None;
+    if let Request::Read { after, wait_ms } = &request
+        && *wait_ms != 0
+    {
+        let mut subscription = host.feed.subscribe(*after);
+        let wait = Duration::from_millis((*wait_ms).min(10_000));
+        if let Ok(result) = timeout(wait, subscription.recv()).await {
+            page = Some(result.map_err(status)?);
+        }
+    }
+    spawn_blocking(move || host.respond(principal, proxy, request, page))
+        .await
+        .map_err(|_| UNAVAILABLE)?
+}
+
+impl Host {
+    fn new(store: Store, network: NetworkId, proxies: BTreeMap<TokenId, InstanceId>) -> Self {
+        Self {
+            auth: Authenticator::new(store.clone()),
+            feed: Feed::new(store.clone(), network),
+            store,
+            network,
+            proxies,
+            sessions: Mutex::default(),
+        }
+    }
+
+    fn authenticate(&self, headers: HeaderMap) -> Result<(Principal, InstanceId), StatusCode> {
+        let (_, secret) = single_header(&headers, header::AUTHORIZATION.as_str())
+            .and_then(|v| v.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        // A misconfigured edge must never join a session from another
+        // network against its own still-fresh cached policy.
+        if single_header(&headers, "x-atoll-network")
+            .and_then(|value| value.parse::<NetworkId>().ok())
+            != Some(self.network)
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let principal = self
+            .auth
+            .authenticate_snapshot(
+                secret,
+                PrincipalKind::Server,
+                Some(Scope::Network(self.network)),
+            )
+            .map_err(status)?;
+        let proxy = principal
+            .credential()
+            .and_then(|id| self.proxies.get(&id).copied())
+            .filter(|_| principal.allows(READ))
+            .ok_or(StatusCode::FORBIDDEN)?;
+        Ok((principal, proxy))
+    }
+
+    fn respond(
+        &self,
+        principal: Principal,
+        proxy: InstanceId,
+        request: Request,
+        page: Option<Page>,
+    ) -> Result<Response, StatusCode> {
+        let response = match request {
+            Request::Read { after, .. } => {
+                let view = match page {
+                    Some(page) => page,
+                    None => self.feed.deltas(after).map_err(status)?,
+                };
+                let decisions = self.times(view.changes.iter().map(|change| &change.projection))?;
+                encode(Delivery { view, decisions })?
+            }
+            Request::Snapshot => {
+                let view = self.feed.snapshot().map_err(status)?;
+                let decisions = self.times(view.policies.values())?;
+                encode(Delivery { view, decisions })?
+            }
+            Request::Checkpoint {
+                player,
+                epoch,
+                after,
+            } => {
+                let session = {
+                    let sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+                    owner(sessions.get(&player), proxy, epoch)?.clone()
+                };
+                self.auth.player_context(&session).map_err(status)?;
+                encode(self.feed.deltas(after).map_err(status)?.head)?
+            }
+            Request::Login {
+                player,
+                name,
+                addresses,
+            } => {
+                return self.attach(&principal, proxy, player, addresses, |_| {
+                    self.auth
+                        .player_login(
+                            Subject {
+                                network: self.network,
+                                player,
+                            },
+                            Profile { name, skin: None },
+                            destination(proxy, proxy),
+                        )
+                        .map_err(status)
+                });
+            }
+            Request::Transfer {
+                player,
+                epoch,
+                server,
+                addresses,
+            } => {
+                return self.attach(&principal, proxy, player, addresses, |session| {
+                    self.auth
+                        .player_transfer(owner(session, proxy, epoch)?, destination(proxy, server))
+                        .map_err(status)
+                });
+            }
+            Request::Disconnect { player, epoch } => {
+                let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+                let session = owner(sessions.get(&player), proxy, epoch)?;
+                if !principal.allows(READ) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                self.auth
+                    .player_disconnect(session.subject(), epoch)
+                    .map_err(status)?;
+                sessions.remove(&player);
+                return encode(());
+            }
+        };
+        // A revocation or role change during the long poll fences delivery.
+        if !principal.allows(READ) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(response)
+    }
+
+    /// Fetch only issuance times, never issuer identity, rationale or case
+    /// history. Compaction between the feed read and this lookup forces repair.
+    fn times<'a>(
+        &self,
+        projections: impl Iterator<Item = &'a Projection>,
+    ) -> Result<BTreeMap<SanctionId, Timestamp>, StatusCode> {
+        let ids: BTreeSet<_> = projections
+            .flat_map(|projection| &projection.restrictions)
+            .filter(|term| {
+                matches!(
+                    term.kind,
+                    SanctionKind::Ban | SanctionKind::Kick { .. } | SanctionKind::Confine { .. }
+                )
+            })
+            .map(|term| term.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.store
+            .read(|tx| {
+                let mut times = BTreeMap::new();
+                for id in ids {
+                    let details = decisions::explain(tx, self.network, Explain { id })?;
+                    times.insert(id, details.sanction.issuance.decided_at);
+                }
+                Ok(times)
+            })
+            .map_err(|error| {
+                let error = ApiError::from(error);
+                if error.code == ErrorCode::NotFound {
+                    StatusCode::CONFLICT
+                } else {
+                    status(error)
+                }
+            })
+    }
+
+    fn attach(
+        &self,
+        principal: &Principal,
+        proxy: InstanceId,
+        player: PlayerId,
+        addresses: BTreeSet<AddressRange>,
+        start: impl FnOnce(Option<&PlayerSession>) -> Result<PlayerSession, StatusCode>,
+    ) -> Result<Response, StatusCode> {
+        let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+        if !principal.allows(READ) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        // A lost disconnect report retains at most one handle per player,
+        // bounded by the maximum simultaneous connections per trusted edge.
+        if sessions.len() >= self.proxies.len().saturating_mul(65_536)
+            && !sessions.contains_key(&player)
+        {
+            return Err(UNAVAILABLE);
+        }
+        let session = start(sessions.get(&player))?;
+        let epoch = session.session().epoch;
+        let binding = self
+            .auth
+            .bind_social_peer(&session, addresses)
+            .and_then(|()| self.auth.player_context(&session))
+            .map_err(status)
+            .and_then(|ctx| {
+                ctx.principal
+                    .id
+                    .parse::<PlayerRef>()
+                    .map_err(|_| UNAVAILABLE)
+            });
+        match binding {
+            Ok(reference) => {
+                sessions.insert(player, session);
+                encode((reference, epoch, proxy))
+            }
+            Err(error) => {
+                sessions.remove(&player);
+                if let Err(cleanup) = self.auth.player_disconnect(session.subject(), epoch)
+                    && cleanup.code != ErrorCode::Conflict
+                {
+                    tracing::warn!("Failed to close an incomplete player registration");
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+fn owner(
+    session: Option<&PlayerSession>,
+    proxy: InstanceId,
+    epoch: SessionEpoch,
+) -> Result<&PlayerSession, StatusCode> {
+    session
+        .filter(|s| s.session().destination.proxy == proxy && s.session().epoch == epoch)
+        .ok_or(StatusCode::CONFLICT)
+}
+
+fn destination(proxy: InstanceId, backend: InstanceId) -> Destination {
+    Destination {
+        proxy,
+        backend,
+        // An edge confirms backend arrival, but cannot attest a world name.
+        world: if proxy == backend {
+            "atoll:holding"
+        } else {
+            "atoll:unknown"
+        }
+        .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use atoll_moderation::policy::address_tokens;
+    use atoll_ops::{Call, Context, Mode, Plan, Registry};
+    use atoll_types::OperationId;
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    use super::*;
+
+    async fn confirm(registry: &Registry, owner: &Context, operation: &str, input: Value) -> Value {
+        let mut call = Call {
+            mode: Mode::Plan,
+            input,
+            plan_id: None,
+        };
+        let preview = registry
+            .dispatch(&owner.fresh(), operation, call.clone())
+            .await
+            .unwrap();
+        let plan: Plan = serde_json::from_value(preview).unwrap();
+        call.mode = Mode::Apply;
+        call.plan_id = Some(plan.plan_id);
+        let approved = owner.fresh().with_approval(&plan, &owner.principal);
+        registry.dispatch(&approved, operation, call).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn feed_requires_an_enrolled_server_and_rechecks_revocation_at_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = NetworkId::generate();
+        let proxy = InstanceId::generate();
+        let mut host = Host::new(Store::open(dir.path()).unwrap(), network, BTreeMap::new());
+        let registry = atoll_auth::registry().unwrap();
+        let password = OperationId::generate().to_string();
+        host.auth.bootstrap("owner", "Owner", &password).unwrap();
+        let session = host.auth.login("owner", &password, "fixture").unwrap();
+        let owner = host.auth.context(
+            host.auth
+                .authenticate(&session.token, PrincipalKind::Staff, None)
+                .unwrap(),
+        );
+        let input = json!({
+            "kind": "server", "label": "edge", "capabilities": [READ],
+            "scope": Scope::Network(network),
+            "expires_at": Timestamp::now().checked_add(Duration::from_secs(600)),
+        });
+        let issued = confirm(&registry, &owner, "token.create", input).await;
+        let token = serde_json::from_value(issued["id"].clone()).unwrap();
+        let bearer = format!("Bearer {}", issued["token"].as_str().unwrap());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, bearer.parse().unwrap());
+        headers.insert("x-atoll-network", network.to_string().parse().unwrap());
+        assert!(matches!(
+            host.authenticate(headers.clone()),
+            Err(StatusCode::FORBIDDEN)
+        ));
+        host.proxies.insert(token, proxy);
+        let mut other = headers.clone();
+        other.insert(
+            "x-atoll-network",
+            NetworkId::generate().to_string().parse().unwrap(),
+        );
+        assert!(matches!(
+            host.authenticate(other),
+            Err(StatusCode::FORBIDDEN)
+        ));
+        let (principal, assigned) = host.authenticate(headers.clone()).unwrap();
+        assert_eq!(assigned, proxy);
+        headers.append(header::AUTHORIZATION, bearer.parse().unwrap());
+        assert!(matches!(
+            host.authenticate(headers),
+            Err(StatusCode::UNAUTHORIZED)
+        ));
+
+        // Simulate a revocation while an authenticated long poll is open.
+        let page = host.feed.deltas(0).unwrap();
+        confirm(&registry, &owner, "token.revoke", json!({"token_id":token})).await;
+        let request = Request::Read {
+            after: 0,
+            wait_ms: 100,
+        };
+        assert!(matches!(
+            host.respond(principal, proxy, request, Some(page)),
+            Err(StatusCode::FORBIDDEN)
+        ));
+    }
+
+    #[test]
+    fn only_the_owning_proxy_and_current_epoch_can_move_or_close_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = NetworkId::generate();
+        let proxy = InstanceId::generate();
+        let host = Host::new(
+            Store::open(dir.path()).unwrap(),
+            network,
+            [(TokenId::generate(), proxy)].into(),
+        );
+        let player = PlayerId(Uuid::from_u128(42));
+        let addresses = address_tokens(&rand::random(), network, Ipv4Addr::LOCALHOST.into());
+        let report =
+            |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
+        let current = || host.sessions.lock().unwrap()[&player].session().epoch;
+        let login = Request::Login {
+            player,
+            name: "Synthetic".into(),
+            addresses: addresses.clone(),
+        };
+        report(proxy, login).unwrap();
+        let initial = current();
+        let transfer = |epoch| Request::Transfer {
+            player,
+            epoch,
+            server: InstanceId::generate(),
+            addresses: addresses.clone(),
+        };
+        report(proxy, transfer(initial)).unwrap();
+        let moved = current();
+        assert_ne!(initial, moved);
+        for (edge, epoch) in [(InstanceId::generate(), moved), (proxy, initial)] {
+            for request in [transfer(epoch), Request::Disconnect { player, epoch }] {
+                assert!(matches!(report(edge, request), Err(StatusCode::CONFLICT)));
+                assert_eq!(current(), moved);
+            }
+        }
+        report(
+            proxy,
+            Request::Disconnect {
+                player,
+                epoch: moved,
+            },
+        )
+        .unwrap();
+        assert!(host.sessions.lock().unwrap().is_empty());
+    }
+}

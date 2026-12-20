@@ -116,6 +116,33 @@ in online mode for public use. See [the proxy guide](../atoll-proxy/README.md),
 [the engine adapter](../atoll-pumpkin/src/lib.rs) and
 [Velocity verification](../../vendor/pumpkin/crates/pumpkin-core/src/net/proxy/velocity.rs).
 
+### Sanctions on managed sessions
+
+For network sanctions, require forwarding and admit traffic only from
+[proxies](../atoll-proxy/README.md) using the network's moderation feed.
+Keep the backend listener private. A standalone server accepting direct
+logins has no network policy replica. The runtime can require the
+[`velocity` capability](src/runtime.rs) to reject a template that omits
+forwarding.
+
+The proxy checks player chat and commands before forwarding them, including
+signed commands and the [pinned aliases](../atoll-proxy/src/commands.rs).
+Register custom chat commands and their aliases with the proxy before
+enabling them. The [engine adapter](../atoll-pumpkin/src/config.rs) disables
+plugins. This server starts [the engine](../atoll-pumpkin/src/lib.rs) without
+mutable plugin handlers and has no separate player chat dispatcher.
+[`TickContext::broadcast`](../atoll-pumpkin/src/tick.rs) is a trusted system
+announcement. Never use it to relay player text.
+
+The edge cannot inspect commands generated inside a backend, such as
+datapack functions, or changes made by a future command preprocessor.
+Before enabling extensions that act for players, the adapter needs a final
+policy hook after [chat mutation](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/play/chat_message.rs)
+and [command preprocessing](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/play/chat_command.rs).
+Send programmatic player messages through the same
+[final channel check](../../docs/architecture/chat.md#part-b-integration)
+with the authenticated sender and current session.
+
 ## Build inputs and offline test
 
 The first build needs the Cargo dependencies and the matching vanilla server

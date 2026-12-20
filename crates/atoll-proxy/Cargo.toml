@@ -9,9 +9,16 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+atoll-auth.workspace = true
+atoll-moderation.workspace = true
 atoll-observe.workspace = true
+atoll-ops.workspace = true
+atoll-store.workspace = true
+atoll-types.workspace = true
 atoll-wire.workspace = true
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
 clap = { workspace = true, features = ["derive"] }
+hex.workspace = true
 hmac.workspace = true
 md5.workspace = true
 num-bigint.workspace = true
@@ -28,6 +35,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
