@@ -1,4 +1,38 @@
-//! Numeric transform tracks in the Blockbench 5 coordinate system.
+//! Imported transform tracks and deterministic playback for Studio and the server.
+//!
+//! Prepare a [`Machine`] once per rig revision. Each [`Player`] has its own
+//! clock and parameters. Pass [`Frame::motion`] straight to the rig planner.
+//!
+//! ```
+//! use std::time::Duration;
+//! use atoll_model::{
+//!     animation::{AnimationClip, AnimationError, Clip, Layer, Machine, State},
+//!     rig::{Affine, Rig},
+//! };
+//! # fn preview(rig: &Rig, source: &AnimationClip) -> Result<(), AnimationError> {
+//! let states = [("rest".into(), State::Clip(source.name.clone()))].into();
+//! let layer = Layer::new("base", "rest", states);
+//! let machine = Machine::new(rig, vec![Clip::from(source)], Default::default(), vec![layer])?;
+//! let mut preview = machine.player();
+//! preview.play();
+//! let frame = preview.advance(Duration::from_millis(50))?;
+//! let pose = rig.pose(Affine::IDENTITY, frame.motion())?;
+//! assert_eq!(pose.worlds().len(), rig.node_count());
+//! # Ok(())
+//! # }
+//! ```
+
+mod blend;
+mod clips;
+mod controllers;
+mod machine;
+mod player;
+mod timeline;
+
+pub use clips::{Clip, EventPayload, FiredEvent, TimedEvent};
+pub use controllers::*;
+pub use machine::*;
+pub use player::{Frame, Player};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,7 +144,7 @@ pub struct BezierHandles {
 }
 
 #[derive(Deserialize)]
-struct Clip {
+struct SourceClip {
     name: String,
     #[serde(deserialize_with = "number")]
     length: f64,
@@ -131,11 +165,11 @@ struct Animator {
     kind: Option<String>,
     rotation_global: bool,
     quaternion_interpolation: bool,
-    keyframes: Vec<Frame>,
+    keyframes: Vec<SourceFrame>,
 }
 
 #[derive(Deserialize)]
-struct Frame {
+struct SourceFrame {
     #[serde(deserialize_with = "number")]
     time: f64,
     channel: Channel,
@@ -231,7 +265,7 @@ pub(crate) fn parse(
     let mut clips = Vec::with_capacity(animations.len());
     for (index, value) in animations.iter().enumerate() {
         let path = format!("/animations/{index}");
-        let clip: Clip = read(value, &path)?;
+        let clip: SourceClip = read(value, &path)?;
         if clip.name.trim().is_empty() || !names.insert(clip.name.clone()) {
             return Err(ImportError::invalid(
                 format!("{path}/name"),
@@ -329,7 +363,7 @@ impl Animator {
     }
 }
 
-impl Frame {
+impl SourceFrame {
     fn normalize(self, legacy: bool) -> Keyframe {
         let convert = |xyz| self.channel.normalize(xyz, legacy);
         let interpolation = match self.interpolation {

@@ -12,7 +12,7 @@ and the adapter contract for [RT-020](../requirements/runtime.md#tick-policy-and
 
 ## Evaluate a pose
 
-`Rig::pose` accepts an actor transform in blocks and one of three inputs. Use `Motion::Rest` for the bind pose, `Motion::Clip` for clip-local seconds, or `Motion::Local` for an array of offsets in manifest order. The playback layer owns looping, delays, transitions, blend weights and events.
+`Rig::pose` accepts an actor transform in blocks. Use `Motion::Rest` for the bind pose, `Motion::Clip` for clip-local seconds, or `Motion::Local` for an array of offsets in manifest order. For layered playback, pass [`Frame::motion()`](animation-runtime.md) to the same API. It supplies `Motion::Animated` with local offsets and a discontinuity mask for the planner.
 
 The [sampler](../../crates/atoll-model/src/rig/sample.rs) keeps signed Euler turns until the last step. The left key picks step, linear or uniform Catmull–Rom interpolation. Easing remaps the segment parameter before evaluation. A two-point key has distinct incoming and outgoing values. Sampling exactly at the key returns the outgoing value. Spline tangents stop at jumps. Unsupported Bézier, global rotation and quaternion tracks fail validation with clip and bone context.
 

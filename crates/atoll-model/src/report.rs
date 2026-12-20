@@ -34,6 +34,58 @@ impl ImportError {
             reason,
         }
     }
+
+    /// Identify the rejected objects in an editor using the original project
+    /// bytes. Keeps the JSON pointers and adds authored UUIDs or clip names.
+    /// This reparses the source under the same import limits, only on failure.
+    /// Use the ordinary error for logs to avoid including authored labels.
+    pub fn describe(&self, bytes: &[u8]) -> String {
+        if matches!(self, Self::Json { .. }) {
+            return self.to_string();
+        }
+        let Ok(project) = crate::input::parse(bytes) else {
+            return self.to_string();
+        };
+        let location = |path: &str| {
+            object_name(&project, path)
+                .map_or_else(|| path.to_owned(), |name| format!("{path} ({name:?})"))
+        };
+        match self {
+            Self::Invalid { path, reason } => format!("{reason} at {}", location(path)),
+            Self::Unsupported(report) => {
+                let findings = report
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("{:?} at {}", d.code, location(&d.path)))
+                    .collect::<Vec<_>>();
+                format!("unsupported Blockbench geometry: {}", findings.join(", "))
+            }
+            Self::Json { .. } => self.to_string(),
+        }
+    }
+}
+
+// Follow only object tables and child references. A malformed channel's
+// actual value (possibly an expression) must never be treated as its name.
+fn object_name<'a>(project: &'a serde_json::Value, path: &str) -> Option<&'a str> {
+    let mut tokens = path.strip_prefix('/')?.split('/');
+    let table = tokens.next()?;
+    let mut object = project
+        .get(table)?
+        .get(tokens.next()?.parse::<usize>().ok()?)?;
+    match table {
+        "animations" => return object.get("name")?.as_str(),
+        "elements" | "groups" | "outliner" => {}
+        _ => return None,
+    }
+    while tokens.next() == Some("children") {
+        let Some(index) = tokens.next() else { break };
+        object = object.get("children")?.get(index.parse::<usize>().ok()?)?;
+    }
+    object
+        .as_str()
+        .or_else(|| object["uuid"].as_str())
+        .or_else(|| object["name"].as_str())
 }
 
 /// Source-level issues. Element bounds and rotation warnings describe direct

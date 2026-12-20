@@ -31,3 +31,11 @@ harness = false
 [[test]]
 name = "rig_trace"
 harness = false
+
+[[test]]
+name = "animation_trace"
+harness = false
+
+[[bench]]
+name = "animation"
+harness = false
