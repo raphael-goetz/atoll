@@ -51686,7 +51686,7 @@
     },
     "/v1/operations/map.metadata.update": {
       "post": {
-        "description": "Submit the complete metadata from map.metadata with your edits. Refresh after a conflict. Moves require access to both endpoints.",
+        "description": "Read map.metadata first. To edit one marker, change metadata.markers[id] and submit map, branch, the original revision and the full metadata document, including unchanged collections. Omitted entries are deleted. Moves require edit access at both positions. On conflict, read the current revision and reconcile your draft before planning again.",
         "operationId": "map.metadata.update",
         "parameters": [
           {

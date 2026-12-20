@@ -201,6 +201,27 @@ impl MapPolicy {
 }
 
 impl MapStore {
+    /// Publish metadata on an unrestricted map for a trusted host. Registry
+    /// callers use [MetadataEdit::prepare] and [PreparedMetadata::commit] so
+    /// publication shares the writer with their audit record and receipt.
+    pub fn update_metadata(
+        &self,
+        scope: &str,
+        map: MapId,
+        branch: &str,
+        expected: BlobId,
+        metadata: &MapMetadata,
+    ) -> Result<BlobId> {
+        let edit = MetadataEdit {
+            map,
+            branch: branch.into(),
+            revision: expected,
+            metadata: metadata.clone(),
+        };
+        let staged = edit.prepare_as(self, scope, None)?;
+        Ok(self.store.write(|tx| Ok(staged.commit(tx)?))?)
+    }
+
     /// Authorize an entire revision, including all of its protected regions.
     /// Resolve the digest through this map's branch, candidate or release in
     /// the same transaction before calling this method.
@@ -320,8 +341,33 @@ pub struct PreparedMetadata {
     branch: String,
     revision: BlobId,
     policy_version: u64,
-    profile: Option<BlobId>,
+    change: Change,
     next: Prepared,
+}
+
+enum Change {
+    Dependencies(BlobId),
+    // Use the original actor to authorize disclosure of a concurrent head.
+    // A trusted host without an actor must still have no map-local policy.
+    Metadata(Option<(MapStore, String)>),
+}
+
+fn stale_revision(
+    expected: BlobId,
+    current: BlobId,
+    acl: Option<&MapAccess>,
+    reader: Option<(&MapStore, &str)>,
+) -> WorldError {
+    if let Some(acl) = acl
+        && !reader.is_some_and(|(maps, actor)| {
+            acl.check_revision(maps, actor, MapAction::Read, current)
+                .is_ok()
+        })
+    {
+        // A newly protected region can make the new branch head private.
+        return WorldError::Conflict;
+    }
+    WorldError::StaleRevision { expected, current }
 }
 
 /// Pin a configured pack and content registry without accepting arbitrary
@@ -380,7 +426,7 @@ impl DependencyEdit {
             branch: self.branch.clone(),
             revision: self.revision,
             policy_version,
-            profile: Some(self.profile),
+            change: Change::Dependencies(self.profile),
             next: maps.stage_dependencies(self.revision, deps)?,
         })
     }
@@ -414,12 +460,28 @@ impl MetadataEdit {
         scope: &str,
         actor: &str,
     ) -> Result<u64> {
+        self.observe_as(maps, tx, scope, Some(actor))
+    }
+
+    fn observe_as(
+        &self,
+        maps: &MapStore,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        actor: Option<&str>,
+    ) -> Result<u64> {
         let access = policy(tx, scope, self.map)?;
         if let Some(acl) = &access.policy {
-            acl.check(actor, MapAction::Edit)?;
+            acl.check(actor.ok_or(WorldError::Forbidden)?, MapAction::Edit)?;
         }
-        if catalog::head(tx, scope, self.map, &self.branch)? != self.revision {
-            return Err(WorldError::Conflict);
+        let current = catalog::head(tx, scope, self.map, &self.branch)?;
+        if current != self.revision {
+            return Err(stale_revision(
+                self.revision,
+                current,
+                access.policy.as_ref(),
+                actor.map(|a| (maps, a)),
+            ));
         }
         self.metadata.validate()?;
         let old = maps.metadata(self.revision)?;
@@ -429,7 +491,7 @@ impl MetadataEdit {
                 "dimensions differ from world",
             ));
         }
-        if let Some(acl) = access.policy {
+        if let (Some(acl), Some(actor)) = (access.policy, actor) {
             for (id, list) in &acl.regions {
                 if !granted(list, actor, MapAction::Edit) && touches(id, &old, &self.metadata)? {
                     return Err(WorldError::Forbidden);
@@ -441,16 +503,25 @@ impl MetadataEdit {
 
     /// Check permissions before staging immutable bytes outside the writer.
     pub fn prepare(&self, maps: &MapStore, scope: &str, actor: &str) -> Result<PreparedMetadata> {
+        self.prepare_as(maps, scope, Some(actor))
+    }
+
+    fn prepare_as(
+        &self,
+        maps: &MapStore,
+        scope: &str,
+        actor: Option<&str>,
+    ) -> Result<PreparedMetadata> {
         let policy_version = maps
             .store
-            .read(|tx| Ok(self.observe(maps, tx, scope, actor)))??;
+            .read(|tx| Ok(self.observe_as(maps, tx, scope, actor)))??;
         Ok(PreparedMetadata {
             scope: scope.into(),
             map: self.map,
             branch: self.branch.clone(),
             revision: self.revision,
             policy_version,
-            profile: None,
+            change: Change::Metadata(actor.map(|a| (maps.clone(), a.into()))),
             next: maps.stage_metadata(self.revision, &self.metadata)?,
         })
     }
@@ -459,10 +530,14 @@ impl MetadataEdit {
 impl PreparedMetadata {
     /// Publish only if the policy, collection epoch and branch head still match.
     pub fn commit(&self, tx: &mut WriteTx) -> Result<BlobId> {
-        if policy_version(tx, &self.scope, self.map)? != self.policy_version {
+        let access = policy(tx, &self.scope, self.map)?;
+        if matches!(self.change, Change::Metadata(None)) && access.policy.is_some() {
+            return Err(WorldError::Forbidden);
+        }
+        if access.version != self.policy_version {
             return Err(WorldError::Conflict);
         }
-        if let Some(expected) = self.profile
+        if let Change::Dependencies(expected) = self.change
             && crate::release::index(tx, &self.scope, self.map)?
                 .profile
                 .map(|p| p.digest)
@@ -470,13 +545,22 @@ impl PreparedMetadata {
         {
             return Err(WorldError::Conflict);
         }
-        catalog::advance(
+        catalog::advance_checked(
             tx,
             &self.scope,
             self.map,
             &self.branch,
             self.revision,
             &self.next,
+            |current| match &self.change {
+                Change::Dependencies(_) => WorldError::Conflict,
+                Change::Metadata(reader) => stale_revision(
+                    self.revision,
+                    current,
+                    access.policy.as_ref(),
+                    reader.as_ref().map(|(maps, actor)| (maps, actor.as_str())),
+                ),
+            },
         )?;
         Ok(self.next.id())
     }
@@ -652,6 +736,90 @@ mod tests {
     }
 
     #[test]
+    fn prepared_metadata_rechecks_the_head_inside_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let base = maps.stage_new(Generator::Flat).unwrap();
+        let map = store
+            .write(|tx| Ok(maps.create(tx, "a", "Arena", None, &base)?.id))
+            .unwrap();
+        let edit = MetadataEdit {
+            map,
+            branch: "main".into(),
+            revision: base.id(),
+            metadata: protected(),
+        };
+        let staged = edit.prepare(&maps, "a", "writer").unwrap();
+        let mut winner = MapMetadata::default();
+        winner.players.max += 1;
+        let head = maps
+            .update_metadata("a", map, "main", base.id(), &winner)
+            .unwrap();
+        let rejected = store.write(|tx| Ok(staged.commit(tx)?)).unwrap_err();
+        assert!(matches!(
+            WorldError::from(rejected),
+            WorldError::StaleRevision { expected, current }
+                if expected == base.id() && current == head
+        ));
+        assert!(matches!(
+            edit.prepare(&maps, "a", "writer"),
+            Err(WorldError::StaleRevision { expected, current })
+                if expected == base.id() && current == head
+        ));
+        assert_eq!(maps.get("a", map).unwrap().revision("main").unwrap(), head);
+        assert_eq!(maps.metadata(head).unwrap(), winner);
+    }
+
+    #[test]
+    fn stale_edit_cannot_reveal_a_newly_protected_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let base = maps.stage_new(Generator::Flat).unwrap();
+        let map = store
+            .write(|tx| Ok(maps.create(tx, "a", "Arena", None, &base)?.id))
+            .unwrap();
+        let policy: MapPolicy = serde_json::from_value(json!({
+            "map":map,"version":0,
+            "policy":{
+                "world":{"admin":["admin","read","edit"],"writer":["read","edit"]},
+                "regions":{"keep":{"admin":["admin","read","edit"]}}
+            }
+        }))
+        .unwrap();
+        store
+            .write(|tx| Ok(policy.commit(tx, "a", "admin")?))
+            .unwrap();
+        let edit = MetadataEdit {
+            map,
+            branch: "main".into(),
+            revision: base.id(),
+            metadata: MapMetadata::default(),
+        };
+        let staged = edit.prepare(&maps, "a", "writer").unwrap();
+        let other = MetadataEdit {
+            metadata: protected(),
+            ..edit.clone()
+        }
+        .prepare(&maps, "a", "admin")
+        .unwrap();
+        let head = store.write(|tx| Ok(other.commit(tx)?)).unwrap();
+        assert!(matches!(
+            edit.prepare(&maps, "a", "writer"),
+            Err(WorldError::Conflict)
+        ));
+        assert!(matches!(
+            WorldError::from(store.write(|tx| Ok(staged.commit(tx)?)).unwrap_err()),
+            WorldError::Conflict
+        ));
+        assert!(matches!(
+            edit.prepare(&maps, "a", "admin"),
+            Err(WorldError::StaleRevision { current, .. }) if current == head
+        ));
+    }
+
+    #[test]
     fn policy_change_fences_staged_edits_and_restricts_whole_world_actions() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -668,6 +836,7 @@ mod tests {
             metadata: protected(),
         };
         let staged = edit.prepare(&maps, "a", "writer").unwrap();
+        let trusted = edit.prepare_as(&maps, "a", None).unwrap();
         let archive = MapEdit::Archive {
             map,
             archived: true,
@@ -685,6 +854,10 @@ mod tests {
             .write(|tx| Ok(policy.commit(tx, "a", "admin")?))
             .unwrap();
         assert!(store.write(|tx| Ok(staged.commit(tx)?)).is_err());
+        assert!(matches!(
+            WorldError::from(store.write(|tx| Ok(trusted.commit(tx)?)).unwrap_err()),
+            WorldError::Forbidden
+        ));
         assert!(
             store
                 .write(|tx| Ok(before_restriction.commit(&maps, tx)?))
