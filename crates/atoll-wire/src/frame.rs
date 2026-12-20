@@ -1,8 +1,12 @@
+use aes::{Aes128, cipher::KeyIvInit};
 use flate2::{Compression, Decompress, FlushDecompress, Status};
 use pumpkin_protocol::{
     MAX_PACKET_DATA_SIZE, MAX_PACKET_SIZE, VarInt, java::packet_encoder::TCPNetworkEncoder,
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::Semaphore,
+};
 
 use crate::{WireError, read_varint};
 
@@ -47,6 +51,10 @@ pub async fn read_frame(
     }
     let mut frame = vec![0; length as usize];
     reader.read_exact(&mut frame).await?;
+    unpack(frame, threshold)
+}
+
+fn unpack(frame: Vec<u8>, threshold: Option<usize>) -> Result<Vec<u8>, WireError> {
     let Some(threshold) = threshold else {
         return Ok(frame);
     };
@@ -79,9 +87,257 @@ pub async fn read_frame(
     Ok(packet)
 }
 
+// Keep large cipher operations and zlib off the socket executor. A permit
+// travels with the actual job even when its connection is cancelled.
+async fn worker<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, WireError> + Send + 'static,
+) -> Result<T, WireError> {
+    static SLOTS: Semaphore = Semaphore::const_new(4);
+    let slot = SLOTS.acquire().await.map_err(WireError::codec)?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        work()
+    })
+    .await
+    .map_err(WireError::codec)?
+}
+
+const INLINE_BYTES: usize = 4096;
+
+/// One inbound byte stream. Cipher state spans frame boundaries, including
+/// the length prefixes. Drop the connection after cancellation or an error.
+pub struct FrameReader<R> {
+    stream: R,
+    cipher: Option<Box<cfb8::Decryptor<Aes128>>>,
+    threshold: Option<usize>,
+    last_size: usize,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    /// Begin with ordinary length-prefixed frames.
+    pub fn new(stream: R) -> Self {
+        Self {
+            stream,
+            cipher: None,
+            threshold: None,
+            last_size: 0,
+        }
+    }
+
+    /// Enable AES/CFB8 for the next byte, including bytes buffered by the reader.
+    pub fn set_encryption(&mut self, key: &[u8; 16], iv: &[u8; 16]) -> Result<(), WireError> {
+        if self.cipher.is_some() {
+            return Err(WireError::Invalid("encryption already active"));
+        }
+        self.cipher = Some(Box::new(cfb8::Decryptor::new(key.into(), iv.into())));
+        Ok(())
+    }
+
+    /// Expect compression headers from the next frame.
+    pub fn set_compression(&mut self, threshold: usize) {
+        self.threshold = Some(threshold);
+    }
+
+    /// Wire bytes consumed by the last successful read, including its length.
+    pub fn last_size(&self) -> usize {
+        self.last_size
+    }
+
+    /// Read one packet subject to the Java frame and inflation limits.
+    pub async fn read(&mut self) -> Result<Vec<u8>, WireError> {
+        self.read_bounded(MAX_PACKET_SIZE as usize - 1).await
+    }
+
+    /// Apply a tighter wire limit before allocating the frame, e.g. during login.
+    pub async fn read_bounded(&mut self, limit: usize) -> Result<Vec<u8>, WireError> {
+        let mut prefix = [0; 3];
+        let mut used = 0;
+        for byte in &mut prefix {
+            *byte = self.stream.read_u8().await?;
+            if let Some(cipher) = &mut self.cipher {
+                cipher.decrypt(std::slice::from_mut(byte));
+            }
+            used += 1;
+            if *byte < 128 {
+                break;
+            }
+        }
+        let length = read_varint(&mut &prefix[..used])? as usize;
+        if length == 0 || length > limit || length >= MAX_PACKET_SIZE as usize {
+            return Err(WireError::Invalid("frame length out of range"));
+        }
+        let mut frame = vec![0; length];
+        self.stream.read_exact(&mut frame).await?;
+        self.last_size = used + length;
+        let threshold = self.threshold;
+        let mut cipher = self.cipher.take();
+        let large = length > INLINE_BYTES;
+        if !large {
+            if let Some(cipher) = &mut cipher {
+                cipher.decrypt(&mut frame);
+            }
+            self.cipher = cipher;
+            if threshold.is_none() || frame[0] == 0 {
+                return unpack(frame, threshold);
+            }
+            return worker(move || unpack(frame, threshold)).await;
+        }
+        if cipher.is_none() && threshold.is_none() {
+            return Ok(frame);
+        }
+        let (cipher, packet) = worker(move || {
+            if let Some(cipher) = &mut cipher {
+                cipher.decrypt(&mut frame);
+            }
+            Ok((cipher, unpack(frame, threshold)?))
+        })
+        .await?;
+        self.cipher = cipher;
+        Ok(packet)
+    }
+}
+
+/// Ordered frame writer with independently negotiated encryption and compression.
+/// A failed or cancelled write is terminal, because the cipher has advanced.
+pub struct FrameWriter<W> {
+    stream: W,
+    cipher: Option<Box<cfb8::Encryptor<Aes128>>>,
+    encoder: Option<Box<TCPNetworkEncoder<tokio::io::Sink>>>,
+    scratch: Vec<u8>,
+    threshold: Option<usize>,
+    last_size: usize,
+}
+
+impl<W: AsyncWrite + Unpin> FrameWriter<W> {
+    /// Start a plaintext connection.
+    pub fn new(stream: W) -> Self {
+        Self {
+            stream,
+            cipher: None,
+            encoder: None,
+            scratch: Vec::new(),
+            threshold: None,
+            last_size: 0,
+        }
+    }
+
+    /// Enable AES/CFB8 for the next length prefix and all following bytes.
+    pub fn set_encryption(&mut self, key: &[u8; 16], iv: &[u8; 16]) -> Result<(), WireError> {
+        if self.cipher.is_some() {
+            return Err(WireError::Invalid("encryption already active"));
+        }
+        self.cipher = Some(Box::new(cfb8::Encryptor::new(key.into(), iv.into())));
+        Ok(())
+    }
+
+    /// Send compression headers from the next packet.
+    pub fn set_compression(&mut self, threshold: usize) {
+        self.threshold = Some(threshold);
+    }
+
+    /// Wire bytes written by the last successful write.
+    pub fn last_size(&self) -> usize {
+        self.last_size
+    }
+
+    /// Frame, optionally compress, encrypt and fully write one packet.
+    pub async fn write(&mut self, packet: Vec<u8>) -> Result<(), WireError> {
+        if packet.is_empty() {
+            return Err(WireError::Invalid("missing packet ID"));
+        }
+        let threshold = self.threshold;
+        let mut cipher = self.cipher.take();
+        let offload = (packet.len() > INLINE_BYTES && cipher.is_some())
+            || threshold.is_some_and(|t| packet.len() >= t);
+        let mut encoder = self
+            .encoder
+            .take()
+            .unwrap_or_else(|| Box::new(TCPNetworkEncoder::new(tokio::io::sink())));
+        let mut frame = std::mem::take(&mut self.scratch);
+        // Keep the compressor and ordinary scratch across packets, but never
+        // pin a multi-megabyte buffer to a connection after a large transfer.
+        const RETAIN_BYTES: usize = 64 * 1024;
+        let reuse = packet.len() <= RETAIN_BYTES;
+        let encode = move || {
+            if let Some(threshold) = threshold {
+                encoder.set_compression((threshold, Compression::fast().level()));
+            }
+            frame.clear();
+            encoder
+                .frame_packet(&packet.into(), &mut frame)
+                .map_err(WireError::codec)?;
+            if let Some(cipher) = &mut cipher {
+                cipher.encrypt(&mut frame);
+            }
+            Ok((cipher, frame, encoder))
+        };
+        let (cipher, frame, encoder) = if offload {
+            worker(encode).await?
+        } else {
+            encode()?
+        };
+        self.cipher = cipher;
+        self.stream.write_all(&frame).await?;
+        self.last_size = frame.len();
+        if reuse {
+            self.encoder = Some(encoder);
+        }
+        if frame.capacity() <= RETAIN_BYTES {
+            self.scratch = frame;
+        }
+        Ok(())
+    }
+
+    /// Flush outstanding bytes and close the write side.
+    pub async fn shutdown(&mut self) -> Result<(), WireError> {
+        Ok(self.stream.shutdown().await?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn encrypted_frames_keep_state_across_option_changes() -> Result<(), WireError> {
+        let key = rand::random();
+        let iv = rand::random();
+        let mut wire = Vec::new();
+        let mut writer = FrameWriter::new(&mut wire);
+        writer.write(vec![5]).await?;
+        writer.set_encryption(&key, &iv)?;
+        assert!(writer.set_encryption(&key, &iv).is_err());
+        writer.write(vec![7; 256]).await?;
+        writer.set_compression(64);
+        let noisy: Vec<u8> = (0..8192).map(|_| rand::random()).collect();
+        for bytes in [&[1, 2][..], &[3; 64], &noisy, &[4; 8192]] {
+            writer.write(bytes.to_vec()).await?;
+        }
+        let mut reader = FrameReader::new(tokio::io::BufReader::new(wire.as_slice()));
+        assert_eq!(reader.read().await?, [5]);
+        reader.set_encryption(&key, &iv)?;
+        assert!(reader.set_encryption(&key, &iv).is_err());
+        assert_eq!(reader.read().await?, [7; 256]);
+        reader.set_compression(64);
+        for bytes in [&[1, 2][..], &[3; 64], &noisy, &[4; 8192]] {
+            assert_eq!(reader.read().await?, bytes);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn preallocation_and_inflation_limits_apply_to_streams() {
+        let mut reader = FrameReader::new(&[0x81, 0x20][..]);
+        assert!(matches!(
+            reader.read_bounded(4096).await,
+            Err(WireError::Invalid(_))
+        ));
+        for bytes in [&[4, 0x81, 0x80, 0x80, 4][..], &[2, 0, 1], &[0x80; 3]] {
+            let mut reader = FrameReader::new(bytes);
+            reader.set_compression(1);
+            assert!(reader.read().await.is_err());
+        }
+    }
 
     #[tokio::test]
     async fn consecutive_frames_round_trip_across_thresholds() -> Result<(), WireError> {

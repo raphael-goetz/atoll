@@ -41,7 +41,10 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use std::{net::SocketAddr, sync::LazyLock};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::LazyLock,
+};
 use tokio::net::TcpListener;
 use tokio::select;
 use tokio::sync::Mutex;
@@ -353,6 +356,9 @@ impl TickerReady {
 pub struct PumpkinServer {
     pub server: Arc<Server>,
     pub tcp_listener: Option<TcpListener>,
+    /// Optional transport peer allowlist for hosts running a Velocity backend.
+    /// Compare the socket peer before any proxy header can replace its address.
+    pub trusted_velocity_proxies: Option<Vec<IpAddr>>,
     pub nethernet_listener: Option<NetherNetListener>,
     /// Whether this instance owns the process: on shutdown, a standalone server also stops the
     /// process, while an embedded server only ends its own world.
@@ -479,6 +485,7 @@ impl PumpkinServer {
         Ok(Self {
             server,
             tcp_listener,
+            trusted_velocity_proxies: None,
             nethernet_listener,
             standalone,
         })
@@ -746,6 +753,11 @@ impl PumpkinServer {
             tcp_result = resolve_some(self.tcp_listener.as_ref(), tokio::net::TcpListener::accept) => {
                 match tcp_result {
                     Ok((connection, client_addr)) => {
+                        if let Some(peers) = &self.trusted_velocity_proxies
+                            && !peers.iter().any(|ip| ip.to_canonical() == client_addr.ip().to_canonical())
+                        {
+                            return true;
+                        }
                         if let Err(e) = connection.set_nodelay(true) {
                             warn!("Failed to set TCP_NODELAY: {e}");
                         }
