@@ -1,0 +1,381 @@
+use std::{collections::BTreeMap, time::Duration};
+
+use atoll_ops::{
+    Context, Preview, PrincipalKind, Risk,
+    audit::{AuditMetadata, AuditRow, Outcome},
+    jobs::JobId,
+    privacy::{Change, Exception, ExceptionId, Grounds, Policy, Reason, Report, Request},
+};
+use atoll_store::{
+    BlobId, ReadTransaction, Snapshot, Storage, Store, Table, WriteTransaction, WriteTx,
+};
+use atoll_types::{ApiError, OperationId, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Registry, files, unavailable};
+use crate::{audit, invalid, preview};
+
+const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
+// Uniqueness belongs to the protected record, even when two callbacks in
+// the same transaction act on a retention snapshot taken before either ran.
+type RecordKey = (String, String);
+const HOLDS: Table<RecordKey, Hold> = Table::new("privacy.holds", 1);
+const NEXT: Table<(), Timestamp> = Table::new("privacy.next_sweep", 1);
+
+#[derive(Serialize, Deserialize)]
+struct Hold {
+    exception: Exception,
+    released: bool,
+}
+
+impl Hold {
+    fn active(&self, now: Timestamp) -> bool {
+        !self.released && self.exception.until.is_none_or(|end| now < end)
+    }
+}
+
+/// How an owner should handle a record in an erasure or retention sweep.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// Apply ordinary retention or erase with its subject.
+    Ordinary,
+    /// Preserve the record and surface its next review.
+    Protected,
+    /// A deferred deletion is due, even if ordinary retention has not expired.
+    Purge,
+}
+
+/// One consistent view of policy and pending exceptions for all owners.
+pub struct Retention {
+    /// Policy effective in the current transaction.
+    pub policy: Policy,
+    /// Evaluation instant. A deadline equal to this instant has expired.
+    pub now: Timestamp,
+    holds: BTreeMap<RecordKey, Hold>,
+}
+
+fn key(record: &impl Serialize) -> Result<BlobId, ApiError> {
+    Ok(BlobId::digest(
+        &serde_json::to_vec(record).map_err(|_| unavailable())?,
+    ))
+}
+
+pub(super) fn days(value: u32) -> Duration {
+    Duration::from_secs(u64::from(value) * 86_400)
+}
+
+impl Retention {
+    /// Load the live policy from a trusted source transaction, for example
+    /// when preserving evidence and scheduling its first review together.
+    pub fn current(tx: &impl ReadTransaction) -> Result<Self, ApiError> {
+        Self::load(tx, Timestamp::now())
+    }
+
+    pub(super) fn load(tx: &impl ReadTransaction, now: Timestamp) -> Result<Self, ApiError> {
+        let mut holds = BTreeMap::new();
+        tx.visit(HOLDS, |key, row| {
+            holds.insert(key, row.value);
+            Ok(())
+        })?;
+        Ok(Self {
+            policy: policy(tx)?.1,
+            now,
+            holds,
+        })
+    }
+
+    /// Exclusive lower bound for exportable records of a given class.
+    pub fn cutoff(&self, period_days: u32) -> Result<Timestamp, ApiError> {
+        self.now
+            .checked_sub(days(period_days))
+            .ok_or_else(unavailable)
+    }
+
+    /// Use a stable opaque primary key, never free text or a person's name.
+    pub fn disposition(
+        &self,
+        source: &str,
+        record: &impl Serialize,
+    ) -> Result<Disposition, ApiError> {
+        if self.holds.is_empty() {
+            return Ok(Disposition::Ordinary);
+        }
+        Ok(
+            match self
+                .holds
+                .get(&(source.to_owned(), key(record)?.to_string()))
+            {
+                Some(hold) if hold.active(self.now) => Disposition::Protected,
+                Some(_) => Disposition::Purge,
+                None => Disposition::Ordinary,
+            },
+        )
+    }
+
+    /// Defer an eligible deletion, recording grounds and a mandatory review.
+    /// Once released, the owning handler must delete on the next sweep.
+    pub fn protect(
+        &self,
+        tx: &mut WriteTx,
+        source: &'static str,
+        record: &impl Serialize,
+        reason: Grounds,
+        review_at: Timestamp,
+        until: Option<Timestamp>,
+    ) -> Result<ExceptionId, ApiError> {
+        if review_at <= self.now || until.is_some_and(|end| end < review_at) {
+            return Err(invalid("Invalid exception deadline"));
+        }
+        let key = (source.to_owned(), key(record)?.to_string());
+        if let Some(existing) = tx.get(HOLDS, &key)? {
+            let current = &existing.value.exception;
+            if existing.value.active(self.now)
+                && current.reason == reason
+                && current.review_at == review_at
+                && current.until == until
+            {
+                return Ok(current.id);
+            }
+            return Err(crate::conflict("Retention decision already recorded"));
+        }
+        let id = ExceptionId::generate();
+        let exception = Exception {
+            id,
+            source: source.into(),
+            reason,
+            review_at,
+            until,
+        };
+        tx.put(
+            HOLDS,
+            &key,
+            &Hold {
+                exception,
+                released: false,
+            },
+            Some(0),
+        )?;
+        Ok(id)
+    }
+}
+
+pub(super) fn policy(tx: &impl ReadTransaction) -> Result<(u64, Policy), ApiError> {
+    Ok(tx
+        .get(POLICY, &())?
+        .map(|row| (row.version, row.value))
+        .unwrap_or_default())
+}
+
+pub(crate) fn audit_cutoff(tx: &impl ReadTransaction) -> Result<Timestamp, ApiError> {
+    Timestamp::now()
+        .checked_sub(days(policy(tx)?.1.audit))
+        .ok_or_else(unavailable)
+}
+
+fn hold(
+    tx: &impl ReadTransaction,
+    id: ExceptionId,
+    now: Timestamp,
+) -> Result<(RecordKey, atoll_store::Record<Hold>), ApiError> {
+    let mut found = None;
+    tx.visit(HOLDS, |key, row| {
+        if row.value.exception.id == id && row.value.active(now) {
+            found = Some((key, row));
+        }
+        Ok(())
+    })?;
+    found.ok_or_else(|| invalid("Unknown active exception"))
+}
+
+pub(super) fn review(
+    tx: &impl ReadTransaction,
+    change: &Change,
+    now: Timestamp,
+) -> Result<Preview, ApiError> {
+    let (version, before) = policy(tx)?;
+    let observed = match change {
+        Change::Configure(p) => {
+            if [
+                p.messages,
+                p.private_messages,
+                p.evidence,
+                p.staff_notes,
+                p.audit,
+                p.annotations,
+                p.history,
+                p.backups,
+            ]
+            .iter()
+            .any(|n| !(1..=3650).contains(n))
+                || !(1..=168).contains(&p.export_hours)
+            {
+                return Err(invalid(
+                    "Retention must be 1–3650 days and export access 1–168 hours",
+                ));
+            }
+            json!(version)
+        }
+        Change::Release { id } => json!([version, hold(tx, *id, now)?.1.version]),
+        Change::Renew { id, review_at, .. } => {
+            let (_, current) = hold(tx, *id, now)?;
+            if *review_at <= now
+                || *review_at > now.checked_add(days(365)).ok_or_else(unavailable)?
+            {
+                return Err(invalid("Set a future review within one year"));
+            }
+            json!([version, current.version])
+        }
+    };
+    Ok(preview(
+        "privacy.retention",
+        observed,
+        json!({"policy":before,"change":change}),
+    ))
+}
+
+pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
+    let now = Timestamp::now();
+    review(tx, &change, now)?;
+    match change {
+        Change::Configure(policy) => {
+            files::restrict_lifetime(tx, policy.export_hours)?;
+            tx.put(POLICY, &(), &policy, None)?;
+        }
+        Change::Release { id } => {
+            let (key, mut item) = hold(tx, id, now)?;
+            item.value.released = true;
+            tx.put(HOLDS, &key, &item.value, Some(item.version))?;
+        }
+        Change::Renew {
+            id,
+            reason,
+            review_at,
+        } => {
+            let (key, mut item) = hold(tx, id, now)?;
+            let exception = &mut item.value.exception;
+            exception.review_at = review_at;
+            exception.reason = reason;
+            // Do not unintentionally release a reviewed hold at its old deadline.
+            if exception.until.is_some_and(|end| end < review_at) {
+                exception.until = Some(review_at);
+            }
+            tx.put(HOLDS, &key, &item.value, Some(item.version))?;
+        }
+    }
+    tx.delete(NEXT, &(), None)?;
+    Ok(())
+}
+
+impl Registry {
+    pub(super) fn report(&self, tx: &Snapshot, now: Timestamp) -> Result<Report, ApiError> {
+        let limits = Retention::load(tx, now)?;
+        let mut eligible = BTreeMap::new();
+        for source in &self.sources {
+            eligible.insert(source.name.to_owned(), (source.preview)(tx, &limits)?);
+        }
+        let mut protected: Vec<_> = limits
+            .holds
+            .into_values()
+            .filter(|h| h.active(now))
+            .map(|h| h.exception)
+            .collect();
+        protected.sort_by_key(|h| h.review_at);
+        Ok(Report {
+            policy: limits.policy,
+            eligible,
+            protected,
+        })
+    }
+
+    pub(super) fn maintain(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
+        // Exclusive writer fences concurrent schedulers and policy updates.
+        let ran = store.write(|tx| {
+            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
+                return Ok(false);
+            }
+            let limits = Retention::load(tx, now)?;
+            let mut removed = 0;
+            for source in &self.sources {
+                removed += (source.retain)(tx, &limits)?;
+            }
+            for (key, _) in limits.holds.into_iter().filter(|(_, h)| !h.active(now)) {
+                tx.delete(HOLDS, &key, None)?;
+            }
+            let request_id = OperationId::generate();
+            let operation = "privacy.retention.enforce";
+            audit::append(
+                tx,
+                AuditRow {
+                    actor: "scheduler".into(),
+                    kind: PrincipalKind::Server,
+                    delegation: None,
+                    scope: "local".into(),
+                    operation: operation.into(),
+                    target: "retention".into(),
+                    request_id,
+                    timestamp: now,
+                    outcome: Outcome::Success,
+                    metadata: AuditMetadata {
+                        risk: Some(Risk::Write),
+                        ..Default::default()
+                    },
+                },
+            )?;
+            tx.append("privacy.retention.enforced", (request_id, removed))?;
+            tx.put(
+                NEXT,
+                &(),
+                &now.checked_add(Duration::from_secs(60))
+                    .ok_or_else(unavailable)?,
+                None,
+            )?;
+            Ok(true)
+        })?;
+        if ran {
+            // Only after references have durably disappeared. Garbage after
+            // an interrupted collection is reclaimed by the next run.
+            files::collect(store)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn outcome(
+    tx: &mut WriteTx,
+    ctx: &Context,
+    input: &Request,
+    erase: bool,
+    job: JobId,
+) -> Result<(), ApiError> {
+    let operation = match (erase, input.reason) {
+        (true, Some(Reason::LegalObligation)) => "privacy.erased.legal_obligation",
+        (true, Some(Reason::SubjectRequest)) => "privacy.erased.subject_request",
+        (true, None) => "privacy.erased.self",
+        (false, Some(Reason::LegalObligation)) => "privacy.exported.legal_obligation",
+        (false, Some(Reason::SubjectRequest)) => "privacy.exported.subject_request",
+        (false, None) => "privacy.exported.self",
+    };
+    audit::append(
+        tx,
+        AuditRow {
+            actor: ctx.principal.id.clone(),
+            kind: ctx.principal.kind(),
+            delegation: None,
+            scope: ctx.principal.scope.clone(),
+            operation: operation.into(),
+            target: job.to_string(),
+            request_id: ctx.request_id,
+            timestamp: Timestamp::now(),
+            outcome: Outcome::Success,
+            metadata: AuditMetadata {
+                risk: Some(if erase {
+                    Risk::Destructive
+                } else {
+                    Risk::Write
+                }),
+                ..Default::default()
+            },
+        },
+    )
+}

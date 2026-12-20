@@ -97,6 +97,19 @@ pub struct BlobStore {
 }
 
 impl BlobStore {
+    /// Isolate short-lived private exports from the normal artifact namespace.
+    /// Both stores have independent collection roots and share a staging barrier.
+    pub fn private_exports(&self) -> Result<Self, BlobError> {
+        let root = self.root.join("private-exports");
+        fs::create_dir_all(&root)?;
+        check_directory(&root)?;
+        sync_directory(&self.root)?;
+        Ok(Self {
+            root,
+            ..self.clone()
+        })
+    }
+
     /// Create or open the blob directory. Reads verify integrity by default.
     /// The initial per-object limit is 256 MiB.
     pub fn open(data: impl AsRef<Path>) -> Result<Self, BlobError> {

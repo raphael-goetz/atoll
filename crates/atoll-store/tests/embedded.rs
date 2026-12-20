@@ -12,6 +12,44 @@ fn crud_and_snapshot_isolation() -> Result<()> {
 }
 
 #[test]
+fn typed_visits_observe_one_transaction_and_private_blobs_collect_separately() -> Result<()> {
+    use std::{collections::HashSet, time::Duration};
+
+    const DATA: Table<str, u64> = Table::new("fixture.visit", 1);
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    assert!(store.read(|tx| tx.scan(DATA))?.is_empty());
+    store.write(|tx| {
+        let version = tx.put(DATA, "a", &1, Some(0))?;
+        tx.put(DATA, "b", &2, Some(0))?;
+        let rows = tx.scan(DATA)?;
+        assert_eq!(rows[0].1.version, version);
+        assert_eq!(rows[1].0, "b");
+        tx.delete(DATA, "a", Some(version))?;
+        Ok(())
+    })?;
+    store.read(|tx| {
+        assert_eq!(tx.scan(DATA)?.len(), 1);
+        let newer = Table::<str, u64>::new(DATA.name, 2);
+        assert!(matches!(tx.scan(newer), Err(Error::SchemaMismatch { .. })));
+        assert!(matches!(
+            tx.visit(DATA, |_, _| Err(Error::Exhausted)),
+            Err(Error::Exhausted)
+        ));
+        Ok(())
+    })?;
+    let public = store.blobs();
+    let private = public.private_exports()?;
+    let hash = private.put(b"fixture")?;
+    assert!(public.get(hash).is_err());
+    public.put(b"fixture")?;
+    assert_eq!(private.gc(&HashSet::new(), Duration::ZERO)?, 1);
+    assert!(private.get(hash).is_err());
+    assert_eq!(public.get(hash)?, b"fixture");
+    Ok(())
+}
+
+#[test]
 fn optimistic_concurrency() -> Result<()> {
     let data = tempfile::tempdir()?;
     conformance::conflicts(Store::open(data.path())?)

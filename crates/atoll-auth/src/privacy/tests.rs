@@ -1,0 +1,258 @@
+use atoll_ops::{
+    Call, Mode, Plan,
+    privacy::{Grounds, Policy},
+};
+use atoll_store::{Table, WriteTransaction};
+use atoll_types::OperationId;
+
+use super::*;
+use crate::{Authenticator, register_with_privacy};
+
+const FUTURE: Table<u64, Timestamp> = Table::new("fixture.messages", 1);
+
+fn expired(tx: &impl ReadTransaction, limits: &Retention) -> Result<Vec<u64>, ApiError> {
+    let policy = limits.policy;
+    let mut keys = Vec::new();
+    for (id, row) in tx.scan(FUTURE)? {
+        let days = match id {
+            1 => policy.messages,
+            2 => policy.private_messages,
+            3 => policy.evidence,
+            4 => policy.staff_notes,
+            _ => policy.annotations,
+        };
+        let remove = match limits.disposition("fixture", &id)? {
+            Disposition::Protected => false,
+            Disposition::Purge => true,
+            Disposition::Ordinary => row.value <= limits.cutoff(days)?,
+        };
+        if remove {
+            keys.push(id);
+        }
+    }
+    Ok(keys)
+}
+
+fn fixture() -> Source {
+    Source {
+        name: "fixture",
+        tables: &[FUTURE.name],
+        discover: |tx, _| Ok(!tx.scan(FUTURE)?.is_empty()),
+        export: |tx, _, limits| {
+            let removed = expired(tx, limits)?;
+            let retained: Vec<_> = tx
+                .scan(FUTURE)?
+                .into_iter()
+                .filter_map(|(id, row)| (!removed.contains(&id)).then_some(row.value))
+                .collect();
+            Ok(Some(json!(retained)))
+        },
+        redact: |_, timestamps| Ok(timestamps),
+        erase: |tx, _, limits, _| {
+            for (id, _) in tx.scan(FUTURE)? {
+                if limits.disposition("fixture", &id)? != Disposition::Protected {
+                    tx.delete(FUTURE, &id, None)?;
+                }
+            }
+            Ok(())
+        },
+        preview: |tx, limits| Ok(expired(tx, limits)?.len()),
+        retain: |tx, limits| {
+            let ids = expired(tx, limits)?;
+            for id in &ids {
+                tx.delete(FUTURE, id, None)?;
+            }
+            Ok(ids.len())
+        },
+    }
+}
+
+#[test]
+fn startup_requires_every_catalogued_store_and_rejects_duplicate_owners() {
+    let mut catalog = atoll_ops::Registry::new();
+    let mut inventory = Registry::default();
+    inventory.check().unwrap();
+    inventory.require(&[FUTURE.name]);
+    assert_eq!(
+        register_with_privacy(&mut catalog, inventory),
+        Err(RegistrationError::PrivacyCoverage)
+    );
+    assert!(catalog.all_descriptors().next().is_none());
+
+    let mut inventory = Registry::default();
+    inventory.require(&[FUTURE.name]);
+    inventory.register(fixture());
+    inventory.check().unwrap();
+    inventory.register(fixture());
+    assert_eq!(inventory.check(), Err(RegistrationError::PrivacyCoverage));
+
+    let mut missing = Registry::default();
+    missing.sources.retain(|source| source.name != "kraken");
+    assert_eq!(missing.check(), Err(RegistrationError::PrivacyCoverage));
+}
+
+async fn administer(
+    registry: &atoll_ops::Registry,
+    ctx: &Context,
+    input: Value,
+) -> Result<(), ApiError> {
+    let operation = "privacy.retention.change";
+    let call = Call {
+        mode: Mode::Plan,
+        input,
+        plan_id: None,
+    };
+    let plan: Plan = serde_json::from_value(
+        registry
+            .dispatch(&ctx.fresh(), operation, call.clone())
+            .await?,
+    )
+    .unwrap();
+    let call = Call {
+        mode: Mode::Apply,
+        plan_id: Some(plan.plan_id),
+        ..call
+    };
+    assert_eq!(
+        registry
+            .dispatch(&ctx.fresh(), operation, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    registry
+        .dispatch(
+            &ctx.fresh().with_approval(&plan, &ctx.principal),
+            operation,
+            call,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn preview_clock_holds_review_and_atomic_enforcement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let mut sources = Registry::default();
+    sources.require(&[FUTURE.name]);
+    sources.register(fixture());
+    let mut registry = atoll_ops::Registry::standard().unwrap();
+    register_with_privacy(&mut registry, sources).unwrap();
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("operator", "Operator", &password).unwrap();
+    let login = auth.login("operator", &password, "fixture").unwrap();
+    let ctx = auth.context(
+        auth.authenticate(&login.token, PrincipalKind::Staff, None)
+            .unwrap(),
+    );
+    let mut policy = Policy {
+        messages: 1,
+        private_messages: 2,
+        evidence: 3,
+        staff_notes: 4,
+        annotations: 5,
+        ..Policy::default()
+    };
+    administer(&registry, &ctx, json!({"configure":policy}))
+        .await
+        .unwrap();
+    policy.export_hours = 0;
+    assert!(
+        administer(&registry, &ctx, json!({"configure":policy}))
+            .await
+            .is_err()
+    );
+
+    let now = Timestamp::now();
+    let past = now.checked_sub(retention::days(4)).unwrap();
+    let review = now.checked_add(retention::days(1)).unwrap();
+    let id = store
+        .write(|tx| {
+            for key in 1..=5 {
+                tx.put(FUTURE, &key, &past, Some(0))?;
+            }
+            let limits = Retention::load(tx, now)?;
+            let id = limits.protect(tx, "fixture", &3_u64, Grounds::ActiveCase, review, None)?;
+            assert_eq!(
+                id,
+                limits.protect(tx, "fixture", &3_u64, Grounds::ActiveCase, review, None)?
+            );
+            Ok(id)
+        })
+        .unwrap();
+    let report = registry
+        .dispatch(&ctx.fresh(), "privacy.retention.preview", Call::default())
+        .await
+        .unwrap();
+    assert_eq!(report["eligible"]["fixture"], 3);
+    assert_eq!(report["protected"].as_array().unwrap().len(), 1);
+    assert_eq!(report["protected"][0]["id"], json!(id));
+    assert_eq!(report["protected"][0]["review_at"], json!(review));
+    assert_eq!(report["policy"]["export_hours"], 24);
+    let remaining = || {
+        store
+            .read(|tx| {
+                Ok(tx
+                    .scan(FUTURE)?
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+    };
+    assert_eq!(remaining().len(), 5);
+    registry.run_maintenance(&store, now).unwrap();
+    assert_eq!(remaining(), [3, 5]);
+    let tail = store.read(|tx| tx.outbox_tail()).unwrap();
+    registry.run_maintenance(&store, now).unwrap();
+    assert_eq!(store.read(|tx| tx.outbox_tail()).unwrap(), tail);
+    administer(&registry, &ctx, json!({"renew":{"id":id,"reason":"legal_obligation","review_at":now.checked_add(retention::days(2))}})).await.unwrap();
+    let report = registry
+        .dispatch(&ctx.fresh(), "privacy.retention.preview", Call::default())
+        .await
+        .unwrap();
+    assert_eq!(report["protected"][0]["reason"], "legal_obligation");
+    administer(&registry, &ctx, json!({"release":{"id":id}}))
+        .await
+        .unwrap();
+    store
+        .write(|tx| {
+            let limits = Retention::load(tx, now)?;
+            let result = limits.protect(tx, "fixture", &3_u64, Grounds::ActiveCase, review, None);
+            assert!(matches!(result, Err(error) if error.code == ErrorCode::Conflict));
+            Ok(())
+        })
+        .unwrap();
+    registry.run_maintenance(&store, review).unwrap();
+    assert!(remaining().is_empty());
+}
+
+#[test]
+fn failing_owner_rolls_back_sweep_and_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut sources = Registry::default();
+    let now = Timestamp::now();
+    let old = now.checked_sub(retention::days(200)).unwrap();
+    store
+        .write(|tx| {
+            tx.put(FUTURE, &1, &old, Some(0))?;
+            Ok(())
+        })
+        .unwrap();
+    let mut source = fixture();
+    source.retain = |tx, _| {
+        tx.delete(FUTURE, &1, None)?;
+        Err(unavailable())
+    };
+    sources.register(source);
+    assert!(sources.maintain(&store, now).is_err());
+    assert!(store.read(|tx| tx.get(FUTURE, &1)).unwrap().is_some());
+    sources.sources.pop();
+    sources.register(fixture());
+    sources.maintain(&store, now).unwrap();
+    assert!(store.read(|tx| tx.get(FUTURE, &1)).unwrap().is_none());
+}

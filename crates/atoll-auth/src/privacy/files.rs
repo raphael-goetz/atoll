@@ -1,0 +1,546 @@
+//! Private content-addressed staging. Root changes and collection share the
+//! store writer lock. No ordinary artifact path can serve an export digest.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Cursor, Write},
+    time::Duration,
+};
+
+use atoll_ops::{
+    Context, PrincipalKind,
+    jobs::{self, JobId, Step},
+    privacy::{Download, Locale, Reason, Request},
+};
+use atoll_store::{
+    BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
+};
+use atoll_types::{ApiError, Timestamp, TokenId, players::PlayerRef};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+use super::{Retention, Source, Target, retention, target, unavailable};
+use crate::{conflict, forbidden};
+
+const FILES: Table<JobId, Files> = Table::new("privacy.files", 1);
+const BACKUPS: Table<JobId, BackupExpiry> = Table::new("privacy.backup_expiry", 1);
+pub(super) const TABLES: &[&str] = &[FILES.name, BACKUPS.name];
+
+#[derive(Serialize, Deserialize)]
+struct Files {
+    reference: PlayerRef,
+    binding: BlobId,
+    requester: String,
+    scope: String,
+    kind: PrincipalKind,
+    reason: Option<Reason>,
+    link: Option<TokenId>,
+    sections: BTreeMap<String, Option<BlobId>>,
+    archive: Option<BlobId>,
+    published: Option<Timestamp>,
+    expires: Option<Timestamp>,
+}
+
+impl Files {
+    fn owner(&self, ctx: &Context) -> bool {
+        let p = &ctx.principal;
+        self.requester == p.id
+            && self.scope == p.scope
+            && self.kind == p.kind()
+            && (self.kind == PrincipalKind::Staff || self.link == p.credential())
+    }
+
+    fn deadline(&self, hours: u32) -> Option<Timestamp> {
+        let latest = self
+            .published?
+            .checked_add(Duration::from_secs(u64::from(hours) * 3600))?;
+        Some(latest.min(self.expires?))
+    }
+
+    fn matches(&self, who: Target) -> Result<bool, ApiError> {
+        if self.reference == who.reference {
+            return Ok(true);
+        }
+        let Some(account) = who.account else {
+            return Ok(false);
+        };
+        // A staff request can contain data from a former account link. Test
+        // the original reference even if the account now has a different one.
+        Ok(account.to_string() == self.requester
+            || self.binding == binding(self.reference, Some(account))?)
+    }
+}
+
+fn binding(
+    reference: PlayerRef,
+    account: Option<atoll_types::AccountId>,
+) -> Result<BlobId, ApiError> {
+    Ok(BlobId::digest(
+        &serde_json::to_vec(&(reference, account)).map_err(|_| unavailable())?,
+    ))
+}
+
+fn blobs(store: &Store) -> Result<BlobStore, ApiError> {
+    store.blobs().private_exports().map_err(|_| unavailable())
+}
+
+pub(super) fn stage(
+    store: &Store,
+    ctx: &Context,
+    input: &Request,
+    who: Target,
+    job: JobId,
+    name: &'static str,
+    section: Option<Value>,
+) -> Result<(), ApiError> {
+    let bytes = section
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|_| unavailable())?;
+    let owner = &ctx.principal;
+    let binding = binding(who.reference, who.account)?;
+    store
+        .write(|tx| {
+            let current = target(tx, ctx, input, false)?;
+            if current.reference != who.reference
+                || current.account != who.account
+                || !jobs::active(tx, job, Timestamp::now())?
+            {
+                return Err(forbidden().into());
+            }
+            let mut files = tx
+                .get(FILES, &job)?
+                .map(|r| r.value)
+                .unwrap_or_else(|| Files {
+                    reference: who.reference,
+                    binding,
+                    requester: owner.id.clone(),
+                    scope: owner.scope.clone(),
+                    kind: owner.kind(),
+                    reason: input.reason,
+                    link: if owner.kind() == PrincipalKind::Local {
+                        owner.credential()
+                    } else {
+                        None
+                    },
+                    sections: BTreeMap::new(),
+                    archive: None,
+                    published: None,
+                    expires: None,
+                });
+            if !files.owner(ctx) || files.binding != binding || files.published.is_some() {
+                return Err(forbidden().into());
+            }
+            // A crash between staging and the fenced cursor update can replay
+            // this call. Never replace a section that already committed.
+            if !files.sections.contains_key(name) {
+                let hash = bytes
+                    .map(|data| Ok::<_, atoll_store::Error>(blobs(store)?.put(&data)?))
+                    .transpose()?;
+                files.sections.insert(name.to_owned(), hash);
+                tx.put(FILES, &job, &files, None)?;
+            }
+            Ok(())
+        })
+        .map_err(Into::into)
+}
+
+fn archive(files: &Files, blobs: BlobStore, locale: Locale) -> Result<Vec<u8>, ApiError> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::DEFAULT;
+    let (language, guide) = match locale {
+        Locale::En => (
+            "en",
+            "Your data is in data.json, grouped by source. Times are UTC. Expired records, credentials and other people's private details are omitted. Keep this archive private.",
+        ),
+        Locale::De => (
+            "de",
+            "Deine Daten stehen nach Quelle sortiert in data.json. Alle Zeiten sind in UTC. Abgelaufene Einträge, Zugangsdaten und private Angaben anderer Personen fehlen. Bewahre dieses Archiv sicher auf.",
+        ),
+    };
+    zip.start_file("README.txt", options)
+        .map_err(|_| unavailable())?;
+    zip.write_all(guide.as_bytes()).map_err(|_| unavailable())?;
+    zip.start_file("data.json", options)
+        .map_err(|_| unavailable())?;
+    write!(zip, r#"{{"locale":"{language}","sections":{{"#).map_err(|_| unavailable())?;
+    let mut separator = "";
+    for (name, id) in &files.sections {
+        if let Some(id) = id {
+            // Section names are restricted to ASCII letters and underscores.
+            write!(zip, r#"{separator}"{name}":"#).map_err(|_| unavailable())?;
+            let data = blobs.get(*id).map_err(|_| unavailable())?;
+            zip.write_all(&data).map_err(|_| unavailable())?;
+            separator = ",";
+        }
+    }
+    zip.write_all(b"}}").map_err(|_| unavailable())?;
+    Ok(zip.finish().map_err(|_| unavailable())?.into_inner())
+}
+
+pub(super) fn assemble(
+    store: &Store,
+    job: JobId,
+    locale: Locale,
+    sources: &[Source],
+) -> Result<Step, ApiError> {
+    let row = store
+        .read(|tx| tx.get(FILES, &job))?
+        .ok_or_else(unavailable)?;
+    if row.value.sections.len() != sources.len()
+        || sources
+            .iter()
+            .any(|source| !row.value.sections.contains_key(source.name))
+    {
+        return Err(conflict("Export inventory changed"));
+    }
+    if let Some(id) = row.value.archive {
+        return Ok(Step::Ready(json!(id)));
+    }
+    let bytes = archive(&row.value, blobs(store)?, locale)?;
+    let hash = store.write(|tx| {
+        let mut files = row.value;
+        let hash = blobs(store)?.put(&bytes)?;
+        files.archive = Some(hash);
+        tx.put(FILES, &job, &files, Some(row.version))?;
+        Ok(hash)
+    })?;
+    Ok(Step::Ready(json!(hash)))
+}
+
+pub(super) fn publish(
+    store: &Store,
+    tx: &mut WriteTx,
+    job: JobId,
+    ready: Value,
+    limits: &Retention,
+) -> Result<(), ApiError> {
+    let mut row = tx.get(FILES, &job)?.ok_or_else(unavailable)?;
+    let id = row.value.archive.ok_or_else(unavailable)?;
+    if ready != json!(id) || row.value.published.is_some() {
+        return Err(unavailable());
+    }
+    blobs(store)?.verify(id).map_err(|_| unavailable())?;
+    row.value.sections.clear();
+    row.value.published = Some(limits.now);
+    let lifetime = Duration::from_secs(u64::from(limits.policy.export_hours) * 3600);
+    row.value.expires = Some(limits.now.checked_add(lifetime).ok_or_else(unavailable)?);
+    tx.put(FILES, &job, &row.value, Some(row.version))?;
+    Ok(())
+}
+
+pub(super) fn download(
+    store: &Store,
+    ctx: &Context,
+    job: JobId,
+    now: Timestamp,
+) -> Result<Download, ApiError> {
+    let missing = forbidden;
+    store
+        .read(|tx| {
+            let file = tx
+                .get(FILES, &job)?
+                .filter(|r| r.value.owner(ctx))
+                .ok_or_else(missing)?
+                .value;
+            let deadline = file
+                .deadline(retention::policy(tx)?.1.export_hours)
+                .filter(|end| now < *end)
+                .ok_or_else(missing)?;
+            // A change of linked installation account invalidates old exports.
+            let request = Request {
+                reference: Some(file.reference),
+                locale: Locale::En,
+                reason: file.reason,
+            };
+            let current = target(tx, ctx, &request, false).map_err(|_| missing())?;
+            if binding(current.reference, current.account)? != file.binding {
+                return Err(missing().into());
+            }
+            let data = blobs(store)?.get(file.archive.ok_or_else(missing)?)?;
+            Ok(Download {
+                archive_base64: STANDARD.encode(data),
+                expires_at: deadline,
+            })
+        })
+        .map_err(Into::into)
+}
+
+pub(super) fn collect(store: &Store) -> Result<(), ApiError> {
+    store
+        .write(|tx| {
+            let mut live = HashSet::new();
+            tx.visit(FILES, |_, row| {
+                live.extend(row.value.archive);
+                live.extend(row.value.sections.into_values().flatten());
+                Ok(())
+            })?;
+            blobs(store)?.gc(&live, Duration::ZERO)?;
+            Ok(())
+        })
+        .map_err(Into::into)
+}
+
+// Persist reductions as upper bounds. Raising the policy later must never
+// revive an expired link in the interval before the next physical sweep.
+pub(super) fn restrict_lifetime(tx: &mut WriteTx, hours: u32) -> Result<(), ApiError> {
+    for (job, mut row) in tx.scan(FILES)? {
+        if let Some(deadline) = row.value.deadline(hours)
+            && row.value.expires != Some(deadline)
+        {
+            row.value.expires = Some(deadline);
+            tx.put(FILES, &job, &row.value, Some(row.version))?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct BackupExpiry {
+    // Match a pre-erasure backup's random reference without recreating a directory.
+    subject: BlobId,
+    erased_at: Timestamp,
+    expire_at: Timestamp,
+}
+
+pub(super) fn schedule_backup_expiry(
+    tx: &mut WriteTx,
+    who: Target,
+    job: JobId,
+    limits: &Retention,
+) -> Result<(), ApiError> {
+    let expire_at = limits
+        .now
+        .checked_add(retention::days(limits.policy.backups))
+        .ok_or_else(unavailable)?;
+    let entry = BackupExpiry {
+        subject: BlobId::digest(who.reference.to_string().as_bytes()),
+        erased_at: limits.now,
+        expire_at,
+    };
+    tx.put(BACKUPS, &job, &entry, Some(0))?;
+    tx.append("privacy.backup.expire", (job, limits.now, expire_at))?;
+    Ok(())
+}
+
+fn expired(
+    tx: &impl ReadTransaction,
+    limits: &Retention,
+) -> Result<(Vec<JobId>, Vec<JobId>), ApiError> {
+    let mut files = Vec::new();
+    for (job, row) in tx.scan(FILES)? {
+        let expired = match row.value.deadline(limits.policy.export_hours) {
+            Some(end) => limits.now >= end,
+            None => !jobs::active(tx, job, limits.now)?,
+        };
+        if expired {
+            files.push(job);
+        }
+    }
+    let mut backups = Vec::new();
+    tx.visit(BACKUPS, |job, row| {
+        if row.value.expire_at <= limits.now {
+            backups.push(job);
+        }
+        Ok(())
+    })?;
+    Ok((files, backups))
+}
+
+pub(super) fn source() -> Source {
+    Source {
+        name: "exports",
+        tables: TABLES,
+        discover: |tx, who| {
+            for (_, row) in tx.scan(FILES)? {
+                if row.value.matches(who)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        },
+        export: |tx, who, limits| {
+            let mut rows = Vec::new();
+            for (_, row) in tx.scan(FILES)? {
+                let file = row.value;
+                if file.reference == who.reference
+                    && let Some(end) = file.deadline(limits.policy.export_hours)
+                    && end > limits.now
+                {
+                    rows.push(json!({"created_at":file.published,"expires_at":end}));
+                }
+            }
+            Ok((!rows.is_empty()).then_some(Value::Array(rows)))
+        },
+        redact: |_, rows| super::handlers::project_rows(rows, &["created_at", "expires_at"]),
+        erase: |tx, who, _, _| {
+            for (id, row) in tx.scan(FILES)? {
+                if row.value.matches(who)? {
+                    tx.delete(FILES, &id, Some(row.version))?;
+                }
+            }
+            Ok(())
+        },
+        preview: |tx, limits| {
+            let (files, backups) = expired(tx, limits)?;
+            Ok(files.len() + backups.len())
+        },
+        retain: |tx, limits| {
+            let (files, backups) = expired(tx, limits)?;
+            for id in &files {
+                tx.delete(FILES, id, None)?;
+            }
+            for id in &backups {
+                tx.delete(BACKUPS, id, None)?;
+            }
+            Ok(files.len() + backups.len())
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Authenticator, Scope, players::Subject};
+    use atoll_types::{
+        InstanceId, NetworkId, OperationId,
+        players::{Destination, Profile},
+    };
+
+    #[test]
+    fn account_erasure_covers_staff_exports_for_a_previous_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let account = atoll_types::AccountId::generate();
+        let who = Target {
+            subject: Subject {
+                network: NetworkId::generate(),
+                player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            },
+            reference: PlayerRef::generate(),
+            account: Some(account),
+        };
+        let previous = PlayerRef::generate();
+        let job = JobId::generate();
+        let file = Files {
+            reference: previous,
+            binding: binding(previous, Some(account)).unwrap(),
+            requester: atoll_types::AccountId::generate().to_string(),
+            scope: format!("network:{}", who.subject.network),
+            kind: PrincipalKind::Staff,
+            reason: Some(Reason::SubjectRequest),
+            link: None,
+            sections: BTreeMap::new(),
+            archive: None,
+            published: None,
+            expires: None,
+        };
+        assert!(
+            !file
+                .matches(Target {
+                    account: Some(atoll_types::AccountId::generate()),
+                    ..who
+                })
+                .unwrap()
+        );
+        store
+            .write(|tx| {
+                tx.put(FILES, &job, &file, Some(0))?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.read(|tx| Ok((source().discover)(tx, who)?)).unwrap());
+        store
+            .write(|tx| {
+                let limits = Retention::current(tx)?;
+                (source().erase)(tx, who, &limits, JobId::generate())?;
+                assert!(tx.get(FILES, &job)?.is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn shorter_download_deadline_is_enforced_before_collection_and_cannot_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("operator", "Operator", &password).unwrap();
+        let login = auth.login("operator", &password, "fixture").unwrap();
+        let network = NetworkId::generate();
+        let ctx = auth.context(
+            auth.authenticate(
+                &login.token,
+                PrincipalKind::Staff,
+                Some(Scope::Network(network)),
+            )
+            .unwrap(),
+        );
+        let subject = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let session = auth
+            .player_login(
+                subject,
+                Profile {
+                    name: "Synthetic".into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy: InstanceId::generate(),
+                    backend: InstanceId::generate(),
+                    world: "lobby".into(),
+                },
+            )
+            .unwrap();
+        let reference = auth
+            .player_context(&session)
+            .unwrap()
+            .principal
+            .id
+            .parse()
+            .unwrap();
+        let now = Timestamp::now();
+        let job = JobId::generate();
+        let private = blobs(&store).unwrap();
+        let id = private.put(b"private").unwrap();
+        let file = Files {
+            reference,
+            binding: binding(reference, None).unwrap(),
+            requester: ctx.principal.id.clone(),
+            scope: ctx.principal.scope.clone(),
+            kind: PrincipalKind::Staff,
+            reason: Some(Reason::SubjectRequest),
+            link: None,
+            sections: BTreeMap::new(),
+            archive: Some(id),
+            published: Some(now),
+            expires: now.checked_add(retention::days(1)),
+        };
+        store
+            .write(|tx| {
+                tx.put(FILES, &job, &file, Some(0))?;
+                restrict_lifetime(tx, 1)?;
+                restrict_lifetime(tx, 24)?;
+                Ok(())
+            })
+            .unwrap();
+        let deadline = now.checked_add(Duration::from_secs(3600)).unwrap();
+        assert_eq!(
+            download(&store, &ctx, job, now).unwrap().expires_at,
+            deadline
+        );
+        assert!(download(&store, &ctx, job, deadline).is_err());
+        private.verify(id).unwrap();
+        crate::registry()
+            .unwrap()
+            .run_maintenance(&store, deadline)
+            .unwrap();
+        assert!(private.get(id).is_err());
+    }
+}

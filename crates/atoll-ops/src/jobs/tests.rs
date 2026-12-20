@@ -215,6 +215,28 @@ async fn progress_survives_reopening_and_abandoned_lease_is_fenced() {
 }
 
 #[tokio::test]
+async fn retryable_failure_keeps_the_checkpoint_until_the_next_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ctx = context(&store);
+    let registry = registry();
+    let job = submit(&registry, &ctx).await;
+    assert!(step(&registry, &store));
+    let mut transient = ApiError::new(ErrorCode::Unavailable, "temporary failure");
+    transient.retryable = true;
+    assert!(registry.run_job_step(&store, |_| Err(transient)).unwrap());
+    let suspended = get(&registry, &ctx, job).await;
+    assert_eq!(suspended.progress, 40);
+    assert_eq!(suspended.state, State::Running);
+    assert!(suspended.diagnostic.is_none());
+    assert!(!step(&registry, &store));
+    expire(&store, job.job_id, false);
+    assert!(step(&registry, &store));
+    assert_eq!(get(&registry, &ctx, job).await.state, State::Committed);
+    assert_clean(&store, job.job_id, true);
+}
+
+#[tokio::test]
 async fn cancelling_a_running_job_discards_private_staging_and_fences_worker() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -231,6 +253,79 @@ async fn cancelling_a_running_job_discards_private_staging_and_fences_worker() {
         .update(&store, |_, _| panic!("cancelled worker reached commit"))
         .unwrap();
     assert_clean(&store, job.job_id, false);
+}
+
+#[tokio::test]
+async fn erasure_fences_other_work_and_does_not_restore_the_removed_owner() {
+    use crate::privacy::{ERASE_JOB, erase_derived, expired_derived, job_history, prune_derived};
+    use atoll_types::{AccountId, players::PlayerRef};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = registry();
+    let player = PlayerRef::generate();
+    let account = AccountId::generate();
+    let mut own = context(&store);
+    own.principal.id = player.to_string();
+    let mut linked = context(&store);
+    linked.principal.id = account.to_string();
+    let other = context(&store);
+    let current = submit(&registry, &own).await;
+    let queued = submit(&registry, &linked).await;
+    let unrelated = submit(&registry, &other).await;
+    let mut plan = Call {
+        mode: Mode::Plan,
+        input: json!({"count":1}),
+        plan_id: None,
+    };
+    registry
+        .dispatch(&own, Demo::NAME, plan.clone())
+        .await
+        .unwrap();
+    plan.input = json!({"count":2});
+    registry.dispatch(&other, Demo::NAME, plan).await.unwrap();
+    let future = Timestamp::now()
+        .checked_add(Duration::from_secs(3600))
+        .unwrap();
+    let cutoff = Timestamp::now()
+        .checked_sub(Duration::from_secs(3600))
+        .unwrap();
+    let rows = store
+        .read(|tx| Ok(job_history(tx, player, Some(account), cutoff)?))
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.as_object().unwrap().len() == 4 && row["operation"] == Demo::NAME)
+    );
+    let claim = claim(&store).unwrap().unwrap();
+    assert_eq!(claim.record.job.job_id, current.job_id);
+    claim
+        .update(&store, |record, tx| {
+            assert_eq!(expired_derived(tx, future)?, 2);
+            erase_derived(tx, player, Some(account), current.job_id)?;
+            assert_eq!(expired_derived(tx, future)?, 1);
+            assert_eq!(prune_derived(tx, future)?, 1);
+            assert_eq!(prune_derived(tx, future)?, 0);
+            record.job.operation = ERASE_JOB.into();
+            record.finish(tx, State::Committed)
+        })
+        .unwrap();
+    store
+        .read(|tx| {
+            let terminal = tx.get(JOBS, &current.job_id)?.unwrap().value;
+            assert_eq!(terminal.job.state, State::Committed);
+            assert_eq!(terminal.owner.kind, crate::PrincipalKind::Anonymous);
+            assert!(!terminal.visible(&own.principal));
+            assert!(tx.get(STAGING, &current.job_id)?.is_none());
+            assert!(tx.get(STAGING, &queued.job_id)?.is_none());
+            assert!(tx.get(JOBS, &queued.job_id)?.is_none());
+            assert!(job_history(tx, player, Some(account), cutoff)?.is_empty());
+            assert_eq!(queue(tx)?.len(), 1);
+            assert_eq!(queue(tx)?[0].id, unrelated.job_id);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[tokio::test]

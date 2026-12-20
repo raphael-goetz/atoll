@@ -18,6 +18,7 @@ mod mutation;
 mod packs;
 pub(crate) mod plans;
 mod previews;
+pub mod privacy;
 mod sanctions;
 mod system;
 
@@ -125,6 +126,9 @@ fn descriptor<O: Operation>() -> Descriptor {
 /// Configuration errors detected before exposing an operation to clients.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RegistrationError {
+    /// A persistent player-data table lacks a unique set of privacy handlers.
+    #[error("incomplete privacy registry")]
+    PrivacyCoverage,
     /// The name or required metadata is invalid.
     #[error("invalid operation metadata for {0:?}")]
     InvalidMetadata(&'static str),
@@ -154,6 +158,7 @@ pub struct Registry {
     entries: BTreeMap<&'static str, Entry>,
     tools: BTreeMap<String, &'static str>,
     workers: BTreeMap<&'static str, jobs::Worker>,
+    maintenance: Vec<jobs::Maintenance>,
 }
 
 impl Registry {

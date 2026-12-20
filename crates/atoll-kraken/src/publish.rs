@@ -313,7 +313,9 @@ pub(crate) fn submit(
     proposal: &Candidate,
 ) -> Result<Draft> {
     let mut item = draft(tx, network, original.id)?;
-    if item.candidate != original.candidate
+    if item.author != original.author
+        || item.agent != original.agent
+        || item.candidate != original.candidate
         || (item.status == DraftStatus::ChangesRequested
             && original.status != DraftStatus::ChangesRequested)
     {
@@ -547,7 +549,7 @@ impl<S: Storage> Kraken<S> {
             crate::history::record(
                 tx,
                 network,
-                self.attribution.by(item.author),
+                self.attribution.by(saved.author),
                 "kraken.review.request",
                 &item.id,
                 &before,
@@ -663,7 +665,9 @@ impl<S: Storage> Kraken<S> {
     }
 
     fn receipt(&self, release: ReleaseId, publisher: AccountId) -> Result<ReleaseManifest> {
-        if self.release_audit(release)?.publisher != publisher {
+        if publisher == crate::privacy::expired_actor()
+            || self.release_audit(release)?.publisher != publisher
+        {
             return Err(conflict("draft already published by another account"));
         }
         self.release(release)

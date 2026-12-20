@@ -920,6 +920,7 @@ async fn rate_and_live_concurrency_are_per_subject() {
     assert_eq!(error.code, ErrorCode::RateLimited);
     let quota = Host::new(Limits {
         requests_per_minute: 1,
+        page_size: 2,
         ..Default::default()
     })
     .await;

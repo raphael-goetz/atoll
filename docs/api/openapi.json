@@ -1544,6 +1544,515 @@
         "title": "AgentPolicy",
         "type": "object"
       },
+      "audit.export.Input": {
+        "$defs": {
+          "AuditQuery": {
+            "additionalProperties": false,
+            "description": "Exact-match filters combined with AND, in reverse commit order. A bounded\nscan can return a short or empty page. Follow the cursor until it is absent.",
+            "properties": {
+              "actor": {
+                "default": null,
+                "description": "Opaque actor identifier.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Input/$defs/Cursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Continuation returned for the same filters."
+              },
+              "delegation": {
+                "default": null,
+                "description": "Opaque delegation reference.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Inclusive UTC lower bound."
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Input/$defs/PrincipalKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Principal type."
+              },
+              "limit": {
+                "default": null,
+                "description": "Maximum records to return, from 1 to 100. Defaults to 50.",
+                "format": "uint16",
+                "maximum": 100,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "operation": {
+                "default": null,
+                "description": "Registered operation name.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Input/$defs/Outcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Result category."
+              },
+              "request_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Input/$defs/OperationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Request to trace."
+              },
+              "scope": {
+                "default": null,
+                "description": "Exact authorization scope.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {
+                "default": null,
+                "description": "Opaque target reference.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "until": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Exclusive UTC upper bound."
+              }
+            },
+            "type": "object"
+          },
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Result of an audited request.",
+            "oneOf": [
+              {
+                "const": "success",
+                "description": "A mutation committed or a privileged read succeeded.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "Authentication or authorization failed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The operation failed for another reason.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$ref": "#/components/schemas/audit.export.Input/$defs/AuditQuery",
+        "description": "A machine-readable page for export, using the same filters and bounded\ncontinuation as inspection. Every page requires an independent export grant.",
+        "title": "AuditExport"
+      },
+      "audit.export.Output": {
+        "$defs": {
+          "AuditMetadata": {
+            "description": "Allowlisted metadata. Never include request bodies, results, or error messages.",
+            "properties": {
+              "approved_by": {
+                "description": "Opaque identifier of the staff member who approved a protected action.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "description": "Fingerprint of the reviewed plan.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plan_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Output/$defs/PlanId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Reviewed plan for a managed mutation."
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Output/$defs/ErrorCode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stable error category for an unsuccessful attempt."
+              },
+              "risk": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Output/$defs/Risk"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Declared risk of the operation."
+              }
+            },
+            "required": [
+              "risk",
+              "plan_id",
+              "digest",
+              "approved_by",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AuditRow": {
+            "description": "One immutable, redacted record in commit order.",
+            "properties": {
+              "actor": {
+                "description": "Opaque identifier of the acting principal.",
+                "type": "string"
+              },
+              "delegation": {
+                "description": "Opaque reference to the delegation, if applicable.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/PrincipalKind",
+                "description": "Which type of identity acted."
+              },
+              "metadata": {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/AuditMetadata",
+                "description": "Reviewed plan and redacted decision details."
+              },
+              "operation": {
+                "description": "Registered operation name.",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/Outcome",
+                "description": "Whether the action succeeded, was denied, or otherwise failed."
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/OperationId",
+                "description": "Identifier shared with the operation result and related events."
+              },
+              "scope": {
+                "description": "Authorization scope under which access was checked.",
+                "type": "string"
+              },
+              "target": {
+                "description": "Opaque resource reference or resource class.",
+                "type": "string"
+              },
+              "timestamp": {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/Timestamp",
+                "description": "UTC time of the event."
+              }
+            },
+            "required": [
+              "actor",
+              "kind",
+              "delegation",
+              "operation",
+              "scope",
+              "target",
+              "request_id",
+              "timestamp",
+              "outcome",
+              "metadata"
+            ],
+            "type": "object"
+          },
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Result of an audited request.",
+            "oneOf": [
+              {
+                "const": "success",
+                "description": "A mutation committed or a privileged read succeeded.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "Authentication or authorization failed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The operation failed for another reason.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Risk": {
+            "description": "Consequence of executing an operation.",
+            "oneOf": [
+              {
+                "const": "read",
+                "description": "Does not change authoritative state.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "Changes state after planning.",
+                "type": "string"
+              },
+              {
+                "const": "destructive",
+                "description": "Removes data or causes difficult-to-reverse effects.",
+                "type": "string"
+              },
+              {
+                "const": "production",
+                "description": "Affects the live network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/audit.export.Output/$defs/AuditRow"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "audit.query.Input": {
         "$defs": {
           "Cursor": {
@@ -12419,7 +12928,7 @@
             "type": "string"
           },
           "MutationAudit": {
-            "description": "One immutable record, ordered independently of wall-clock changes.",
+            "description": "One committed change, ordered independently of wall-clock changes.",
             "properties": {
               "action": {
                 "description": "Stable operation name.",
@@ -12582,6 +13091,11 @@
           "Subject": {
             "description": "Trusted identity responsible for a write. Embedded maintenance tasks have\nno human identity. Automatic recovery records the account that authorized it.",
             "oneOf": [
+              {
+                "const": "redacted",
+                "description": "A former account whose attribution was erased or expired.",
+                "type": "string"
+              },
               {
                 "const": "system",
                 "description": "An embedded system task.",
@@ -21396,6 +21910,600 @@
         "title": "Outcome",
         "type": "string"
       },
+      "privacy.download.Input": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/privacy.download.Input/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "privacy.download.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "An authenticated response. The job reference is never a bearer credential.",
+        "properties": {
+          "archive_base64": {
+            "description": "Base64 ZIP containing data.json and README.txt.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/privacy.download.Output/$defs/Timestamp",
+            "description": "Exclusive deadline, checked before each delivery."
+          }
+        },
+        "required": [
+          "archive_base64",
+          "expires_at"
+        ],
+        "title": "Download",
+        "type": "object"
+      },
+      "privacy.erase.Input": {
+        "$defs": {
+          "Locale": {
+            "description": "Requested language of the archive guide.",
+            "oneOf": [
+              {
+                "const": "en",
+                "description": "English.",
+                "type": "string"
+              },
+              {
+                "const": "de",
+                "description": "German.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Reason": {
+            "description": "Structured justification. Free text could copy case contents into a job.",
+            "oneOf": [
+              {
+                "const": "subject_request",
+                "description": "Staff are fulfilling a verified request from the subject.",
+                "type": "string"
+              },
+              {
+                "const": "legal_obligation",
+                "description": "The installation is responding to a legal obligation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Network is always supplied by the session. A linked player may omit the\nreference and may never supply another person's reference.",
+        "properties": {
+          "locale": {
+            "$ref": "#/components/schemas/privacy.erase.Input/$defs/Locale",
+            "default": "en",
+            "description": "Archive language."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/privacy.erase.Input/$defs/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for staff. Never accepted as proof of ownership."
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/privacy.erase.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque player reference, mandatory for staff."
+          }
+        },
+        "title": "Request",
+        "type": "object"
+      },
+      "privacy.erase.Output": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/privacy.erase.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "privacy.export.Input": {
+        "$defs": {
+          "Locale": {
+            "description": "Requested language of the archive guide.",
+            "oneOf": [
+              {
+                "const": "en",
+                "description": "English.",
+                "type": "string"
+              },
+              {
+                "const": "de",
+                "description": "German.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Reason": {
+            "description": "Structured justification. Free text could copy case contents into a job.",
+            "oneOf": [
+              {
+                "const": "subject_request",
+                "description": "Staff are fulfilling a verified request from the subject.",
+                "type": "string"
+              },
+              {
+                "const": "legal_obligation",
+                "description": "The installation is responding to a legal obligation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Network is always supplied by the session. A linked player may omit the\nreference and may never supply another person's reference.",
+        "properties": {
+          "locale": {
+            "$ref": "#/components/schemas/privacy.export.Input/$defs/Locale",
+            "default": "en",
+            "description": "Archive language."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/privacy.export.Input/$defs/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for staff. Never accepted as proof of ownership."
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/privacy.export.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque player reference, mandatory for staff."
+          }
+        },
+        "title": "Request",
+        "type": "object"
+      },
+      "privacy.export.Output": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/privacy.export.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
+      },
+      "privacy.retention.change.Input": {
+        "$defs": {
+          "ExceptionId": {
+            "pattern": "^exc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Grounds": {
+            "description": "Recorded grounds for protecting a record from an otherwise eligible deletion.",
+            "oneOf": [
+              {
+                "const": "security_audit",
+                "description": "Preserve the integrity of the security audit through its retention period.",
+                "type": "string"
+              },
+              {
+                "const": "active_case",
+                "description": "Pending case review.",
+                "type": "string"
+              },
+              {
+                "const": "legal_obligation",
+                "description": "Required preservation under a legal obligation.",
+                "type": "string"
+              }
+            ]
+          },
+          "Policy": {
+            "additionalProperties": false,
+            "description": "Retention periods in whole days, except for short-lived downloads.\nThese are operator settings, not a statement of legal requirements.",
+            "properties": {
+              "annotations": {
+                "description": "AI-generated or derived annotations.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "audit": {
+                "description": "Transactional audit history.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "backups": {
+                "description": "Maximum age of recoverable pre-erasure backups.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "evidence": {
+                "description": "Preserved evidence.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "export_hours": {
+                "description": "Export access lifetime in hours.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "history": {
+                "description": "Closed session and identity history.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "messages": {
+                "description": "Ordinary conversation history.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "private_messages": {
+                "description": "Separately captured private messages.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "staff_notes": {
+                "description": "Staff-only notes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "messages",
+              "private_messages",
+              "evidence",
+              "staff_notes",
+              "audit",
+              "export_hours",
+              "annotations",
+              "history",
+              "backups"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Administer policy or review an individual protected record.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Replace the policy as one reviewed change.",
+            "properties": {
+              "configure": {
+                "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/Policy"
+              }
+            },
+            "required": [
+              "configure"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove protection. The owner enforces any pending erasure on the next sweep.",
+            "properties": {
+              "release": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/ExceptionId",
+                    "description": "Exception under review."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "release"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Confirm ongoing protection and set the next review.",
+            "properties": {
+              "renew": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/ExceptionId",
+                    "description": "Exception under review."
+                  },
+                  "reason": {
+                    "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/Grounds",
+                    "description": "Updated grounds."
+                  },
+                  "review_at": {
+                    "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/Timestamp",
+                    "description": "New review date."
+                  }
+                },
+                "required": [
+                  "id",
+                  "reason",
+                  "review_at"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "renew"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Change"
+      },
+      "privacy.retention.change.Output": {
+        "title": "null",
+        "type": "null"
+      },
+      "privacy.retention.preview.Input": {
+        "additionalProperties": false,
+        "description": "No selectors are needed for an installation-wide retention preview.",
+        "title": "Inspect",
+        "type": "object"
+      },
+      "privacy.retention.preview.Output": {
+        "$defs": {
+          "Exception": {
+            "description": "Redacted review queue entry. The source keeps the actual record private.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/ExceptionId",
+                "description": "Opaque review handle."
+              },
+              "reason": {
+                "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Grounds",
+                "description": "Recorded basis for continued retention."
+              },
+              "review_at": {
+                "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Timestamp",
+                "description": "The next mandatory staff review."
+              },
+              "source": {
+                "description": "Registered data owner.",
+                "type": "string"
+              },
+              "until": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A finite exception expires even without administrative intervention."
+              }
+            },
+            "required": [
+              "id",
+              "source",
+              "reason",
+              "review_at",
+              "until"
+            ],
+            "type": "object"
+          },
+          "ExceptionId": {
+            "pattern": "^exc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Grounds": {
+            "description": "Recorded grounds for protecting a record from an otherwise eligible deletion.",
+            "oneOf": [
+              {
+                "const": "security_audit",
+                "description": "Preserve the integrity of the security audit through its retention period.",
+                "type": "string"
+              },
+              {
+                "const": "active_case",
+                "description": "Pending case review.",
+                "type": "string"
+              },
+              {
+                "const": "legal_obligation",
+                "description": "Required preservation under a legal obligation.",
+                "type": "string"
+              }
+            ]
+          },
+          "Policy": {
+            "additionalProperties": false,
+            "description": "Retention periods in whole days, except for short-lived downloads.\nThese are operator settings, not a statement of legal requirements.",
+            "properties": {
+              "annotations": {
+                "description": "AI-generated or derived annotations.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "audit": {
+                "description": "Transactional audit history.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "backups": {
+                "description": "Maximum age of recoverable pre-erasure backups.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "evidence": {
+                "description": "Preserved evidence.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "export_hours": {
+                "description": "Export access lifetime in hours.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "history": {
+                "description": "Closed session and identity history.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "messages": {
+                "description": "Ordinary conversation history.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "private_messages": {
+                "description": "Separately captured private messages.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "staff_notes": {
+                "description": "Staff-only notes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "messages",
+              "private_messages",
+              "evidence",
+              "staff_notes",
+              "audit",
+              "export_hours",
+              "annotations",
+              "history",
+              "backups"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Preview counts never disclose the records that would be removed.",
+        "properties": {
+          "eligible": {
+            "additionalProperties": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Eligible records by source.",
+            "type": "object"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Policy",
+            "description": "Effective policy used for this preview."
+          },
+          "protected": {
+            "description": "Active exceptions, including overdue reviews.",
+            "items": {
+              "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Exception"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy",
+          "eligible",
+          "protected"
+        ],
+        "title": "Report",
+        "type": "object"
+      },
       "role.assign.Input": {
         "$defs": {
           "AccountId": {
@@ -26642,6 +27750,89 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/audit.export": {
+      "post": {
+        "description": "Export a filtered page of redacted audit events as JSON",
+        "operationId": "audit.export",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/audit.export.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/audit.export.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Export a filtered page of redacted audit events as JSON",
+        "x-capability": "audit.export",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -36905,6 +38096,556 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/privacy.download": {
+      "post": {
+        "description": "Download your unexpired export by job reference",
+        "operationId": "privacy.download",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/privacy.download.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/privacy.download.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Download your unexpired export by job reference",
+        "x-capability": "privacy.export",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/privacy.erase": {
+      "post": {
+        "description": "Use a linked player session or supply a network player reference and a staff justification. Follow progress with job.get.",
+        "operationId": "privacy.erase",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/privacy.erase.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/privacy.erase.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Erase eligible data after staff confirmation",
+        "x-capability": "privacy.erase",
+        "x-idempotent": true,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/privacy.export": {
+      "post": {
+        "description": "Use a linked player session or supply a network player reference and a staff justification. Follow progress with job.get.",
+        "operationId": "privacy.export",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/privacy.export.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/privacy.export.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Prepare a private player data archive",
+        "x-capability": "privacy.export",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/privacy.retention.change": {
+      "post": {
+        "description": "Configure retention or review a protected record",
+        "operationId": "privacy.retention.change",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/privacy.retention.change.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/privacy.retention.change.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Configure retention or review a protected record",
+        "x-capability": "audit.retention",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/privacy.retention.preview": {
+      "post": {
+        "description": "Preview eligible deletions and inspect protected records",
+        "operationId": "privacy.retention.preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/privacy.retention.preview.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/privacy.retention.preview.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Preview eligible deletions and inspect protected records",
+        "x-capability": "audit.retention",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

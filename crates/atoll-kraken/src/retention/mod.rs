@@ -71,7 +71,8 @@ pub(crate) enum Item {
 }
 const COUNT: Table<NetworkId, u64> = Table::new("kraken.inventory_count", 1);
 const ITEMS: Table<(NetworkId, u64), Item> = Table::new("kraken.inventory", 1);
-const COLLECTED: Table<(NetworkId, ReleaseId), ()> = Table::new("kraken.collected_releases", 1);
+pub(crate) const COLLECTED: Table<(NetworkId, ReleaseId), ()> =
+    Table::new("kraken.collected_releases", 1);
 
 fn legacy(tx: &impl ReadTransaction, n: NetworkId) -> atoll_store::Result<bool> {
     Ok(tx.get(storage::BLOBS, &(n, None))?.is_some()

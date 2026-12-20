@@ -13,6 +13,7 @@ mod credentials;
 mod limiter;
 mod password;
 pub mod players;
+pub mod privacy;
 mod roles;
 
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use atoll_ops::{
     AuditEvent, AuditSink, Context, Principal, PrincipalKind, RegistrationError, Registry, Risk,
     WriteServices,
-    audit::{AuditMetadata, AuditQuery, AuditRow, Outcome},
+    audit::{AuditExport, AuditMetadata, AuditQuery, AuditRow, Outcome},
     auth::{self, Contract, Login, Query},
 };
 use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
@@ -42,8 +43,18 @@ pub fn registry() -> Result<Registry, RegistrationError> {
 
 /// Install the identity operations into an existing control-plane registry.
 pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    register_with_privacy(registry, privacy::Registry::default())
+}
+
+/// Install additional data owners before exposing any identity operations.
+pub fn register_with_privacy(
+    registry: &mut Registry,
+    sources: privacy::Registry,
+) -> Result<(), RegistrationError> {
+    sources.install(registry)?;
     auth::register::<Service>(registry)?;
     auth::register_agent_policy::<Service>(registry)?;
+    auth::register_audit_export::<Service>(registry)?;
     players::register(registry)
 }
 
@@ -163,15 +174,7 @@ impl AuditSink for AuditLog {
         )
     }
 
-    fn access(&self, tx: &mut WriteTx, mut row: AuditRow) -> Result<(), ApiError> {
-        // Denied player calls must not copy erasable references into the audit log.
-        if row.kind == PrincipalKind::Local
-            && row
-                .actor
-                .starts_with(atoll_types::players::PlayerRef::PREFIX)
-        {
-            row.actor = "player".into();
-        }
+    fn access(&self, tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
         audit::append(tx, row)
     }
 }
@@ -183,6 +186,14 @@ impl Query<AuditQuery> for Service {
             .store
             .read(|tx| Ok(audit::query(tx, input)?))
             .map_err(Into::into)
+    }
+}
+
+impl Query<AuditExport> for Service {
+    fn query(&self, ctx: &Context, input: AuditExport) -> Result<Page<AuditRow>, ApiError> {
+        // The registry has already checked audit.export. Reuse the same global
+        // staff restriction, projection and retention boundary as inspection.
+        <Self as Query<AuditQuery>>::query(self, ctx, input.0)
     }
 }
 

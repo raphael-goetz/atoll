@@ -1,5 +1,5 @@
-//! Network-scoped, append-only mutation evidence. Only identifiers, closed
-//! reason codes and canonical digests are retained, never payloads or comments.
+//! Network-scoped mutation evidence. Sequences and change digests are permanent.
+//! [crate::privacy] can remove personal attribution without creating gaps.
 
 use std::collections::BTreeSet;
 
@@ -18,6 +18,8 @@ use crate::{Kraken, Result, check_limit, publish::hash, schema::invalid};
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Subject {
+    /// A former account whose attribution was erased or expired.
+    Redacted,
     /// An embedded system task.
     System,
     /// An authenticated author, publisher or delegate's issuer.
@@ -100,7 +102,7 @@ pub enum Outcome {
     Accepted,
 }
 
-/// One immutable record, ordered independently of wall-clock changes.
+/// One committed change, ordered independently of wall-clock changes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MutationAudit {
     /// One-based commit order within the network.
@@ -135,7 +137,7 @@ pub struct MutationAudit {
 }
 
 const TAIL: Table<NetworkId, u64> = Table::new("kraken.audit_tail", 1);
-const LOG: Table<(NetworkId, u64), MutationAudit> = Table::new("kraken.mutations", 1);
+pub(crate) const LOG: Table<(NetworkId, u64), MutationAudit> = Table::new("kraken.mutations", 1);
 
 fn tail(tx: &impl ReadTransaction, network: NetworkId) -> atoll_store::Result<u64> {
     Ok(tx.get(TAIL, &network)?.map_or(0, |row| row.value))

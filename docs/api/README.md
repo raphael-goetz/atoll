@@ -303,6 +303,16 @@ discards staging on expiry or terminal state. The history retains the most
 recent 128 terminal jobs per subject. A failed job carries a redacted error and
 the original trace ID.
 
+## Request player data
+
+Plan and apply `privacy.export` or `privacy.erase` in the player's network.
+Staff supply a verified player reference and a structured reason. Erasure
+also requires interactive approval of the plan. Once an export commits, post
+the receipt as `input` to `/v1/operations/privacy.download` as the original
+requester. The response contains a private, expiring ZIP encoded as Base64.
+Keep the response out of logs. See [player privacy and audit retention](../architecture/privacy.md)
+for linked-player proof, permissions, archive contents and expiry rules.
+
 ## Failures and retries
 
 Every response includes `X-Trace-Id`. Errors use the shared

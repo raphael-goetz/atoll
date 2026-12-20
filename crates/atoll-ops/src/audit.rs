@@ -1,4 +1,4 @@
-//! Public wire types for permission-checked inspection of the audit history.
+//! Public wire types for permission-checked inspection and export of audit history.
 
 use atoll_types::{Cursor, ErrorCode, OperationId, Timestamp};
 use schemars::JsonSchema;
@@ -19,7 +19,7 @@ pub enum Outcome {
 }
 
 /// Allowlisted metadata. Never include request bodies, results, or error messages.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuditMetadata {
     /// Declared risk of the operation.
     pub risk: Option<Risk>,
@@ -34,7 +34,7 @@ pub struct AuditMetadata {
 }
 
 /// One immutable, redacted record in commit order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuditRow {
     /// Opaque identifier of the acting principal.
     pub actor: String,
@@ -60,7 +60,7 @@ pub struct AuditRow {
 
 /// Exact-match filters combined with AND, in reverse commit order. A bounded
 /// scan can return a short or empty page. Follow the cursor until it is absent.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuditQuery {
     /// Opaque actor identifier.
@@ -88,4 +88,38 @@ pub struct AuditQuery {
     pub limit: Option<u16>,
     /// Continuation returned for the same filters.
     pub cursor: Option<Cursor>,
+}
+
+/// A machine-readable page for export, using the same filters and bounded
+/// continuation as inspection. Every page requires an independent export grant.
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct AuditExport(pub AuditQuery);
+
+// Keep selectors, staff references, scope and approval metadata out of diagnostics.
+impl std::fmt::Debug for AuditQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditQuery")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for AuditRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditRow")
+            .field("kind", &self.kind)
+            .field("outcome", &self.outcome)
+            .field("metadata", &self.metadata)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for AuditMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditMetadata")
+            .field("risk", &self.risk)
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
 }

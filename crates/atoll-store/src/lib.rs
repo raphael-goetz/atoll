@@ -93,6 +93,32 @@ pub struct Migration {
 
 /// A consistent snapshot, also available inside a write transaction.
 pub trait ReadTransaction {
+    /// Visit rows in encoded key order, one at a time in this snapshot.
+    /// Collect keys first if a subsequent write needs to prune selected rows.
+    fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        visit: impl FnMut(K::Owned, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        K::Owned: DeserializeOwned;
+
+    /// Collect a small typed table. Prefer [Self::visit] for large data sets.
+    fn scan<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+    ) -> Result<Vec<(K::Owned, Record<V>)>>
+    where
+        K::Owned: DeserializeOwned,
+    {
+        let mut rows = Vec::new();
+        self.visit(table, |key, record| {
+            rows.push((key, record));
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
     /// Last outbox sequence visible in this very snapshot, or zero for an
     /// empty log. Pass to [Storage::subscribe_from] after reading initial
     /// state in the same closure, even if a writer commits before subscribing.

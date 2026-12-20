@@ -37,6 +37,9 @@ pub struct Recovery {
     pub baseline: ReleaseId,
     /// Account authorizing recovery when scheduling the canary.
     pub authorized_by: AccountId,
+    /// Decision time for attribution retention. Older gates may lack a date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_at: Option<Timestamp>,
     /// New generation committed atomically with the threshold rejection.
     pub restored: Option<ReleaseId>,
 }
@@ -90,7 +93,7 @@ pub(crate) struct Policy {
 }
 
 pub(crate) type Scope = (NetworkId, String);
-const POLICY: Table<Scope, Policy> = Table::new("kraken.distribution", 1);
+pub(crate) const POLICY: Table<Scope, Policy> = Table::new("kraken.distribution", 1);
 const STATUS: Table<(Scope, String), ConsumerStatus> = Table::new("kraken.consumers", 1);
 const CONSUMERS: Table<Scope, BTreeSet<String>> = Table::new("kraken.consumer_index", 1);
 
@@ -169,6 +172,7 @@ impl Policy {
                 candidate,
                 baseline: id,
                 authorized_by: actor,
+                authorized_at: Some(Timestamp::now()),
                 restored: None,
             }),
         )?;

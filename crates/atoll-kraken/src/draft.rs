@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Kraken, ReleaseKind, ReleaseManifest, Result, ReviewPolicy, RevisionRef, conflicts,
-    release::{conflict, environment, release},
+    release::{AUDIT, conflict, environment, release},
     schema::invalid,
     storage,
 };
@@ -113,7 +113,10 @@ pub struct Draft {
     pub candidate: Option<BlobId>,
     /// Lifecycle state at the last transition.
     pub status: DraftStatus,
-    /// Append-only discussion and decisions across submissions.
+    /// Closure time for discarded drafts, which have no publication record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded_at: Option<Timestamp>,
+    /// Discussion and decisions across submissions, subject to privacy retention.
     pub reviews: Vec<Review>,
 }
 
@@ -300,7 +303,7 @@ pub(crate) fn open(
             // Audit references outlive their manifests after collection.
             release(tx, network, source)?;
             let audit = tx
-                .get(crate::release::AUDIT, &(network, source))?
+                .get(AUDIT, &(network, source))?
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken release audit"))?
                 .value;
             match kind {
@@ -330,6 +333,7 @@ pub(crate) fn open(
         kind,
         candidate: None,
         status: DraftStatus::Editing,
+        discarded_at: None,
         reviews: Vec::new(),
     })
 }
@@ -361,6 +365,7 @@ pub(crate) fn discard(item: &Draft, expected: u64) -> Result<Draft> {
     item.check_version(expected)?;
     let mut discarded = item.clone();
     discarded.status = DraftStatus::Discarded;
+    discarded.discarded_at = Some(Timestamp::now());
     discarded.candidate = None;
     Ok(discarded)
 }
@@ -402,9 +407,8 @@ impl<S: Storage> Kraken<S> {
 
     /// Propose an older snapshot as a new generation of its own environment.
     pub fn rollback(&self, source: ReleaseId, author: AccountId) -> Result<Draft> {
-        let audit = self.release_audit(source)?;
         self.open_draft(
-            &audit.environment,
+            &self.release_audit(source)?.environment,
             "Rollback",
             author,
             ReleaseKind::Rollback(source),
@@ -419,6 +423,8 @@ impl<S: Storage> Kraken<S> {
         kind: ReleaseKind,
     ) -> Result<Draft> {
         Ok(self.store.write(|tx| {
+            // Read promotion and restore provenance in the same writer that
+            // inserts the draft, so a concurrent erasure cannot be undone.
             let draft = open(tx, self.network, target, name, author, None, kind)?;
             insert(tx, self.network, &draft)?;
             let action = match kind {

@@ -5,14 +5,43 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{ReadTransaction, Snapshot, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, PlayerId, Timestamp};
+use atoll_types::{
+    AccountId, ApiError, NetworkId, PlayerId, Timestamp,
+    players::{IdentityHistory, PlayerRef, Session},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub(crate) use super::links::verify_request;
 use super::{
-    EXTERNAL, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES, REFERENCES, SESSIONS, Subject,
+    EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES, REFERENCES,
+    SESSIONS, STAFF_LINKS, Subject,
 };
 use crate::{conflict, invalid};
+
+pub(crate) fn resolve_target(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    reference: PlayerRef,
+) -> Result<(Subject, Option<AccountId>), ApiError> {
+    let subject = super::resolve(tx, network, reference)?;
+    let mut account = None;
+    if let Some(row) = tx.get(LINKS, &subject)? {
+        for link in &row.value {
+            if let Some(id) = super::links::verified_account(tx, subject, link)? {
+                if account.replace(id).is_some() {
+                    return Err(conflict("Ambiguous account link"));
+                }
+                crate::accounts::account(tx, id)?;
+            }
+        }
+    }
+    Ok((subject, account))
+}
+
+/// Select eligible data with an optional history cutoff and the current time.
+pub type Export =
+    fn(&Snapshot, Subject, Option<Timestamp>, Timestamp) -> Result<Option<Value>, ApiError>;
 
 /// A primary table and any related tables whose records share its lifecycle.
 /// A source owns its index keys and removes them before deleting the row.
@@ -24,7 +53,7 @@ pub struct PrivacySource {
     /// Check for stored data, including expired records awaiting cleanup.
     pub discover: fn(&Snapshot, Subject) -> Result<bool, ApiError>,
     /// Select eligible records as of the given time, excluding credentials.
-    pub export: fn(&Snapshot, Subject, Timestamp) -> Result<Option<Value>, ApiError>,
+    pub export: Export,
     /// Remove third-party data before releasing a section to the subject.
     pub redact: fn(Subject, Value) -> Result<Value, ApiError>,
     /// Delete the subject's rows and derived entries.
@@ -106,9 +135,30 @@ impl PrivacyRegistry {
         subject: Subject,
         now: Timestamp,
     ) -> Result<BTreeMap<&'static str, Value>, ApiError> {
+        self.sections(tx, subject, None, now)
+    }
+
+    /// Omit history whose retention has expired, even before a scheduled sweep.
+    pub fn export_since(
+        &self,
+        tx: &Snapshot,
+        subject: Subject,
+        cutoff: Timestamp,
+        now: Timestamp,
+    ) -> Result<BTreeMap<&'static str, Value>, ApiError> {
+        self.sections(tx, subject, Some(cutoff), now)
+    }
+
+    fn sections(
+        &self,
+        tx: &Snapshot,
+        subject: Subject,
+        cutoff: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<BTreeMap<&'static str, Value>, ApiError> {
         let mut sections = BTreeMap::new();
         for source in &self.sources {
-            if let Some(data) = (source.export)(tx, subject, now)? {
+            if let Some(data) = (source.export)(tx, subject, cutoff, now)? {
                 sections.insert(source.table, (source.redact)(subject, data)?);
             }
         }
@@ -138,6 +188,95 @@ impl PrivacyRegistry {
     }
 }
 
+fn prune_history(history: &mut IdentityHistory, cutoff: Timestamp) -> usize {
+    let before = history.names.len() + history.skins.len();
+    history
+        .names
+        .retain(|p| p.valid_until.is_none_or(|t| t > cutoff));
+    history
+        .skins
+        .retain(|p| p.valid_until.is_none_or(|t| t > cutoff));
+    before - history.names.len() - history.skins.len()
+}
+
+fn prune_sessions(sessions: &mut Vec<Session>, cutoff: Timestamp) -> usize {
+    let before = sessions.len();
+    sessions.retain(|s| s.ended_at.is_none_or(|t| t > cutoff));
+    before - sessions.len()
+}
+
+// Count individual history periods, sessions and challenges. Retain only the
+// affected keys in memory and use the exact same predicates for writeback.
+fn expired(
+    tx: &impl ReadTransaction,
+    cutoff: Timestamp,
+    now: Timestamp,
+) -> Result<(usize, BTreeSet<Subject>), ApiError> {
+    let mut count = 0;
+    let mut subjects = BTreeSet::new();
+    let mut record = |subject, removed| {
+        if removed > 0 {
+            count += removed;
+            subjects.insert(subject);
+        }
+        Ok(())
+    };
+    tx.visit(PROFILES, |subject, mut row| {
+        record(subject, prune_history(&mut row.value.history, cutoff))
+    })?;
+    tx.visit(SESSIONS, |subject, mut row| {
+        record(subject, prune_sessions(&mut row.value, cutoff))
+    })?;
+    tx.visit(PENDING, |subject, row| {
+        record(subject, usize::from(row.value.expires_at <= now))
+    })?;
+    tx.visit(LINKED_SESSIONS, |subject, row| {
+        record(
+            subject,
+            row.value
+                .iter()
+                .filter(|grant| grant.expires_at <= now)
+                .count(),
+        )
+    })?;
+    Ok((count, subjects))
+}
+
+pub(crate) fn preview(
+    tx: &impl ReadTransaction,
+    cutoff: Timestamp,
+    now: Timestamp,
+) -> Result<usize, ApiError> {
+    Ok(expired(tx, cutoff, now)?.0)
+}
+
+pub(crate) fn retain(
+    tx: &mut WriteTx,
+    cutoff: Timestamp,
+    now: Timestamp,
+) -> Result<usize, ApiError> {
+    let (count, subjects) = expired(tx, cutoff, now)?;
+    let registry = PrivacyRegistry::default();
+    for subject in subjects {
+        registry.retain(tx, subject, cutoff, now)?;
+    }
+    Ok(count)
+}
+
+pub(crate) fn erase_account_challenges(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
+    let mut matches = Vec::new();
+    tx.visit(PENDING, |subject, row| {
+        if super::links::refers_to(&row.value, id) {
+            matches.push((subject, row.version));
+        }
+        Ok(())
+    })?;
+    for (subject, version) in matches {
+        tx.delete(PENDING, &subject, Some(version))?;
+    }
+    Ok(())
+}
+
 // An identifier can be reassigned. Never remove its new owner's entry.
 fn erase_index<K: Serialize>(
     tx: &mut WriteTx,
@@ -158,7 +297,14 @@ fn profiles() -> PrivacySource {
         table: PROFILES.name,
         related: &[NAMES.name, REFERENCES.name],
         discover: |tx, subject| Ok(tx.get(PROFILES, &subject)?.is_some()),
-        export: |tx, subject, _| Ok(tx.get(PROFILES, &subject)?.map(|row| json!(row.value))),
+        export: |tx, subject, cutoff, _| {
+            Ok(tx.get(PROFILES, &subject)?.map(|mut row| {
+                if let Some(cutoff) = cutoff {
+                    prune_history(&mut row.value.history, cutoff);
+                }
+                json!(row.value)
+            }))
+        },
         // Exclude lookup references and never join later owners of reused names.
         redact: |subject, row| {
             Ok(json!({
@@ -182,18 +328,10 @@ fn profiles() -> PrivacySource {
             Ok(())
         },
         retain: |tx, subject, cutoff, _| {
-            if let Some(mut row) = tx.get(PROFILES, &subject)? {
-                let history = &mut row.value.history;
-                let before = history.names.len() + history.skins.len();
-                history
-                    .names
-                    .retain(|p| p.valid_until.is_none_or(|t| t >= cutoff));
-                history
-                    .skins
-                    .retain(|p| p.valid_until.is_none_or(|t| t >= cutoff));
-                if before != history.names.len() + history.skins.len() {
-                    tx.put(PROFILES, &subject, &row.value, Some(row.version))?;
-                }
+            if let Some(mut row) = tx.get(PROFILES, &subject)?
+                && prune_history(&mut row.value.history, cutoff) != 0
+            {
+                tx.put(PROFILES, &subject, &row.value, Some(row.version))?;
             }
             Ok(())
         },
@@ -207,8 +345,11 @@ fn sessions() -> PrivacySource {
         discover: |tx, subject| {
             Ok(tx.get(LIVE, &subject)?.is_some() || tx.get(SESSIONS, &subject)?.is_some())
         },
-        export: |tx, subject, _| {
-            let sessions = super::sessions::history(tx, subject)?;
+        export: |tx, subject, cutoff, _| {
+            let mut sessions = super::sessions::history(tx, subject)?;
+            if let Some(cutoff) = cutoff {
+                prune_sessions(&mut sessions, cutoff);
+            }
             Ok((!sessions.is_empty()).then(|| json!(sessions)))
         },
         redact: |_, sessions| {
@@ -235,11 +376,10 @@ fn sessions() -> PrivacySource {
         },
         retain: |tx, subject, cutoff, _| {
             if let Some(mut row) = tx.get(SESSIONS, &subject)? {
-                let before = row.value.len();
-                row.value.retain(|s| s.ended_at.is_none_or(|t| t >= cutoff));
+                let removed = prune_sessions(&mut row.value, cutoff);
                 if row.value.is_empty() {
                     tx.delete(SESSIONS, &subject, Some(row.version))?;
-                } else if before != row.value.len() {
+                } else if removed > 0 {
                     tx.put(SESSIONS, &subject, &row.value, Some(row.version))?;
                 }
             }
@@ -251,9 +391,25 @@ fn sessions() -> PrivacySource {
 fn links() -> PrivacySource {
     PrivacySource {
         table: LINKS.name,
-        related: &[EXTERNAL.name],
-        discover: |tx, subject| Ok(tx.get(LINKS, &subject)?.is_some()),
-        export: |tx, subject, _| Ok(tx.get(LINKS, &subject)?.map(|row| json!(row.value))),
+        related: &[EXTERNAL.name, STAFF_LINKS.name, LINKED_SESSIONS.name],
+        discover: |tx, subject| {
+            Ok(tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some())
+        },
+        export: |tx, subject, _, now| {
+            let grants = tx
+                .get(LINKED_SESSIONS, &subject)?
+                .map(|r| r.value)
+                .unwrap_or_default();
+            Ok(tx.get(LINKS, &subject)?.map(|row| {
+                Value::Array(row.value.into_iter().map(|link| {
+                    let deadlines: Vec<_> = grants.iter()
+                        .filter(|g| g.generation == link.generation && g.expires_at > now)
+                        .map(|g| g.expires_at)
+                        .collect();
+                    json!({"account": link.account, "linked_at": link.linked_at, "session_expiries": deadlines})
+                }).collect())
+            }))
+        },
         redact: |_, links| {
             // Only confirmed accounts belong to the subject. Omit session bindings.
             Ok(Value::Array(
@@ -265,14 +421,17 @@ fn links() -> PrivacySource {
                         json!({
                             "account": link["account"],
                             "linked_at": link["linked_at"],
+                            "session_expiries": link["session_expiries"],
                         })
                     })
                     .collect(),
             ))
         },
         erase: |tx, subject| {
+            tx.delete(LINKED_SESSIONS, &subject, None)?;
             if let Some(row) = tx.get(LINKS, &subject)? {
                 for link in row.value {
+                    super::links::remove_staff_link(tx, subject, &link)?;
                     erase_index(
                         tx,
                         EXTERNAL,
@@ -284,8 +443,18 @@ fn links() -> PrivacySource {
             }
             Ok(())
         },
-        // Active links have no independent expiry.
-        retain: |_, _, _, _| Ok(()),
+        retain: |tx, subject, _, now| {
+            if let Some(mut row) = tx.get(LINKED_SESSIONS, &subject)? {
+                let before = row.value.len();
+                row.value.retain(|grant| grant.expires_at > now);
+                if row.value.is_empty() {
+                    tx.delete(LINKED_SESSIONS, &subject, Some(row.version))?;
+                } else if before != row.value.len() {
+                    tx.put(LINKED_SESSIONS, &subject, &row.value, Some(row.version))?;
+                }
+            }
+            Ok(())
+        },
     }
 }
 
@@ -294,7 +463,7 @@ fn pending() -> PrivacySource {
         table: PENDING.name,
         related: &[],
         discover: |tx, subject| Ok(tx.get(PENDING, &subject)?.is_some()),
-        export: |tx, subject, now| {
+        export: |tx, subject, _, now| {
             Ok(tx
                 .get(PENDING, &subject)?
                 .filter(|row| row.value.expires_at > now)
@@ -411,6 +580,7 @@ mod tests {
             epoch: live.session().epoch,
             expires_at: now.checked_add(Duration::from_secs(30)).unwrap(),
             verifier: [42; 32],
+            staff: None,
         };
         let reference = store
             .write(|tx| {
@@ -439,6 +609,11 @@ mod tests {
                     2
                 );
                 assert_eq!(data[SESSIONS.name].as_array().unwrap().len(), 2);
+                let filtered = registry.export_since(tx, subject, cutoff, pending.expires_at)?;
+                assert_eq!(filtered[SESSIONS.name].as_array().unwrap().len(), 1);
+                assert!(!json!(filtered).to_string().contains("First"));
+                assert!(!filtered.contains_key(PENDING.name));
+                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 4);
                 assert_eq!(data[LINKS.name][0]["account"]["subject"], "verified");
                 assert_eq!(
                     data[PENDING.name],
@@ -467,7 +642,8 @@ mod tests {
 
         store
             .write(|tx| {
-                registry.retain(tx, subject, cutoff, pending.expires_at)?;
+                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 4);
+                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 0);
                 let profile = tx.get(PROFILES, &subject)?.unwrap().value;
                 assert_eq!(profile.history.names.len(), 1);
                 assert_eq!(profile.history.names[0].value, "Next");

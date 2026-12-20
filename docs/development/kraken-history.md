@@ -150,6 +150,14 @@ all networks, other domains, outstanding readers and in-flight writes.
 Consumer assignments remain pins until superseded. Both planning and
 application scan network history, so schedule large collections off peak.
 
+The [privacy sweep](../architecture/privacy.md#kraken-attribution-and-content-retention)
+owns staff attribution, delegated references and private discussion. It
+preserves the mutation sequence, generation tombstones and content pins.
+Kraken collection alone removes unreferenced content and releases. An expired
+release's original author remains available for independent review until
+collection or account erasure. The next privacy sweep checks for collection
+even when the rest of the release audit was already anonymized.
+
 ## Back up and recover an embedded store
 
 Use the [offline Rust API](../../crates/atoll-kraken/src/retention/archive.rs).
@@ -163,14 +171,19 @@ archive must fit in memory.
 
 Use an authenticated backup source. A checksum detects accidental damage
 and does not authenticate a sender. Deserialize, call
-`archive.verify(network)`, and call `Kraken::import_history(&archive)` on a
-fresh Kraken store bound to that network. Import verifies and stages bytes
-before installing metadata and indexes atomically. Consumers reconnect with
-a fresh snapshot. Compare the re-exported `digest` and individual snapshot
-and blob digests. The separate `checksum` covers the mutation log as well,
-so it changes when the destination records the import.
+`archive.verify(network)`, and use a fresh Kraken store bound to that network.
+Use `Kraken::import_history_with_privacy(&archive, &erased, cutoff)` to replay
+current account erasures and expiry before restored records become visible.
+Only use `Kraken::import_history(&archive)` when no decisions need replay.
+Import verifies and stages bytes before installing metadata and indexes
+atomically. Consumers reconnect with a fresh snapshot. Compare the retained
+manifest and blob digests. Replaying privacy decisions can change the
+editorial `digest`. The separate `checksum` also covers the mutation log,
+so it changes when the destination records the import. Expire the original
+offline copy according to the installation's backup schedule.
 
-The point-lookup storage API cannot enumerate older, unindexed draft and
-consumer rows. Collection and export refuse detected pre-inventory networks.
-An offline inventory backfill for such stores remains necessary. The schema
-index rebuild alone cannot supply that inventory.
+Kraken collection and history export require a complete reachability index
+and refuse detected pre-inventory networks. An offline inventory backfill
+for such stores remains necessary. Privacy can still scan those older
+attribution tables directly. The schema index rebuild alone cannot supply
+the retention inventory.

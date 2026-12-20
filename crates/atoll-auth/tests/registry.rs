@@ -92,6 +92,142 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn audit_capabilities_are_independent_and_each_page_is_audited() {
+    let f = Fixture::new();
+    let (id, password) = f.account("inspector").await;
+    let assign = |role: &str, remove: bool| json!({"account_id":id, "role":role, "remove":remove});
+    f.change(&f.owner, "role.assign", assign("duty.audit", false))
+        .await
+        .unwrap();
+    let inspector = staff(&f.auth, "inspector", &password, None);
+    assert!(inspector.principal.allows("audit.read"));
+    assert!(!inspector.principal.allows("audit.export"));
+    assert!(!inspector.principal.allows("audit.retention"));
+    let preview = f
+        .registry
+        .dispatch(
+            &inspector.fresh(),
+            "privacy.retention.preview",
+            Call::default(),
+        )
+        .await;
+    assert!(matches!(preview, Err(e) if e.code == ErrorCode::Forbidden));
+    let denied = inspector.fresh();
+    let marker = "protected-filter-marker";
+    let error = f
+        .registry
+        .dispatch(
+            &denied,
+            "audit.export",
+            Call {
+                input: json!({"target":marker}),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(!json!(error).to_string().contains(marker));
+
+    f.change(&f.owner, "role.assign", assign("duty.audit", true))
+        .await
+        .unwrap();
+    for (role, grant) in [
+        ("archivist", "audit.export"),
+        ("custodian", "audit.retention"),
+    ] {
+        f.change(
+            &f.owner,
+            "role.create",
+            json!({"name":role, "capabilities":[grant]}),
+        )
+        .await
+        .unwrap();
+    }
+    f.change(&f.owner, "role.assign", assign("archivist", false))
+        .await
+        .unwrap();
+    let exporter = staff(&f.auth, "inspector", &password, None);
+    assert!(!exporter.principal.allows("audit.read"));
+    assert!(!exporter.principal.allows("audit.retention"));
+    let read = f
+        .registry
+        .dispatch(&exporter.fresh(), "audit.query", Call::default())
+        .await;
+    assert!(matches!(read, Err(e) if e.code == ErrorCode::Forbidden));
+    let exported = f
+        .registry
+        .dispatch(
+            &exporter,
+            "audit.export",
+            Call {
+                input: json!({"limit":1}),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let page: Page<AuditRow> = serde_json::from_value(exported).unwrap();
+    assert_eq!(page.items.len(), 1);
+    let cursor = page.next_cursor.unwrap();
+    f.change(&f.owner, "role.assign", assign("archivist", true))
+        .await
+        .unwrap();
+    f.change(&f.owner, "role.assign", assign("custodian", false))
+        .await
+        .unwrap();
+    let custodian = staff(&f.auth, "inspector", &password, None);
+    assert!(custodian.principal.allows("audit.retention"));
+    assert!(!custodian.principal.allows("audit.export"));
+    assert!(!custodian.principal.allows("audit.read"));
+    let report = f
+        .registry
+        .dispatch(
+            &custodian.fresh(),
+            "privacy.retention.preview",
+            Call::default(),
+        )
+        .await
+        .unwrap();
+    assert!(report["policy"]["audit"].is_number());
+    assert!(report.get("items").is_none());
+    let revoked = exporter.fresh();
+    let retry = f
+        .registry
+        .dispatch(
+            &revoked,
+            "audit.export",
+            Call {
+                input: json!({"cursor":cursor}),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(retry, Err(e) if e.code == ErrorCode::Forbidden));
+
+    let history = f
+        .read("audit.query", json!({"operation":"audit.export"}))
+        .await;
+    assert!(!history.to_string().contains(marker));
+    let page: Page<AuditRow> = serde_json::from_value(history).unwrap();
+    for (request, outcome) in [
+        (&denied, Outcome::Denied),
+        (&exporter, Outcome::Success),
+        (&revoked, Outcome::Denied),
+    ] {
+        let row = page
+            .items
+            .iter()
+            .find(|row| row.request_id == request.request_id)
+            .unwrap();
+        assert_eq!(row.actor, id.to_string());
+        assert_eq!(row.target, "audit.export");
+        assert_eq!(row.outcome, outcome);
+        assert!(!format!("{row:?}").contains(&id.to_string()));
+    }
+}
+
+#[tokio::test]
 async fn account_creation_requires_confirmation_and_reserves_the_canonical_handle() {
     let f = Fixture::new();
     let password = OperationId::generate().to_string();

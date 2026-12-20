@@ -1,3 +1,4 @@
+use atoll_types::{AccountId, Timestamp};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
@@ -436,7 +437,29 @@ impl<S: Storage> Kraken<S> {
     /// Restore a trusted backup to a fresh store with the original network ID.
     /// Verify and stage bytes before atomically installing metadata. A failed
     /// transaction can leave unreferenced blobs for the store owner to collect.
+    /// For backups predating erasures or expiry, use [Self::import_history_with_privacy].
     pub fn import_history(&self, archive: &HistoryArchive) -> Result<()> {
+        self.install_history(archive, None)
+    }
+
+    /// Restore and replay the current installation's erasure decisions and
+    /// audit cutoff before any restored metadata becomes visible. The caller
+    /// must supply decisions from outside the older backup. The source archive
+    /// is unmodified and must still be expired by its custodian.
+    pub fn import_history_with_privacy(
+        &self,
+        archive: &HistoryArchive,
+        erased: &BTreeSet<AccountId>,
+        cutoff: Timestamp,
+    ) -> Result<()> {
+        self.install_history(archive, Some((erased, cutoff)))
+    }
+
+    fn install_history(
+        &self,
+        archive: &HistoryArchive,
+        privacy: Option<(&BTreeSet<AccountId>, Timestamp)>,
+    ) -> Result<()> {
         self.store.read(fresh)?;
         archive.stage(self)?;
         let n = self.network;
@@ -450,7 +473,14 @@ impl<S: Storage> Kraken<S> {
                 &n,
                 &(),
                 &archive.digest,
-            )
+            )?;
+            if let Some((erased, cutoff)) = privacy {
+                for &account in erased {
+                    crate::privacy::erase(tx, account)?;
+                }
+                crate::privacy::retain(tx, cutoff)?;
+            }
+            Ok(())
         })?)
     }
 }
