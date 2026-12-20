@@ -11,7 +11,7 @@ use atoll_kraken::{
 };
 use atoll_ops::{AuditEvent, AuditSink, Call, Context, Principal, Registry, Risk, WriteServices};
 use atoll_pack::{
-    compiler::{CompileOptions, Target, compile},
+    compiler::{CompileOptions, PackManifest, Target, compile},
     host::PackHost,
 };
 use atoll_store::{Storage, Store, WriteTx};
@@ -30,6 +30,8 @@ const PLAYER: &str = "00000000-0000-4000-8000-000000000001";
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    network: NetworkId,
+    cms: Kraken,
     host: PackHost,
     ops: Registry,
     ctx: Context,
@@ -42,7 +44,8 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let host = PackHost::new(store.clone());
-        let cms = Kraken::new(store.clone(), NetworkId::generate());
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
         cms.register_items().unwrap();
         let hash = store
             .blobs()
@@ -76,16 +79,19 @@ impl Fixture {
                 let pack =
                     compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1)).unwrap();
                 pack.verify().unwrap();
-                let mut allocations = json!(pack.manifest.allocations);
-                allocations.sort_all_objects();
-                let allocation = store
-                    .blobs()
-                    .put(&serde_json::to_vec(&allocations).unwrap())
-                    .unwrap();
+                let put_json = |mut value: Value| {
+                    value.sort_all_objects();
+                    store
+                        .blobs()
+                        .put(&serde_json::to_vec(&value).unwrap())
+                        .unwrap()
+                };
+                let allocation = put_json(json!(pack.manifest.allocations));
                 assert_eq!(allocation, pack.manifest.allocation_revision);
                 let output = BuildOutput {
                     artifacts: BTreeMap::from([
                         ("pack".into(), store.blobs().put(&pack.zip).unwrap()),
+                        ("manifest".into(), put_json(json!(pack.manifest))),
                         (
                             "registry".into(),
                             store.blobs().put(&pack.registry).unwrap(),
@@ -106,9 +112,14 @@ impl Fixture {
         let release = live.release;
         let pack = compiled.unwrap();
         assert_eq!(live.artifacts["registry"], pack.manifest.registry.blake3);
-        host.stage("local", release, &pack).unwrap();
+        assert_eq!(
+            host.stage("local", release, &pack).unwrap(),
+            live.artifacts["manifest"]
+        );
         Self {
             _dir: dir,
+            network,
+            cms,
             host,
             ops: Registry::standard().unwrap(),
             ctx: Context::new(Principal::new("editor", ["content.read", "content.write"]))
@@ -141,6 +152,38 @@ impl Fixture {
     fn give(&self) -> Value {
         json!({"player": PLAYER, "id": self.id, "count": 8, "locale": "de-DE"})
     }
+}
+
+#[test]
+fn history_archive_recovers_the_compiled_item_without_the_original_host() {
+    let f = Fixture::stage();
+    f.publish();
+    let original = f
+        .host
+        .item_registry("local", f.release, Target::Java26_4_1)
+        .unwrap();
+    let archive = f.cms.export_history().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let restored = Kraken::new(store.clone(), f.network);
+    restored.import_history(&archive).unwrap();
+    let live = restored.release(f.release).unwrap();
+    let blobs = store.blobs();
+    let artifact = |name: &str| blobs.get(live.artifacts[name]).unwrap();
+    let manifest: PackManifest = serde_json::from_slice(&artifact("manifest")).unwrap();
+    assert_eq!(
+        live.compatibility.allocation,
+        Some(manifest.allocation_revision)
+    );
+    blobs.verify(manifest.allocation_revision).unwrap();
+    blobs.verify(live.artifacts["model"]).unwrap();
+    let registry = artifact("registry");
+    manifest.verify(&artifact("pack"), &registry).unwrap();
+    let recovered = manifest.item_registry(&registry).unwrap();
+    assert_eq!(
+        recovered.stack(f.id, 8, "de-DE").unwrap(),
+        original.stack(f.id, 8, "de-DE").unwrap(),
+    );
 }
 
 #[tokio::test]

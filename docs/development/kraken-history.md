@@ -44,6 +44,8 @@ Use `live`, `next_match`, `pack_ready` or `restart`. Unknown hints remain
 visible. These declarations describe intent. The
 [consumer compiler](../../crates/atoll-kraken/src/client/runtime.rs) enforces
 the runtime boundary locally. The five built-in presentations use live updates.
+Diffs report `pack_ready` for [custom items](custom-items.md) so reviewers
+can see when a change depends on applying the matching resource pack.
 
 ## Restore without rebuilding
 

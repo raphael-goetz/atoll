@@ -586,19 +586,16 @@ impl Collector {
 }
 
 fn activation(schema: &mut Schema) -> Option<Value> {
-    use builtin::{MESSAGE, MOTD, SERVER_LIST, SIDEBAR, TAB_LIST};
+    use builtin::{ITEM, MESSAGE, MOTD, SERVER_LIST, SIDEBAR, TAB_LIST};
     let declared = schema
         .json_schema
         .as_object_mut()?
         .remove("x-atoll-activation");
-    if schema.version == builtin::VERSION
-        && matches!(
-            schema.id.as_str(),
-            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST
-        )
-    {
-        Some(json!("live"))
-    } else {
-        declared
+    match (schema.id.as_str(), schema.version) {
+        (MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST, builtin::VERSION) => {
+            Some(json!("live"))
+        }
+        (ITEM, atoll_content::SCHEMA_VERSION) => Some(json!("pack_ready")),
+        _ => declared,
     }
 }

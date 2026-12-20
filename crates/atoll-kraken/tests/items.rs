@@ -6,7 +6,9 @@ use atoll_content::{Definition, SCHEMA_VERSION};
 use atoll_kraken::{
     BuildOutput, DraftEdit, Kraken, Schema,
     builtin::ITEM,
-    operations::{Actor, AddEntry, Change},
+    history::{Attribution, Reason, Subject},
+    operations::{Actor, AddEntry, Change, DiffKind, DiffTarget, DiffValue, SemanticDiff},
+    retention::RetentionPolicy,
 };
 use atoll_store::{Storage, Store};
 use atoll_types::{AccountId, ContentId, ErrorCode, NetworkId};
@@ -92,7 +94,18 @@ fn draft_add_freezes_the_proposal_and_its_remainder_through_rollback() -> TestRe
         agent: None,
         staff: true,
     };
-    let receipt = store.write(|tx| Ok(add.preview(tx, &cms, actor)?.commit(tx)?))?;
+    let receipt = store.write(|tx| {
+        Ok(add.preview(tx, &cms, actor)?.commit_audited(
+            tx,
+            &cms,
+            "kraken.draft.add",
+            Attribution::account(author),
+        )?)
+    })?;
+    let audit = cms.mutation_history(1, None)?.items.remove(0);
+    assert_eq!(audit.action, "kraken.draft.add");
+    assert_eq!(audit.actor, Subject::Account(author));
+    assert_ne!(audit.before, audit.after);
     let receipt = serde_json::to_value(receipt)?;
     let id: ContentId = serde_json::from_value(receipt["entry_id"].clone())?;
     assert!(cms.get(id, None)?.is_none());
@@ -110,7 +123,7 @@ fn draft_add_freezes_the_proposal_and_its_remainder_through_rollback() -> TestRe
     let snapshot = cms.item_content(&live.content, assets.clone())?;
     let mut replacement = coin();
     replacement["display_name"][0]["text"] = json!("Ticket");
-    cms.update(leaf.id, 1, SCHEMA_VERSION, replacement)?;
+    let interim = cms.update(leaf.id, 1, SCHEMA_VERSION, replacement)?;
     cms.rename(leaf.id, 2, "port:ticket".parse()?)?;
     assert_eq!(cms.item_content(&live.content, assets.clone())?, snapshot);
 
@@ -128,9 +141,59 @@ fn draft_add_freezes_the_proposal_and_its_remainder_through_rollback() -> TestRe
             .entry(id)
             .is_none()
     );
+
+    // Keep the retired item and its original dependency through the pinned release.
+    let policy = RetentionPolicy {
+        keep_releases: 0,
+        keep_revisions: 0,
+        pinned: [live.release].into(),
+    };
+    let plan = cms.plan_retention(&policy)?;
+    assert_eq!(plan.revisions, [interim.reference()]);
+    cms.apply_retention(&policy, plan.digest)?;
+    let history = cms.history(id, 2, None)?.items;
+    assert_eq!(history[0].reference(), tombstone.reference());
+    assert_eq!(history[1], live.content[&id]);
+
     let draft = cms.rollback(live.release, author)?;
     let rollback = cms.submit_draft(draft.id, draft.edit_version)?;
     let restored = cms.publish(draft.id, rollback.digest, author)?;
+    assert_eq!(restored.parent, Some(retired.release));
+    assert_eq!(restored.generation, retired.generation + 1);
+    assert_eq!(restored.digest, live.digest);
+    assert_eq!(
+        cms.mutation_history(1, None)?.items[0].reason,
+        Reason::Restore
+    );
+    assert_eq!(cms.get(id, None)?, Some(tombstone));
+
+    let diff = cms.semantic_diff(&SemanticDiff {
+        from: retired.release,
+        to: DiffTarget::Release(restored.release),
+        limit: Some(32),
+        cursor: None,
+    })?;
+    let added = |kind, path: &str, value| {
+        let expected = Some(DiffValue::Value(value));
+        diff.items.iter().any(|change| {
+            change.id == Some(id)
+                && change.kind == kind
+                && change.path == path
+                && change.before.is_none()
+                && change.after == expected
+        })
+    };
+    assert!(added(
+        DiffKind::Activation,
+        "/activation",
+        json!("pack_ready")
+    ));
+    assert!(added(
+        DiffKind::Dependency,
+        "/payload/components/use_remainder",
+        json!({"id":leaf.id, "schema":ITEM}),
+    ));
+
     let content = cms.item_content(&restored.content, assets)?;
     assert_eq!(content, snapshot);
     let Definition::Item(item) = &content.entry(id).unwrap().definition else {

@@ -908,13 +908,14 @@ async fn audit_continuations_are_bound_to_unchanged_filters() {
 
 #[tokio::test]
 async fn rate_and_live_concurrency_are_per_subject() {
+    // Each probe must make one request, even when discovery spans several pages.
     let host = Host::new(Limits {
         concurrent: 1,
         ..Default::default()
     })
     .await;
     let _stream = host.owner.events(Increment::NAME, 0).await.unwrap();
-    let error = host.owner.discover().await.unwrap_err();
+    let error = host.owner.discover_page(None).await.unwrap_err();
     assert!(error.retryable);
     assert_eq!(error.code, ErrorCode::RateLimited);
     let quota = Host::new(Limits {
@@ -922,9 +923,9 @@ async fn rate_and_live_concurrency_are_per_subject() {
         ..Default::default()
     })
     .await;
-    quota.owner.discover().await.unwrap();
+    quota.owner.discover_page(None).await.unwrap();
     assert_eq!(
-        quota.owner.discover().await.unwrap_err().code,
+        quota.owner.discover_page(None).await.unwrap_err().code,
         ErrorCode::RateLimited
     );
 }

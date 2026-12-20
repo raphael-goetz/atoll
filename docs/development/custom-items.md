@@ -74,12 +74,18 @@ Review schema changes separately with
    the referenced geometry under `models/`. See the
    [static Blockbench limits](../../crates/atoll-pack/README.md#custom-items).
    The Java 1.21.4 target is a compiler fixture only.
-3. Verify the complete build, retain the input assets and pin the ZIPs,
-   private registry, manifest and allocation digest with the candidate.
+3. Verify the complete build. Include the approved input assets, ZIPs,
+   private registry and manifest in `BuildOutput.artifacts`, and pin the
+   allocation digest in `BuildOutput.compatibility.allocation`. Kraken
+   retention follows these pins. A hash in an item payload alone does
+   not retain a model blob.
    Stage the reviewed build under the resulting release ID and scope.
    [Publish](../api/README.md#publish-and-download-packs) before serving item
    operations. The [integration test](../../crates/atoll-ops/tests/items.rs)
-   exercises draft, build, release, host and lookup.
+   exercises draft, build, release, host, lookup and archive recovery.
+   A [restore](kraken-history.md#restore-without-rebuilding) reuses the
+   same build under a new release ID. Stage and publish it for that ID
+   before switching consumers.
 4. Load `PackManifest::item_registry` from trusted manifest and registry
    bytes, or use `PackHost::item_registry` for a published release. Keep
    this immutable registry with the release and target. Switch the whole
