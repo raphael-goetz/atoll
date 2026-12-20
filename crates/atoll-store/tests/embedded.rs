@@ -1,0 +1,171 @@
+//! Run the common storage contract against one isolated embedded directory per test.
+
+#[cfg(test)]
+mod conformance;
+
+use atoll_store::{Error, ReadTransaction, Result, Storage, Store, Table, WriteTransaction};
+
+#[test]
+fn crud_and_snapshot_isolation() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    conformance::crud(|| Store::open(data.path()))
+}
+
+#[test]
+fn optimistic_concurrency() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    conformance::conflicts(Store::open(data.path())?)
+}
+
+#[tokio::test]
+async fn atomic_recovery_and_replay() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    conformance::atomic_recovery(|| Store::open(data.path())).await
+}
+
+#[tokio::test]
+async fn concurrent_outbox() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    conformance::concurrent_outbox(Store::open(data.path())?).await
+}
+
+#[test]
+fn migration_rollback_and_retry() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    conformance::migrations(|| Store::open(data.path()))
+}
+
+#[test]
+fn blob_recovery_and_gc() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    conformance::blob_recovery(|| Store::open(data.path()), data.path())
+}
+
+#[test]
+fn exclusive_owner_and_private_tables() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    assert!(Store::open(data.path()).is_err());
+    for name in ["", "__atoll.catalog", "__atoll.outbox"] {
+        let table = Table::<str, u32>::new(name, 1);
+        assert!(matches!(
+            store.read(|tx| tx.get(table, "x")),
+            Err(Error::InvalidTable)
+        ));
+        assert!(matches!(
+            store.write(|tx| tx.put(table, "x", &1, None)),
+            Err(Error::InvalidTable)
+        ));
+    }
+    Ok(())
+}
+
+/// Bypass Drop in a separate process to exercise redb recovery, including
+/// loss of the process before a notification can reach any consumer.
+#[tokio::test]
+async fn abrupt_exit_recovery() -> Result<()> {
+    use std::process::{self, Command};
+    use std::time::Duration;
+
+    use atoll_store::{EventStream, Migration};
+
+    const OLD: Table<u64, u64> = Table::new("durability", 1);
+    const NEW: Table<u64, String> = Table::new("durability", 2);
+    const EXIT: i32 = 61;
+    const CHILD: &str = "ATOLL_TEST_DURABILITY_CHILD";
+
+    if let Some(phase) = std::env::var_os(CHILD) {
+        let store = Store::open(".")?;
+        if phase == "migrate" {
+            let step = Migration {
+                from: 1,
+                transform: |n| {
+                    if n == 2 {
+                        process::exit(EXIT);
+                    }
+                    Ok(n.to_string().into())
+                },
+            };
+            store.migrate(NEW, &[step])?;
+            panic!("migration did not reach the interruption point");
+        }
+        store.write(|tx| {
+            tx.put(OLD, &1, &1, Some(0))?;
+            tx.put(OLD, &2, &2, Some(0))?;
+            tx.append("published", 1)?;
+            if phase == "writing" {
+                process::exit(EXIT);
+            }
+            Ok(())
+        })?;
+        process::exit(EXIT);
+    }
+
+    let data = tempfile::tempdir()?;
+    let interrupt = |phase: &str| -> Result<()> {
+        let result = Command::new(std::env::current_exe()?)
+            .current_dir(data.path())
+            .args(["--exact", "abrupt_exit_recovery"])
+            .env(CHILD, phase)
+            .output()?;
+        assert_eq!(result.status.code(), Some(EXIT), "{result:?}");
+        Ok(())
+    };
+    interrupt("writing")?;
+    let store = Store::open(data.path())?;
+    assert_eq!(store.read(|tx| tx.get(OLD, &1))?, None);
+    drop(store);
+
+    interrupt("committed")?;
+    interrupt("migrate")?;
+    let store = Store::open(data.path())?;
+    store.read(|tx| {
+        assert_eq!(tx.schema_version(OLD.name)?, Some(1));
+        assert_eq!(tx.get(OLD, &1)?.unwrap().value, 1);
+        assert_eq!(tx.get(OLD, &2)?.unwrap().value, 2);
+        Ok(())
+    })?;
+    store.migrate(
+        NEW,
+        &[Migration {
+            from: 1,
+            transform: |n| Ok(n.to_string().into()),
+        }],
+    )?;
+    assert_eq!(store.read(|tx| tx.get(NEW, &2))?.unwrap().value, "2");
+    let mut events = store.subscribe_from(0);
+    drop(store);
+    let received = tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()?
+        .unwrap();
+    assert_eq!(received.seq, 1);
+    assert_eq!(received.topic, "published");
+    assert_eq!(events.recv().await?, None);
+    Ok(())
+}
+
+#[test]
+fn unreadable_json_never_replaces_a_row_or_blocks_the_outbox() -> Result<()> {
+    const GAUGE: Table<str, f64> = Table::new("gauges", 1);
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let revision = store.write(|tx| tx.put(GAUGE, "load", &1.5, None))?;
+    assert!(matches!(
+        store.write(|tx| tx.put(GAUGE, "load", &f64::NAN, Some(revision))),
+        Err(Error::Json(_))
+    ));
+    let row = store.read(|tx| tx.get(GAUGE, "load"))?.unwrap();
+    assert_eq!(row.version, revision);
+    assert_eq!(row.value, 1.5);
+
+    let too_deep = (0..140).fold(serde_json::Value::Null, |v, _| {
+        serde_json::Value::Array(vec![v])
+    });
+    assert!(matches!(
+        store.write(|tx| tx.append("invalid", too_deep)),
+        Err(Error::Json(_))
+    ));
+    assert_eq!(store.write(|tx| tx.append("valid", 0))?, 1);
+    Ok(())
+}

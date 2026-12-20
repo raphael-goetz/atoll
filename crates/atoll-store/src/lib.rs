@@ -1,4 +1,166 @@
-//! Embedded redb tables, a content-addressed BLAKE3 blob store, an outbox and migrations.
-//! A storage trait will allow a future PostgreSQL adapter.
+//! Transactional metadata, a durable outbox and immutable blobs for one data directory.
 //!
-//! Roadmap step 9.
+//! JSON keeps small metadata records inspectable and lets migrations work with old
+//! field names without compiling every historical Rust type. It costs more space
+//! than postcard. Use strings for integers outside JSON Value's 64-bit integer
+//! range and keep bulk bytes in the separate BLAKE3 store.
+//!
+//! Open the directory once and clone the handle. Database closures run synchronously
+//! and must stay short. Use a blocking worker when calling them from async services.
+//! Stage and verify blobs before writing references. Include pending publications
+//! in the roots supplied to garbage collection.
+//!
+//! ```
+//! use atoll_store::{Store, Storage, Table, ReadTransaction, WriteTransaction};
+//! # fn example(data: &std::path::Path) -> atoll_store::Result<()> {
+//! const COUNTS: Table<str, u32> = Table::new("counts", 1);
+//! let store = Store::open(data)?;
+//! store.write(|tx| {
+//!     tx.put(COUNTS, "ready", &3, Some(0))?;
+//!     tx.append("capacity.changed", 3)?;
+//!     Ok(())
+//! })?;
+//! let row = store.read(|tx| tx.get(COUNTS, "ready"))?;
+//! assert_eq!(row.map(|row| row.value), Some(3));
+//! # Ok(()) }
+//! # example(tempfile::tempdir()?.path())?;
+//! # Ok::<(), atoll_store::Error>(())
+//! ```
+
+mod blob;
+mod embedded;
+mod error;
+mod outbox;
+
+use std::marker::PhantomData;
+
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+pub use blob::{BlobError, BlobId, BlobStore};
+pub use embedded::{Snapshot, Store, WriteTx};
+pub use error::{Error, Result};
+pub use outbox::{Event, EventStream, Subscription};
+
+/// A logical table identified on disk by a unique name and a positive schema
+/// version. Use one declaration per name. Keys need a deterministic, unambiguous
+/// JSON representation (e.g. an Atoll ID, integer, string or tuple).
+#[derive(Debug)]
+pub struct Table<K: ?Sized, V> {
+    /// Stable name shared by every schema version of this table.
+    pub name: &'static str,
+    /// Expected schema, independent of individual record revisions.
+    pub schema_version: u32,
+    marker: PhantomData<fn(&K) -> V>,
+}
+
+impl<K: ?Sized, V> Table<K, V> {
+    /// Declare a table. Its first write or migration creates it at this version.
+    pub const fn new(name: &'static str, schema_version: u32) -> Self {
+        Self {
+            name,
+            schema_version,
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<K: ?Sized, V> Copy for Table<K, V> {}
+
+impl<K: ?Sized, V> Clone for Table<K, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+/// A value and its opaque, nonzero optimistic concurrency token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record<V> {
+    /// Pass this back as the expected version to guard a change.
+    pub version: u64,
+    /// Decoded value in the declared schema.
+    pub value: V,
+}
+
+/// One pure JSON transformation from schema `from` to `from + 1`.
+/// Keep each step deterministic and free of external side effects.
+pub struct Migration {
+    /// Version this step accepts.
+    pub from: u32,
+    /// Transform a single row. An error aborts the whole upgrade.
+    pub transform: fn(Value) -> Result<Value>,
+}
+
+/// A consistent snapshot, also available inside a write transaction.
+pub trait ReadTransaction {
+    /// Read a value, returning `None` for an absent key or uncreated table.
+    /// A schema mismatch is an error even if the key is absent.
+    fn get<K: Serialize + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        key: &K,
+    ) -> Result<Option<Record<V>>>;
+
+    /// Inspect the installed schema even when the caller uses a newer declaration.
+    fn schema_version(&self, name: &str) -> Result<Option<u32>>;
+}
+
+/// Mutations see earlier changes in the same closure. For both put and delete,
+/// `None` permits any version, `Some(0)` requires absence and `Some(v)` requires
+/// that exact revision. A stale revision yields [`Error::Conflict`].
+pub trait WriteTransaction: ReadTransaction {
+    /// Insert or replace a row, returning a fresh revision. The encoded value
+    /// must be readable as `V` before it may replace a previously valid row.
+    fn put<K: Serialize + ?Sized, V: Serialize + DeserializeOwned>(
+        &mut self,
+        table: Table<K, V>,
+        key: &K,
+        value: &V,
+        expected_version: Option<u64>,
+    ) -> Result<u64>;
+
+    /// Remove a row and return whether it was present.
+    fn delete<K: Serialize + ?Sized, V>(
+        &mut self,
+        table: Table<K, V>,
+        key: &K,
+        expected_version: Option<u64>,
+    ) -> Result<bool>;
+
+    /// Stage an outgoing event. Its sequence becomes durable only on commit.
+    fn append(&mut self, topic: &str, payload: impl Serialize) -> Result<u64>;
+}
+
+/// Transaction and recovery contract shared by storage adapters.
+pub trait Storage: Clone + Send + Sync + 'static {
+    /// Snapshot passed to a reader.
+    type Reader: ReadTransaction;
+    /// Exclusive transaction passed to a writer.
+    type Writer: WriteTransaction;
+    /// Resumable committed event stream.
+    type Events: EventStream;
+
+    /// Read a consistent snapshot without blocking concurrent writes.
+    fn read<T>(&self, f: impl FnOnce(&Self::Reader) -> Result<T>) -> Result<T>;
+
+    /// Atomically commit the closure's writes and events on success. Propagate
+    /// failures with `?` to roll everything back. Never nest write closures.
+    fn write<T>(&self, f: impl FnOnce(&mut Self::Writer) -> Result<T>) -> Result<T>;
+
+    /// Apply consecutive steps in one transaction, preserving keys and revisions.
+    /// Already installed steps are skipped. A new table starts at the target
+    /// version. Rerun after interruption. Downgrades require a matching backup
+    /// of the database and reachable blobs, restored with the old binary.
+    fn migrate<K: ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        steps: &[Migration],
+    ) -> Result<()>;
+
+    /// Replay every event strictly after the last processed sequence, then wait
+    /// for new commits. Start with zero for the entire log.
+    fn subscribe_from(&self, after: u64) -> Self::Events;
+
+    /// Content-addressed bytes associated with this store.
+    fn blobs(&self) -> &BlobStore;
+}
