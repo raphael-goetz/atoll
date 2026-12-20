@@ -4,19 +4,27 @@
 //! heads use the same embedded store as the operation receipt and audit record.
 //! File and database I/O is synchronous. Call from a blocking worker.
 
+mod access;
+mod allocation;
 mod archive;
 mod catalog;
 pub mod chunk;
 mod metadata;
 mod region;
+mod release;
 mod snapshot;
 mod tree;
+mod validation;
 mod workspace;
 
+pub use access::*;
+pub use allocation::*;
 pub use catalog::*;
 pub use metadata::*;
 pub use region::{ChunkObject, RegionIndex};
+pub use release::*;
 pub use snapshot::*;
+pub use validation::*;
 pub use workspace::*;
 
 use atoll_store::{BlobError, Store};
@@ -43,6 +51,9 @@ pub type Result<T> = std::result::Result<T, WorldError>;
 /// Keep untrusted path components and filesystem errors off public surfaces.
 #[derive(Debug, thiserror::Error)]
 pub enum WorldError {
+    /// The project, world or a protected region denies this operation.
+    #[error("map access denied")]
+    Forbidden,
     /// The map, branch or upload is absent in this scope.
     #[error("map resource not found")]
     NotFound,
@@ -105,6 +116,7 @@ fn invalid(path: impl Into<String>, reason: &'static str) -> WorldError {
 impl From<atoll_store::Error> for WorldError {
     fn from(error: atoll_store::Error) -> Self {
         match &error {
+            atoll_store::Error::Rejected(e) if e.code == ErrorCode::Forbidden => Self::Forbidden,
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::Conflict => Self::Conflict,
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::NotFound => Self::NotFound,
             atoll_store::Error::Conflict { .. } => Self::Conflict,
@@ -116,6 +128,7 @@ impl From<atoll_store::Error> for WorldError {
 impl From<WorldError> for ApiError {
     fn from(error: WorldError) -> Self {
         match error {
+            WorldError::Forbidden => Self::new(ErrorCode::Forbidden, "Map access denied"),
             WorldError::NotFound => Self::new(ErrorCode::NotFound, "Map resource not found"),
             WorldError::Conflict => {
                 Self::new(ErrorCode::Conflict, "Map changed or workspace is in use")

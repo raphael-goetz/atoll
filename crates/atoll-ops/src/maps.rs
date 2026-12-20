@@ -1,9 +1,12 @@
 //! Map operations always resolve identifiers inside the authenticated scope.
 //! Use the audit service's store for both snapshots and the commit transaction.
 
+mod access;
+mod releases;
+
 use std::marker::PhantomData;
 
-use atoll_store::{BlobId, ReadTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{
     Generator, MapEdit, MapId, MapMetadata, MapRecord, MapStore, PreparedEdit, UploadId, WorldError,
@@ -24,8 +27,21 @@ fn maps(ctx: &Context) -> Result<MapStore, ApiError> {
 
 // Never echo input-derived archive or filesystem paths in a wire diagnostic.
 fn diagnostic(error: WorldError) -> ApiError {
+    if let WorldError::Metadata(issue) = &error {
+        let mut error = ApiError::new(ErrorCode::InvalidInput, issue.reason);
+        error.details = serde_json::json!({ "path": issue.path });
+        return error;
+    }
     if let WorldError::Invalid { path, reason } = &error
-        && matches!(path.as_str(), "name" | "category" | "upload")
+        && matches!(
+            path.as_str(),
+            "name"
+                | "category"
+                | "upload"
+                | "metadata.dimensions"
+                | "policy.regions"
+                | "policy.world"
+        )
     {
         let mut error = ApiError::new(ErrorCode::InvalidInput, *reason);
         error.details = serde_json::json!({ "path": path });
@@ -97,9 +113,10 @@ fn preview_edit(
     edit: MapEdit,
     tx: &impl ReadTransaction,
 ) -> Result<Preview, ApiError> {
+    let policy = maps(ctx)?.authorize_edit(tx, &ctx.principal.scope, &ctx.principal.id, &edit)?;
     let observed = edit.observe(tx, &ctx.principal.scope).map_err(diagnostic)?;
     Ok(Preview {
-        observed: encode(&observed)?,
+        observed: encode((&observed, policy))?,
         impact: Impact {
             changes: encode(edit)?,
             resources: observed.map.into_iter().map(|id| id.to_string()).collect(),
@@ -119,8 +136,13 @@ impl<I: Edit> Mutation for Change<I> {
 
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         let edit: MapEdit = input.clone().into();
+        let maps = maps(ctx)?;
+        ctx.service::<WriteServices>()?.store.read(|tx| {
+            maps.authorize_edit(tx, &ctx.principal.scope, &ctx.principal.id, &edit)?;
+            Ok(())
+        })?;
         let staged = edit
-            .prepare(&maps(ctx)?, &ctx.principal.scope)
+            .prepare_for(&maps, &ctx.principal.scope, &ctx.principal.id)
             .map_err(ApiError::from);
         Ok(ctx.clone().with_service(Staging(staged)))
     }
@@ -250,9 +272,12 @@ impl ReadOperation for ListMaps {
     async fn execute(&self, ctx: &Context, input: List) -> Result<Vec<MapRecord>, ApiError> {
         let maps = maps(ctx)?;
         let scope = ctx.principal.scope.clone();
-        tokio::task::spawn_blocking(move || Ok(maps.list(&scope, input.include_archived)?))
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal, "Map worker stopped"))?
+        let actor = ctx.principal.id.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok(maps.list_visible(&scope, &actor, input.include_archived)?)
+        })
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Map worker stopped"))?
     }
 }
 
@@ -271,11 +296,13 @@ impl ReadOperation for ReadMetadata {
     async fn execute(&self, ctx: &Context, input: Metadata) -> Result<MetadataView, ApiError> {
         let maps = maps(ctx)?;
         let scope = ctx.principal.scope.clone();
+        let actor = ctx.principal.id.clone();
         tokio::task::spawn_blocking(move || {
-            let revision = maps.get(&scope, input.map)?.revision(&input.branch)?;
+            let (revision, metadata) =
+                maps.read_metadata(&scope, &actor, input.map, &input.branch)?;
             Ok(MetadataView {
                 revision: revision.to_string(),
-                metadata: maps.metadata(revision)?,
+                metadata,
             })
         })
         .await
@@ -284,6 +311,8 @@ impl ReadOperation for ReadMetadata {
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    access::register(registry)?;
+    releases::register(registry)?;
     registry.register_read(ListMaps)?;
     registry.register_read(ReadMetadata)?;
     registry.register_mutation(Change::<Create>(PhantomData))?;

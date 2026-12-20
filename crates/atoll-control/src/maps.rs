@@ -1,0 +1,405 @@
+//! Map bindings extend an immutable revision without changing the existing
+//! template or node wire formats. Only new process generations follow channels.
+
+use std::collections::BTreeMap;
+
+use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{
+    ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
+};
+use atoll_world::{ChannelChange, MapSelector, MapSource, MapStore, ResolvedMap, Roster};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{
+    Assignment, Boundary, Change, Desired, GroupKind, Manifest, Phase, Prepared, PublishTemplate,
+    Query, Revision, RuntimeRequirements, conflict, forbidden, invalid, missing,
+    repository::{NETWORKS, Snapshot},
+};
+
+type Key = (NetworkId, TemplateId, u64);
+type Lifetime = (InstanceId, u64);
+const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
+
+#[derive(Serialize, Deserialize)]
+struct Binding {
+    scope: String,
+    sources: Vec<MapSource>,
+    roster: Roster,
+    // Frozen by the template's Kraken release. Avoid scanning all of its
+    // artifacts each time a map channel is previewed.
+    registry: Option<BlobId>,
+}
+
+impl Binding {
+    fn preview_change(&mut self, change: &ChannelChange) -> bool {
+        let mut affected = false;
+        for source in &mut self.sources {
+            if source.map == change.map
+                && matches!(&source.selector, MapSelector::Channel(name) if name == &change.channel)
+            {
+                source.selector = MapSelector::Release(change.release);
+                affected = true;
+            }
+        }
+        affected
+    }
+}
+
+fn project(scope: Boundary, network: NetworkId) -> Result<String, ApiError> {
+    scope.network(network)?;
+    match scope {
+        Boundary::Installation => Ok("local".into()),
+        Boundary::Network(id) => Ok(format!("network:{id}")),
+        _ => Err(forbidden()),
+    }
+}
+
+/// Publish a process revision together with its immutable map selectors.
+/// The caller must authorize every source in the authenticated map project.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishMapTemplate {
+    /// Process inputs with the legacy raw map digest left unset.
+    pub template: PublishTemplate,
+    /// Allowed release variants or channels, resolved at every new allocation.
+    pub sources: Vec<MapSource>,
+    /// Match requirements and capabilities available to the runtime.
+    pub roster: Roster,
+}
+
+/// The immutable map selection contract of one published process revision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MapTemplate {
+    /// Exact process inputs.
+    pub template: Revision,
+    /// Stable release or channel selectors, independent of channel movement.
+    pub sources: Vec<MapSource>,
+    /// Match and runtime requirements.
+    pub roster: Roster,
+}
+
+impl Change for PublishMapTemplate {
+    type Output = MapTemplate;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<MapTemplate>, ApiError> {
+        let network = self.template.network_id;
+        let project = project(scope, network)?;
+        let manifest = &self.template.manifest;
+        let distro = manifest.check_profile()?;
+        if manifest.map.is_some() || matches!(distro, GroupKind::Proxy | GroupKind::Limbo) {
+            return Err(invalid(
+                "template.manifest.map",
+                "Select a world-capable template without a raw map pin",
+            ));
+        }
+        let limits = RuntimeRequirements::from(manifest);
+        if self.roster.players > limits.connection_limit.min(limits.participant_limit) {
+            return Err(invalid(
+                "roster.players",
+                "Roster exceeds template connection or participant capacity",
+            ));
+        }
+        distro.check_capabilities(&self.roster.capabilities, "roster.capabilities")?;
+        let (mut state, template, runtime) = self.template.publication(tx, store, scope)?;
+        let registry = runtime.registry;
+        let selected = MapStore::new(store.clone()).resolve_map(
+            tx,
+            &project,
+            &self.sources,
+            &self.roster,
+            runtime,
+        )?;
+        let key = (network, template.template_id, template.revision);
+        state.maps.binding = Some((
+            key,
+            Binding {
+                scope: project,
+                sources: self.sources.clone(),
+                roster: self.roster.clone(),
+                registry,
+            },
+        ));
+        let output = MapTemplate {
+            template,
+            sources: self.sources.clone(),
+            roster: self.roster.clone(),
+        };
+        let impact = Impact {
+            resources: vec![key.1.to_string(), selected.map.to_string()],
+            changes: json!({"revision": output, "current_selection": selected}),
+            ..Impact::default()
+        };
+        Ok(state.prepare(output, impact))
+    }
+}
+
+/// Inspect the original selectors without resolving mutable channel heads.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MapTemplateRef {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Published template.
+    pub template_id: TemplateId,
+    /// One-based published revision.
+    pub revision: u64,
+}
+
+impl MapTemplateRef {
+    fn load(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<(Binding, Manifest), ApiError> {
+        let project = project(scope, self.network_id)?;
+        let key = (self.network_id, self.template_id, self.revision);
+        let binding = tx
+            .get(BINDINGS, &key)?
+            .filter(|record| record.value.scope == project)
+            .ok_or_else(|| missing("Unknown map template revision"))?
+            .value;
+        let state = Snapshot::load(tx, self.network_id)?;
+        let manifest = state
+            .desired
+            .manifest(self.template_id, self.revision)?
+            .clone();
+        Ok((binding, manifest))
+    }
+
+    /// Preview the choice for a new allocation without reserving any lifetime.
+    /// Callers must authorize each original map selector in this snapshot.
+    pub fn resolve(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+    ) -> Result<ResolvedMap, ApiError> {
+        let (binding, manifest) = self.load(tx, scope)?;
+        Ok(MapStore::new(store.clone()).resolve_map(
+            tx,
+            &binding.scope,
+            &binding.sources,
+            &binding.roster,
+            manifest.release_runtime(binding.registry),
+        )?)
+    }
+}
+
+impl Query for MapTemplateRef {
+    type Output = MapTemplate;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<MapTemplate, ApiError> {
+        let (binding, manifest) = self.load(tx, scope)?;
+        Ok(MapTemplate {
+            template: Revision {
+                template_id: self.template_id,
+                revision: self.revision,
+                manifest,
+            },
+            sources: binding.sources,
+            roster: binding.roster,
+        })
+    }
+}
+
+/// Check the proposed head against each affected template, including any
+/// alternative variants. Return the groups and their production flags so a
+/// channel with an innocuous name cannot bypass a production review.
+pub fn affected_groups(
+    tx: &impl ReadTransaction,
+    store: &Store,
+    scope: &str,
+    change: &ChannelChange,
+) -> Result<Vec<(GroupId, bool)>, ApiError> {
+    let mut groups = Vec::new();
+    let Some(networks) = tx.get(NETWORKS, &())? else {
+        return Ok(groups);
+    };
+    let maps = MapStore::new(store.clone());
+    for network in networks.value.into_keys() {
+        if scope != "local" && scope != format!("network:{network}") {
+            continue;
+        }
+        let state = Snapshot::load(tx, network)?;
+        let mut consumers = BTreeMap::new();
+        for group in state.desired.groups.values() {
+            let key = (network, group.template_id, group.revision);
+            consumers.entry(key).or_insert_with(Vec::new).push(group);
+        }
+        for (key, consumers) in consumers {
+            let Some(mut binding) = tx.get(BINDINGS, &key)?.map(|r| r.value) else {
+                continue;
+            };
+            if binding.scope != scope || !binding.preview_change(change) {
+                continue;
+            }
+            let manifest = state.desired.manifest(key.1, key.2)?;
+            maps.resolve_map(
+                tx,
+                scope,
+                &binding.sources,
+                &binding.roster,
+                manifest.release_runtime(binding.registry),
+            )?;
+            for group in consumers {
+                let environment = state
+                    .desired
+                    .environments
+                    .get(&group.environment)
+                    .ok_or_else(|| missing("Unknown deployment environment"))?;
+                groups.push((group.id, environment.production));
+            }
+        }
+    }
+    groups.sort_unstable();
+    Ok(groups)
+}
+
+// Each reconciliation describes starts from only one group. Resolve exactly
+// once and write the pins alongside the assignments, even for automatic retries.
+#[derive(Default)]
+pub(crate) struct MapChanges {
+    binding: Option<(Key, Binding)>,
+    start: Option<(ResolvedMap, Vec<Lifetime>)>,
+    retire: Option<Lifetime>,
+}
+
+impl MapChanges {
+    pub(crate) fn reserve<'a>(
+        &mut self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        desired: &Desired,
+        mut starts: impl Iterator<Item = &'a Assignment>,
+    ) -> Result<(), ApiError> {
+        let Some(first) = starts.next() else {
+            return Ok(());
+        };
+        let key = (desired.network.id, first.template_id, first.revision);
+        let runtime = desired
+            .manifest(first.template_id, first.revision)?
+            .validate_runtime(store, key.0)?;
+        if let Some(binding) = tx.get(BINDINGS, &key)? {
+            let binding = binding.value;
+            let resolved = MapStore::new(store.clone()).resolve_map(
+                tx,
+                &binding.scope,
+                &binding.sources,
+                &binding.roster,
+                runtime,
+            )?;
+            let lifetimes = std::iter::once(first)
+                .chain(starts)
+                .map(|a| (a.id, a.generation))
+                .collect();
+            self.start = Some((resolved, lifetimes));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn report(
+        &mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        a: &Assignment,
+        phase: Phase,
+    ) -> Result<(), ApiError> {
+        if phase == Phase::Ready {
+            require_ready(tx, network, a)?;
+        } else if phase.terminal()
+            && tx
+                .get(BINDINGS, &(network, a.template_id, a.revision))?
+                .is_some()
+        {
+            self.retire = Some((a.id, a.generation));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restart(
+        &mut self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        desired: &Desired,
+        next: &Assignment,
+    ) -> Result<bool, ApiError> {
+        if self.retire.is_none() {
+            return Ok(true);
+        }
+        match self.reserve(tx, store, desired, std::iter::once(next)) {
+            Ok(()) => Ok(true),
+            // A confirmed exit must remove the old generation from admission
+            // even if the new one cannot start from the current channel.
+            Err(error)
+                if matches!(
+                    error.code,
+                    ErrorCode::Conflict | ErrorCode::InvalidInput | ErrorCode::NotFound
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn describe(&self, impact: &mut Impact) {
+        if let Some((selected, _)) = &self.start {
+            impact.changes["map"] = json!(selected);
+            impact.resources.push(selected.map.to_string());
+        }
+    }
+
+    pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        if let Some((key, binding)) = &self.binding {
+            tx.put(BINDINGS, key, binding, Some(0))?;
+        }
+        if let Some((id, generation)) = self.retire {
+            MapStore::unpin_instance(tx, id, generation)?;
+        }
+        if let Some((selected, lifetimes)) = &self.start {
+            MapStore::pin_instances(tx, lifetimes, selected)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn require_ready(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    a: &Assignment,
+) -> Result<(), ApiError> {
+    if tx
+        .get(BINDINGS, &(network, a.template_id, a.revision))?
+        .is_some()
+        && !MapStore::instance_pin(tx, a.id, a.generation)?.is_some_and(|pin| pin.ready)
+    {
+        return Err(conflict(
+            "Wait for verified private world and spawn readiness",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn assigned_manifest(
+    tx: &impl ReadTransaction,
+    desired: &Desired,
+    a: &Assignment,
+) -> Result<Manifest, ApiError> {
+    let mut manifest = desired.manifest(a.template_id, a.revision)?.clone();
+    let key = (desired.network.id, a.template_id, a.revision);
+    if tx.get(BINDINGS, &key)?.is_some() {
+        let pin = MapStore::instance_pin(tx, a.id, a.generation)?
+            .ok_or_else(|| conflict("Missing assignment map pin"))?;
+        manifest.map = Some(pin.revision);
+        manifest.required_capabilities.extend(pin.capabilities);
+    }
+    Ok(manifest)
+}

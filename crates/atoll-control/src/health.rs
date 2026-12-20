@@ -160,7 +160,7 @@ fn label(value: &str) -> bool {
 }
 
 impl Heartbeat {
-    fn validate(&self, state: &Snapshot) -> Result<(), ApiError> {
+    fn validate(&self, tx: &impl ReadTransaction, state: &Snapshot) -> Result<(), ApiError> {
         if self.labels.len() > 32
             || !self.labels.iter().all(|s| label(s))
             || !label(&self.architecture)
@@ -215,16 +215,17 @@ impl Heartbeat {
                 return Err(conflict("Stale instance health sample"));
             }
             if let Some(runtime) = &sample.runtime {
-                let manifest = state
-                    .desired
-                    .manifest(assignment.template_id, assignment.revision)?;
-                runtime.validate(&RuntimeRequirements::from(manifest))?;
+                let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
+                runtime.validate(&RuntimeRequirements::from(&manifest))?;
             }
-            if sample.ready && !sample.runtime.as_ref().is_some_and(|r| r.phase.accepting()) {
-                return Err(invalid(
-                    "instances",
-                    "Ready processes require a ready runtime report",
-                ));
+            if sample.ready {
+                if !sample.runtime.as_ref().is_some_and(|r| r.phase.accepting()) {
+                    return Err(invalid(
+                        "instances",
+                        "Ready processes require a ready runtime report",
+                    ));
+                }
+                crate::maps::require_ready(tx, self.network_id, assignment)?;
             }
         }
         Ok(())
@@ -253,7 +254,7 @@ impl Change for Heartbeat {
                 "Refresh the assignment cursor before reporting health",
             ));
         }
-        self.validate(&state)?;
+        self.validate(tx, &state)?;
         let impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),

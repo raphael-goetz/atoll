@@ -68,7 +68,11 @@ fn index_scope(tx: &mut WriteTx, scope: &str) -> Result<()> {
     Ok(())
 }
 
-fn record(tx: &impl ReadTransaction, scope: &str, map: MapId) -> Result<Record<MapRecord>> {
+pub(crate) fn record(
+    tx: &impl ReadTransaction,
+    scope: &str,
+    map: MapId,
+) -> Result<Record<MapRecord>> {
     tx.get(MAPS, &(scope.to_owned(), map))?
         .ok_or(WorldError::NotFound)
 }
@@ -118,16 +122,21 @@ pub(crate) fn advance(
     Ok(())
 }
 
-pub(crate) fn roots(tx: &impl ReadTransaction) -> atoll_store::Result<Vec<BlobId>> {
+pub(crate) fn roots(
+    maps: &MapStore,
+    tx: &impl ReadTransaction,
+    live: &mut std::collections::HashSet<BlobId>,
+) -> atoll_store::Result<Vec<BlobId>> {
     let mut roots = vec![];
     if let Some(scopes) = tx.get(SCOPES, &())? {
         for scope in scopes.value {
             if let Some(uploads) = tx.get(UPLOADS, &scope)? {
                 roots.extend(uploads.value.into_values());
             }
-            if let Some(maps) = tx.get(BY_SCOPE, &scope)? {
-                for id in maps.value {
+            if let Some(entries) = tx.get(BY_SCOPE, &scope)? {
+                for id in entries.value {
                     roots.extend(record(tx, &scope, id)?.value.branches.into_values());
+                    crate::release::roots(maps, tx, &scope, id, &mut roots, live)?;
                 }
             }
         }
@@ -266,12 +275,21 @@ impl MapStore {
 
     /// List this scope's maps and all their branch heads in one snapshot.
     pub fn list(&self, scope: &str, include_archived: bool) -> Result<Vec<MapRecord>> {
+        self.list_where(scope, include_archived, |_, _| Ok(true))
+    }
+
+    pub(crate) fn list_where(
+        &self,
+        scope: &str,
+        include_archived: bool,
+        visible: impl Fn(&atoll_store::Snapshot, &MapRecord) -> Result<bool>,
+    ) -> Result<Vec<MapRecord>> {
         Ok(self.store.read(|tx| {
             let mut maps = vec![];
             if let Some(ids) = tx.get(BY_SCOPE, scope)? {
                 for id in ids.value {
                     let map = record(tx, scope, id)?.value;
-                    if include_archived || !map.archived {
+                    if (include_archived || !map.archived) && visible(tx, &map)? {
                         maps.push(map);
                     }
                 }
@@ -287,6 +305,8 @@ impl MapStore {
 
     /// Publish metadata on the expected head. A concurrent checkpoint or
     /// metadata edit conflicts even if it won while the bytes were staged.
+    /// Only for a trusted host on an unrestricted map. Use [crate::MetadataEdit]
+    /// to enforce an actor's world and region permissions.
     pub fn update_metadata(
         &self,
         scope: &str,
@@ -322,12 +342,18 @@ impl MapStore {
         expected: BlobId,
         stage: impl FnOnce() -> Result<Prepared>,
     ) -> Result<BlobId> {
-        if self.store.read(|tx| Ok(head(tx, scope, map, branch)?))? != expected {
+        if self.store.read(|tx| {
+            crate::access::require_unrestricted(tx, scope, map)?;
+            Ok(head(tx, scope, map, branch)?)
+        })? != expected
+        {
             return Err(WorldError::Conflict);
         }
         let next = stage()?;
-        self.store
-            .write(|tx| Ok(advance(tx, scope, map, branch, expected, &next)?))?;
+        self.store.write(|tx| {
+            crate::access::require_unrestricted(tx, scope, map)?;
+            Ok(advance(tx, scope, map, branch, expected, &next)?)
+        })?;
         Ok(next.id())
     }
 }
@@ -422,6 +448,7 @@ pub struct PreparedEdit {
     edit: MapEdit,
     scope: String,
     observed: MapObservation,
+    policy_version: u64,
     snapshot: Option<Prepared>,
 }
 
@@ -449,6 +476,7 @@ impl MapEdit {
             edit: self,
             scope: scope.to_owned(),
             observed,
+            policy_version: 0,
             snapshot: Some(maps.prepared(revision, check.epoch)),
         }
         .commit(maps, tx)
@@ -523,10 +551,41 @@ impl MapEdit {
         Ok(observed)
     }
 
-    /// Perform potentially expensive blob creation and verification off the
-    /// transaction's write path. Nothing in the catalog is changed here.
+    /// Stage an unrestricted host edit. A restricted map requires
+    /// [Self::prepare_for] with the authenticated subject.
     pub fn prepare(self, maps: &MapStore, scope: &str) -> Result<PreparedEdit> {
-        let observed = maps.store.read(|tx| Ok(self.observe(tx, scope)))??;
+        self.stage(maps, scope, None)
+    }
+
+    /// Check world and region access before expensive verification, then
+    /// fence publication against changes to the observed policy.
+    pub fn prepare_for(self, maps: &MapStore, scope: &str, actor: &str) -> Result<PreparedEdit> {
+        self.stage(maps, scope, Some(actor))
+    }
+
+    fn preflight(
+        &self,
+        maps: &MapStore,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        actor: Option<&str>,
+    ) -> Result<(MapObservation, u64)> {
+        let observed = self.observe(tx, scope)?;
+        let policy_version = match (actor, observed.map) {
+            (Some(actor), _) => maps.authorize_edit(tx, scope, actor, self)?,
+            (None, Some(map)) => {
+                crate::access::require_unrestricted(tx, scope, map)?;
+                crate::access::policy_version(tx, scope, map)?
+            }
+            (None, None) => 0,
+        };
+        Ok((observed, policy_version))
+    }
+
+    fn stage(self, maps: &MapStore, scope: &str, actor: Option<&str>) -> Result<PreparedEdit> {
+        let (observed, policy_version) = maps
+            .store
+            .read(|tx| Ok(self.preflight(maps, tx, scope, actor)))??;
         let snapshot = match self {
             Self::Create { generator, .. } => Some(maps.stage_new(generator)?),
             _ => observed.source.map(|id| maps.verify(id)).transpose()?,
@@ -535,6 +594,7 @@ impl MapEdit {
             edit: self,
             scope: scope.to_owned(),
             observed,
+            policy_version,
             snapshot,
         })
     }
@@ -548,6 +608,11 @@ impl PreparedEdit {
         if self.edit.observe(tx, scope)? != self.observed {
             return Err(WorldError::Conflict);
         }
+        if let Some(map) = self.observed.map
+            && crate::access::policy_version(tx, scope, map)? != self.policy_version
+        {
+            return Err(WorldError::Conflict);
+        }
         let snapshot = || self.snapshot.as_ref().ok_or(WorldError::Conflict);
         match &self.edit {
             MapEdit::Create { name, category, .. }
@@ -556,7 +621,11 @@ impl PreparedEdit {
                 if let MapEdit::Import { upload, .. } = &self.edit {
                     remove_upload(tx, scope, *upload)?;
                 }
-                maps.create(tx, scope, name, category.as_deref(), snapshot()?)
+                let created = maps.create(tx, scope, name, category.as_deref(), snapshot()?)?;
+                if let MapEdit::CloneMap { map, .. } = &self.edit {
+                    crate::access::inherit_policy(tx, scope, *map, created.id)?;
+                }
+                Ok(created)
             }
             edit => {
                 let map = self.observed.map.ok_or(WorldError::Conflict)?;

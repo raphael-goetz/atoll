@@ -48,7 +48,7 @@ impl ReadOperation for Artifact {
     }
 }
 
-fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
+pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     let principal = &ctx.principal;
     let denied = || ApiError::new(ErrorCode::Forbidden, "Unsupported control-plane scope");
     let scope = principal.scope.as_str();

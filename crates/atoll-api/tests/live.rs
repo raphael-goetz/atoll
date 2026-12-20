@@ -923,6 +923,7 @@ async fn rate_and_live_concurrency_are_per_subject() {
         ..Default::default()
     })
     .await;
+    // One HTTP request consumes one token. Full discovery can span many pages.
     quota.owner.discover_page(None).await.unwrap();
     assert_eq!(
         quota.owner.discover_page(None).await.unwrap_err().code,

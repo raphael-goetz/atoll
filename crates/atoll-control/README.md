@@ -11,6 +11,8 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | --- | --- | --- |
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
+| `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
+| `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
 | `network.scale` | `group.scale`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
 | `network.read` | `node.health` | Installation or matching network |
 | `node.assignments` | `node.assignments`, `node.artifact` | Enrolled credential and exact network. Artifact reads require a direct pin of a current running assignment. |
@@ -96,6 +98,40 @@ The local runtime advertises `capacity.players` as its connection limit,
 including spectators. Set `capacity.custom.participants` for a separate
 gameplay limit. It defaults to the connection limit. Occupancy can be zero
 or unknown. A zero connection limit advertises no seats.
+
+## Deploy a reviewed map
+
+Use [map template publication](src/maps.rs) to append a template revision.
+Pass the usual publication input under `template` and omit `template.manifest.map`.
+The original `template.publish` still supports opaque snapshots. It rejects
+Atoll world manifests supplied directly as a digest.
+
+Set `sources` to an array of allowed map variants. Each entry has a `map` ID
+and a `selector` such as `{"channel":"production"}` or `{"release":"<release ID>"}`.
+Set `roster.players` to the required player count, `roster.teams` to counts by
+team ID and `roster.capabilities` to subsystems available on the target distro.
+The roster must fit both the connection and participant limits. The node
+must report the capabilities required by its assigned map and template.
+The [world resolver](../atoll-world/src/allocation.rs) selects the smallest
+compatible release that fits these requirements and the template's runtime,
+game, pack and registry pins. Call `map.template.get` with `network_id`,
+`template_id` and `revision` to inspect the contract, or `map.template.resolve`
+with the same input to preview the current choice.
+
+Promotion and rollback check future allocations for every group using the
+channel, including groups scaled to zero. A production consumer requires
+staff confirmation even if the channel has a different name. Each start
+resolves the selectors again and writes its concrete map pin atomically with
+the assignment. Polls keep returning that generation's original `manifest.map`
+until the node confirms exit. A restart gets a fresh generation and selection.
+
+For these assignments the trusted host calls `MapStore::prepare_instance`
+with the assigned instance ID, generation and a `MapRuntime` adapter before
+reporting `ready`. A ready heartbeat requires both a valid, accepting runtime
+report and a verified map pin for this generation. The adapter owns the
+private world and must finish loading each spawn. The in-memory adapter
+exercises this contract in [the allocation test](tests/maps.rs). Engine mounting
+is a separate integration.
 
 ## Reconciliation and cost
 

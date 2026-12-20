@@ -64,6 +64,9 @@ available from `MapMetadata::schema()`. The map-local keys are stable references
 frozen revision against a resolved runtime inventory, including spawn and
 required terrain, placements, represented items and pinned asset bytes. The
 release workflow owns gameplay-specific safety, review and approval.
+See the [Studio metadata contract](../../docs/architecture/map-metadata.md)
+and [map release workflow](../../docs/architecture/map-releases.md) for
+revisioned edits, validation profiles, review, channel rollback and readiness.
 
 ## Reader limits and dependencies
 
@@ -147,6 +150,8 @@ The store owner coordinates one collection across **all** blob users.
 roots inside a caller transaction. Use unique, scope-qualified keys per owner.
 The collector also follows staged uploads, all branch heads including archived maps,
 parents, indexes, chunks, metadata, placements, packs and registry assets.
+Review submissions, immutable publications, target binaries and live instance
+pins from the release workflow are included automatically.
 `collect` takes a mandatory callback for the other domains' roots and
 in-flight builds. Do not pass an empty callback on a shared installation.
 Choose a grace period covering non-map publication and pin active readers.

@@ -249,7 +249,7 @@ fn invalid(path: impl Into<String>, reason: &'static str) -> MetadataError {
     }
 }
 
-fn escape(id: &str) -> String {
+pub(crate) fn escape(id: &str) -> String {
     id.replace('~', "~0").replace('/', "~1")
 }
 
@@ -589,7 +589,7 @@ impl MapBounds {
         Ok(())
     }
 
-    fn contains(&self, point: [f64; 3]) -> bool {
+    pub(crate) fn contains(&self, point: [f64; 3]) -> bool {
         (0..3).all(|axis| {
             (f64::from(self.min[axis])..=f64::from(self.max[axis])).contains(&point[axis].floor())
         })
@@ -597,7 +597,7 @@ impl MapBounds {
 }
 
 impl RegionShape {
-    fn bounds(&self, path: &str) -> Result<MapBounds, MetadataError> {
+    pub(crate) fn bounds(&self, path: &str) -> Result<MapBounds, MetadataError> {
         match self {
             Self::Cuboid { bounds } => Ok(*bounds),
             Self::Polygon {

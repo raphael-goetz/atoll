@@ -21,6 +21,11 @@ The [preview handlers](../../crates/atoll-ops/src/previews.rs) register with
 | `tiles.get` | `maps.read` | `map`, `revision`, `key`, optional `report` | One immutable binary tile |
 | `tiles.thumbnail` | `maps.read` | `map`, `revision`, optional `report` | The deterministic overhead PNG |
 
+[Map permissions](map-metadata.md#project-world-and-region-access) also apply
+to the entire source revision. Rendering requires edit rights on the world
+and its regions at admission and publication. Tile, thumbnail and status
+requests check current read rights even for a previously published build.
+
 1. Select the map ID from `map.list` and read the revision of the chosen
    branch. Plan and apply `map.render` with that exact revision. The preview
    reports the worker budget and warns when the offline palette is active.

@@ -2,6 +2,7 @@
 //! Only branches, leases and retention roots live in mutable tables.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
     time::Duration,
 };
@@ -33,11 +34,14 @@ pub enum Generator {
 }
 
 /// Exact binary dependencies. None explicitly selects the vanilla baseline.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Dependencies {
     /// Compiled pack object.
+    #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
     pub pack: Option<BlobId>,
     /// Immutable content registry object.
+    #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
     pub registry: Option<BlobId>,
     /// Exact capabilities the target runtime must advertise.
     pub capabilities: BTreeSet<String>,
@@ -80,6 +84,19 @@ pub struct Manifest {
     pub metadata: BlobId,
     /// Runtime and content pins.
     pub dependencies: Dependencies,
+}
+
+impl Manifest {
+    fn check_metadata(&self, metadata: &MapMetadata) -> Result<()> {
+        metadata.validate()?;
+        if metadata.dimensions.keys().ne(self.dimensions.keys()) {
+            return Err(invalid(
+                "metadata.dimensions",
+                "dimensions differ from world",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Verified object graph, valid until the next collection in this store.
@@ -130,7 +147,8 @@ const PINS: Table<(), Pins> = Table::new("world.retained", 1);
 
 /// Resolved target inventory, produced by the release validator for the selected
 /// registry and runtime. A model must match both its revision and represented item.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Target {
     /// Advertised Java game name.
     pub game_version: String,
@@ -139,6 +157,7 @@ pub struct Target {
     /// Pack, registry and available capabilities.
     pub dependencies: Dependencies,
     /// Resolved asset ID to (asset revision, represented item ID).
+    #[schemars(with = "BTreeMap<ContentId, (String, ContentId)>")]
     pub placements: BTreeMap<ContentId, (BlobId, ContentId)>,
     /// Terrain that must be present in addition to spawn chunks.
     pub required: BTreeSet<(String, i32, i32)>,
@@ -242,6 +261,11 @@ impl MapStore {
     /// references and pinned dependencies outside the exclusive transaction.
     pub fn verify(&self, revision: BlobId) -> Result<Prepared> {
         let epoch = self.epoch()?;
+        self.verify_objects(revision)?;
+        Ok(self.prepared(revision, epoch))
+    }
+
+    pub(crate) fn verify_objects(&self, revision: BlobId) -> Result<()> {
         let mut checked = HashSet::new();
         self.traverse(vec![revision], |id, path| {
             if checked.insert(id) {
@@ -254,8 +278,7 @@ impl MapStore {
                     })?;
             }
             Ok(())
-        })?;
-        Ok(self.prepared(revision, epoch))
+        })
     }
 
     // Called after checking every object, either in one pass or across the
@@ -275,6 +298,34 @@ impl MapStore {
             Ok(())
         })?;
         Ok(objects.into_iter().collect())
+    }
+
+    /// Bytes in one deployable snapshot, including its manifest, metadata,
+    /// compressed payloads and pinned assets. Count shared objects only once
+    /// and exclude history, which a private restore does not materialize.
+    pub fn release_size(&self, revision: BlobId) -> Result<u64> {
+        let manifest = self.manifest(revision)?;
+        let mut counted = HashSet::new();
+        let mut size = 0u64;
+        let mut count = |id, path: &str| {
+            if counted.insert(id) {
+                let bytes = self
+                    .store
+                    .blobs()
+                    .get(id)
+                    .map_err(|source| WorldError::Object {
+                        path: path.into(),
+                        source,
+                    })?;
+                size = size
+                    .checked_add(bytes.len() as u64)
+                    .ok_or_else(|| invalid("size", "release size exceeds the supported range"))?;
+            }
+            Ok(())
+        };
+        count(revision, "manifest")?;
+        self.visit(&manifest, &mut HashSet::new(), &mut count)?;
+        Ok(size)
     }
 
     // History is a DAG. Visit each manifest and expand each shared index once,
@@ -314,13 +365,7 @@ impl MapStore {
             return Err(invalid("level.dat", "missing world metadata"));
         }
         let metadata: MapMetadata = self.load(m.metadata, "metadata")?;
-        metadata.validate()?;
-        if metadata.dimensions.keys().ne(m.dimensions.keys()) {
-            return Err(invalid(
-                "metadata.dimensions",
-                "dimensions differ from world",
-            ));
-        }
+        m.check_metadata(&metadata)?;
         object(m.metadata, "metadata")?;
         for (path, &id) in &m.files {
             object(id, path)?;
@@ -341,14 +386,7 @@ impl MapStore {
         }
         if let Some(registry) = m.dependencies.registry {
             object(registry, "dependencies.registry")?;
-            let registry: Registry = self.load(registry, "dependencies.registry")?;
-            if registry.schema_version != 1 {
-                return Err(invalid(
-                    "dependencies.registry",
-                    "unsupported registry schema",
-                ));
-            }
-            for (name, id) in registry.content.assets {
+            for (name, id) in self.registry_assets(registry)? {
                 object(id, &format!("dependencies.registry/assets/{name}"))?;
             }
         }
@@ -356,6 +394,17 @@ impl MapStore {
             object(p.revision, &format!("placements/{name}/revision"))?;
         }
         Ok(())
+    }
+
+    pub(crate) fn registry_assets(&self, id: BlobId) -> Result<BTreeMap<String, BlobId>> {
+        let registry: Registry = self.load(id, "dependencies.registry")?;
+        if registry.schema_version != 1 {
+            return Err(invalid(
+                "dependencies.registry",
+                "unsupported registry schema",
+            ));
+        }
+        Ok(registry.content.assets)
     }
 
     /// Resolve a single chunk, preserving the distinction between absent data,
@@ -371,7 +420,7 @@ impl MapStore {
         self.lookup(&self.manifest(revision)?, dimension, kind, x, z)
     }
 
-    fn lookup(
+    pub(crate) fn lookup(
         &self,
         m: &Manifest,
         dimension: &str,
@@ -424,10 +473,14 @@ impl MapStore {
         Ok(Chunk::decode(bytes, x, z, m.data_version, kind))
     }
 
-    /// Validate release inputs against the actual target inventory. Unknown or
-    /// unsupported required terrain fails closed, even on generator-backed maps.
-    pub fn validate_target(&self, id: BlobId, target: &Target) -> Result<()> {
-        self.verify(id)?;
+    // Both callers also verify the full graph. The release checker decodes
+    // required terrain first to report world coordinates for damaged payloads.
+    pub(crate) fn check_inventory<'a>(
+        &self,
+        id: BlobId,
+        target: &Target,
+        draft: Option<&'a MapMetadata>,
+    ) -> Result<(Manifest, Cow<'a, MapMetadata>)> {
         let m = self.manifest(id)?;
         if m.game_version != target.game_version {
             return Err(invalid("game_version", "incompatible game version"));
@@ -455,15 +508,37 @@ impl MapStore {
                 "missing runtime capability",
             ));
         }
-        let metadata = self.metadata(id)?;
+        let metadata = if let Some(draft) = draft {
+            Cow::Borrowed(draft)
+        } else {
+            Cow::Owned(self.load(m.metadata, "metadata")?)
+        };
+        m.check_metadata(&metadata)?;
+        for (name, placement) in &metadata.placements {
+            self.store
+                .blobs()
+                .verify(placement.revision)
+                .map_err(|source| WorldError::Object {
+                    path: format!("placements/{name}/revision"),
+                    source,
+                })?;
+        }
         if !metadata.placements.is_empty() {
             let registry = m
                 .dependencies
                 .registry
                 .ok_or_else(|| invalid("dependencies.registry", "placements require a registry"))?;
-            metadata.resolve_placements(&self.store.blobs().get(registry)?)?;
+            let bytes = self
+                .store
+                .blobs()
+                .get(registry)
+                .map_err(|source| WorldError::Object {
+                    path: "dependencies.registry".into(),
+                    source,
+                })?;
+            metadata.resolve_placements(&bytes)?;
         }
-        for (name, p) in metadata.placements {
+        for (name, p) in &metadata.placements {
             if target.placements.get(&p.asset) != Some(&(p.revision, p.item)) {
                 return Err(invalid(
                     format!("placements/{name}"),
@@ -471,6 +546,14 @@ impl MapStore {
                 ));
             }
         }
+        Ok((m, metadata))
+    }
+
+    /// Validate release inputs against the actual target inventory. Unknown or
+    /// unsupported required terrain fails closed, even on generator-backed maps.
+    pub fn validate_target(&self, id: BlobId, target: &Target) -> Result<()> {
+        self.verify_objects(id)?;
+        let (m, metadata) = self.check_inventory(id, target, None)?;
         let spawns = metadata.spawns.values().map(|spawn| {
             let [x, _, z] = spawn.position.xyz;
             (
@@ -517,7 +600,8 @@ impl MapStore {
     /// Mark every world object, including history, for a coordinated store GC.
     /// Fails closed if a retained manifest or index cannot be traversed.
     fn mark(&self, tx: &impl ReadTransaction, live: &mut HashSet<BlobId>) -> Result<()> {
-        let mut pending = catalog::roots(tx)?;
+        let mut pending = catalog::roots(self, tx, live)?;
+        pending.extend(crate::allocation::roots(tx)?);
         if let Some(pins) = tx.get(PINS, &())? {
             pending.extend(pins.value.into_values().flat_map(BTreeMap::into_values));
         }

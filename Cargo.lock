@@ -435,6 +435,7 @@ dependencies = [
  "atoll-observe",
  "atoll-store",
  "atoll-types",
+ "atoll-world",
  "blake3",
  "schemars",
  "serde",

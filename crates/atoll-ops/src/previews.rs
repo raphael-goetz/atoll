@@ -13,7 +13,7 @@ use std::{
 use atoll_mapgen::{RenderConfig, RenderReport, VanillaSource, render_step};
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
-use atoll_world::{MapId, MapStore};
+use atoll_world::{MapAction, MapId, MapStore};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -132,13 +132,19 @@ impl JobOperation for Render {
         &self,
         ctx: &Context,
         input: &RenderInput,
-        _: &impl ReadTransaction,
+        tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        // The catalog owns the scoped lookup. During admission and publication
-        // this read runs under the store's exclusive writer barrier.
+        // Check the branch and all affected regions again at publication.
         let store = &ctx.service::<WriteServices>()?.store;
-        let map = MapStore::new(store.clone()).get(&ctx.principal.scope, input.map)?;
-        if map.revision(&input.branch)? != input.revision {
+        let revision = MapStore::new(store.clone()).authorize_branch(
+            tx,
+            &ctx.principal.scope,
+            input.map,
+            &input.branch,
+            &ctx.principal.id,
+            MapAction::Edit,
+        )?;
+        if revision != input.revision {
             return Err(conflict());
         }
         let config = &RenderService::from_context(ctx).config;
@@ -308,12 +314,22 @@ async fn read<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     let store = ctx.service::<WriteServices>()?.store.clone();
     let scope = ctx.principal.scope.clone();
+    let actor = ctx.principal.id.clone();
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
-        let builds = store
-            .read(|tx| tx.get(BUILDS, &key))?
-            .ok_or_else(missing)?
-            .value;
+        let builds = store.read(|tx| {
+            let builds = tx.get(BUILDS, &key)?.ok_or_else(missing)?;
+            // A historical preview is still subject to the live access policy.
+            MapStore::new(store.clone()).authorize_map(
+                tx,
+                &key.0,
+                selection.map,
+                &actor,
+                MapAction::Read,
+                selection.revision,
+            )?;
+            Ok(builds.value)
+        })?;
         let report = match selection.report {
             Some(id) if builds.contains(&id) => id,
             Some(_) => return Err(missing()),
