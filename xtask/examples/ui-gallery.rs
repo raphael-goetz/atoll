@@ -191,6 +191,7 @@ const FAMILIES: &[Family] = &[
     ),
     Family("editor", "Content editors", Glyph::Files, EditorGallery),
     Family("game", "Game maker", Glyph::Shield, GameGallery),
+    Family("comms", "Support & moderation", Glyph::Shield, CommsGallery),
     Family("sections", "Page sections", Glyph::Map, SectionsGallery),
     Family("icons", "Icon set", Glyph::Box, IconGallery),
 ];

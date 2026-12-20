@@ -3,6 +3,7 @@
 //! Owners supply authorized data, route destinations and operation handlers.
 //! Prefer stable, document-unique IDs and keep drafts keyed by [`Scope`].
 
+mod comms;
 mod controls;
 mod data;
 mod display;
@@ -18,6 +19,7 @@ mod state;
 mod theme;
 mod toast;
 
+pub use comms::*;
 pub(crate) use controls::focus as focus_id;
 pub use controls::*;
 pub use data::*;
@@ -83,6 +85,7 @@ pub fn stylesheet() -> String {
         &editor::stylesheet(),
         &sections::stylesheet(),
         &game::stylesheet(),
+        &comms::stylesheet(),
     ]
     .join("\n")
 }
