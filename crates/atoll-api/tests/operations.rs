@@ -110,6 +110,31 @@ fn post(path: &str, body: &'static str) -> Request<Body> {
 }
 
 #[tokio::test]
+async fn octopus_scan_does_not_refresh_credentials_or_persist_bad_input() {
+    let (dir, app, session) = fixture(atoll_auth::registry().unwrap());
+    let database = dir.path().join("atoll.redb");
+    let snapshot = || blake3::hash(&std::fs::read(&database).unwrap());
+    let before = snapshot();
+    let csrf = Request::get("/v1/session/csrf")
+        .body(Body::empty())
+        .unwrap();
+    send(app.clone(), &session, csrf, StatusCode::OK).await;
+    let mut request = post(
+        "/v1/operations/kraken.import.octopus.plan",
+        r#"{"input":{}}"#,
+    );
+    request.headers_mut().insert(
+        "x-atoll-scope",
+        json!({"network":atoll_types::NetworkId::generate()})
+            .to_string()
+            .parse()
+            .unwrap(),
+    );
+    send(app.clone(), &session, request, StatusCode::BAD_REQUEST).await;
+    assert_eq!(snapshot(), before);
+}
+
+#[tokio::test]
 async fn discovery_pages_stay_under_budget() {
     // Include control and identity operations, as on a running installation.
     let (_dir, app, cookie) = fixture(atoll_auth::registry().unwrap());

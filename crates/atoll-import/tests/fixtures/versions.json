@@ -1,0 +1,28 @@
+{
+  "api_version": 1,
+  "collections": {
+    "news": [
+      {
+        "key": "news.00000000-0000-0000-0000-000000000001",
+        "version": 4,
+        "revision": 2,
+        "data": {
+          "text": "Tomorrow",
+          "next": "news.00000000-0000-0000-0000-000000000002"
+        }
+      },
+      {
+        "key": "news.00000000-0000-0000-0000-000000000002",
+        "version": 1,
+        "revision": 1,
+        "data": { "text": "Welcome" }
+      },
+      {
+        "key": "news.00000000-0000-0000-0000-000000000001",
+        "version": 1,
+        "revision": 1,
+        "data": { "text": "Today" }
+      }
+    ]
+  }
+}

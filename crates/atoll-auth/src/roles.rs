@@ -109,6 +109,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     capabilities.extend(
         [
             "ops.production",
+            "content.import",
             "auth.agent_policy",
             "moderation.permanent",
             "audit.export",

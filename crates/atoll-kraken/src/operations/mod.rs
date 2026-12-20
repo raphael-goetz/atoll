@@ -2,6 +2,7 @@
 //! supplies the caller and runs the decision again under its commit transaction.
 //! No request can set its own authority, author or review identity.
 
+mod batch;
 mod catalog;
 mod diff;
 mod edit;
@@ -24,6 +25,7 @@ use crate::{
     draft, release, schema::invalid, storage,
 };
 
+pub use batch::DraftBatch;
 pub use diff::*;
 pub use edit::*;
 pub(crate) use edit::{PROPOSALS, materialize, pending};

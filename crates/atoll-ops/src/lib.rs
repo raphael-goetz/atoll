@@ -15,6 +15,7 @@ pub mod jobs;
 mod kraken;
 mod maps;
 mod mutation;
+mod octopus;
 mod packs;
 pub(crate) mod plans;
 mod previews;
@@ -182,6 +183,7 @@ impl Registry {
         previews::register(&mut registry)?;
         plans::register(&mut registry)?;
         kraken::register(&mut registry)?;
+        octopus::register(&mut registry)?;
         sanctions::register(&mut registry)?;
         Ok(registry)
     }
@@ -264,6 +266,15 @@ impl Registry {
         self.entries.get(name).map(|e| &e.descriptor)
     }
 
+    /// An authorized scan must leave even credential activity and access
+    /// records untouched. Authorization failures still require an audit.
+    pub fn write_free_scan(&self, name: &str) -> bool {
+        name == octopus::PLAN
+            && self
+                .descriptor(name)
+                .is_some_and(|op| op.risk == Risk::Read)
+    }
+
     /// Exclude credential exchange and trusted approval controls from model
     /// context. The caller must additionally pass the live capability check.
     pub fn mcp_allowed(&self, name: &str) -> bool {
@@ -330,6 +341,17 @@ impl Registry {
                 .map_err(|_| context::timeout())?
         }
         .await;
+        // KR-041 requires a write-free scan even for unsupported sources.
+        // Keep access denials on the normal audit path.
+        let denied = result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::RateLimited
+            )
+        });
+        if self.write_free_scan(name) && !denied {
+            return result.map_err(|error| ctx.annotate(error));
+        }
         // Successful changes are audited inside apply. Denials and privileged
         // reads need their own transaction, even if a mutation rolled back.
         if let Some(entry) = self.entries.get(name)

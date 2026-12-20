@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 atoll-content.workspace = true
 atoll-control.workspace = true
+atoll-import.workspace = true
 atoll-pack.workspace = true
 atoll-kraken.workspace = true
 atoll-moderation.workspace = true

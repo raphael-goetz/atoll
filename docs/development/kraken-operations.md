@@ -30,6 +30,7 @@ publication credentials in a trusted staff session.
 | `release.restore`, `rollout.schedule`, `rollout.finish` | `content.publish` and staff | Submit a restore for review or manage delivery of an approved candidate. |
 | `history.audit` | `audit.read` | Page through redacted evidence in reverse commit order. |
 | `retention.plan`, `retention.apply` | `content.publish` | Inspect removals. Applying them requires staff and confirmation with `ops.production`. |
+| `import.octopus.plan`, `import.octopus.apply`, `import.octopus.report` | `content.import` | [Scan, import and reconcile Octopus](octopus-import.md). Apply requires human confirmation and stages a development draft. |
 
 See [Kraken history and recovery](kraken-history.md) for worked examples,
 the retention policy and the embedded backup format.
