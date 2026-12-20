@@ -7,7 +7,7 @@ use atoll_types::OperationId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dependencies, Generator, MapMetadata, MapStore, Prepared, Result, WorldError, leased};
+use crate::{Dependencies, Generator, MapStore, Prepared, Result, WorldError, leased};
 
 atoll_types::define_id!(MapId, "map");
 atoll_types::define_id!(UploadId, "upl");
@@ -102,6 +102,22 @@ pub(crate) fn advance(
     expected: BlobId,
     next: &Prepared,
 ) -> Result<()> {
+    advance_checked(tx, scope, map, branch, expected, next, |_| {
+        WorldError::Conflict
+    })
+}
+
+// Only an operation with authority over the replacement revision can name
+// that revision in a stale-write diagnostic.
+pub(crate) fn advance_checked(
+    tx: &mut WriteTx,
+    scope: &str,
+    map: MapId,
+    branch: &str,
+    expected: BlobId,
+    next: &Prepared,
+    stale: impl FnOnce(BlobId) -> WorldError,
+) -> Result<()> {
     let mut row = editable(tx, scope, map)?;
     let revision = row
         .value
@@ -109,7 +125,7 @@ pub(crate) fn advance(
         .get_mut(branch)
         .ok_or(WorldError::NotFound)?;
     if *revision != expected {
-        return Err(WorldError::Conflict);
+        return Err(stale(*revision));
     }
     next.check(tx)?;
     *revision = next.id();
@@ -303,23 +319,6 @@ impl MapStore {
         Ok(self.store.read(|tx| Ok(record(tx, scope, map)?.value))?)
     }
 
-    /// Publish metadata on the expected head. A concurrent checkpoint or
-    /// metadata edit conflicts even if it won while the bytes were staged.
-    /// Only for a trusted host on an unrestricted map. Use [crate::MetadataEdit]
-    /// to enforce an actor's world and region permissions.
-    pub fn update_metadata(
-        &self,
-        scope: &str,
-        map: MapId,
-        branch: &str,
-        expected: BlobId,
-        metadata: &MapMetadata,
-    ) -> Result<BlobId> {
-        self.update(scope, map, branch, expected, || {
-            self.stage_metadata(expected, metadata)
-        })
-    }
-
     /// Pin a pack, compiled registry and capabilities to a new child revision.
     pub fn update_dependencies(
         &self,
@@ -329,19 +328,6 @@ impl MapStore {
         expected: BlobId,
         dependencies: Dependencies,
     ) -> Result<BlobId> {
-        self.update(scope, map, branch, expected, || {
-            self.stage_dependencies(expected, dependencies)
-        })
-    }
-
-    fn update(
-        &self,
-        scope: &str,
-        map: MapId,
-        branch: &str,
-        expected: BlobId,
-        stage: impl FnOnce() -> Result<Prepared>,
-    ) -> Result<BlobId> {
         if self.store.read(|tx| {
             crate::access::require_unrestricted(tx, scope, map)?;
             Ok(head(tx, scope, map, branch)?)
@@ -349,7 +335,7 @@ impl MapStore {
         {
             return Err(WorldError::Conflict);
         }
-        let next = stage()?;
+        let next = self.stage_dependencies(expected, dependencies)?;
         self.store.write(|tx| {
             crate::access::require_unrestricted(tx, scope, map)?;
             Ok(advance(tx, scope, map, branch, expected, &next)?)
