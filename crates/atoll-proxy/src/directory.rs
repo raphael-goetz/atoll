@@ -258,6 +258,12 @@ impl Snapshot {
 pub trait BackendDirectory: Send + Sync {
     /// Fetch the latest complete view for this login.
     fn snapshot(&self) -> Arc<Snapshot>;
+
+    /// Subscribe to complete snapshots for live pack changes. Static
+    /// directories only provide the pin read at configuration time.
+    fn pack_updates(&self) -> Option<watch::Receiver<Arc<Snapshot>>> {
+        None
+    }
 }
 
 /// Fixed backend list for a standalone installation.
@@ -288,6 +294,10 @@ pub struct DirectoryPublisher {
 pub struct LiveDirectory(watch::Receiver<Arc<Snapshot>>);
 
 impl BackendDirectory for LiveDirectory {
+    fn pack_updates(&self) -> Option<watch::Receiver<Arc<Snapshot>>> {
+        Some(self.0.clone())
+    }
+
     fn snapshot(&self) -> Arc<Snapshot> {
         let current = self.0.borrow().clone();
         if self.0.has_changed().is_err() {

@@ -2,6 +2,7 @@
 
 mod console;
 mod content;
+pub mod packs;
 mod runtime;
 
 use std::{

@@ -57,6 +57,17 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
 /// The server-to-client half of a Java connection.
 pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
+/// One host-decoded snapshot for the lifetime of a single Java connection.
+pub type PackState = Arc<dyn std::any::Any + Send + Sync>;
+
+/// Optional channel for a host whose trusted proxy owns resource pack offers.
+/// The host must reserve the channel on its proxy and validate each update.
+/// Returning `None` rejects the connection.
+pub struct PackChannel {
+    pub name: &'static str,
+    pub update: fn(Option<&PackState>, &[u8]) -> Option<PackState>,
+}
+
 pub mod chunk_data;
 pub mod handshake;
 pub mod login;
@@ -178,6 +189,8 @@ pub struct JavaClient {
     pub address: SocketAddr,
     /// The client's brand or modpack information. Lock-free `ArcSwap`.
     pub brand: ArcSwap<Option<String>>,
+    /// Last proxy pack status, including any update before the play transition.
+    pub pack_state: arc_swap::ArcSwapOption<PackState>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
@@ -263,6 +276,7 @@ impl JavaClient {
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
             brand: ArcSwap::from_pointee(pending.brand),
+            pack_state: arc_swap::ArcSwapOption::from(pending.pack_state.map(Arc::new)),
             player: ArcSwap::from_pointee(None),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
@@ -1585,6 +1599,16 @@ impl JavaClient {
             }
             id if id == SCustomPayload::to_id(version) => {
                 let payload = SCustomPayload::read(&mut payload, &version)?;
+                if let Some(hook) = server.pack_channel.get()
+                    && payload.channel == hook.name
+                {
+                    let state = (hook.update)(self.pack_state.load().as_deref(), payload.data);
+                    if state.is_none() {
+                        self.close();
+                    }
+                    self.pack_state.store(state.map(Arc::new));
+                    return Ok(());
+                }
                 let channel_str = payload.channel.to_string();
                 let event = PlayerCustomPayloadEvent::new(
                     player.clone(),

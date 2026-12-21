@@ -21,7 +21,7 @@ use pumpkin_util::text::TextComponent;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::{EngineError, MatchId, RunningEngine, arena::Arena};
+use crate::{EngineError, MatchId, PackGate, RunningEngine, arena::Arena};
 use runtime::{RuntimeSampler, TickWindow};
 
 /// Short-lived access to this instance at the start of a tick.
@@ -33,6 +33,12 @@ pub struct TickContext<'a> {
 }
 
 impl TickContext<'_> {
+    /// Read the forwarded viewer's latest pack state before rendering content.
+    /// Returns `None` if there is no trusted state for this player.
+    pub fn pack_gate(&self, player: atoll_types::PlayerId) -> Option<Arc<PackGate>> {
+        crate::packs::current(self.server, player)
+    }
+
     /// Close admission while allowing current players to leave.
     pub fn drain(&self) {
         self.server.close_admission();

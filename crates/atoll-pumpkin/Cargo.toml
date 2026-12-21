@@ -23,6 +23,7 @@ fluids = ["pumpkin-core/fluids"]
 [dependencies]
 atoll-observe.workspace = true
 atoll-types.workspace = true
+atoll-wire.workspace = true
 blake3.workspace = true
 pumpkin-config.workspace = true
 pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "dimension", "entity_type"] }
@@ -39,6 +40,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

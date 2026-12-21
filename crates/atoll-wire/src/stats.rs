@@ -26,11 +26,11 @@ pub(crate) fn add(counter: &AtomicU64, value: usize) {
 /// Totals since process start for every frame reader and writer in this process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WireStats {
-    /// Packets framed by [`crate::FrameWriter::write`].
+    /// Packets framed by [`crate::FrameWriter`], including batches.
     pub frames_written: u64,
     /// Bytes handed to the socket, after compression and encryption.
     pub wire_bytes_written: u64,
-    /// Calls that hand a finished frame to the socket. One per written packet.
+    /// Calls that hand one or more complete frames to the socket.
     pub socket_writes: u64,
     /// Packets that went through zlib on the write path.
     pub compressions: u64,

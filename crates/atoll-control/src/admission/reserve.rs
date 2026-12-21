@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 
 use atoll_routing::{
@@ -35,6 +36,10 @@ impl<'a> Candidate<'a> {
         }
     }
 }
+
+/// Maximum extra time a trusted edge can request for pack application.
+/// The immutable claim carries this deadline to the runtime before Java login.
+pub const MAX_PACK_BUDGET: Duration = Duration::from_secs(25);
 
 impl Authority {
     /// Supply a trusted standalone directory. Once installed, a caller's
@@ -121,7 +126,25 @@ impl Authority {
         route: &RouteRequest,
         candidate: Candidate<'_>,
     ) -> ResultSeat<Claim> {
-        self.allocate(id, None, &[member], route, candidate)?
+        self.reserve_routed_with_packs(id, member, route, candidate, Duration::ZERO)
+    }
+
+    /// Include one bounded application window when the edge coordinates
+    /// packs for a pinned destination. No client packet can renew the hold.
+    pub fn reserve_routed_with_packs(
+        &self,
+        id: RequestId,
+        member: Member,
+        route: &RouteRequest,
+        candidate: Candidate<'_>,
+        budget: Duration,
+    ) -> ResultSeat<Claim> {
+        if budget > MAX_PACK_BUDGET || (!budget.is_zero() && candidate.replica.release.is_none()) {
+            return Err(SeatError::Ineligible);
+        }
+        let seconds = u32::try_from(budget.as_nanos().div_ceil(1_000_000_000))
+            .map_err(|_| SeatError::Ineligible)?;
+        self.allocate(id, None, &[member], route, candidate, seconds)?
             .pop()
             .ok_or(SeatError::Party)
     }
@@ -146,6 +169,7 @@ impl Authority {
             members,
             route,
             Candidate::ordinary(replica, includes_local),
+            0,
         )
     }
 
@@ -156,6 +180,7 @@ impl Authority {
         members: &[Member],
         route: &RouteRequest,
         candidate: Candidate<'_>,
+        pack_seconds: u32,
     ) -> ResultSeat<Vec<Claim>> {
         let Candidate {
             replica,
@@ -165,11 +190,23 @@ impl Authority {
         } = candidate;
         let bytes = serde_json::to_vec(&(party, members, route, replica.target(), reclaim))
             .map_err(|_| SeatError::Ineligible)?;
-        let fingerprint = *blake3::hash(&bytes).as_bytes();
+        let mut digest = blake3::Hasher::new();
+        digest.update(&bytes);
+        // Keep existing receipt hashes for ordinary reservations.
+        if pack_seconds != 0 {
+            digest.update(&pack_seconds.to_be_bytes());
+        }
+        let fingerprint = *digest.finalize().as_bytes();
         self.write(|ledger, mut context, now| {
             self.connected()?;
             ledger.available()?;
-            let limits = context.limits()?;
+            let mut limits = context.limits()?;
+            // Apply this only to the per-allocation copy. Never outlive
+            // the configured replay window or change the receipt policy.
+            if pack_seconds != 0 {
+                limits.hold_seconds = limits.hold_seconds.saturating_add(pack_seconds)
+                    .min(limits.replay_seconds);
+            }
             // An ID outside the replay window is refused even if its receipt
             // still exists. Inside the window, a receipt is authoritative.
             if let Some(previous) = context.receipt(id, &limits, now)? {

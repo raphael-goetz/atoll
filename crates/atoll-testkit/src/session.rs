@@ -2,7 +2,7 @@ use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
-    decode_login, decode_play, edge, exchange, serverbound, switch,
+    decode_login, decode_play, edge, exchange, packs, serverbound, switch,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader, DuplexStream, split},
@@ -108,28 +108,9 @@ async fn login(
     }
 }
 
-async fn configure(reader: &mut Reader, writer: &mut Writer) -> Result<(), BotError> {
-    writer.write(serverbound::client_information()?).await?;
-    loop {
-        let frame = reader.read().await?;
-        let response = match decode_config(&frame)? {
-            ConfigPacket::KnownPacks => serverbound::known_packs()?,
-            ConfigPacket::KeepAlive(id) => serverbound::config_keep_alive(id)?,
-            ConfigPacket::Ping(id) => serverbound::config_pong(id)?,
-            ConfigPacket::RegistryData | ConfigPacket::Other => continue,
-            ConfigPacket::Finish => {
-                writer.write(serverbound::finish_configuration()?).await?;
-                return Ok(());
-            }
-            ConfigPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
-        };
-        writer.write(response).await?;
-    }
-}
-
 pub(super) async fn connect(
     addr: SocketAddr,
-    options: &BotOptions,
+    options: BotOptions,
     join: Option<impl FnOnce(&str)>,
     embedded: Option<DuplexStream>,
 ) -> Result<Bot, BotError> {
@@ -144,11 +125,12 @@ pub(super) async fn connect(
     };
     let mut reader = Reader::new(BufReader::new(read));
     let mut writer = Writer::new(stream);
-    let (uuid, compression) = login(addr, options, &mut reader, &mut writer, join).await?;
+    let (uuid, compression) = login(addr, &options, &mut reader, &mut writer, join).await?;
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
     play.observe_chunks = options.observe_chunks;
+    play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
@@ -207,6 +189,7 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
@@ -226,6 +209,7 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            pack_responses: Default::default(),
             lenient: false,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
@@ -237,6 +221,56 @@ impl Play {
         let _ = self.updates.send(event);
     }
 
+    async fn pack_push(&mut self, pack: packs::Push, in_play: bool) -> Result<(), BotError> {
+        let uuid = pack.uuid;
+        self.emit(BotEvent::PackPush {
+            in_play,
+            pack: pack.into(),
+        });
+        if let Some(replies) = self.pack_responses.next() {
+            for status in replies {
+                self.writer
+                    .write(packs::response(uuid, status, in_play)?)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
+        self.writer
+            .write(serverbound::client_information()?)
+            .await?;
+        loop {
+            let frame = reader.read().await?;
+            let response = match decode_config(&frame)? {
+                ConfigPacket::KnownPacks => serverbound::known_packs()?,
+                ConfigPacket::KeepAlive(id) => serverbound::config_keep_alive(id)?,
+                ConfigPacket::Ping(id) => serverbound::config_pong(id)?,
+                ConfigPacket::PackPush(pack) => {
+                    self.pack_push(pack, false).await?;
+                    continue;
+                }
+                ConfigPacket::PackPop(uuid) => {
+                    self.emit(BotEvent::PackPop {
+                        in_play: false,
+                        uuid,
+                    });
+                    continue;
+                }
+                ConfigPacket::RegistryData | ConfigPacket::Other => continue,
+                ConfigPacket::Finish => {
+                    self.writer
+                        .write(serverbound::finish_configuration()?)
+                        .await?;
+                    return Ok(());
+                }
+                ConfigPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
+            };
+            self.writer.write(response).await?;
+        }
+    }
+
     // The writer is exclusively owned here until the new play login and first
     // teleport. Queued actions must never use configuration packet IDs.
     async fn join_world(&mut self, reader: &mut Reader) -> Result<i32, BotError> {
@@ -244,7 +278,7 @@ impl Play {
             self.loaded = false;
             self.players.clear();
             (self.yaw, self.pitch) = (0.0, 0.0);
-            configure(reader, &mut self.writer).await?;
+            self.configure(reader).await?;
             let mut login_id = None;
             loop {
                 match self.decode(&reader.read().await?)? {
@@ -353,6 +387,11 @@ impl Play {
 
     async fn receive(&mut self, packet: PlayPacket) -> Result<(), BotError> {
         match packet {
+            PlayPacket::PackPush(pack) => self.pack_push(pack, true).await?,
+            PlayPacket::PackPop(uuid) => self.emit(BotEvent::PackPop {
+                in_play: true,
+                uuid,
+            }),
             PlayPacket::KeepAlive(id) => {
                 self.writer.write(serverbound::keep_alive(id)?).await?;
                 self.emit(BotEvent::KeepAlive);
@@ -458,10 +497,94 @@ impl Play {
 mod tests {
     use std::{net::Ipv4Addr, time::Duration};
 
-    use atoll_wire::read_frame;
+    use atoll_wire::{packs::Status, read_frame, write_frame};
     use tokio::{net::TcpListener, time::timeout};
 
     use super::*;
+
+    #[tokio::test]
+    async fn pack_script_spans_configuration_and_play_in_push_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (client, mut peer) = tokio::io::duplex(4096);
+        let (read, write) = split(client);
+        let mut reader = Reader::new(BufReader::new(Box::new(read)));
+        let (updates, mut events) = broadcast::channel(8);
+        let mut play = Play::new(
+            Writer::new(Box::new(write)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        play.pack_responses = vec![
+            vec![Status::Accepted, Status::Downloaded, Status::Loaded],
+            vec![],
+            vec![Status::Declined],
+        ]
+        .into_iter();
+        let offer = |uuid, in_play| {
+            packs::push(
+                uuid,
+                "https://example.invalid/pack.zip",
+                "0123456789abcdef0123456789abcdef01234567",
+                false,
+                Some("Apply pack"),
+                in_play,
+            )
+        };
+        let [base, silent, declined, extra] = [1, 2, 3, 4].map(Uuid::from_u128);
+        for packet in [
+            offer(base, false)?,
+            packs::pop(base, false)?,
+            offer(silent, false)?,
+            edge::finish_configuration()?,
+        ] {
+            write_frame(&mut peer, packet, None).await?;
+        }
+        play.configure(&mut reader).await?;
+        for packet in [
+            offer(declined, true)?,
+            packs::pop(declined, true)?,
+            offer(extra, true)?,
+        ] {
+            play.receive(decode_play(&packet)?).await?;
+        }
+        play.receive(PlayPacket::KeepAlive(7)).await?;
+        drop(play);
+        drop(reader);
+        for expected in [
+            serverbound::client_information()?,
+            packs::response(base, Status::Accepted, false)?,
+            packs::response(base, Status::Downloaded, false)?,
+            packs::response(base, Status::Loaded, false)?,
+            serverbound::finish_configuration()?,
+            packs::response(declined, Status::Declined, true)?,
+            serverbound::keep_alive(7)?,
+        ] {
+            assert_eq!(read_frame(&mut peer, None).await?, expected);
+        }
+        for (in_play, uuid, popped) in [
+            (false, base, true),
+            (false, silent, false),
+            (true, declined, true),
+            (true, extra, false),
+        ] {
+            assert!(matches!(
+                events.try_recv()?,
+                BotEvent::PackPush { in_play: phase, pack }
+                    if phase == in_play && pack.uuid == uuid
+            ));
+            if popped {
+                assert_eq!(
+                    events.try_recv()?,
+                    BotEvent::PackPop {
+                        in_play,
+                        uuid: Some(uuid)
+                    }
+                );
+            }
+        }
+        assert_eq!(events.try_recv()?, BotEvent::KeepAlive);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stale_walk_is_discarded_and_keep_alive_is_echoed()

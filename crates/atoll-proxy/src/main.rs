@@ -3,15 +3,20 @@
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
+use atoll_api::packs::{PackLimits, router};
+use atoll_pack::host::PackHost;
 use atoll_proxy::{
-    Backend, MojangVerifier, Proxy, ProxyConfig, StaticDirectory, sanctions::EdgeConfig,
+    Backend, MojangVerifier, Proxy, ProxyConfig, StaticDirectory, packs::PackConfig,
+    sanctions::EdgeConfig,
 };
+use atoll_store::Store;
 use atoll_types::NetworkId;
 use clap::Parser;
 use serde::Deserialize;
@@ -20,7 +25,7 @@ use tokio::net::TcpListener;
 #[derive(Parser)]
 #[command(version, about = "Run the Atoll Java proxy")]
 struct Args {
-    /// TOML containing [proxy], [[backends]] and optional [sanctions].
+    /// TOML containing [proxy], [[backends]] and optional [packs] and [sanctions].
     #[arg(long, default_value = "./atoll.toml")]
     config: PathBuf,
     /// Create a new random forwarding key at the configured path and exit.
@@ -33,7 +38,39 @@ struct FileConfig {
     proxy: ProxyConfig,
     #[serde(default)]
     backends: Vec<Backend>,
+    packs: Option<Packs>,
     sanctions: Option<Sanctions>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packs {
+    catalog: PathBuf,
+    scope: String,
+    public_base: String,
+    listen: String,
+    prompt: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+impl Packs {
+    async fn install(self, proxy: Proxy) -> Result<(Proxy, TcpListener, axum::Router)> {
+        let host = PackHost::new(
+            tokio::task::spawn_blocking(move || Store::open(self.catalog))
+                .await?
+                .context("opening pack catalog")?,
+        );
+        let mut config = PackConfig::new(host.clone(), self.scope, self.public_base.parse()?);
+        config.prompt = self.prompt;
+        if let Some(ms) = self.timeout_ms {
+            config.timeout = Duration::from_millis(ms);
+        }
+        let proxy = proxy.with_packs(config)?;
+        let listener = TcpListener::bind(self.listen)
+            .await
+            .context("binding pack listener")?;
+        Ok((proxy, listener, router(host, PackLimits::default())))
+    }
 }
 
 #[derive(Deserialize)]
@@ -179,6 +216,13 @@ async fn main() -> Result<()> {
             );
         }
     }
+    let (proxy, downloads) = match config.packs {
+        Some(settings) => {
+            let (proxy, listener, router) = settings.install(proxy).await?;
+            (proxy, Some((listener, router)))
+        }
+        None => (proxy, None),
+    };
     if let Some(path) = std::env::var_os("ATOLL_STATS_FILE") {
         let registry = proxy.metrics();
         tokio::spawn(export_stats(path.into(), move || {
@@ -191,6 +235,10 @@ async fn main() -> Result<()> {
         .context("binding proxy listener")?;
     tracing::info!(port = listener.local_addr()?.port(), "Java proxy ready");
     tokio::select! {
+        result = async move {
+            let Some((listener, router)) = downloads else { return std::future::pending().await };
+            axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await
+        } => result.context("serving pack downloads"),
         result = proxy.serve(listener) => result.context("serving proxy connections"),
         signal = tokio::signal::ctrl_c() => signal.context("waiting for shutdown"),
     }
@@ -204,10 +252,40 @@ mod tests {
     fn sample_loads_as_an_online_loopback_pair() -> Result<()> {
         let config: FileConfig = toml::from_str(include_str!("../atoll.example.toml"))?;
         assert!(config.sanctions.is_none());
+        assert!(config.packs.is_none());
         assert!(config.proxy.online_mode);
         assert!(config.proxy.listen.ip().is_loopback());
         assert_ne!(config.proxy.listen, config.backends[0].endpoint);
         StaticDirectory::new(config.backends)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn standalone_pack_host_binds_only_when_configured() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config: FileConfig = toml::from_str(concat!(
+            include_str!("../atoll.example.toml"),
+            r#"
+                [packs]
+                catalog = "catalog"
+                scope = "local"
+                public_base = "https://packs.example"
+                listen = "localhost:0"
+                prompt = "Load resources?"
+                timeout_ms = 10000
+            "#
+        ))?;
+        let mut settings = config.packs.context("missing pack host")?;
+        settings.catalog = root.path().join(&settings.catalog);
+        let proxy = Proxy::new(
+            config.proxy,
+            hex::encode(rand::random::<[u8; 32]>()),
+            Arc::new(StaticDirectory::new(config.backends)?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        let (_proxy, listener, _downloads) = settings.install(proxy).await?;
+        assert!(listener.local_addr()?.ip().is_loopback());
         Ok(())
     }
 

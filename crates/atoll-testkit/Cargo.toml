@@ -22,11 +22,14 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+atoll-api.workspace = true
 atoll-auth.workspace = true
+atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-moderation.workspace = true
 atoll-observe.workspace = true
 atoll-ops.workspace = true
+atoll-pack.workspace = true
 atoll-proxy.workspace = true
 atoll-routing.workspace = true
 atoll-store.workspace = true
@@ -35,6 +38,8 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 blake3.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
 sysinfo.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 ulid.workspace = true

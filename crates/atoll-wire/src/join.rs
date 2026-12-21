@@ -10,7 +10,7 @@ use pumpkin_protocol::{
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
-use crate::{CURRENT_MC_VERSION, WireError, decode, play::component, read_varint};
+use crate::{CURRENT_MC_VERSION, WireError, decode, packs, play::component, read_varint};
 
 /// Server responses during offline login.
 #[derive(Debug, PartialEq, Eq)]
@@ -83,6 +83,10 @@ fn count(input: &mut &[u8]) -> Result<usize, WireError> {
 pub enum ConfigPacket {
     /// Reply with the client's cached packs.
     KnownPacks,
+    /// Apply a server-provided resource pack and report progress by UUID.
+    PackPush(packs::Push),
+    /// Remove one resource pack, or clear the stack when the UUID is absent.
+    PackPop(Option<Uuid>),
     /// One complete dynamic registry, consumed without retaining its NBT.
     RegistryData,
     /// Echo this value in a configuration keep-alive.
@@ -115,6 +119,8 @@ pub fn decode_config(mut input: &[u8]) -> Result<ConfigPacket, WireError> {
             }
             ConfigPacket::KnownPacks
         }
+        config::RESOURCE_PACK_PUSH => ConfigPacket::PackPush(packs::read_push(&mut input)?),
+        config::RESOURCE_PACK_POP => ConfigPacket::PackPop(packs::read_pop(&mut input)?),
         config::REGISTRY_DATA => {
             let _registry = input.get_str_borrowed().map_err(WireError::codec)?;
             for _ in 0..count(&mut input)? {

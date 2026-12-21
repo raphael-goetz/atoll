@@ -117,6 +117,19 @@ pub fn receive_velocity_plugin_response(
     response: SLoginPluginResponse,
     expected_message_id: &mut Option<i32>,
 ) -> Result<(GameProfile, SocketAddr), VelocityError> {
+    receive_with_compression(port, config, response, expected_message_id)
+        .map(|(profile, address, _)| (profile, address))
+}
+
+/// P029: an optional signed Atoll trailer in a v4 profile requests the
+/// ordinary Java compression exchange. Other forwarders keep their existing
+/// behavior, including the handling of unrelated trailing profile data.
+pub(crate) fn receive_with_compression(
+    port: u16,
+    config: &VelocityConfig,
+    response: SLoginPluginResponse,
+    expected_message_id: &mut Option<i32>,
+) -> Result<(GameProfile, SocketAddr, Option<u32>), VelocityError> {
     debug!("Received velocity response");
     if expected_message_id.take() != Some(response.message_id.0) {
         return Err(VelocityError::UnexpectedResponse);
@@ -155,7 +168,14 @@ pub fn receive_velocity_plugin_response(
         );
 
         let profile = read_game_profile(&mut data_without_signature)?;
-        return Ok((profile, socket_addr));
+        let threshold = match data_without_signature.strip_prefix(b"atoll:zlib/v1\0") {
+            Some(bytes) if version.0 == 4 => <[u8; 4]>::try_from(bytes)
+                .ok()
+                .map(u32::from_be_bytes)
+                .filter(|&value| value <= 8_388_608),
+            _ => None,
+        };
+        return Ok((profile, socket_addr, threshold));
     }
     Err(VelocityError::NoData)
 }

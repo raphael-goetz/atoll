@@ -107,7 +107,9 @@ impl Seats {
             let _ = pending.wait_for(|count| *count == 0).await;
         }
     }
+}
 
+impl Proxy {
     pub(super) async fn reserve(
         &self,
         id: RequestId,
@@ -117,33 +119,38 @@ impl Seats {
         policy: Arc<CompiledPolicy>,
         reclaim: bool,
     ) -> Result<Seat, SeatError> {
-        let seats = self.clone();
+        let seats = self.seats.clone();
+        let budget = self
+            .packs
+            .as_ref()
+            .filter(|_| backend.release.is_some())
+            .map_or(std::time::Duration::ZERO, |packs| packs.timeout);
         let route = route.clone();
         let replica = backend.candidate();
         let includes_local = backend.includes_local;
-        self.run(move |authority| {
-            let claim = authority.reserve_routed(
-                id,
-                member,
-                &route,
-                Candidate {
-                    replica: &replica,
-                    includes_local,
-                    policy,
-                    reclaim,
-                },
-            )?;
-            Ok(Seat {
-                seats,
-                claim,
-                end: End::Release,
+        self.seats
+            .run(move |authority| {
+                let claim = authority.reserve_routed_with_packs(
+                    id,
+                    member,
+                    &route,
+                    Candidate {
+                        replica: &replica,
+                        includes_local,
+                        policy,
+                        reclaim,
+                    },
+                    budget,
+                )?;
+                Ok(Seat {
+                    seats,
+                    claim,
+                    end: End::Release,
+                })
             })
-        })
-        .await
+            .await
     }
-}
 
-impl Proxy {
     /// Share a control-plane admission authority across listeners. The default
     /// standalone authority serves a single listener with a static directory.
     #[must_use]
@@ -174,6 +181,12 @@ pub(super) struct Seat {
 }
 
 impl Seat {
+    /// A confirmed occupant no longer has an arrival deadline. Directory
+    /// changes may trigger a live pack replacement much later in play.
+    pub(super) fn expired(&self) -> bool {
+        !matches!(self.end, End::EdgeLost) && Timestamp::now() >= self.claim.expires_at
+    }
+
     pub(super) async fn redeem(&self) -> Result<(), ProxyError> {
         let claim = self.claim.clone();
         self.seats

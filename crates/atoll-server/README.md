@@ -125,6 +125,24 @@ in online mode for public use. See [the proxy guide](../atoll-proxy/README.md),
 [the engine adapter](../atoll-pumpkin/src/lib.rs) and
 [Velocity verification](../../vendor/pumpkin/crates/pumpkin-core/src/net/proxy/velocity.rs).
 
+### Pack-dependent content
+
+The [proxy](../atoll-proxy/README.md) coordinates the player's stack. It sends
+the current gate to the backend before acknowledging Finish, then updates it
+during play. The [engine adapter](../atoll-pumpkin/src/packs.rs) installs the
+private channel only for forwarded connections. Use only proxies that reserve
+`atoll:pack_gate` and reject client writes to that channel on both packet
+tables. No client extension is needed.
+
+Keep one [`ViewerPacks`](src/packs.rs) per viewer and call `refresh` at the
+rendering boundary with the release of the local registry. Rebuild the viewer's
+representations when it returns true. A hold, disconnect or release mismatch
+withdraws pack-dependent content. An unavailable optional base uses the
+configured vanilla item material and label. Read `visible()` for layer-specific
+decisions. Use `RunningEngine::pack_gate` outside the ticker to inspect the
+latest proxy state. A player's gate cannot establish that the server has
+installed or verified a template's required pack artifacts.
+
 ### Sanctions on managed sessions
 
 For network sanctions, require forwarding and admit traffic only from

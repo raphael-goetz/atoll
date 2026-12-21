@@ -20,6 +20,7 @@ fn payload(
     profile: &Profile,
     ip: IpAddr,
     secret: &[u8],
+    compression: Option<u32>,
 ) -> Result<Vec<u8>, ProxyError> {
     let version = if maximum >= 4 { 4 } else { 1 };
     let mut bytes = vec![0; 32];
@@ -37,6 +38,14 @@ fn payload(
         }
     }
 
+    // P029 is opt-in. The ordinary v1 and v4 layouts remain byte-identical.
+    if version == 4
+        && let Some(threshold) = compression
+    {
+        bytes.extend_from_slice(b"atoll:zlib/v1\0");
+        bytes.extend_from_slice(&threshold.to_be_bytes());
+    }
+
     // Velocity signs the profile payload. The enclosing plugin response
     // echoes the unique query ID, which Pumpkin consumes once on this socket.
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|_| ProxyError::Backend)?;
@@ -50,11 +59,12 @@ pub(crate) fn answer(
     profile: &Profile,
     ip: IpAddr,
     secret: &[u8],
+    compression: Option<u32>,
 ) -> Result<Vec<u8>, ProxyError> {
     let (id, version) = edge::forwarding_query(query)?;
     Ok(edge::plugin_response(
         id,
-        Some(payload(version, profile, ip, secret)?),
+        Some(payload(version, profile, ip, secret, compression)?),
     )?)
 }
 
@@ -76,12 +86,22 @@ mod tests {
         });
         let secret: [u8; 32] = rand::random();
         for (maximum, expected) in [(1, 1), (2, 1), (3, 1), (4, 4), (5, 4)] {
-            let bytes = payload(maximum, &profile, ip, &secret)?;
+            let bytes = payload(maximum, &profile, ip, &secret, None)?;
             let (signature, body) = bytes.split_at(32);
             let mut mac = Hmac::<Sha256>::new_from_slice(&secret)?;
             mac.update(body);
             mac.verify_slice(signature)?;
             assert_eq!(body[0], expected);
+            let requested = payload(maximum, &profile, ip, &secret, Some(256))?;
+            if expected == 4 {
+                assert!(requested[32..].starts_with(body));
+                assert!(requested.ends_with(b"atoll:zlib/v1\0\x00\x00\x01\x00"));
+                let mut check = Hmac::<Sha256>::new_from_slice(&secret)?;
+                check.update(&requested[32..]);
+                check.verify_slice(&requested[..32])?;
+            } else {
+                assert_eq!(requested, bytes);
+            }
             assert!(body.ends_with(b"\x01\x08textures\x04skin\x01\x06signed"));
         }
         Ok(())

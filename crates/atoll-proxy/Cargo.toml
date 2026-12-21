@@ -9,12 +9,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-control.workspace = true
 atoll-moderation.workspace = true
 atoll-observe.workspace = true
 atoll-routing.workspace = true
 atoll-ops.workspace = true
+atoll-pack.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 atoll-wire.workspace = true
@@ -36,7 +38,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -40,13 +40,22 @@ impl PendingConnection {
                 }
             }
         } else if proxy_config.velocity.enabled {
-            match velocity::receive_velocity_plugin_response(
+            match velocity::receive_with_compression(
                 self.address.port(),
                 &proxy_config.velocity,
                 plugin_response,
                 &mut self.velocity_message_id,
             ) {
-                Ok((profile, new_address)) => {
+                Ok((profile, new_address, threshold)) => {
+                    let compression = &server.advanced_config.networking.java.compression;
+                    if let Some(threshold) = threshold
+                        && compression.enabled
+                        && self.version.load() == CURRENT_MC_VERSION
+                    {
+                        let mut info = compression.info.clone();
+                        info.threshold = threshold;
+                        self.requested_compression = Some(info);
+                    }
                     self.gameprofile = Some(profile.clone());
                     self.address = new_address;
                     if !Self::evict_previous_session(server, &profile).await {

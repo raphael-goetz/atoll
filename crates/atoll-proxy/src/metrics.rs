@@ -19,6 +19,7 @@ pub(crate) struct Metrics {
     pub(crate) backend: Traffic,
     pub(crate) connections: Counter,
     pub(crate) logins: Counter,
+    pub(crate) compressed_backends: Counter,
     pub(crate) switches: Counter,
     pub(crate) switch_failures: Counter,
     pub(crate) fallbacks: Counter,
@@ -81,6 +82,7 @@ impl Metrics {
             },
             connections: registry.counter("atoll_proxy_connections_total")?,
             logins: registry.counter("atoll_proxy_logins_total")?,
+            compressed_backends: registry.counter("atoll_proxy_compressed_backend_logins_total")?,
             latency: registry.histogram("atoll_proxy_login_seconds", LATENCY_BUCKETS_SECONDS)?,
             version: registry.counter("atoll_proxy_failures_version_total")?,
             auth: registry.counter("atoll_proxy_failures_auth_total")?,
@@ -107,6 +109,7 @@ impl Metrics {
             ProxyError::Version => (&self.version, "version"),
             ProxyError::Auth(_) => (&self.auth, "auth"),
             ProxyError::Backend | ProxyError::Full => (&self.unavailable, "backend"),
+            ProxyError::PackUnavailable | ProxyError::PackHeld => (&self.unavailable, "packs"),
             ProxyError::Timeout => (&self.timeout, "timeout"),
             ProxyError::Limit => (&self.overload, "limit"),
             ProxyError::Refused(_) | ProxyError::Restricted(_) | ProxyError::Denied => {

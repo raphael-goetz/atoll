@@ -20,6 +20,7 @@ use atoll_moderation::{
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
 use atoll_proxy::{
     Backend, Profile, Proxy, ProxyError, StaticDirectory, SwitchError, SwitchHandle,
+    packs::{Change, PackConfig},
     sanctions::{EdgeConfig, EdgeStatus, authority},
 };
 use atoll_pumpkin::RunningEngine;
@@ -240,6 +241,15 @@ struct Gateway {
 
 impl Gateway {
     async fn start(config: EdgeConfig, key: &str, routes: Vec<Backend>) -> Result<Self> {
+        Self::start_with_packs(config, key, routes, None).await
+    }
+
+    async fn start_with_packs(
+        config: EdgeConfig,
+        key: &str,
+        routes: Vec<Backend>,
+        packs: Option<PackConfig>,
+    ) -> Result<Self> {
         let mut settings = offline();
         settings.switch_staff.push(Profile::offline("Visitor").id);
         let listener = TcpListener::bind(settings.listen).await?;
@@ -254,6 +264,10 @@ impl Gateway {
         .await?
         .with_sanctions(config)
         .await?;
+        let proxy = match packs {
+            Some(packs) => proxy.with_packs(packs)?,
+            None => proxy,
+        };
         let progress = proxy.sanctions().ok_or("missing edge status")?;
         let switches = proxy.switches();
         let metrics = proxy.metrics();
@@ -360,6 +374,51 @@ async fn disconnected(bot: &mut Bot, expected: &str) -> Result {
     )
     .await?;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sanction_admission_precedes_resource_pack_offers() -> Result {
+    use atoll_pack::{host::PackHost, offer::Action};
+
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let store = Store::open(dir.path().join("packs"))?;
+        let mut lobby = route("lobby", server);
+        lobby.release = Some(super::packs::publish_base(&store, true)?.to_string());
+        let mut packs = PackConfig::new(PackHost::new(store), "test", Default::default());
+        let offers = Arc::new(AtomicU64::new(0));
+        let observed = offers.clone();
+        packs.observe = Some(Arc::new(move |event| {
+            if matches!(event.change, Change::Action(Action::Push(_))) {
+                observed.fetch_add(1, SeqCst);
+            }
+        }));
+        let edge = Gateway::start_with_packs(config, &key, vec![lobby], Some(packs)).await?;
+        let mut options = BotOptions::named("Visitor");
+        options.pack_responses = vec![vec![atoll_wire::packs::Status::Loaded]];
+        let mut bot = Bot::connect(edge.addr, options).await?;
+        bot.wait_for(
+            |e| matches!(e, BotEvent::PackPush { in_play: false, pack } if pack.required),
+            WAIT,
+        )
+        .await?;
+        assert_eq!(offers.load(SeqCst), 1);
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        control
+            .issue(decision(player, 0, SanctionKind::Ban, "Access suspended"))
+            .await?;
+        disconnected(&mut bot, "Access suspended").await?;
+        edge.departed(&bot, server).await?;
+        edge.rejected("Visitor", "Access suspended").await;
+        edge.transfer_rejected("Visitor", "Access suspended")
+            .await?;
+        assert_eq!(offers.load(SeqCst), 1);
+        assert!(server.online_players().is_empty());
+        edge.stop().await;
+        control.stop().await
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

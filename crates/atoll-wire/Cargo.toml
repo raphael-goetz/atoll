@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 aes.workspace = true
+atoll-types.workspace = true
 cfb8.workspace = true
 data-encoding.workspace = true
 flate2.workspace = true

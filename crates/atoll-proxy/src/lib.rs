@@ -12,6 +12,7 @@ mod control;
 mod directory;
 mod forwarding;
 mod metrics;
+pub mod packs;
 mod placement;
 mod routing;
 pub mod sanctions;
@@ -82,6 +83,12 @@ pub enum ProxyError {
     /// No eligible backend, or it failed the forwarding exchange.
     #[error("backend unavailable")]
     Backend,
+    /// A configured release could not be offered safely.
+    #[error("pack release unavailable")]
+    PackUnavailable,
+    /// A live required pack failed and the viewer must leave the world.
+    #[error("pack replacement failed")]
+    PackHeld,
     /// Eligible destinations lack seats for the requested party.
     #[error("destination full")]
     Full,
@@ -136,13 +143,15 @@ pub struct Proxy {
     routing_context: Option<Arc<RoutingContext>>,
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
+    packs: Option<Arc<packs::PackConfig>>,
     sanctions: Option<sanctions::Edge>,
     rsa: Option<RsaKeys>,
     metrics: Metrics,
     online: AtomicU32,
     switches: SwitchHandle,
-    waiting: Mutex<Vec<Uuid>>,
+    waiting: Mutex<waiting::Occupants>,
     seats: Seats,
+    chunks: atoll_wire::ChunkCache,
 }
 
 struct Online<'a>(&'a AtomicU32);
@@ -178,6 +187,7 @@ impl Proxy {
             routing_context: None,
             verifier,
             policy: None,
+            packs: None,
             sanctions: None,
             rsa,
             metrics,
@@ -185,6 +195,7 @@ impl Proxy {
             switches: SwitchHandle::default(),
             waiting: Mutex::default(),
             seats,
+            chunks: atoll_wire::ChunkCache::default(),
         })
     }
 
@@ -268,12 +279,21 @@ impl Proxy {
         let started = Instant::now();
         let client = Link::new(socket, Side::Client, &self.metrics.client)?;
         let limit = Duration::from_millis(self.config.login_timeout_ms);
-        let Some(session) = timeout(limit, self.login(client, ip))
+        let Some(configure) = timeout(limit, self.login(client, ip))
             .await
             .map_err(|_| ProxyError::Timeout)??
         else {
             return Ok(());
         };
+        // Only authenticated, admitted clients can spend the additional
+        // application budget. Preserve the single deadline on vanilla networks.
+        let extra = self
+            .packs
+            .as_ref()
+            .map_or(Duration::ZERO, |packs| packs.timeout);
+        let session = tokio::time::timeout_at(started + limit + extra, configure)
+            .await
+            .map_err(|_| ProxyError::Timeout)??;
         self.online.fetch_add(1, Relaxed);
         let _online = Online(&self.online);
         self.metrics.joined(started.elapsed());
@@ -289,7 +309,7 @@ impl Proxy {
         &'a self,
         mut client: Link,
         ip: IpAddr,
-    ) -> Result<Option<Session<'a>>, ProxyError> {
+    ) -> Result<Option<impl Future<Output = Result<Session<'a>, ProxyError>>>, ProxyError> {
         let (intent, host) = edge::handshake_with_host(&client.receive().await?)?;
         match intent {
             Intent::Status => {
@@ -376,12 +396,18 @@ impl Proxy {
                     client.send(edge::set_compression(threshold)?).await?;
                 }
                 client.send(success).await?;
-                client.acknowledge(usize::try_from(threshold).ok()).await
+                client.acknowledge(usize::try_from(threshold).ok(), None).await
             } => result?,
         };
-        Ok(Some(
-            Session::start(self, client, profile, ip, registration, target, host).await?,
-        ))
+        Ok(Some(Session::start(
+            self,
+            client,
+            profile,
+            ip,
+            registration,
+            target,
+            host,
+        )))
     }
 
     async fn authenticate(&self, client: &mut Link) -> Result<Profile, ProxyError> {

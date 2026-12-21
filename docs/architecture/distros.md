@@ -456,6 +456,61 @@ observations exclude online authentication, real client rendering and
 sustained gameplay. The longer optimized Linux workload and tick targets
 belong to [step 30](../requirements/runtime.md#measurements-and-provisional-budgets).
 
+## Step 34 proxy lobby joins
+
+Run the [ordinary lobby](../../crates/atoll-testkit/tests/proxy/lobby_burst.rs)
+and [cached pack](../../crates/atoll-testkit/tests/proxy/pack_benchmark.rs)
+probes serially.
+
+```sh
+cargo test -p atoll-testkit --test proxy lobby_ -- --ignored --nocapture --test-threads=1
+```
+
+Each trial starts a fresh forwarded lobby and proxy on loopback with offline
+authentication, a 256-byte compression threshold and four Tokio workers.
+The bots share the test process. One 50-bot burst warms the shared chunk
+cache. Eight more bursts start 50 connections together each time. Latency
+runs from the TCP connect attempt through the first chunk-batch finish.
+The probe checks each player's presence in the destination and checks chunk
+cache hits before accepting a burst. It prints nearest-rank percentiles over
+the 400 timed joins. Compare the median of each percentile across five trials.
+
+The cached case uses a published required base and an immediate successful
+application report. Each bot's offer must match the published URL and SHA-1
+and its UUID must match the lobby's active gate. This measures proxy and
+server work. It excludes user confirmation, ZIP transfer and client rendering.
+The [delivery tests](../../crates/atoll-testkit/tests/proxy/packs.rs) check
+the actual ZIP over HTTP separately.
+
+For a pre-delivery baseline, copy just `lobby_burst.rs` to the same test
+directory in a source snapshot of the comparison revision and include it
+from `crates/atoll-testkit/tests/proxy.rs` with
+`#[path = "proxy/lobby_burst.rs"] mod lobby_burst;`. Use the same command,
+which then selects only the ordinary lobby.
+
+### Measurements against main after step 51
+
+The control used main at `4310087` with the ordinary probe added. Each
+control trial ran in its own test process. The branch ran five fresh lobbies
+per setting in one process. The first branch pass included the other proxy
+tests, serialized on one test thread. These are medians of the five trial
+percentiles, in milliseconds. The last column gives the range of trial p50s.
+
+| Probe | p50 | p95 | p99 | p50 range |
+|---|---:|---:|---:|---:|
+| Main, ordinary | 130.0 | 171.4 | 186.0 | 126.7–157.0 |
+| Branch, ordinary, with proxy suite | 172.7 | 365.5 | 397.7 | 152.9–292.8 |
+| Branch, cached, with proxy suite | 143.9 | 207.0 | 226.1 | 136.7–177.8 |
+| Branch, ordinary, isolated probes | 316.6 | 490.1 | 511.4 | 304.5–401.1 |
+| Branch, cached, isolated probes | 317.4 | 474.8 | 499.6 | 300.2–350.3 |
+
+All 10,000 timed joins reached the lobby. In the isolated run, the cached
+offer added 0.73 ms to the median and p95 was 15.38 ms lower. The same
+branch's ordinary median changed by 144 ms between runs. Both runs were
+slower than the earlier main control. The separate time windows and process
+lifetimes leave the cause unresolved. A regression-free comparison with
+main still needs alternating trials on a machine with stable load.
+
 ## Step 23 idle measurements
 
 The [testkit-backed probe](../../crates/atoll-server/tests/distros.rs) launches

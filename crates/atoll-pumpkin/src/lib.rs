@@ -10,6 +10,7 @@ mod distro;
 mod instance;
 mod lighting;
 mod lobby;
+mod packs;
 mod settings;
 mod storage;
 mod tick;
@@ -44,6 +45,7 @@ pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
+pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
@@ -189,6 +191,9 @@ impl Engine {
         let arena = config.arena.map(|arena| {
             arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"))
         });
+        if trusted_proxies.is_some() {
+            packs::install(&server)?;
+        }
         let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
             .await
             .map_err(setup_error)?;

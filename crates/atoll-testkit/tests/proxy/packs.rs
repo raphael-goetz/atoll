@@ -1,0 +1,870 @@
+//! Published artifacts through the real Java proxy, including the private
+//! per-connection gate on the far side of the forwarding link.
+
+use std::{collections::BTreeMap, sync::Mutex};
+
+use atoll_content::ContentSet;
+use atoll_pack::{
+    compiler::{CompileOptions, LayerAssets, OptionalLayer, Overlay, Target, compile},
+    host::{PackHost, PublicBaseUrl},
+    offer::{Action, Phase, Response},
+};
+use atoll_proxy::packs::{Change, PackConfig, PackEvent};
+use atoll_store::{Storage, Store};
+use atoll_types::{PlayerId, ReleaseId};
+use atoll_wire::{
+    pack_gate::Snapshot as Gate,
+    packs::{Push, Status},
+};
+
+use super::*;
+
+const TARGET: Target = Target::Java26_4_1;
+const PROMPT: &str = "Load the island resources?";
+
+pub(super) fn publish_base(store: &Store, required: bool) -> Result<ReleaseId> {
+    publish(store, required, "plain", None)
+}
+
+// A language entry changes the base ZIP. A vanilla sound alias changes
+// only the optional audio ZIP, with no synthetic hashes or hand-built manifest.
+fn publish(store: &Store, required: bool, label: &str, audio: Option<&str>) -> Result<ReleaseId> {
+    let release = ReleaseId::generate();
+    let mut files = BTreeMap::from([(
+        "assets/test/lang/en_us.json".into(),
+        serde_json::to_vec(&serde_json::json!({"test.label": label}))?,
+    )]);
+    let mut layers = Vec::new();
+    if let Some(name) = audio {
+        files.insert(
+            "assets/test/sounds.json".into(),
+            serde_json::to_vec(&serde_json::json!({
+                "bell": {"sounds":[{"name":name, "type":"event"}]}
+            }))?,
+        );
+        layers.push(OptionalLayer {
+            name: "audio".into(),
+            dependencies: vec!["base".into()],
+            assets: LayerAssets::Audio,
+        });
+    }
+    let build = compile(
+        &ContentSet::default(),
+        store.blobs(),
+        CompileOptions {
+            overlays: &[Overlay {
+                files,
+                ..Overlay::default()
+            }],
+            required,
+            layers: &layers,
+            ..CompileOptions::new(TARGET)
+        },
+    )?;
+    let host = PackHost::new(store.clone());
+    host.stage("test", release, &build)?;
+    host.publish("test", release, TARGET)?;
+    Ok(release)
+}
+
+fn backend(name: &str, server: &RunningEngine, release: ReleaseId) -> Backend {
+    Backend {
+        release: Some(release.to_string()),
+        ..Backend::ready(name, 1, server.local_addr(), 20)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<PackEvent>>>);
+
+impl Events {
+    fn all(&self) -> Vec<PackEvent> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn activations(&self, player: Uuid, release: ReleaseId) -> usize {
+        self.all()
+            .iter()
+            .filter(|e| e.player == player && e.change == Change::Action(Action::Activate(release)))
+            .count()
+    }
+}
+
+async fn serve(
+    key: String,
+    store: &Store,
+    routes: Vec<Backend>,
+    base: PublicBaseUrl,
+    deadline: Duration,
+) -> Result<(Edge, DirectoryPublisher, Events)> {
+    serve_with(key, store, routes, base, deadline, |proxy, _| proxy).await
+}
+
+async fn serve_with(
+    key: String,
+    store: &Store,
+    routes: Vec<Backend>,
+    base: PublicBaseUrl,
+    deadline: Duration,
+    configure: impl FnOnce(Proxy, &mut PackConfig) -> Proxy,
+) -> Result<(Edge, DirectoryPublisher, Events)> {
+    let (publisher, directory) = DirectoryPublisher::new(Snapshot::new(1, routes)?);
+    let events = Events::default();
+    let history = events.clone();
+    let mut packs = PackConfig::new(PackHost::new(store.clone()), "test", base);
+    packs.timeout = deadline;
+    packs.prompt = Some(PROMPT.into());
+    packs.observe = Some(Arc::new(move |event| {
+        history
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event);
+    }));
+    let config = ProxyConfig {
+        compression_threshold: 1,
+        ..offline()
+    };
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        key,
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?;
+    let proxy = configure(proxy, &mut packs).with_packs(packs)?;
+    Ok((launch(listener, proxy)?, publisher, events))
+}
+
+fn script(name: &str, pack_responses: Vec<Vec<Status>>) -> BotOptions {
+    BotOptions {
+        pack_responses,
+        ..BotOptions::named(name)
+    }
+}
+
+async fn push(bot: &mut Bot, play: bool) -> Result<Arc<Push>> {
+    let event = bot
+        .wait_for(|event| matches!(event, BotEvent::PackPush { .. }), WAIT)
+        .await?;
+    let BotEvent::PackPush { pack, in_play } = event else {
+        return Err("missing push".into());
+    };
+    assert_eq!(in_play, play);
+    assert_eq!(pack.prompt.as_deref(), Some(PROMPT));
+    Ok(pack)
+}
+
+async fn pop(bot: &mut Bot, play: bool, id: Uuid) -> Result {
+    let event = bot
+        .wait_for(
+            |event| matches!(event, BotEvent::PackPop { .. } | BotEvent::PackPush { .. }),
+            WAIT,
+        )
+        .await?;
+    assert_eq!(
+        event,
+        BotEvent::PackPop {
+            in_play: play,
+            uuid: Some(id)
+        }
+    );
+    Ok(())
+}
+
+async fn gate(
+    server: &RunningEngine,
+    bot: &Bot,
+    check: impl Fn(&Gate) -> bool,
+) -> Result<Arc<Gate>> {
+    Ok(timeout(WAIT, async {
+        loop {
+            if let Some(snapshot) = server.pack_gate(PlayerId(bot.uuid()))
+                && check(&snapshot)
+            {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configuration_confirms_the_hosted_zip_once_per_connection() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, true)?;
+        let host = PackHost::new(store.clone());
+        let published = host.get("test", release, TARGET)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base: PublicBaseUrl = format!("http://{}", listener.local_addr()?).parse()?;
+        let router = atoll_api::packs::router(host, Default::default());
+        let downloads = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
+        let (edge, _directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            base.clone(),
+            WAIT,
+        )
+        .await?;
+        let options = script(
+            "Viewer",
+            vec![vec![
+                Status::Accepted,
+                Status::Downloaded,
+                Status::Accepted,
+                Status::Loaded,
+                Status::Loaded,
+            ]],
+        );
+        let mut bot = Bot::connect(edge.addr, options.clone()).await?;
+        let offer = push(&mut bot, false).await?;
+        let layer = &published.packs[0];
+        assert!(offer.required && !offer.uuid.is_nil());
+        assert_eq!(offer.sha1, layer.sha1);
+        assert_eq!(offer.url, base.pack_url(layer.pack.blake3));
+        let zip = reqwest::get(&offer.url)
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        assert_eq!(atoll_store::BlobId::digest(&zip), layer.pack.blake3);
+        let first = gate(server, &bot, |g| g.base_usable(release)).await?;
+        assert_eq!(first.layers[0].uuid, offer.uuid);
+        let reports = events.all();
+        let applied = reports
+            .iter()
+            .position(|e| e.change == Change::Response(offer.uuid, Response::Loaded))
+            .ok_or("no load")?;
+        assert!(
+            reports[..applied]
+                .iter()
+                .all(|e| !matches!(e.change, Change::Action(Action::Activate(_))))
+        );
+        assert!(
+            reports
+                .iter()
+                .all(|e| e.offer.session == first.session && e.offer.phase == Phase::Configuration)
+        );
+        assert_eq!(events.activations(bot.uuid(), release), 1);
+        bot.disconnect().await?;
+        timeout(WAIT, async {
+            while !server.online_players().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let mut rejoined = Bot::connect(edge.addr, options).await?;
+        let other = push(&mut rejoined, false).await?;
+        assert_ne!(other.uuid, offer.uuid);
+        let current = gate(server, &rejoined, |g| g.ready).await?;
+        assert_ne!(first.session, current.session);
+        assert_eq!(events.activations(rejoined.uuid(), release), 2);
+        rejoined.disconnect().await?;
+        downloads.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pack_application_outlasts_normal_hold_and_decline_frees_the_last_seat() -> Result {
+    use atoll_control::admission::Authority;
+    use atoll_routing::seats::Limits;
+    use atoll_types::Timestamp;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, true)?;
+        let start = Timestamp::now();
+        let clock = Arc::new(AtomicU64::new(0));
+        let offset = clock.clone();
+        let authority = Authority::local(
+            Limits {
+                connections: 1,
+                hold_seconds: 1,
+                reconnect_seconds: 0,
+                ..Limits::default()
+            },
+            move || {
+                start
+                    .checked_add(Duration::from_secs(offset.load(Ordering::SeqCst)))
+                    .unwrap_or(start)
+            },
+        );
+        let (edge, _directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            Default::default(),
+            WAIT,
+            |proxy, packs| {
+                let history = packs.observe.take();
+                // Advance the authority past ordinary expiry between the
+                // authenticated client's acceptance and its final report.
+                packs.observe = Some(Arc::new(move |event| {
+                    if matches!(event.change, Change::Response(_, Response::Accepted)) {
+                        clock.fetch_add(2, Ordering::SeqCst);
+                    }
+                    if let Some(record) = &history {
+                        record(event);
+                    }
+                }));
+                proxy.with_authority(authority.clone())
+            },
+        )
+        .await?;
+        let rejected = script("Decline", vec![vec![Status::Accepted, Status::Declined]]);
+        assert!(matches!(
+            Bot::connect(edge.addr, rejected).await,
+            Err(BotError::Disconnected(_))
+        ));
+        timeout(WAIT, async {
+            while !authority.inspect()?.reservations.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            Result::Ok(())
+        })
+        .await??;
+        let options = script(
+            "Applied",
+            vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]],
+        );
+        let bot = Bot::connect(edge.addr, options).await?;
+        gate(server, &bot, |g| g.base_usable(release)).await?;
+        timeout(WAIT, async {
+            while authority.inspect()?.occupied != 1 {
+                tokio::task::yield_now().await;
+            }
+            Result::Ok(())
+        })
+        .await??;
+        let view = authority.inspect()?;
+        assert_eq!(
+            (view.held, view.occupied, view.reservations.len()),
+            (0, 1, 1)
+        );
+        assert!(view.reservations[0].age_seconds >= 2);
+        assert_eq!(events.activations(bot.uuid(), release), 1);
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn required_failures_and_silence_never_reach_the_world() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, true)?;
+        let (edge, _directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            Default::default(),
+            Duration::from_millis(450),
+        )
+        .await?;
+        for (index, (scripted, terminal)) in [
+            (vec![Status::Declined], Response::Declined),
+            (vec![Status::InvalidUrl], Response::InvalidUrl),
+            (vec![Status::FailedDownload], Response::FailedDownload),
+            (vec![Status::FailedReload], Response::FailedReload),
+            (vec![Status::Discarded], Response::Discarded),
+            (vec![Status::Unknown(79)], Response::Unknown(79)),
+            (
+                vec![Status::Accepted, Status::Downloaded],
+                Response::Timeout,
+            ),
+            (vec![], Response::Timeout),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("Failed{index}");
+            let id = Profile::offline(&name).id;
+            let result = Bot::connect(edge.addr, script(&name, vec![scripted])).await;
+            let Err(BotError::Disconnected(reason)) = result else {
+                return Err("required failure must send a configuration disconnect".into());
+            };
+            let packet = atoll_wire::packs::disconnect(terminal == Response::Declined, false)?;
+            assert_eq!(
+                atoll_wire::decode_config(&packet)?,
+                atoll_wire::ConfigPacket::Disconnect(reason)
+            );
+            assert!(server.online_players().is_empty());
+            assert_eq!(events.activations(id, release), 0);
+            let reports = events.all();
+            assert!(reports.iter().any(|e| e.player == id
+                && matches!(e.change, Change::Response(_, value) if value == terminal)));
+            assert!(
+                reports
+                    .iter()
+                    .any(|e| e.player == id && matches!(e.change, Change::Action(Action::Pop(_))))
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switches_preserve_the_base_and_replace_only_the_changed_suffix() -> Result {
+    forwarded(async |first, key| {
+        let root = tempfile::tempdir()?;
+        let second = forwarded_engine(
+            &root.path().join("second"),
+            &key,
+            Ipv4Addr::LOCALHOST.into(),
+        )
+        .await?;
+        let store = Store::open(root.path().join("catalog"))?;
+        let a = publish(&store, true, "same", Some("minecraft:entity.cat.purr"))?;
+        let b = publish(&store, true, "same", Some("minecraft:entity.cat.hiss"))?;
+        let common = backend("second", &second, a);
+        let (edge, mut directory, events) = serve(
+            key,
+            &store,
+            vec![backend("first", first, a), common.clone()],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let options = script(
+            "Switcher",
+            vec![
+                vec![Status::Loaded],
+                vec![Status::Loaded],
+                vec![Status::Declined],
+            ],
+        );
+        let mut bot = Bot::connect(edge.addr, options).await?;
+        let base = push(&mut bot, false).await?;
+        let audio = push(&mut bot, false).await?;
+        assert!(base.required && !audio.required);
+        let initial = gate(first, &bot, |g| g.usable(a, "audio")).await?;
+        timeout(WAIT, edge.switches.switch(bot.uuid(), "second")).await??;
+        switched(&mut bot, &second).await?;
+        let reused = gate(&second, &bot, |g| g.usable(a, "audio")).await?;
+        assert_eq!(initial, reused);
+        assert_eq!(events.activations(bot.uuid(), a), 1);
+        assert_eq!(
+            events
+                .all()
+                .iter()
+                .filter(|e| matches!(e.change, Change::Action(Action::Push(_))))
+                .count(),
+            2
+        );
+
+        directory.replace(Snapshot::new(2, vec![backend("first", first, b), common])?)?;
+        timeout(WAIT, edge.switches.switch(bot.uuid(), "first")).await??;
+        pop(&mut bot, false, audio.uuid).await?;
+        let replacement = push(&mut bot, false).await?;
+        assert!(!replacement.required);
+        assert_ne!(audio.uuid, replacement.uuid);
+        assert_ne!(audio.sha1, replacement.sha1);
+        switched(&mut bot, first).await?;
+        let changed = gate(first, &bot, |g| g.base_usable(b)).await?;
+        assert_eq!(changed.layers[0].uuid, base.uuid);
+        assert!(!changed.usable(b, "audio"));
+        assert!(
+            events
+                .all()
+                .iter()
+                .any(|e| e.change == Change::Action(Action::Fallback(replacement.uuid)))
+        );
+        assert_eq!(events.activations(bot.uuid(), b), 1);
+        bot.disconnect().await?;
+        second.shutdown().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_required_replacement_blocks_switch_completion_until_loaded() -> Result {
+    forwarded(async |first, key| {
+        let root = tempfile::tempdir()?;
+        let second = forwarded_engine(
+            &root.path().join("second"),
+            &key,
+            Ipv4Addr::LOCALHOST.into(),
+        ).await?;
+        let store = Store::open(root.path().join("catalog"))?;
+        let a = publish_base(&store, true)?;
+        let b = publish(&store, true, "second", None)?;
+        let (edge, _directory, events) = serve(
+            key,
+            &store,
+            vec![backend("first", first, a), backend("second", &second, b)],
+            Default::default(),
+            Duration::from_secs(1),
+        ).await?;
+        let mut bot = Bot::connect(
+            edge.addr,
+            script("Pending", vec![vec![Status::Loaded], vec![Status::Accepted, Status::Downloaded]]),
+        ).await?;
+        let initial = push(&mut bot, false).await?;
+        gate(first, &bot, |g| g.base_usable(a)).await?;
+        let request = edge.switches.switch(bot.uuid(), "second");
+        tokio::pin!(request);
+        let next = tokio::select! {
+            done = &mut request => return Err(format!("switch ended before offer: {done:?}").into()),
+            pack = async {
+                pop(&mut bot, false, initial.uuid).await?;
+                push(&mut bot, false).await
+            } => pack?,
+        };
+        assert!(next.required && next.sha1 != initial.sha1);
+        assert!(second.online_players().is_empty());
+        assert_eq!(timeout(WAIT, request).await?, Err(atoll_proxy::SwitchError::Unavailable));
+        assert!(second.online_players().is_empty());
+        assert_eq!(events.activations(bot.uuid(), b), 0);
+        assert!(events.all().iter().any(|e| {
+            e.offer.release == b && e.change == Change::Response(next.uuid, Response::Timeout)
+        }));
+        second.shutdown().await?;
+        Ok(())
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let a = publish_base(&store, true)?;
+        let b = publish(&store, true, "updated", None)?;
+        let view =
+            |revision, release| Snapshot::new(revision, vec![backend("lobby", server, release)]);
+        let authority = atoll_control::admission::Authority::standalone();
+        let (edge, mut directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, a)],
+            Default::default(),
+            WAIT,
+            |proxy, _| proxy.with_authority(authority.clone()),
+        )
+        .await?;
+        let mut fast = Bot::connect(edge.addr, script("Early", vec![vec![Status::Loaded]])).await?;
+        let old = push(&mut fast, false).await?;
+        let mut slow = Bot::connect(edge.addr, script("Late", vec![vec![Status::Loaded]])).await?;
+        let other = push(&mut slow, false).await?;
+        assert_ne!(old.uuid, other.uuid);
+        let before = gate(server, &fast, |g| g.base_usable(a)).await?;
+        directory.replace(view(2, b)?)?;
+        pop(&mut fast, true, old.uuid).await?;
+        let next = push(&mut fast, true).await?;
+        pop(&mut slow, true, other.uuid).await?;
+        let delayed = push(&mut slow, true).await?;
+        assert_ne!(next.uuid, delayed.uuid);
+        assert_ne!(next.sha1, old.sha1);
+        assert!(next.required);
+        let held = gate(server, &fast, |g| g.release == b && !g.ready).await?;
+        assert_eq!(held.active(), None);
+        assert!(!held.base_usable(a));
+        assert!(held.revision > before.revision);
+        for id in [old.uuid, delayed.uuid, Uuid::nil()] {
+            fast.respond_pack(id, Status::Loaded).await?;
+        }
+        fast.respond_pack(next.uuid, Status::Downloaded).await?;
+        fast.respond_pack(next.uuid, Status::Accepted).await?;
+        chat_echo(&mut fast, "ordered").await?;
+        assert_eq!(events.activations(fast.uuid(), b), 0);
+        fast.respond_pack(next.uuid, Status::Loaded).await?;
+        fast.respond_pack(next.uuid, Status::Loaded).await?;
+        let active = gate(server, &fast, |g| g.base_usable(b)).await?;
+        assert!(active.revision > held.revision);
+        assert_eq!(active.session, before.session);
+        assert_eq!(events.activations(fast.uuid(), b), 1);
+        let late = gate(server, &slow, |g| g.release == b).await?;
+        assert!(!late.ready && !late.base_usable(b));
+        slow.respond_pack(delayed.uuid, Status::FailedReload)
+            .await?;
+        pop(&mut slow, true, delayed.uuid).await?;
+        slow.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
+            .await?;
+        slow.wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Reconnect")),
+            WAIT,
+        )
+        .await?;
+        assert_eq!(events.activations(slow.uuid(), b), 0);
+        timeout(WAIT, async {
+            while server.online_players().len() != 1 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert!(server.pack_gate(PlayerId(slow.uuid())).is_none());
+        let seats = authority.inspect()?;
+        assert_eq!((seats.occupied, seats.held, seats.grants), (1, 0, 0));
+
+        // Reconfirm a historical release with fresh IDs, without repeating
+        // initialization. A late success from the replaced stack cannot help.
+        directory.replace(view(3, a)?)?;
+        pop(&mut fast, true, next.uuid).await?;
+        let rollback = push(&mut fast, true).await?;
+        assert_eq!(rollback.url, old.url);
+        assert_ne!(rollback.uuid, old.uuid);
+        fast.respond_pack(old.uuid, Status::Loaded).await?;
+        fast.respond_pack(rollback.uuid, Status::Loaded).await?;
+        gate(server, &fast, |g| g.base_usable(a)).await?;
+        assert_eq!(events.activations(fast.uuid(), a), 1);
+        assert_eq!(events.activations(fast.uuid(), b), 1);
+        assert!(
+            events.all().iter().any(|e| e.offer.release == a
+                && e.phase == Phase::Play
+                && e.change == Change::Resume)
+        );
+        slow.disconnect().await?;
+        fast.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn optional_replies_cross_finish_and_silence_reverts_to_vanilla() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, false)?;
+        let (edge, _directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            Default::default(),
+            Duration::from_secs(2),
+        )
+        .await?;
+        for (index, status) in [
+            Some(Status::Loaded),
+            Some(Status::Declined),
+            Some(Status::InvalidUrl),
+            Some(Status::FailedDownload),
+            Some(Status::FailedReload),
+            Some(Status::Discarded),
+            Some(Status::Unknown(79)),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut bot = Bot::connect(
+                edge.addr,
+                script(&format!("Optional{index}"), vec![vec![Status::Accepted]]),
+            )
+            .await?;
+            let base = push(&mut bot, false).await?;
+            assert!(!base.required);
+            let initial = gate(server, &bot, |g| g.ready).await?;
+            assert!(!initial.base_usable(release));
+            if let Some(status) = status {
+                bot.respond_pack(base.uuid, status).await?;
+            }
+            let change = if status == Some(Status::Loaded) {
+                Action::Refresh(base.uuid)
+            } else {
+                pop(&mut bot, true, base.uuid).await?;
+                Action::Fallback(base.uuid)
+            };
+            let current = gate(server, &bot, |g| g.revision > initial.revision).await?;
+            assert_eq!(current.base_usable(release), status == Some(Status::Loaded));
+            assert_eq!(events.activations(bot.uuid(), release), 1);
+            assert!(
+                events
+                    .all()
+                    .iter()
+                    .any(|e| e.offer.phase == Phase::Configuration
+                        && e.phase == Phase::Play
+                        && e.change == Change::Action(change))
+            );
+            bot.disconnect().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn superseding_a_pending_replacement_and_removing_the_pin_withdraws_stale_assets() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let a = publish_base(&store, true)?;
+        let b = publish(&store, true, "second", None)?;
+        let c = publish(&store, true, "third", None)?;
+        let view =
+            |revision, release| Snapshot::new(revision, vec![backend("lobby", server, release)]);
+        let (edge, mut directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, a)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let mut bot =
+            Bot::connect(edge.addr, script("Changed", vec![vec![Status::Loaded]])).await?;
+        let first = push(&mut bot, false).await?;
+        directory.replace(view(2, b)?)?;
+        pop(&mut bot, true, first.uuid).await?;
+        let pending = push(&mut bot, true).await?;
+        bot.respond_pack(pending.uuid, Status::Downloaded).await?;
+        directory.replace(view(3, c)?)?;
+        bot.respond_pack(pending.uuid, Status::Loaded).await?;
+        pop(&mut bot, true, pending.uuid).await?;
+        let next = push(&mut bot, true).await?;
+        chat_echo(&mut bot, "ordered").await?;
+        assert_eq!(events.activations(bot.uuid(), b), 0);
+        assert_eq!(events.activations(bot.uuid(), c), 0);
+        bot.respond_pack(next.uuid, Status::Loaded).await?;
+        gate(server, &bot, |g| g.base_usable(c)).await?;
+        assert_eq!(events.activations(bot.uuid(), c), 1);
+        let vanilla = Backend::ready("lobby", 1, server.local_addr(), 20);
+        directory.replace(Snapshot::new(4, vec![vanilla])?)?;
+        pop(&mut bot, true, next.uuid).await?;
+        gate(server, &bot, |g| g.active().is_none()).await?;
+        bot.respond_pack(next.uuid, Status::Loaded).await?;
+        chat_echo(&mut bot, "vanilla").await?;
+        assert_eq!(events.activations(bot.uuid(), c), 1);
+        assert_eq!(server.online_players().len(), 1);
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_pin_must_match_routing_and_be_published_before_an_offer() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let a = publish_base(&store, true)?;
+        let b = publish(&store, true, "updated", None)?;
+        let unavailable = ReleaseId::generate();
+        let pinned = Profile::offline("Pinned").id;
+        let (edge, mut directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, a)],
+            Default::default(),
+            WAIT,
+            |proxy, _| {
+                proxy.with_routing_context(move |id| atoll_routing::RouteRequest {
+                    release: (id == pinned).then(|| a.to_string()),
+                    ..Default::default()
+                })
+            },
+        )
+        .await?;
+        let options = |name| script(name, vec![vec![Status::Loaded], vec![Status::Loaded]]);
+        let mut restricted = Bot::connect(edge.addr, options("Pinned")).await?;
+        let mut free = Bot::connect(edge.addr, options("Free")).await?;
+        let first = push(&mut restricted, false).await?;
+        let original = push(&mut free, false).await?;
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, b)])?)?;
+        // The rejected pin never reaches the client. The proxy removes its
+        // previous stack during the safe reconfiguration into spectator limbo.
+        pop(&mut restricted, false, first.uuid).await?;
+        restricted
+            .wait_for(|e| matches!(e, BotEvent::Reconfigured { .. }), WAIT)
+            .await?;
+        assert!(
+            !events
+                .all()
+                .iter()
+                .any(|e| e.player == pinned && e.offer.release == b)
+        );
+        pop(&mut free, true, original.uuid).await?;
+        let second = push(&mut free, true).await?;
+        gate(server, &free, |g| g.base_usable(b)).await?;
+
+        directory.replace(Snapshot::new(
+            3,
+            vec![backend("lobby", server, unavailable)],
+        )?)?;
+        pop(&mut free, false, second.uuid).await?;
+        free.wait_for(|e| matches!(e, BotEvent::Reconfigured { .. }), WAIT)
+            .await?;
+        let result = Bot::connect(edge.addr, options("Missing")).await;
+        assert!(matches!(result, Err(BotError::Disconnected(_))));
+        assert!(!events.all().iter().any(|e| e.offer.release == unavailable));
+        free.disconnect().await?;
+        restricted.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_timeout_withdraws_all_layers_and_never_automatically_reoffers() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let old = publish(&store, true, "initial", Some("minecraft:entity.cat.purr"))?;
+        let new = publish(&store, true, "changed", None)?;
+        let (edge, mut directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, old)],
+            Default::default(),
+            Duration::from_millis(600),
+        )
+        .await?;
+        let mut bot = Bot::connect(
+            edge.addr,
+            script("Silent", vec![vec![Status::Loaded], vec![Status::Loaded]]),
+        )
+        .await?;
+        let base = push(&mut bot, false).await?;
+        let audio = push(&mut bot, false).await?;
+        gate(server, &bot, |g| g.usable(old, "audio")).await?;
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, new)])?)?;
+        pop(&mut bot, true, audio.uuid).await?;
+        pop(&mut bot, true, base.uuid).await?;
+        let pending = push(&mut bot, true).await?;
+        pop(&mut bot, true, pending.uuid).await?;
+        bot.wait_for(|e| matches!(e, BotEvent::Reconfigured { .. }), WAIT)
+            .await?;
+        // Cross the ordinary one-second placement retry without a new push.
+        assert!(matches!(
+            bot.wait_for(
+                |event| matches!(event, BotEvent::PackPush { .. }),
+                Duration::from_millis(1250)
+            )
+            .await,
+            Err(BotError::Timeout(_))
+        ));
+        assert!(server.online_players().is_empty());
+        assert_eq!(events.activations(bot.uuid(), new), 0);
+        assert!(
+            events
+                .all()
+                .iter()
+                .any(|event| event.change == Change::Response(pending.uuid, Response::Timeout))
+        );
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}

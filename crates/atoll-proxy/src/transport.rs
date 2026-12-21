@@ -1,7 +1,9 @@
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use atoll_observe::Counter;
-use atoll_wire::{FrameReader, FrameWriter, WireError, exchange::SessionKeys, serverbound};
+use atoll_wire::{
+    ChunkCache, FrameReader, FrameWriter, RelayFrame, WireError, exchange::SessionKeys, serverbound,
+};
 use tokio::{
     io::BufReader,
     net::{
@@ -43,16 +45,23 @@ struct Input {
 }
 
 impl Input {
-    async fn read(&mut self, phase: Phase) -> Result<Vec<u8>, ProxyError> {
+    async fn read(
+        &mut self,
+        phase: Phase,
+        cache: Option<&ChunkCache>,
+    ) -> Result<RelayFrame, ProxyError> {
         let packet = match phase {
             Phase::Handshake | Phase::Status | Phase::Login => {
                 let cap = match self.side {
                     Side::Client => CLIENT_LOGIN_BYTES,
                     Side::Backend => BACKEND_LOGIN_BYTES,
                 };
-                self.stream.read_bounded(cap).await?
+                self.stream.read_bounded(cap).await?.into()
             }
-            Phase::Configuration | Phase::Play => self.stream.read().await?,
+            Phase::Configuration | Phase::Play => match cache {
+                Some(cache) => self.stream.read_relay(cache).await?,
+                None => self.stream.read().await?.into(),
+            },
         };
         self.bytes.increment(self.stream.last_size() as u64);
         self.frames.increment(1);
@@ -62,7 +71,7 @@ impl Input {
             self.decoded = 0;
         }
         self.packets += 1;
-        self.decoded += packet.len();
+        self.decoded += packet.packet().len();
         let (packets, bytes) = match self.side {
             Side::Client => (2048, 8 << 20),
             Side::Backend => (16_384, 64 << 20),
@@ -142,7 +151,7 @@ impl Link {
     }
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
-        self.input.read(self.phase).await
+        Ok(self.input.read(self.phase, None).await?.into_packet())
     }
 
     pub(crate) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
@@ -162,6 +171,7 @@ impl Link {
     pub(crate) async fn acknowledge(
         mut self,
         threshold: Option<usize>,
+        cache: Option<ChunkCache>,
     ) -> Result<Peer, ProxyError> {
         let ack = serverbound::login_acknowledged()?;
         match self.input.side {
@@ -177,46 +187,92 @@ impl Link {
             self.output.stream.set_compression(size);
         }
         self.transition(Phase::Configuration)?;
-        Ok(Peer::start(self))
+        Ok(Peer::start(self, cache))
     }
 }
 
 /// After login the framing options are fixed. Keep the one in-progress read
 /// alive across select branches, including a cutover in the middle of a
-/// length prefix. Reserve before reading so even a stalled client can have
-/// at most one extra decoded frame waiting on each socket.
+/// length prefix. Reserve before reading so a stalled consumer applies
+/// backpressure as soon as its single bounded batch is full.
 pub(crate) struct Peer {
     // A terminal live denial may cancel a pending write. In that case the
     // only safe action is to close, never append to a partial frame.
     interrupted: bool,
-    frames: tokio::sync::mpsc::Receiver<Result<Vec<u8>, ProxyError>>,
+    frames: tokio::sync::mpsc::Receiver<Batch>,
+    pending: Batch,
     reader: tokio::task::JoinHandle<()>,
     output: Output,
     phase: Phase,
 }
 
+pub(crate) type Batch = VecDeque<Result<RelayFrame, ProxyError>>;
+const MAX_BATCH_FRAMES: usize = 64;
+const MAX_BATCH_BYTES: usize = 64 * 1024;
+
+/// Poll the next frame once. When the stream stalls, send what is ready
+/// immediately, then finish the same read without losing a partial prefix.
+/// One last legal frame can cross the byte watermark.
+async fn read_batches(
+    mut input: Input,
+    phase: Phase,
+    cache: Option<ChunkCache>,
+    sender: tokio::sync::mpsc::Sender<Batch>,
+) {
+    let Ok(mut permit) = sender.reserve().await else {
+        return;
+    };
+    let mut batch = Batch::new();
+    let mut bytes = 0;
+    loop {
+        let read = input.read(phase, cache.as_ref());
+        tokio::pin!(read);
+        let result = if batch.is_empty() {
+            read.await
+        } else {
+            tokio::select! {
+                biased;
+                ready = &mut read => ready,
+                () = std::future::ready(()) => {
+                    permit.send(std::mem::take(&mut batch));
+                    let Ok(next) = sender.reserve().await else { return };
+                    permit = next;
+                    bytes = 0;
+                    read.await
+                }
+            }
+        };
+        let failed = result.is_err();
+        if let Ok(frame) = &result {
+            bytes += frame.retained_bytes();
+        }
+        batch.push_back(result);
+        if failed || batch.len() >= MAX_BATCH_FRAMES || bytes >= MAX_BATCH_BYTES {
+            permit.send(std::mem::take(&mut batch));
+            if failed {
+                return;
+            }
+            let Ok(next) = sender.reserve().await else {
+                return;
+            };
+            permit = next;
+            bytes = 0;
+        }
+    }
+}
+
 impl Peer {
-    fn start(link: Link) -> Self {
+    fn start(link: Link, cache: Option<ChunkCache>) -> Self {
         let Link {
-            mut input,
+            input,
             output,
             phase,
         } = link;
         let (sender, frames) = tokio::sync::mpsc::channel(1);
-        let reader = tokio::spawn(async move {
-            while let Ok(permit) = sender.reserve().await {
-                // Both post-login tables have the same frame limits. Only
-                // the session owner interprets packet IDs or changes tables.
-                let result = input.read(phase).await;
-                let failed = result.is_err();
-                permit.send(result);
-                if failed {
-                    break;
-                }
-            }
-        });
+        let reader = tokio::spawn(read_batches(input, phase, cache, sender));
         Self {
             interrupted: false,
+            pending: Batch::new(),
             frames,
             reader,
             output,
@@ -239,10 +295,41 @@ impl Peer {
     }
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
+        if self.pending.is_empty() {
+            self.pending = self.receive_batch().await?;
+        }
+        Ok(self
+            .pending
+            .pop_front()
+            .ok_or(WireError::Invalid("empty batch"))??
+            .into_packet())
+    }
+
+    pub(crate) async fn receive_batch(&mut self) -> Result<Batch, ProxyError> {
+        if !self.pending.is_empty() {
+            return Ok(std::mem::take(&mut self.pending));
+        }
         self.frames
             .recv()
             .await
-            .ok_or(WireError::Invalid("reader stopped"))?
+            .ok_or_else(|| WireError::Invalid("reader stopped").into())
+    }
+
+    pub(crate) async fn send_batch(&mut self, packets: Vec<RelayFrame>) -> Result<(), ProxyError> {
+        if self.interrupted {
+            return Err(ProxyError::Denied);
+        }
+        self.interrupted = true;
+        let count = packets.len();
+        timeout(WRITE_TIMEOUT, self.output.stream.write_batch(packets))
+            .await
+            .map_err(|_| ProxyError::Timeout)??;
+        self.output
+            .bytes
+            .increment(self.output.stream.last_size() as u64);
+        self.output.frames.increment(count as u64);
+        self.interrupted = false;
+        Ok(())
     }
 
     pub(crate) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
@@ -255,6 +342,25 @@ impl Peer {
         Ok(())
     }
 
+    /// Only a live disconnect may finish a cancelled frame. A lost
+    /// cipher during encoding remains terminal with no appended traffic.
+    pub(crate) async fn before_disconnect(&mut self) -> Result<(), ProxyError> {
+        if self.interrupted {
+            let count = self
+                .output
+                .stream
+                .finish_pending()
+                .await?
+                .ok_or(ProxyError::Denied)?;
+            self.output
+                .bytes
+                .increment(self.output.stream.last_size() as u64);
+            self.output.frames.increment(count as u64);
+            self.interrupted = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn idle(&mut self) {
         self.output.stream.release_buffers();
     }
@@ -263,5 +369,48 @@ impl Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::Metrics;
+    use std::{error::Error, net::Ipv4Addr};
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+    #[tokio::test]
+    async fn relay_drains_ready_frames_and_preserves_a_partial_next_prefix()
+    -> Result<(), Box<dyn Error>> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut writer = TcpStream::connect(listener.local_addr()?).await?;
+        let (socket, _) = listener.accept().await?;
+        let metrics = Metrics::new()?;
+        let mut link = Link::new(socket, Side::Backend, &metrics.backend)?;
+        link.phase = Phase::Play;
+        let mut input = Vec::new();
+        for n in 0..80_u8 {
+            input.extend_from_slice(&[2, 1, n]);
+        }
+        input.push(0x80);
+        writer.write_all(&input).await?;
+        let mut peer = Peer::start(link, Some(ChunkCache::default()));
+        timeout(Duration::from_secs(3), async {
+            let mut index = 0;
+            while index < 80 {
+                let packets = peer.receive_batch().await?;
+                assert!(!packets.is_empty() && packets.len() <= MAX_BATCH_FRAMES);
+                for frame in packets {
+                    assert_eq!(frame?.packet(), [1, index]);
+                    index += 1;
+                }
+            }
+            writer.write_all(&[1]).await?;
+            writer.write_all(&[7; 128]).await?;
+            assert_eq!(peer.receive().await?, [7; 128]);
+            Ok::<_, ProxyError>(())
+        })
+        .await??;
+        Ok(())
     }
 }

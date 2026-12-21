@@ -1,5 +1,11 @@
 //! Loopback Java sessions crossing a real proxy and the embedded server.
 
+#[path = "proxy/lobby_burst.rs"]
+mod lobby_burst;
+#[path = "proxy/pack_benchmark.rs"]
+mod pack_benchmark;
+#[path = "proxy/packs.rs"]
+mod packs;
 #[path = "proxy/reservations.rs"]
 mod reservations;
 #[path = "proxy/sanctions.rs"]
@@ -171,6 +177,39 @@ async fn chat_echo(bot: &mut Bot, message: &str) -> Result {
     )
     .await?;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forwarded_compression_requires_explicit_proxy_opt_in() -> Result {
+    forwarded(async |server, key| {
+        for (name, enabled, threshold, expected) in [
+            ("PlainEdge", false, 256, 0),
+            ("ZlibEdge", true, 256, 1),
+            ("DisabledEdge", true, -1, 0),
+        ] {
+            let config = ProxyConfig {
+                backend_compression: enabled,
+                compression_threshold: threshold,
+                ..offline()
+            };
+            let edge = start(
+                server.local_addr(),
+                key.clone(),
+                config,
+                Arc::new(Sessions::default()),
+            )
+            .await?;
+            let mut bot = Bot::connect(edge.addr, BotOptions::named(name)).await?;
+            chat_echo(&mut bot, "forwarded").await?;
+            assert!(
+                edge.metrics.render_prometheus().lines().any(|line| line
+                    == format!("atoll_proxy_compressed_backend_logins_total {expected}"))
+            );
+            bot.disconnect().await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn switched(bot: &mut Bot, server: &RunningEngine) -> Result {

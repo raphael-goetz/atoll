@@ -6,6 +6,8 @@
 //! While a bot is idle it keeps reading the socket and answering the server.
 //! [`Bot::wait_for`] consumes events in order, including events queued during
 //! login. Offline chat may include the server's formatting and player name.
+//! Use [`BotOptions::pack_responses`] to script resource pack replies during
+//! login, switches and play. Bots never fetch or execute the advertised assets.
 //!
 //! ```no_run
 //! use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
@@ -39,7 +41,7 @@ use std::{
 };
 
 use atoll_pumpkin::{Engine, EngineConfig, EngineError, RunningEngine, WorldKind};
-use atoll_wire::{WireError, serverbound};
+use atoll_wire::{WireError, packs, serverbound};
 use session::{Action, Change};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -62,6 +64,10 @@ pub struct BotOptions {
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// One sequence of replies per resource pack push, in wire order across
+    /// all phases and switches. Empty or exhausted scripts leave pushes
+    /// unanswered. For a cached pack use `vec![vec![Status::Loaded]]`.
+    pub pack_responses: Vec<Vec<packs::Status>>,
     /// Treat play packets that fail to decode as unobserved instead of
     /// closing the connection. Load runs against other servers use this.
     pub lenient: bool,
@@ -74,6 +80,7 @@ impl Default for BotOptions {
             protocol: PROTOCOL_VERSION,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            pack_responses: Vec::new(),
             lenient: false,
         }
     }
@@ -124,6 +131,20 @@ pub enum BotError {
 /// Client observations in wire order. Positions are absolute X, Y, Z in blocks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotEvent {
+    /// A resource pack was offered, before sending any scripted responses.
+    PackPush {
+        /// True in play, false during configuration.
+        in_play: bool,
+        /// Offer metadata as sent by the server.
+        pack: std::sync::Arc<packs::Push>,
+    },
+    /// A resource pack was withdrawn.
+    PackPop {
+        /// True in play, false during configuration.
+        in_play: bool,
+        /// Absent when the server withdraws the whole stack.
+        uuid: Option<Uuid>,
+    },
     /// A new play login and first position were confirmed on this connection.
     Reconfigured {
         /// World-local ID assigned by the destination.
@@ -239,12 +260,10 @@ impl Bot {
         join: Option<impl FnOnce(&str)>,
         embedded: Option<tokio::io::DuplexStream>,
     ) -> Result<Self, BotError> {
-        timeout(
-            options.connect_timeout,
-            session::connect(addr, &options, join, embedded),
-        )
-        .await
-        .map_err(|_| BotError::Timeout(options.connect_timeout))?
+        let limit = options.connect_timeout;
+        timeout(limit, session::connect(addr, options, join, embedded))
+            .await
+            .map_err(|_| BotError::Timeout(limit))?
     }
 
     /// Negotiated compression threshold in bytes, or `None` if disabled.
@@ -332,6 +351,13 @@ impl Bot {
     /// Send an unsigned command, with or without its initial slash.
     pub async fn command(&self, text: &str) -> Result<(), BotError> {
         self.send(serverbound::command(text)?, Change::None).await
+    }
+
+    /// Send a play-phase resource pack response. The UUID can be stale or
+    /// unknown to test correlation, or from an earlier configuration offer.
+    pub async fn respond_pack(&self, uuid: Uuid, status: packs::Status) -> Result<(), BotError> {
+        self.send(packs::response(uuid, status, true)?, Change::None)
+            .await
     }
 
     /// Turn to the given yaw and pitch in degrees.

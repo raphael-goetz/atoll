@@ -119,6 +119,8 @@ pub type WorldSelector = Box<dyn Fn(uuid::Uuid) -> Option<uuid::Uuid> + Send + S
 #[repr(C)]
 pub struct Server {
     pub paths: ServerPaths,
+    /// Set before accepting connections, only on a trusted proxy listener.
+    pub pack_channel: std::sync::OnceLock<crate::net::java::PackChannel>,
     level_options: LevelOptions,
     pub(crate) ticker_failed: AtomicBool,
     pub(crate) ticker_done: std::sync::OnceLock<CancellationToken>,
@@ -456,6 +458,7 @@ impl Server {
             level_options,
             ticker_failed: AtomicBool::new(false),
             ticker_done: std::sync::OnceLock::new(),
+            pack_channel: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
             telemetry_config,

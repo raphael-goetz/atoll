@@ -21,6 +21,8 @@ pub struct ProxyConfig {
     pub max_players: u32,
     /// Client zlib threshold in bytes, or -1 to disable compression.
     pub compression_threshold: i32,
+    /// Ask compatible Atoll backends for the same threshold using signed v4 forwarding.
+    pub backend_compression: bool,
     /// Single deadline from accept through configuration acknowledgement.
     pub login_timeout_ms: u64,
     /// Maximum concurrent TCP sessions, including status and pending login.
@@ -42,6 +44,7 @@ impl Default for ProxyConfig {
             motd: "Atoll".into(),
             max_players: 20,
             compression_threshold: 256,
+            backend_compression: false,
             login_timeout_ms: 10_000,
             max_connections: 512,
             secret_file: "data/forwarding.secret".into(),
