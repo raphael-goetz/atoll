@@ -237,7 +237,11 @@ impl OperationServer {
         resources.push(resource("limits", "MCP response limits", JSON));
         resources.push(resource("project", "Current project scope", JSON));
         resources.push(resource("operations", "Visible operation catalog", JSON));
-        resources.push(resource("docs/guide", "How to work with Atoll over MCP", MARKDOWN));
+        resources.push(resource(
+            "docs/guide",
+            "How to work with Atoll over MCP",
+            MARKDOWN,
+        ));
         let mut covered = Vec::new();
         for view in VIEWS {
             if let Some(op) = self.view_op(view) {
@@ -256,11 +260,7 @@ impl OperationServer {
                 &format!("{} schemas", op.name),
                 JSON,
             ));
-            resources.push(resource(
-                &format!("operations/{}", op.name),
-                op.name,
-                JSON,
-            ));
+            resources.push(resource(&format!("operations/{}", op.name), op.name, JSON));
         }
         resources
     }
@@ -448,15 +448,15 @@ impl OperationServer {
             cursor.as_deref(),
         )
         .map_err(crate::continuation_error)?;
-        let (value, domain_page) = self
-            .lookup(path, input.as_deref(), &pager)
-            .await
-            .map_err(|error| match error.code {
-                ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound => {
-                    unavailable()
-                }
-                _ => ErrorData::invalid_params("Resource read failed", Some(json!(error))),
-            })?;
+        let (value, domain_page) =
+            self.lookup(path, input.as_deref(), &pager)
+                .await
+                .map_err(|error| match error.code {
+                    ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound => {
+                        unavailable()
+                    }
+                    _ => ErrorData::invalid_params("Resource read failed", Some(json!(error))),
+                })?;
         // Resource JSON travels in a text string, so reserve space for escaping.
         let page = pager
             .read(value, domain_page, pages::PAGE_BYTES / 2)
@@ -485,10 +485,17 @@ mod tests {
                 );
             }
         }
-        let vars = matches("kraken/schemas/{schema}/{version}", "kraken/schemas/a%2Fb/2").unwrap();
+        let vars = matches(
+            "kraken/schemas/{schema}/{version}",
+            "kraken/schemas/a%2Fb/2",
+        )
+        .unwrap();
         assert_eq!(vars[0], ("schema".into(), "a/b".into()));
         assert!(matches("kraken/schemas/{schema}/{version}", "kraken/schemas/a+b/2").is_none());
-        assert_eq!(coerce(&json!({"type":"integer"}), "7".into()), Some(json!(7)));
+        assert_eq!(
+            coerce(&json!({"type":"integer"}), "7".into()),
+            Some(json!(7))
+        );
         assert_eq!(coerce(&json!({"type":"integer"}), "x".into()), None);
     }
 }

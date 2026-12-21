@@ -187,7 +187,8 @@ impl Host {
                     .auth
                     .authenticate_mcp(token, PrincipalKind::Agent, self.scope())
                     .unwrap();
-                let server = OperationServer::new(self.registry.clone(), self.auth.context(principal));
+                let server =
+                    OperationServer::new(self.registry.clone(), self.auth.context(principal));
                 let (local, remote) = tokio::io::duplex(1 << 16);
                 let (read, write) = tokio::io::split(remote);
                 let (server, client) = tokio::join!(
@@ -200,13 +201,14 @@ impl Host {
             }
             Transport::Http(origin) => {
                 let scope = serde_json::to_string(&self.scope()).unwrap();
-                let config = StreamableHttpClientTransportConfig::with_uri(format!("{origin}/v1/mcp"))
-                    .auth_header(token.to_owned())
-                    .custom_headers(HashMap::from([(
-                        HeaderName::from_static("x-atoll-scope"),
-                        HeaderValue::from_str(&scope).unwrap(),
-                    )]))
-                    .reinit_on_expired_session(false);
+                let config =
+                    StreamableHttpClientTransportConfig::with_uri(format!("{origin}/v1/mcp"))
+                        .auth_header(token.to_owned())
+                        .custom_headers(HashMap::from([(
+                            HeaderName::from_static("x-atoll-scope"),
+                            HeaderValue::from_str(&scope).unwrap(),
+                        )]))
+                        .reinit_on_expired_session(false);
                 let http = reqwest::Client::builder().no_proxy().build().unwrap();
                 ().serve(StreamableHttpClientTransport::with_client(http, config))
                     .await
@@ -362,7 +364,9 @@ async fn suite(host: &Host, transport: &Transport) {
 
     // A read returns structured content, and network views use the session scope.
     let network = json!({"network_id":host.network});
-    let listed = call(&client, "environment_list", network.clone()).await.unwrap();
+    let listed = call(&client, "environment_list", network.clone())
+        .await
+        .unwrap();
     assert!(listed["items"].as_array().unwrap().is_empty());
     let networks = read(&client, "atoll://v1/networks").await.unwrap();
     assert_eq!(networks["items"][0]["id"], json!(host.network));
@@ -381,7 +385,11 @@ async fn suite(host: &Host, transport: &Transport) {
         pages += 1;
         let items = page["items"].as_array().unwrap();
         assert!(!items.is_empty() && items.len() <= 32);
-        catalog.extend(items.iter().map(|op| op["tool"].as_str().unwrap().to_owned()));
+        catalog.extend(
+            items
+                .iter()
+                .map(|op| op["tool"].as_str().unwrap().to_owned()),
+        );
         let Some(cursor) = page["next_cursor"].as_str() else {
             break;
         };
@@ -394,24 +402,39 @@ async fn suite(host: &Host, transport: &Transport) {
     let staging = with(network.clone(), json!({"name":"staging"}));
     let qa = with(network.clone(), json!({"name":"qa"}));
     let apply = json!({"mode":"apply"});
-    let refused = call(&client, "environment_create", with(staging.clone(), apply.clone()))
-        .await
-        .unwrap_err();
+    let refused = call(
+        &client,
+        "environment_create",
+        with(staging.clone(), apply.clone()),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(refused.code, ErrorCode::InvalidInput);
     let impact = call(&client, "environment_create", staging.clone())
         .await
         .unwrap();
     let plan = json!({"mode":"plan"});
-    let first = call(&client, "environment_create", with(staging.clone(), plan.clone()))
-        .await
-        .unwrap();
+    let first = call(
+        &client,
+        "environment_create",
+        with(staging.clone(), plan.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(first["impact"], impact);
-    let second = call(&client, "environment_create", with(qa.clone(), plan.clone()))
-        .await
-        .unwrap();
+    let second = call(
+        &client,
+        "environment_create",
+        with(qa.clone(), plan.clone()),
+    )
+    .await
+    .unwrap();
     let first_token = first["approval_token"].as_str().unwrap().to_owned();
     assert!(first_token.starts_with("atl_approval_"));
-    let apply_first = with(staging.clone(), json!({"mode":"apply","plan_id":first["plan_id"]}));
+    let apply_first = with(
+        staging.clone(),
+        json!({"mode":"apply","plan_id":first["plan_id"]}),
+    );
     let without = call(&client, "environment_create", apply_first.clone())
         .await
         .unwrap_err();
@@ -420,14 +443,19 @@ async fn suite(host: &Host, transport: &Transport) {
         qa.clone(),
         json!({"mode":"apply","plan_id":second["plan_id"],"approval_token":first_token}),
     );
-    let denied = call(&client, "environment_create", borrowed).await.unwrap_err();
+    let denied = call(&client, "environment_create", borrowed)
+        .await
+        .unwrap_err();
     assert_eq!(denied.code, ErrorCode::Forbidden);
     let apply_first = with(apply_first, json!({"approval_token":first_token}));
     let other = host.connect(transport, &other_token).await;
     let stolen = call(&other, "environment_create", apply_first.clone())
         .await
         .unwrap_err();
-    assert!(matches!(stolen.code, ErrorCode::Conflict | ErrorCode::Forbidden));
+    assert!(matches!(
+        stolen.code,
+        ErrorCode::Conflict | ErrorCode::Forbidden
+    ));
     let receipt = call(&client, "environment_create", apply_first.clone())
         .await
         .unwrap();
@@ -443,22 +471,32 @@ async fn suite(host: &Host, transport: &Transport) {
         qa.clone(),
         json!({"mode":"apply","plan_id":second["plan_id"],"approval_token":second["approval_token"]}),
     );
-    let stale = call(&client, "environment_create", stale).await.unwrap_err();
-    assert_eq!(stale.code, ErrorCode::Conflict);
-    let replanned = call(&client, "environment_create", with(qa.clone(), plan.clone()))
+    let stale = call(&client, "environment_create", stale)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict);
+    let replanned = call(
+        &client,
+        "environment_create",
+        with(qa.clone(), plan.clone()),
+    )
+    .await
+    .unwrap();
     let old_token = with(
         qa.clone(),
         json!({"mode":"apply","plan_id":replanned["plan_id"],"approval_token":second["approval_token"]}),
     );
-    let old_token = call(&client, "environment_create", old_token).await.unwrap_err();
+    let old_token = call(&client, "environment_create", old_token)
+        .await
+        .unwrap_err();
     assert_eq!(old_token.code, ErrorCode::Forbidden);
     let apply_second = with(
         qa,
         json!({"mode":"apply","plan_id":replanned["plan_id"],"approval_token":replanned["approval_token"]}),
     );
-    call(&client, "environment_create", apply_second).await.unwrap();
+    call(&client, "environment_create", apply_second)
+        .await
+        .unwrap();
     let environments = read(&client, "atoll://v1/environments").await.unwrap();
     assert_eq!(environments["items"].as_array().unwrap().len(), 2);
 
@@ -498,16 +536,16 @@ async fn suite(host: &Host, transport: &Transport) {
         assert_eq!(request["params"]["name"], "[redacted]");
         assert_eq!(request["params"]["network_id"], json!(host.network));
     }
-    assert!(
-        rows.iter()
-            .any(|row| row["operation"] == "environment.list"
-                && row["metadata"]["request"]["tool"] == "environment_list")
-    );
+    assert!(rows.iter().any(|row| row["operation"] == "environment.list"
+        && row["metadata"]["request"]["tool"] == "environment_list"));
     let trail = serde_json::to_string(&rows).unwrap();
     assert!(!trail.contains(&first_token) && !trail.contains("staging"));
     let denials = host.audit(&reader_delegation).await;
-    assert!(denials.iter().any(|row| row["operation"] == "environment.create"
-        && row["outcome"] == "denied"));
+    assert!(
+        denials
+            .iter()
+            .any(|row| row["operation"] == "environment.create" && row["outcome"] == "denied")
+    );
 
     for client in [client, other, reader] {
         client.cancel().await.unwrap();

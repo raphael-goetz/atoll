@@ -118,7 +118,10 @@ fn walk(root: &Value, schema: &Value, input: &Value, depth: usize) -> Value {
             let mut out = Map::new();
             let mut hidden = 0_usize;
             for (key, value) in fields {
-                let field = all.iter().map(|s| &s["properties"][key]).find(|s| !s.is_null());
+                let field = all
+                    .iter()
+                    .map(|s| &s["properties"][key])
+                    .find(|s| !s.is_null());
                 match field {
                     Some(field) => {
                         out.insert(key.clone(), walk(root, field, value, depth + 1));
@@ -142,7 +145,9 @@ fn reference(text: &str) -> bool {
     (2..=6).contains(&prefix.len())
         && prefix.bytes().all(|b| b.is_ascii_lowercase())
         && ulid.len() == 26
-        && ulid.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && ulid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
         && !PERSONAL_IDS.iter().any(|p| text.starts_with(p))
 }
 

@@ -500,10 +500,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         expires_at,
         impact: preview.impact,
     };
-    let token = ctx
-        .agent_surface()
-        .map(|_| approval_token())
-        .transpose()?;
+    let token = ctx.agent_surface().map(|_| approval_token()).transpose()?;
     let approval = token
         .as_deref()
         .map(|token| {

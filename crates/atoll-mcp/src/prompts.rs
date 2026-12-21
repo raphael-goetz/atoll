@@ -165,9 +165,7 @@ impl OperationServer {
                     Some(workflow.description),
                     Some(vec![
                         PromptArgument::new("target")
-                            .with_description(
-                                "Optional reference to inspect in the active scope",
-                            )
+                            .with_description("Optional reference to inspect in the active scope")
                             .with_required(false),
                     ]),
                 )
