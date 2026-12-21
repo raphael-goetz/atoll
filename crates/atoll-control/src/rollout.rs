@@ -17,14 +17,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Action, Assignment, Boundary, CanaryFailure, CanaryLimits, Change, Group, GroupKind,
-    Heartbeat, Instance, Intent, ListInstances, Manifest, NodeHealth, Phase, Prepared,
-    Reconciliation, RuntimeOutcome, Transition, WorldPolicy,
+    Action, Assignment, Boundary, CanaryFailure, CanaryLimits, Change, Group, GroupKind, Heartbeat,
+    Instance, Intent, ListInstances, Manifest, NodeHealth, Phase, Prepared, Reconciliation,
+    RuntimeOutcome, Transition, WorldPolicy,
     commands::stage,
     conflict, invalid, missing,
     planner::{Constraints, MAX_REPLICAS, can_restart, simulate},
     repository::Snapshot,
 };
+
+mod recovery;
 
 /// How a writable world's data relates to the previous revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -47,6 +49,10 @@ pub struct RolloutSettings {
     pub batch: u32,
     /// Health gates for every new lifetime.
     pub limits: CanaryLimits,
+    /// Maximum confirmed socket losses per replacement during this rollout.
+    /// Omit to disable the gate. Planned seat transfers do not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_disconnects: Option<u32>,
     /// Required for writable worlds. Declares the rollback path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<Migration>,
@@ -151,6 +157,8 @@ pub struct Slot {
 pub enum RolloutStatus {
     /// Batches are in progress. Scaling is paused.
     Running,
+    /// Rebuild previous capacity and retire upgraded replicas safely.
+    RollingBack,
     /// Every replica runs the target revision.
     Completed,
     /// The previous revision was restored.
@@ -170,6 +178,8 @@ pub enum GateFailure {
     Memory,
     /// The tick rate dropped below the floor.
     Rate,
+    /// Too many confirmed sessions lost their socket on this replacement.
+    Disconnects,
     /// The first Ready report missed the startup deadline.
     Startup,
     /// The new lifetime failed or exited.
@@ -228,25 +238,31 @@ pub struct Rollout {
 impl Rollout {
     /// Whether batches are still in progress.
     pub fn running(&self) -> bool {
-        self.status == RolloutStatus::Running
+        matches!(
+            self.status,
+            RolloutStatus::Running | RolloutStatus::RollingBack
+        )
     }
 
     /// Whether scaling must wait for this rollout.
     pub(crate) fn pauses_scaling(&self) -> bool {
-        matches!(self.status, RolloutStatus::Running | RolloutStatus::Halted)
+        self.running() || self.status == RolloutStatus::Halted
     }
 
     /// The old lifetime admits nobody while its match finishes.
     pub(crate) fn retiring(&self, a: &Assignment) -> bool {
-        self.running()
-            && self
-                .slots
-                .iter()
-                .any(|s| s.state == SlotState::Retiring && s.old.matches(a))
+        self.slots.iter().any(|slot| {
+            slot.state == SlotState::Retiring
+                && match self.status {
+                    RolloutStatus::Running => slot.old.matches(a),
+                    RolloutStatus::RollingBack => slot.new.is_some_and(|new| new.matches(a)),
+                    _ => false,
+                }
+        })
     }
 
     fn replacement(&self, a: &Assignment) -> bool {
-        self.running()
+        self.status == RolloutStatus::Running
             && self
                 .slots
                 .iter()
@@ -257,7 +273,9 @@ impl Rollout {
 /// Lifetimes of a running rollout never restart automatically. A failure
 /// rolls back instead.
 pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
-    group.rollout.as_ref().is_some_and(|r| r.replacement(a))
+    group.rollout.as_ref().is_some_and(|r| {
+        r.replacement(a) || (r.status == RolloutStatus::RollingBack && a.revision == r.to)
+    })
 }
 
 fn group_mut(s: &mut Snapshot, id: GroupId) -> Result<&mut Group, ApiError> {
@@ -371,6 +389,7 @@ struct Env<'a, T> {
 struct Effects {
     impact: Impact,
     plans: Vec<Reconciliation>,
+    starts: Vec<Assignment>,
     events: Vec<Value>,
 }
 
@@ -393,11 +412,17 @@ impl Effects {
                 ..Impact::default()
             },
             plans: Vec::new(),
+            starts: Vec::new(),
             events: Vec::new(),
         })
     }
 
-    fn stage(&mut self, s: &mut Snapshot, plan: Reconciliation, now: Timestamp) -> Result<(), ApiError> {
+    fn stage(
+        &mut self,
+        s: &mut Snapshot,
+        plan: Reconciliation,
+        now: Timestamp,
+    ) -> Result<(), ApiError> {
         // Any blocked placement blocks the whole step.
         let blocked = s.blocked;
         let staged = stage(s, plan.clone(), now)?;
@@ -411,8 +436,24 @@ impl Effects {
         if plan.incremental_monthly_cents != Some(0) {
             self.impact.cost = staged.cost;
         }
+        for action in &plan.actions {
+            if let Action::Start(a) = action {
+                self.starts.push(a.clone());
+            }
+        }
         self.plans.push(plan);
         Ok(())
+    }
+
+    // MapChanges holds one resolved revision per transaction. Pin the
+    // entire batch at once, including in-place writer restarts.
+    fn reserve_maps(
+        &self,
+        s: &mut Snapshot,
+        env: &Env<'_, impl ReadTransaction>,
+    ) -> Result<(), ApiError> {
+        s.maps
+            .reserve(env.tx, env.store, &s.desired, self.starts.iter())
     }
 
     fn finish(mut self, rollout: Option<&Rollout>) -> Impact {
@@ -428,7 +469,6 @@ impl Effects {
 /// Start one surge replacement on the target revision, preferring the host
 /// of the replaced replica. The planner charges the startup peak and the
 /// overlap with the old replica against node and network budgets.
-#[allow(clippy::too_many_arguments)]
 fn start_replacement(
     s: &mut Snapshot,
     env: &Env<'_, impl ReadTransaction>,
@@ -436,7 +476,7 @@ fn start_replacement(
     slot: &mut Slot,
     effects: &mut Effects,
 ) -> Result<(), ApiError> {
-    let Env { tx, store, now } = *env;
+    let Env { tx, now, .. } = *env;
     let from = s.desired.group(group_id)?.revision;
     let current: Vec<&Assignment> = s
         .desired
@@ -447,7 +487,8 @@ fn start_replacement(
     let ready: BTreeSet<InstanceId> = current
         .iter()
         .filter(|a| {
-            a.intent == Intent::Run && matches!(a.phase(&s.observed), Phase::Ready | Phase::Allocated)
+            a.intent == Intent::Run
+                && matches!(a.phase(&s.observed), Phase::Ready | Phase::Allocated)
         })
         .map(|a| a.id)
         .collect();
@@ -501,11 +542,6 @@ fn start_replacement(
             .events
             .push(json!({"start": Lifetime::of(a), "replaces": slot.old, "node_id": a.node_id}));
     }
-    let starts = plan.actions.iter().filter_map(|action| match action {
-        Action::Start(a) => Some(a),
-        Action::Drain(_) | Action::Stop(_) => None,
-    });
-    s.maps.reserve(tx, store, &s.desired, starts)?;
     effects.stage(s, plan, now)
 }
 
@@ -527,7 +563,9 @@ fn drain(
         None,
         |_| Ok(None),
     )?;
-    effects.events.push(json!({"drain": lifetime, "intent": intent}));
+    effects
+        .events
+        .push(json!({"drain": lifetime, "intent": intent}));
     effects.stage(s, plan, now)
 }
 
@@ -540,7 +578,7 @@ fn restart_writer(
     slot: &mut Slot,
     effects: &mut Effects,
 ) -> Result<(), ApiError> {
-    let Env { tx, store, now } = *env;
+    let Env { tx, now, .. } = *env;
     let old = s
         .desired
         .assignments
@@ -557,9 +595,7 @@ fn restart_writer(
         revision: to,
         ..old.clone()
     };
-    if !can_restart(tx, now, &s.desired, &s.observed, &next)?
-        || !s.maps.restart(tx, store, &s.desired, &next)?
-    {
+    if !can_restart(tx, now, &s.desired, &s.observed, &next)? {
         s.blocked = true;
         effects
             .impact
@@ -589,6 +625,7 @@ fn restart_writer(
         "restart": Lifetime::of(&next), "after": slot.old, "checkpoint": slot.checkpoint,
     }));
     effects.impact.resources.push(next.id.to_string());
+    effects.starts.push(next.clone());
     s.desired.assignments.insert(next.id, next);
     s.dirty = true;
     Ok(())
@@ -602,14 +639,19 @@ enum Gate {
 
 /// Absolute gates for one new lifetime. Missing evidence waits until the
 /// startup deadline passes.
-fn gate(limits: CanaryLimits, lifetime: Lifetime, instance: Option<&Instance>, now: Timestamp) -> Gate {
+fn gate(
+    limits: CanaryLimits,
+    lifetime: Lifetime,
+    instance: Option<&Instance>,
+    now: Timestamp,
+) -> Gate {
     let Some(i) = instance.filter(|i| lifetime.matches(&i.assignment)) else {
         return Gate::Fail(GateFailure::Exited);
     };
     if i.phase.terminal() || i.assignment.intent != Intent::Run {
         return Gate::Fail(GateFailure::Exited);
     }
-    if let Some(failure) = i.runtime.as_ref().and_then(|r| limits.failure(r)) {
+    if let Some(failure) = i.serving_runtime(now).and_then(|r| limits.failure(r)) {
         return Gate::Fail(failure.into());
     }
     let first = |phase| {
@@ -626,6 +668,7 @@ fn gate(limits: CanaryLimits, lifetime: Lifetime, instance: Option<&Instance>, n
     let Some(assigned) = first(Phase::Assigned) else {
         return Gate::Wait;
     };
+    let overdue = now.duration_since(assigned).is_some_and(|d| d > limit);
     match first(Phase::Ready) {
         Some(ready) if ready.duration_since(assigned).is_none_or(|d| d > limit) => {
             Gate::Fail(GateFailure::Startup)
@@ -637,13 +680,13 @@ fn gate(limits: CanaryLimits, lifetime: Lifetime, instance: Option<&Instance>, n
                 .is_some_and(|r| r.metrics.rss_bytes > 0 && r.metrics.tick_ns > 0);
             if evidence && i.routing_replica(now).ready {
                 Gate::Pass
+            } else if overdue {
+                Gate::Fail(GateFailure::Startup)
             } else {
                 Gate::Wait
             }
         }
-        None if now.duration_since(assigned).is_some_and(|d| d > limit) => {
-            Gate::Fail(GateFailure::Startup)
-        }
+        None if overdue => Gate::Fail(GateFailure::Startup),
         None => Gate::Wait,
     }
 }
@@ -660,6 +703,9 @@ fn in_match(kind: GroupKind, instance: Option<&Instance>) -> bool {
     let Some(runtime) = &i.runtime else {
         return true;
     };
+    if runtime.game_phase.is_none() && runtime.arena.is_none() {
+        return true;
+    }
     runtime.arena.as_ref().is_some_and(|arena| {
         arena
             .matches
@@ -691,10 +737,8 @@ fn exited(s: &Snapshot, lifetime: Lifetime) -> bool {
         .is_none_or(|a| !lifetime.matches(a) || a.phase(&s.observed).terminal())
 }
 
-/// Restore the previous revision. Replacement lifetimes leave admission, and
-/// lobby players on them move back through the proxy. Old replicas that were
-/// only retiring admit again. Normal reconciliation restores the replica
-/// count on the previous revision afterwards.
+/// Restore the previous revision. A late failure may need a reverse surge
+/// before all target lifetimes can leave admission.
 pub(crate) fn roll_back(
     s: &mut Snapshot,
     group_id: GroupId,
@@ -716,11 +760,21 @@ pub(crate) fn roll_back(
             .slots
             .iter()
             .any(|slot| matches!(slot.state, SlotState::Restarting | SlotState::Done));
+    let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena);
+    let mut recovering = false;
     let mut withdrawn = Vec::new();
-    for slot in &rollout.slots {
+    for slot in &mut rollout.slots {
         let Some(new) = slot.new else {
             continue;
         };
+        let missing_old = exited(s, slot.old)
+            || s.desired
+                .assignments
+                .get(&slot.old.instance)
+                .is_some_and(|a| a.intent != Intent::Run);
+        if rollout.strategy == Strategy::Surge && missing_old {
+            recovering = true;
+        }
         if let Some(a) = s
             .desired
             .assignments
@@ -729,6 +783,20 @@ pub(crate) fn roll_back(
         {
             let phase = a.phase(&s.observed);
             if !phase.terminal() && a.intent == Intent::Run {
+                if rollout.strategy == Strategy::Surge
+                    && (missing_old || matches_possible)
+                    && matches!(phase, Phase::Ready | Phase::Allocated)
+                {
+                    // This lifetime may now be the only home for players or
+                    // a running match. Restore capacity before withdrawing it.
+                    recovering = true;
+                    slot.state = if missing_old {
+                        SlotState::Queued
+                    } else {
+                        SlotState::Retiring
+                    };
+                    continue;
+                }
                 a.intent = if matches!(phase, Phase::Ready | Phase::Allocated) {
                     Intent::Drain
                 } else {
@@ -740,6 +808,8 @@ pub(crate) fn roll_back(
     }
     rollout.status = if restore {
         RolloutStatus::Halted
+    } else if recovering {
+        RolloutStatus::RollingBack
     } else {
         RolloutStatus::RolledBack
     };
@@ -871,7 +941,7 @@ impl Change for BeginRollout {
             !i.phase.terminal()
                 && (i.assignment.intent != Intent::Run
                     || i.assignment.revision != group.revision
-                    || !matches!(i.phase, Phase::Ready | Phase::Allocated))
+                    || !i.routing_replica(now).ready)
         }) {
             return Err(conflict(
                 "Wait until every replica is ready on the serving revision",
@@ -892,6 +962,7 @@ impl Change for BeginRollout {
         let mut effects = Effects::new(&s, &group)?;
         let env = Env { tx, store, now };
         start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
+        effects.reserve_maps(&mut s, &env)?;
         if rollout.batches.is_empty() {
             // Nothing runs, so the next start uses the new revision directly.
             rollout.status = RolloutStatus::Completed;
@@ -974,6 +1045,41 @@ pub struct AdvanceRollout {
     pub group_id: GroupId,
 }
 
+/// Find actionable steps on the installation's store worker. An idle pass
+/// needs no writer, receipt or audit. The registry replans each step and
+/// rechecks placement, health and generation fences during apply.
+pub fn pending_rollouts(
+    tx: &impl ReadTransaction,
+    store: &Store,
+    now: Timestamp,
+) -> Result<BTreeMap<GroupId, Result<AdvanceRollout, ApiError>>, ApiError> {
+    let mut pending = BTreeMap::new();
+    if let Some(networks) = tx.get(crate::repository::NETWORKS, &())? {
+        for &network_id in networks.value.keys() {
+            let s = Snapshot::load(tx, network_id)?;
+            for group in s.desired.groups.values() {
+                if !group.rollout.as_ref().is_some_and(Rollout::running) {
+                    continue;
+                }
+                let request = AdvanceRollout {
+                    network_id,
+                    group_id: group.id,
+                };
+                let due = request
+                    .preview(tx, store, Boundary::Installation, now)
+                    .and_then(|p| Ok(p.impact.approvals.is_empty() && p.changes_desired_state()?));
+                match due {
+                    Ok(false) => continue,
+                    result => {
+                        pending.insert(group.id, result.map(|_| request));
+                    }
+                }
+            }
+        }
+    }
+    Ok(pending)
+}
+
 impl Change for AdvanceRollout {
     type Output = Group;
 
@@ -995,13 +1101,50 @@ impl Change for AdvanceRollout {
         let observed = instances(tx, &s, self.group_id, now)?;
         let mut effects = Effects::new(&s, &group)?;
         let env = Env { tx, store, now };
+        if rollout.status == RolloutStatus::RollingBack {
+            recovery::advance(&mut s, &env, &group, &observed, &mut rollout, &mut effects)?;
+            effects.reserve_maps(&mut s, &env)?;
+            let g = group_mut(&mut s, self.group_id)?;
+            g.rollout = Some(rollout);
+            let output = g.clone();
+            s.dirty |= output != group;
+            return Ok(s.prepare(output.clone(), effects.finish(output.rollout.as_ref())));
+        }
+        // A previous batch still serving traffic must remain healthy. Check
+        // every lifetime before staging any drain, even while a peer boots.
         let mut failure = None;
+        let mut waiting = false;
+        for new in rollout.slots.iter().filter_map(|slot| slot.new) {
+            if let Some(max) = rollout.settings.max_disconnects
+                && crate::admission::disconnects(tx, self.network_id, new.instance, new.generation)?
+                    > max
+            {
+                failure = Some((GateFailure::Disconnects, Some(new)));
+                break;
+            }
+            match gate(
+                rollout.settings.limits,
+                new,
+                observed.get(&new.instance),
+                now,
+            ) {
+                Gate::Pass => {}
+                Gate::Wait => waiting = true,
+                Gate::Fail(reason) => {
+                    failure = Some((reason, Some(new)));
+                    break;
+                }
+            }
+        }
         let batch = rollout
             .batches
             .get(rollout.batch as usize)
             .cloned()
             .unwrap_or_default();
         for index in batch {
+            if waiting || failure.is_some() {
+                break;
+            }
             let slot = rollout
                 .slots
                 .get_mut(index as usize)
@@ -1011,7 +1154,7 @@ impl Change for AdvanceRollout {
                 &mut s,
                 &env,
                 (&group, &observed),
-                (rollout.to, rollout.strategy, rollout.settings.limits),
+                (rollout.to, rollout.strategy),
                 slot,
                 &mut effects,
             )? {
@@ -1054,6 +1197,7 @@ impl Change for AdvanceRollout {
             effects.events.push(json!({"batch": rollout.batch}));
             start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         }
+        effects.reserve_maps(&mut s, &env)?;
         if rollout.batch as usize >= rollout.batches.len() {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = rollout.to;
@@ -1084,7 +1228,7 @@ fn step(
     s: &mut Snapshot,
     env: &Env<'_, impl ReadTransaction>,
     (group, observed): (&Group, &BTreeMap<InstanceId, Instance>),
-    (to, strategy, limits): (u64, Strategy, CanaryLimits),
+    (to, strategy): (u64, Strategy),
     slot: &mut Slot,
     effects: &mut Effects,
 ) -> Result<Failed, ApiError> {
@@ -1110,26 +1254,17 @@ fn step(
         let new = slot
             .new
             .ok_or_else(|| missing("Missing replacement lifetime"))?;
-        match gate(limits, new, observed.get(&new.instance), now) {
-            Gate::Wait => return Ok(None),
-            Gate::Fail(failure) => return Ok(Some((failure, Some(new)))),
-            Gate::Pass => {
-                effects.events.push(json!({"passed": new}));
-                slot.state = if strategy == Strategy::InPlace {
-                    SlotState::Done
-                } else {
-                    SlotState::Retiring
-                };
-            }
-        }
+        effects.events.push(json!({"passed": new}));
+        slot.state = if strategy == Strategy::InPlace {
+            SlotState::Done
+        } else {
+            SlotState::Retiring
+        };
     }
     if slot.state == SlotState::Retiring {
         if exited(s, slot.old) {
             slot.state = SlotState::Done;
-        } else if in_match(group.kind, old) {
-            effects.events.push(json!({"match_in_progress": slot.old}));
-            return Ok(None);
-        } else {
+        } else if empty(env, s.desired.network.id, group, old, slot.old, effects)? {
             drain(s, group.id, slot.old, Intent::Drain, now, effects)?;
             slot.state = SlotState::Draining;
         }
@@ -1138,6 +1273,42 @@ fn step(
         slot.state = SlotState::Done;
     }
     Ok(None)
+}
+
+// Keep the process running until both the seat ledger and a fresh runtime
+// sample attest it is empty. The retiring flag closes admission meanwhile.
+fn empty(
+    env: &Env<'_, impl ReadTransaction>,
+    network: NetworkId,
+    group: &Group,
+    instance: Option<&Instance>,
+    lifetime: Lifetime,
+    effects: &mut Effects,
+) -> Result<bool, ApiError> {
+    if in_match(group.kind, instance)
+        || (matches!(group.kind, GroupKind::Game | GroupKind::Arena)
+            && crate::queues::load(env.tx, network)?
+                .dedicated(group.id)
+                .any(|id| id == (lifetime.instance, lifetime.generation)))
+    {
+        effects.events.push(json!({"match_in_progress": lifetime}));
+        return Ok(false);
+    }
+    let replica = lifetime.instance.to_string();
+    if instance.and_then(|i| i.runtime.as_ref()?.connections) != Some(0)
+        || crate::admission::inspect(env.tx, network, env.now)?
+            .reservations
+            .iter()
+            .any(|seat| {
+                seat.target.replica == replica && seat.target.generation == lifetime.generation
+            })
+    {
+        effects
+            .events
+            .push(json!({"waiting_for_players": lifetime}));
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Restore the previous revision of a running rollout, or confirm the
@@ -1171,6 +1342,17 @@ impl Change for RollbackRollout {
                 effects.events.push(json!({"rollback": summary}));
             }
             Some(RolloutStatus::Halted) => {
+                if group
+                    .rollout
+                    .iter()
+                    .flat_map(|r| &r.slots)
+                    .filter_map(|slot| slot.new)
+                    .any(|new| !exited(&s, new))
+                {
+                    return Err(conflict(
+                        "Wait for all upgraded writers to exit before confirming restore",
+                    ));
+                }
                 let g = group_mut(&mut s, self.group_id)?;
                 if let Some(r) = g.rollout.as_mut() {
                     r.status = RolloutStatus::RolledBack;
@@ -1223,6 +1405,7 @@ mod tests {
         let settings = RolloutSettings {
             canary: 1,
             batch: 2,
+            max_disconnects: None,
             limits: CanaryLimits {
                 max_startup_seconds: 1,
                 max_tick_ns: 1,

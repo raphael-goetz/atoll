@@ -11,9 +11,9 @@ use std::collections::HashMap;
 
 use atoll_routing::seats::RequestId;
 use atoll_types::moderation::Check;
-use uuid::Uuid;
+use tokio::sync::oneshot;
 
-use super::SwitchHandle;
+use super::{Request, SwitchHandle};
 use crate::{Backend, Snapshot};
 
 /// Sessions on this replica may switch servers mid-session.
@@ -22,7 +22,7 @@ fn movable(backend: &Backend) -> bool {
 }
 
 impl SwitchHandle {
-    /// Request a move for each confirmed session on a draining, movable
+    /// Request up to 32 moves per pass for confirmed sessions on a draining
     /// replica. Sessions already moving or with a queued request are
     /// skipped and retried on a later pass. Returns the number of submitted
     /// moves. Never blocks on the sessions themselves.
@@ -36,35 +36,43 @@ impl SwitchHandle {
         if draining.is_empty() {
             return 0;
         }
-        let moves: Vec<(Uuid, String)> = self
-            .sessions()
-            .active
-            .iter()
-            .filter(|(_, entry)| entry.confirmed)
-            .filter_map(|(&player, entry)| {
-                let target = &entry.destination.as_ref()?.target;
-                let group = draining.get(&(target.replica.as_str(), target.generation))?;
-                (!group.is_empty()).then(|| (player, group.clone()))
-            })
-            .collect();
         let mut submitted = 0;
-        for (player, group) in moves {
-            // The reply is not awaited. The relay reports the outcome to
-            // nobody, and a failed move is retried on the next pass.
-            if self
-                .enqueue(
-                    RequestId::generate(),
-                    player,
-                    None,
-                    Some(group),
-                    Check::Transfer,
-                    None,
-                )
+        let sessions = self.sessions();
+        for entry in sessions.active.values().filter(|e| e.confirmed) {
+            let Some(source) = entry.destination.as_ref().filter(|c| c.placement.is_none()) else {
+                continue;
+            };
+            let target = &source.target;
+            let Some(group) = draining
+                .get(&(target.replica.as_str(), target.generation))
+                .filter(|group| !group.is_empty())
+            else {
+                continue;
+            };
+            // Bind the move to this exact socket and claim. A competing
+            // transfer can complete while the request waits in the inbox.
+            if entry
+                .send
+                .try_send(Request {
+                    drain_source: Some(source.clone()),
+                    migration: None,
+                    follow: None,
+                    id: RequestId::generate(),
+                    action: Check::Transfer,
+                    instance: None,
+                    group: Some(group.clone()),
+                    guard: None,
+                    reply: oneshot::channel().0,
+                })
                 .is_ok()
             {
                 submitted += 1;
+                if submitted == 32 {
+                    break;
+                }
             }
         }
+        drop(sessions);
         if submitted > 0 {
             tracing::debug!(moves = submitted, "Moving players off draining replicas");
         }
@@ -122,6 +130,8 @@ mod tests {
         }
         sessions[2].moving();
         assert_eq!(handle.evacuate(&snapshot), 1);
+        // A queued move is not submitted twice.
+        assert_eq!(handle.evacuate(&snapshot), 0);
         let request = sessions[0].requests.try_recv()?;
         let mut route = RouteRequest::default();
         assert_eq!(request.apply(&mut route), Check::Transfer);
@@ -129,8 +139,9 @@ mod tests {
         assert!(route.instance.is_none());
         assert!(sessions[1].requests.try_recv().is_err());
         assert!(sessions[2].requests.try_recv().is_err());
-        // A queued move is not submitted twice.
-        assert_eq!(handle.evacuate(&snapshot), 0);
+        request.check(&handle, None)?;
+        sessions[0].moving();
+        assert_eq!(request.check(&handle, None), Err(crate::SwitchError::Stale));
         let waiting = Snapshot::new(
             2,
             vec![Backend {

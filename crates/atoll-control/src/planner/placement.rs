@@ -272,7 +272,10 @@ impl<'a> Reservations<'a> {
         let mut unknown_domain = false;
         for a in desired.assignments.values() {
             let phase = a.phase(observed);
-            if phase.terminal() {
+            // A retry is planned in the exit transaction, while an in-place
+            // upgrade follows a confirmed exit. In both cases the next
+            // generation reacquires its entire reservation below.
+            if phase.terminal() || Some(a.id) == restart {
                 continue;
             }
             let host = nodes
@@ -292,7 +295,6 @@ impl<'a> Reservations<'a> {
                 host.peers += 1;
             }
             if a.group_id == group.id
-                && Some(a.id) != restart
                 && group
                     .placement
                     .as_ref()
@@ -491,18 +493,22 @@ pub(crate) fn can_restart(
         .nodes
         .get(&a.node_id)
         .ok_or_else(|| missing("Unknown node"))?;
-    let profile = desired.manifest(a.template_id, a.revision)?.resources;
-    let extra = if matches!(a.phase(observed), Phase::Ready | Phase::Allocated) {
-        Resources {
-            cpu_millis: profile.startup.cpu_millis - profile.steady.cpu_millis,
-            memory_mib: profile.startup.memory_mib - profile.steady.memory_mib,
-        }
-    } else {
-        Resources::default()
-    };
-    Ok(reservations.eligible(host, extra, Some(a.node_id)).is_ok()
+    let peak = desired
+        .manifest(a.template_id, a.revision)?
+        .resources
+        .startup;
+    Ok(!host.ports.contains(&a.port)
+        && host
+            .node
+            .ports
+            .iter()
+            .any(|r| (r.first..=r.last).contains(&a.port))
+        && reservations.eligible(host, peak, Some(a.node_id)).is_ok()
         && reservations
             .network
-            .limit(desired.network.budget, extra)
+            .limit(desired.network.budget, peak)
             .is_none())
 }
+
+#[cfg(test)]
+mod tests;

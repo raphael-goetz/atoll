@@ -220,6 +220,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.serve(java).await } => result.map_err(proxy_error),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
+        () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
     };

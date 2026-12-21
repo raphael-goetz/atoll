@@ -1,17 +1,17 @@
 //! Management operations and scoped node contracts. Hosts install
 //! these alongside the identity catalog, using the existing [WriteServices].
 
-use std::{marker::PhantomData, sync::OnceLock};
+use std::{collections::BTreeMap, marker::PhantomData, sync::OnceLock};
 
 use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
-use atoll_types::{ApiError, ErrorCode, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, Timestamp};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
 use crate::{
-    Context, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices,
+    Call, Context, Mode, Mutation, Operation, Plan, Preview, PrincipalKind, ReadOperation,
+    RegistrationError, Registry, Risk, WriteServices,
 };
 
 /// Node polling operation and grant.
@@ -27,6 +27,49 @@ pub const NODE_ARTIFACT: &str = "node.artifact";
 
 /// Only the native world graph assigned to the requesting arena generation.
 pub const NODE_MAP: &str = "node.map";
+
+/// Run one pass for the installation that owns the store. A protected
+/// step waits for staff approval. Each other change uses the same reviewed
+/// plan and transactional audit path as a manual advance.
+pub async fn advance_rollouts(
+    registry: &Registry,
+    ctx: &Context,
+) -> Result<BTreeMap<GroupId, ApiError>, ApiError> {
+    if ctx.principal.kind() != PrincipalKind::Local || boundary(ctx)? != Boundary::Installation {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Local controller required",
+        ));
+    }
+    ctx.principal.authorize("network.write", None)?;
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        store.read(|tx| Ok(domain::pending_rollouts(tx, &store, Timestamp::now())?))
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal, "Rollout worker stopped"))??;
+    let mut errors = BTreeMap::new();
+    for (group, request) in pending {
+        let advance = async {
+            let name = Write::<domain::AdvanceRollout>::NAME;
+            let mut call = Call {
+                input: crate::encode(request?)?,
+                mode: Mode::Plan,
+                plan_id: None,
+            };
+            let plan: Plan =
+                serde_json::from_value(registry.dispatch(&ctx.fresh(), name, call.clone()).await?)
+                    .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid rollout plan"))?;
+            call.mode = Mode::Apply;
+            call.plan_id = Some(plan.plan_id);
+            registry.dispatch(&ctx.fresh(), name, call).await
+        };
+        if let Err(error) = advance.await {
+            errors.insert(group, error);
+        }
+    }
+    Ok(errors)
+}
 
 struct ArenaMap;
 

@@ -12,6 +12,7 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
 | `network.write` | `group.deploy.begin`, `group.deploy.promote`, `group.deploy.cancel` | Installation or matching network. Protected deployments require `ops.production` approval. |
+| `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps require `ops.production` approval. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
 | `network.scale` | `group.scale`, `group.scaling.set`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
@@ -132,9 +133,52 @@ The node still has to acknowledge the old generation's exit. To roll back
 after promotion, wait for that acknowledgement and start another trial
 with the prior retained revision as the target.
 
-This workflow does not transfer connected players, move a lobby to a
-different node or replace multiple replicas in batches. It does not upgrade
-matches, migrate world data or perform automatic promotion.
+Use this isolated trial for an idle lobby. For live traffic, multiple hosts
+or writable worlds, use a group rollout.
+
+## Roll out a group
+
+Publish a compatible revision of the group's template. Save the IDs, current
+and target revisions and rollout policy in `rollout.json`. These example
+limits allow one lost connection per replacement. A managed proxy counts
+confirmed socket losses separately from planned switches.
+
+```json
+{
+  "network_id": "<network ID>",
+  "group_id": "<group ID>",
+  "expected_revision": 1,
+  "revision": 2,
+  "settings": {
+    "canary": 1,
+    "batch": 2,
+    "max_disconnects": 1,
+    "limits": {
+      "max_startup_seconds": 120,
+      "max_tick_ns": 50000000,
+      "max_rss_bytes": 1073741824,
+      "min_tps_milli": 18000
+    }
+  }
+}
+```
+
+For writable worlds, add `settings.migration` with `reversible` or
+`restore_required`. Verify that the previous revision can open the upgraded
+data before choosing `reversible`. Each writer goes offline during its restart.
+
+```sh
+atoll ops call group.rollout.begin --input @rollout.json --dry-run
+atoll ops call group.rollout.begin --input @rollout.json --review
+```
+
+Review overlap budgets and placements before accepting. Follow
+`group.get` and `instance.list` using just the network and group IDs.
+`atoll up` and `atoll api serve` advance unprotected rollouts automatically.
+Use the same two IDs with `group.rollout.advance` for a manual step or
+`group.rollout.rollback` to return to the previous revision. Check the
+[rollout guide](../../docs/architecture/rollouts.md) before confirming a
+halted writer restore.
 
 ## Route new arrivals
 

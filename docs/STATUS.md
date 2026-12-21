@@ -94,12 +94,11 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Work in progress
 
-- **Rolling deployments (60)**. Operators can [stage, promote or cancel one
-  read-only lobby candidate](../crates/atoll-control/README.md#replace-one-idle-lobby).
-  The previous version stays available while the candidate is isolated.
-  Promotion requires fresh health reports, empty lobbies and no outstanding
-  reservations. Moving active players and upgrading multiple replicas,
-  separate hosts or writable worlds remain open.
+- **Rolling deployments (60)**. [Group rollouts](architecture/rollouts.md)
+  support canaries and bounded batches across hosts. Proxies move lobby
+  sessions using seat reservations. Active matches finish before shutdown.
+  Health failures trigger rollback. Writable worlds restart in place after a
+  checkpoint and confirmed exit. Protected steps require staff review.
 
 ## Open roadmap work by area
 

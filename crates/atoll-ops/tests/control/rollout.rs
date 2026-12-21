@@ -2,6 +2,9 @@ use std::collections::HashMap;
 
 use super::*;
 
+#[path = "rollout/disconnect.rs"]
+mod disconnect;
+
 const BEGIN: &str = "group.rollout.begin";
 const ADVANCE: &str = "group.rollout.advance";
 const ROLLBACK: &str = "group.rollout.rollback";
@@ -56,7 +59,11 @@ async fn serve(host: &Host, node: &FakeNode, group: &Value, tick_ns: u64, phase:
         .map(|i| {
             (
                 i.assignment.id.to_string(),
-                serde_json::to_value(i.phase).unwrap().as_str().unwrap().to_owned(),
+                serde_json::to_value(i.phase)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
             )
         })
         .collect();
@@ -111,7 +118,9 @@ async fn lobbies(host: &Host, replicas: u32) -> (Fixture, FakeNode) {
     let remote = FakeNode::register(host, f.network, "remote").await;
     f.node.inventory(host, json!({})).await;
     remote.inventory(host, json!({})).await;
-    host.operator().change("group.scale", f.scale(replicas)).await;
+    host.operator()
+        .change("group.scale", f.scale(replicas))
+        .await;
     for node in [&f.node, &remote] {
         serve(host, node, &f.group, 100_000, None).await;
     }
@@ -131,13 +140,34 @@ async fn three_lobbies_upgrade_canary_first_without_losing_ready_capacity() {
     let rollout = &plan.impact.changes["rollout"];
     assert_eq!(rollout["batches"], json!([[0], [1, 2]]));
     assert_eq!(rollout["strategy"], "surge");
-    assert_eq!(plan.impact.changes["plans"][0]["actions"][0]["revision"], to);
-    assert!(plan.impact.migration.as_deref().unwrap().contains("active matches"));
+    assert_eq!(
+        plan.impact.changes["plans"][0]["actions"][0]["revision"],
+        to
+    );
+    assert!(
+        plan.impact
+            .migration
+            .as_deref()
+            .unwrap()
+            .contains("active matches")
+    );
     // Planning changed nothing.
     assert_eq!(instances(&host, &f.group).await.len(), 3);
     let group = op.apply(BEGIN, input, &plan).await.unwrap();
     assert_eq!(group["revision"], 1);
     assert_eq!(group["rollout"]["slots"][0]["state"], "replacing");
+    let controller = host.client(Principal::new("rollout-controller", ["network.write"]));
+    let tick = async || {
+        let errors = control::advance_rollouts(&host.registry, &controller.ctx)
+            .await
+            .unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+    };
+    // Nothing to do while the canary boots. No new plan or receipt.
+    let tail = || host.store.read(|tx| tx.outbox_tail()).unwrap();
+    let before = tail();
+    tick().await;
+    assert_eq!(tail(), before);
     for name in ["group.scale", "group.reconcile"] {
         let input = if name == "group.scale" {
             f.scale(5)
@@ -156,7 +186,8 @@ async fn three_lobbies_upgrade_canary_first_without_losing_ready_capacity() {
         }
         // Old replicas drain only after their replacements accept players.
         assert!(admitting(&host, &f.group).await.len() >= 3, "round {round}");
-        let group = op.change(ADVANCE, f.group.clone()).await;
+        tick().await;
+        let group = op.read("group.get", f.group.clone()).await;
         for i in instances(&host, &f.group).await {
             if i.assignment.intent != atoll_control::Intent::Run {
                 // Zero admissions to a drained replica.
@@ -186,7 +217,10 @@ async fn three_lobbies_upgrade_canary_first_without_losing_ready_capacity() {
     // Scaling resumes on the new revision.
     op.change("group.reconcile", f.group.clone()).await;
     assert_eq!(
-        op.preview(ROLLBACK, f.group.clone()).await.unwrap_err().code,
+        op.preview(ROLLBACK, f.group.clone())
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::Conflict
     );
 }
@@ -237,6 +271,77 @@ async fn a_failed_canary_gate_rolls_back_without_operator_action() {
     assert_eq!(group["rollout"]["status"], "running");
     let group = op.change(ROLLBACK, f.group.clone()).await;
     assert_eq!(group["rollout"]["failure"]["gate"], "requested");
+}
+
+#[tokio::test]
+async fn rollback_after_drain_rebuilds_capacity_before_withdrawing_the_last_lobby() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, remote) = lobbies(&host, 1).await;
+    let op = host.operator();
+    let to = publish(&host, &f.template, b"upgrade").await;
+    op.change(BEGIN, begin(&f.group, 1, to, settings(1, 1)))
+        .await;
+    for node in [&f.node, &remote] {
+        serve(&host, node, &f.group, 100_000, None).await;
+    }
+    let state = op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(state["rollout"]["slots"][0]["state"], "draining");
+    let state = op.change(ROLLBACK, f.group.clone()).await;
+    assert_eq!(state["rollout"]["status"], "rolling_back");
+    for _ in 0..6 {
+        assert!(!admitting(&host, &f.group).await.is_empty());
+        for node in [&f.node, &remote] {
+            exit_drained(&host, node).await;
+            serve(&host, node, &f.group, 100_000, None).await;
+        }
+        let next = op.change(ADVANCE, f.group.clone()).await;
+        if next["rollout"]["status"] == "rolled_back" {
+            break;
+        }
+    }
+    let group = op.read("group.get", f.group.clone()).await;
+    assert_eq!(group["rollout"]["status"], "rolled_back");
+    let live = admitting(&host, &f.group).await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].assignment.revision, 1);
+}
+
+#[tokio::test]
+async fn a_retiring_lobby_waits_for_confirmed_seats_before_starting_the_drain_clock() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, remote) = lobbies(&host, 1).await;
+    let op = host.operator();
+    let old = admitting(&host, &f.group).await.remove(0);
+    let replica = old.routing_replica(Timestamp::now());
+    let seats = admission::Authority::managed(host.store.clone(), f.network);
+    let member = host.login(f.network, "Visitor");
+    let claim = seats
+        .reserve(
+            OperationId::generate(),
+            member,
+            &RouteRequest::default(),
+            &replica,
+            true,
+        )
+        .unwrap();
+    seats.redeem(&claim).unwrap();
+    seats.confirm(&claim, member.epoch).unwrap();
+    let to = publish(&host, &f.template, b"next").await;
+    op.change(BEGIN, begin(&f.group, 1, to, settings(1, 1)))
+        .await;
+    for node in [&f.node, &remote] {
+        serve(&host, node, &f.group, 100_000, None).await;
+    }
+    let group = op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(group["rollout"]["slots"][0]["state"], "retiring");
+    assert_eq!(admitting(&host, &f.group).await.len(), 1);
+    assert_eq!(exit_drained(&host, &f.node).await, 0);
+    assert_eq!(exit_drained(&host, &remote).await, 0);
+    seats.release(&claim).unwrap();
+    let group = op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(group["rollout"]["slots"][0]["state"], "draining");
 }
 
 #[tokio::test]
@@ -322,7 +427,12 @@ async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
     op.apply(BEGIN, input, &plan).await.unwrap();
     let writers = |list: &[Instance]| {
         list.iter()
-            .filter(|i| !matches!(i.phase, atoll_control::Phase::Stopped | atoll_control::Phase::Failed))
+            .filter(|i| {
+                !matches!(
+                    i.phase,
+                    atoll_control::Phase::Stopped | atoll_control::Phase::Failed
+                )
+            })
             .count()
     };
     // The old writer drains and checkpoints. Nothing else starts meanwhile.
@@ -333,7 +443,10 @@ async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
         op.change(ADVANCE, group.clone()).await;
         assert_eq!(writers(&instances(&host, &group).await), 1);
         assert_eq!(
-            f.node.poll(&host).await["assignments"].as_array().unwrap().len(),
+            f.node.poll(&host).await["assignments"]
+                .as_array()
+                .unwrap()
+                .len(),
             1
         );
     }
