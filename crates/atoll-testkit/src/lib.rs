@@ -131,6 +131,15 @@ pub enum BotError {
 /// Client observations in wire order. Positions are absolute X, Y, Z in blocks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotEvent {
+    /// An opaque edge handoff was stored by the proxy.
+    Handoff(atoll_wire::migration::Cookie),
+    /// The listener requested a new, authenticated transfer connection.
+    Transfer {
+        /// Allowlisted host advertised on the wire.
+        host: String,
+        /// Allowlisted Java port.
+        port: u16,
+    },
     /// A resource pack was offered, before sending any scripted responses.
     PackPush {
         /// True in play, false during configuration.
@@ -254,6 +263,25 @@ impl Bot {
         Self::connect_inner(addr, options, Some(join), None).await
     }
 
+    /// Authenticate on a new socket with Transfer intent. Present only the
+    /// reserved cookie when requested, or explicitly report its absence.
+    pub async fn connect_transferred(
+        addr: SocketAddr,
+        options: BotOptions,
+        host: &str,
+        cookie: Option<atoll_wire::migration::Cookie>,
+        join: impl FnOnce(&str),
+    ) -> Result<Self, BotError> {
+        let limit = options.connect_timeout;
+        let transfer = session::Transfer { host, cookie };
+        timeout(
+            limit,
+            session::connect(addr, options, Some(join), None, Some(transfer)),
+        )
+        .await
+        .map_err(|_| BotError::Timeout(limit))?
+    }
+
     async fn connect_inner(
         addr: SocketAddr,
         options: BotOptions,
@@ -261,7 +289,7 @@ impl Bot {
         embedded: Option<tokio::io::DuplexStream>,
     ) -> Result<Self, BotError> {
         let limit = options.connect_timeout;
-        timeout(limit, session::connect(addr, options, join, embedded))
+        timeout(limit, session::connect(addr, options, join, embedded, None))
             .await
             .map_err(|_| BotError::Timeout(limit))?
     }

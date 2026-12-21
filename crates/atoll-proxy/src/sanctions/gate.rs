@@ -18,10 +18,10 @@ use tokio::{
 use super::{Edge, Request, replica::Shared};
 use crate::{Backend, Profile, ProxyError, commands, control::Registration};
 
-type Binding = (PlayerRef, SessionEpoch, InstanceId);
+pub(super) type Binding = (PlayerRef, SessionEpoch, InstanceId);
 
 pub(crate) struct Identity {
-    pub(crate) seats: Option<crate::seats::Seats>,
+    seats: Option<crate::seats::Seats>,
     live: watch::Sender<CheckContext>,
     shared: Arc<Shared>,
     player: PlayerId,
@@ -39,21 +39,40 @@ impl Edge {
         profile: &Profile,
         ip: IpAddr,
         transfer: bool,
-    ) -> Result<Identity, ProxyError> {
+        cookie: Option<atoll_wire::migration::Cookie>,
+        seats: &crate::seats::Seats,
+    ) -> Result<(Identity, Option<String>), ProxyError> {
         let shared = &self.shared;
         let addresses = policy::address_tokens(&shared.key, shared.network, ip);
         let player = PlayerId(profile.id);
         let previous = shared.known.lock().await.get(&profile.id).cloned();
-        let result = shared
-            .remote
-            .request::<Binding>(Request::Login {
-                shared: self.shared_seats,
-                player,
-                name: profile.name.clone(),
-                addresses: addresses.clone(),
-            })
-            .await;
-        let (subject, epoch, holding) = match result {
+        let result = if let Some(cookie) = cookie {
+            if !transfer || !self.shared_seats {
+                return Err(unavailable());
+            }
+            shared
+                .remote
+                .request::<(Binding, String)>(Request::Migrate {
+                    player,
+                    name: profile.name.clone(),
+                    addresses: addresses.clone(),
+                    cookie: cookie.0,
+                })
+                .await
+                .map(|(binding, host)| (binding, Some(host)))
+        } else {
+            shared
+                .remote
+                .request::<Binding>(Request::Login {
+                    shared: self.shared_seats,
+                    player,
+                    name: profile.name.clone(),
+                    addresses: addresses.clone(),
+                })
+                .await
+                .map(|binding| (binding, None))
+        };
+        let ((subject, epoch, holding), host) = match result {
             Ok(binding) => binding,
             Err(_) => {
                 if let Some((subject, holding, locale)) = previous {
@@ -87,7 +106,9 @@ impl Edge {
         context.epoch = Some(epoch);
         context.addresses = addresses;
         let identity = Identity {
-            seats: None,
+            // Install retryable epoch cleanup before the first await. A
+            // failed checkpoint must not strand the receiving listener.
+            seats: self.shared_seats.then(|| seats.clone()),
             live: watch::channel(context.clone()).0,
             shared: shared.clone(),
             player,
@@ -96,7 +117,7 @@ impl Edge {
         };
         identity.remember().await;
         identity.checkpoint().await?;
-        Ok(identity)
+        Ok((identity, host))
     }
 }
 

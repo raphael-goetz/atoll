@@ -1,6 +1,8 @@
 //! Exercise the same plan, commit, authorization and recovery path as a remote node.
 #![cfg(test)]
 
+#[path = "control/deploy.rs"]
+mod deploy;
 #[path = "control/matchmaking.rs"]
 mod matchmaking;
 #[path = "control/placement.rs"]

@@ -28,6 +28,10 @@ use crate::{
     seats::{End, Retirement},
 };
 
+mod handoff;
+pub use handoff::Endpoint;
+pub(crate) use handoff::Offer;
+
 const LEASE: Duration = Duration::from_secs(12);
 // Login can wait for Java configuration, a required pack and the load proof.
 const PREPARING: Duration = Duration::from_secs(150);
@@ -86,6 +90,12 @@ pub(crate) enum Operation {
     Renew {
         records: Vec<Inventory>,
     },
+    Issue {
+        member: Member,
+        destination: InstanceId,
+        host: String,
+        waiting: Option<Attachment>,
+    },
     Available,
     Grant(Member),
     Pressure(Member),
@@ -117,6 +127,7 @@ pub(crate) enum Operation {
 }
 
 struct Lease {
+    grant: Option<Box<Claim>>,
     proxy: InstanceId,
     epoch: SessionEpoch,
     until: Timestamp,
@@ -128,6 +139,7 @@ struct Lease {
 impl Lease {
     fn new(session: &PlayerSession, until: Timestamp) -> Self {
         Self {
+            grant: None,
             proxy: session.session().destination.proxy,
             epoch: session.session().epoch,
             until,
@@ -143,6 +155,7 @@ impl Lease {
 
 #[derive(Default)]
 struct State {
+    handoffs: handoff::Handoffs,
     owners: BTreeMap<PlayerId, Lease>,
     revoked: std::collections::BTreeSet<InstanceId>,
 }
@@ -206,6 +219,7 @@ impl ClusterHandle {
         let mut sessions = host.sessions.lock().map_err(|_| SeatError::Unavailable)?;
         let mut state = cluster.lock()?;
         state.revoked.insert(proxy);
+        state.handoffs.revoke(proxy);
         let players: Vec<_> = state
             .owners
             .iter()
@@ -352,13 +366,19 @@ impl Cluster {
         Ok(())
     }
 
-    pub(super) fn bind(&self, session: &PlayerSession) -> Result<(), StatusCode> {
+    pub(super) fn bind(
+        &self,
+        session: &PlayerSession,
+        grant: Option<Box<Claim>>,
+    ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        state.handoffs.invalidate(session.subject().player);
         let until = Timestamp::now().checked_add(PREPARING).ok_or(UNAVAILABLE)?;
         let lease = state
             .owners
             .entry(session.subject().player)
             .or_insert_with(|| Lease::new(session, until));
+        lease.grant = grant;
         lease.epoch = session.session().epoch;
         lease.until = until;
         Ok(())
@@ -506,10 +526,25 @@ impl Cluster {
                 })
             }
             Operation::Renew { records } => result(self.renew(state, proxy, records)?),
+            Operation::Issue {
+                member,
+                destination,
+                host,
+                waiting,
+            } => {
+                member_ok(member)?;
+                result(self.issue(state, proxy, member, destination, host, waiting)?)
+            }
             Operation::Available => result(()),
             Operation::Grant(member) => {
                 member_ok(member)?;
-                result(seats.grant(member.player)?)
+                let lease = state.current(proxy, member.player, member.epoch)?;
+                // Keep the original route hint even if grace ran out. A
+                // stale reclaim then goes through ordinary lobby fallback.
+                result(match &lease.grant {
+                    Some(claim) => Some(claim.target.clone()),
+                    None => seats.grant(member.player)?,
+                })
             }
             Operation::Pressure(member) => {
                 member_ok(member)?;
@@ -531,7 +566,7 @@ impl Cluster {
                     .iter()
                     .find(|b| b.replica == target.replica && b.generation == target.generation)
                     .ok_or(SeatError::Stale)?;
-                let claim = seats.reserve_routed_with_packs(
+                let claim = seats.reserve_with_grant(
                     id,
                     member,
                     &route,
@@ -542,6 +577,7 @@ impl Cluster {
                         reclaim,
                     },
                     budget,
+                    lease.grant.as_deref(),
                 )?;
                 lease.until = Timestamp::now()
                     .checked_add(PREPARING)

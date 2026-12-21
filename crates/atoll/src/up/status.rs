@@ -80,6 +80,7 @@ impl Status {
                 json!({
                     "id": a.id, "generation": a.generation, "phase": instance.phase,
                     "intent": a.intent, "port": a.port,
+                    "revision": a.revision, "canary": instance.canary,
                     "runtime": instance.runtime.as_ref().map(|r| r.phase),
                     "players": instance.runtime.as_ref().and_then(|r| r.connections),
                 })

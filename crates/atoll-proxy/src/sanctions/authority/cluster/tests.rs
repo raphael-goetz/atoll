@@ -138,29 +138,14 @@ fn simultaneous_login_has_one_winner_and_rejects_late_reports() {
     assert_eq!(member(host, player), new);
 }
 
-#[test]
-fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let seats = Authority::standalone();
-    let edges = [InstanceId::generate(), InstanceId::generate()];
-    let network = NetworkId::generate();
-    let server = InstanceId::generate();
-    let backend = Backend {
-        group: Some(GroupId::generate()),
-        instance: Some(server),
-        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
-    };
-    let handle = startup(
-        store.clone(),
-        network,
-        edges,
-        seats.clone(),
-        backend.clone(),
-    );
-    let host = &handle.0;
-    let player = PlayerId(Uuid::from_u128(42));
-    let edge = edges[0];
+fn occupy(
+    host: &Host,
+    backend: &Backend,
+    edge: InstanceId,
+    player: PlayerId,
+) -> (Claim, Member, Member) {
+    let server = backend.instance.unwrap();
+    let network = host.network;
     login(host, edge, player).unwrap();
     let original = member(host, player);
     let id = RequestId::generate();
@@ -206,6 +191,33 @@ fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
         },
     )
     .unwrap();
+    (claim, original, current)
+}
+
+#[test]
+fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let seats = Authority::standalone();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let network = NetworkId::generate();
+    let server = InstanceId::generate();
+    let backend = Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(server),
+        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
+    };
+    let handle = startup(
+        store.clone(),
+        network,
+        edges,
+        seats.clone(),
+        backend.clone(),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let edge = edges[0];
+    let (claim, original, current) = occupy(host, &backend, edge, player);
     assert_eq!(handle.counts().unwrap().playing, 1);
     drop(handle);
     let restored = startup(store, network, edges, seats, backend);
@@ -376,4 +388,347 @@ fn three_edges_contend_for_the_last_two_destination_or_one_global_seat() {
         assert_eq!(seats.active_claims().unwrap().len(), expected);
         assert_eq!(handle.counts().unwrap().total(), 40);
     }
+}
+
+#[tokio::test]
+async fn migration_preserves_one_queue_ticket_and_fences_old_or_mismatched_cookies() {
+    let dir = tempfile::tempdir().unwrap();
+    let network = NetworkId::generate();
+    let source = InstanceId::generate();
+    let target = InstanceId::generate();
+    let seats = Authority::standalone();
+    let handle = startup(
+        Store::open(dir.path()).unwrap(),
+        network,
+        [source, target],
+        seats.clone(),
+        Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let virtual_host = "island.example.invalid";
+    login(host, source, player).unwrap();
+    let session = member(host, player);
+    let enqueue = || Operation::Enqueue {
+        member: member(host, player),
+        host: virtual_host.into(),
+        permissions: Vec::new(),
+        facts: Facts::default(),
+    };
+    let (key, _): (Attachment, atoll_control::queues::Position) =
+        serde_json::from_value(run(host, source, enqueue()).unwrap()).unwrap();
+    let ticket = seats.inspect_queues().unwrap().tickets[0].ticket;
+    let issue = || Operation::Issue {
+        member: session,
+        destination: target,
+        host: virtual_host.into(),
+        waiting: Some(key),
+    };
+    let endpoint = |port| Endpoint {
+        host: "replacement.example.invalid".into(),
+        port,
+    };
+    assert_eq!(run(host, source, issue()), Err(SeatError::Ineligible));
+    assert!(
+        handle
+            .set_destinations([(InstanceId::generate(), endpoint(25565))].into())
+            .is_err()
+    );
+    assert!(
+        handle
+            .set_destinations([(target, endpoint(0))].into())
+            .is_err()
+    );
+    handle
+        .set_destinations([(target, endpoint(25565))].into())
+        .unwrap();
+    assert_eq!(run(host, target, issue()), Err(SeatError::Stale));
+    let get = || {
+        let offer: Offer = serde_json::from_value(run(host, source, issue()).unwrap()).unwrap();
+        assert_eq!(offer.endpoint.host, "replacement.example.invalid");
+        offer.cookie
+    };
+    let submit =
+        |proxy, request| host.respond(Principal::new("fixture", [READ]), proxy, request, None);
+    let redeem = |proxy, player, cookie| {
+        submit(
+            proxy,
+            Request::Migrate {
+                player,
+                name: "Fixture42".into(),
+                cookie,
+                addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+            },
+        )
+    };
+    let expired = get();
+    host.cluster
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .handoffs
+        .expire(player);
+    assert!(matches!(
+        redeem(target, player, expired),
+        Err(StatusCode::CONFLICT)
+    ));
+    let revoked = get();
+    handle
+        .set_destinations([(target, endpoint(25566))].into())
+        .unwrap();
+    assert!(matches!(
+        redeem(target, player, revoked),
+        Err(StatusCode::CONFLICT)
+    ));
+    let replaced = get();
+    let cookie = get();
+    assert!(matches!(
+        redeem(target, player, replaced),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert!(matches!(
+        redeem(target, player, cookie),
+        Err(StatusCode::TOO_EARLY)
+    ));
+    run(host, source, Operation::Leave { key, retain: true }).unwrap();
+    submit(
+        source,
+        Request::Disconnect {
+            player,
+            epoch: session.epoch,
+        },
+    )
+    .unwrap();
+    assert_eq!(seats.inspect_queues().unwrap().retained, 1);
+    let mut invalid = cookie;
+    invalid[0] ^= 1;
+    assert!(matches!(
+        redeem(target, player, invalid),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert!(matches!(
+        redeem(source, player, cookie),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert!(matches!(
+        redeem(target, PlayerId(Uuid::from_u128(43)), cookie),
+        Err(StatusCode::CONFLICT)
+    ));
+    let response = redeem(target, player, cookie).unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let (_, original): (serde_json::Value, String) = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(original, virtual_host);
+    let new = member(host, player);
+    assert_ne!(session.epoch, new.epoch);
+    run(host, target, enqueue()).unwrap();
+    assert_eq!(seats.inspect_queues().unwrap().tickets[0].ticket, ticket);
+    assert_eq!(
+        seats.transferable_ticket(key, session),
+        Err(SeatError::Stale)
+    );
+    assert!(matches!(
+        submit(
+            source,
+            Request::Disconnect {
+                player,
+                epoch: session.epoch
+            }
+        ),
+        Err(StatusCode::CONFLICT)
+    ));
+    submit(
+        target,
+        Request::Disconnect {
+            player,
+            epoch: new.epoch,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        redeem(target, player, cookie),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().total(), 0);
+}
+
+#[test]
+fn migration_revalidates_the_confirmed_grant_phase_and_release_at_reservation() {
+    exercise_migration_grant(false);
+    exercise_migration_grant(true);
+}
+
+fn exercise_migration_grant(replace_grant: bool) {
+    use crate::{DirectoryPublisher, Snapshot};
+    use atoll_types::ReleaseId;
+    let dir = tempfile::tempdir().unwrap();
+    let network = NetworkId::generate();
+    let source = InstanceId::generate();
+    let target = InstanceId::generate();
+    let player = PlayerId(Uuid::from_u128(42));
+    let backend = Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(InstanceId::generate()),
+        release: Some(ReleaseId::generate().to_string()),
+        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
+    };
+    let (mut publisher, reader) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![backend.clone()]).unwrap());
+    let seats = Authority::standalone();
+    let (_, handle) = cluster_authority(
+        Store::open(dir.path()).unwrap(),
+        network,
+        [(TokenId::generate(), source), (TokenId::generate(), target)].into(),
+        seats.clone(),
+        Arc::new(reader),
+    )
+    .unwrap();
+    let host = &handle.0;
+    let (claim, original, current) = occupy(host, &backend, source, player);
+    handle
+        .set_destinations(
+            [(
+                target,
+                Endpoint {
+                    host: "next.example.invalid".into(),
+                    port: 25565,
+                },
+            )]
+            .into(),
+        )
+        .unwrap();
+    let issue = |member| Operation::Issue {
+        member,
+        destination: target,
+        host: "original".into(),
+        waiting: None,
+    };
+    assert_eq!(run(host, source, issue(original)), Err(SeatError::Stale));
+    let offer: Offer = serde_json::from_value(run(host, source, issue(current)).unwrap()).unwrap();
+    host.respond(
+        Principal::new("fixture", [READ]),
+        source,
+        Request::Disconnect {
+            player,
+            epoch: current.epoch,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(seats.status(&claim).unwrap(), Status::Grant);
+    host.respond(
+        Principal::new("fixture", [READ]),
+        target,
+        Request::Migrate {
+            player,
+            name: "Fixture42".into(),
+            addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+            cookie: offer.cookie,
+        },
+        None,
+    )
+    .unwrap();
+    let session = member(host, player);
+    let reserve = || Operation::Reserve {
+        member: session,
+        id: RequestId::generate(),
+        route: Box::new(RouteRequest {
+            purpose: atoll_routing::Purpose::Reconnect,
+            ..Default::default()
+        }),
+        target: claim.target.clone(),
+        reclaim: true,
+        budget: Duration::ZERO,
+    };
+    let next = Backend {
+        release: Some(ReleaseId::generate().to_string()),
+        ..backend.clone()
+    };
+    let later = Backend {
+        phase: Some("ended".into()),
+        ..backend.clone()
+    };
+    for (revision, changed) in [(2, next), (3, later)] {
+        publisher
+            .replace(Snapshot::new(revision, vec![changed]).unwrap())
+            .unwrap();
+        assert_eq!(run(host, target, reserve()), Err(SeatError::Stale));
+        assert_eq!(seats.status(&claim).unwrap(), Status::Grant);
+    }
+    publisher
+        .replace(Snapshot::new(4, vec![backend.clone()]).unwrap())
+        .unwrap();
+
+    // Late source cleanup and inventories cannot invalidate a new owner.
+    run(
+        host,
+        source,
+        Operation::Retire(Retirement {
+            claim: claim.clone(),
+            end: End::Release,
+            at: Timestamp::now(),
+        }),
+    )
+    .unwrap();
+    let late = run(
+        host,
+        source,
+        Operation::Renew {
+            records: vec![Inventory {
+                player,
+                epoch: current.epoch,
+                occupied: Some(claim.reservation),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(late, serde_json::json!([[player, current.epoch]]));
+    assert_eq!(member(host, player), session);
+    assert_eq!(seats.status(&claim).unwrap(), Status::Grant);
+    let hint = run(host, target, Operation::Grant(session)).unwrap();
+    assert_eq!(hint, serde_json::to_value(&claim.target).unwrap());
+    if replace_grant {
+        // Simulate an independent writer releasing and reissuing the same
+        // player's seat on this exact generation between ranking and reserve.
+        seats.release(&claim).unwrap();
+        let replacement = seats
+            .reserve(
+                RequestId::generate(),
+                current,
+                &RouteRequest::default(),
+                &backend.candidate(),
+                false,
+            )
+            .unwrap();
+        seats.redeem(&replacement).unwrap();
+        seats.confirm(&replacement, current.epoch).unwrap();
+        seats.edge_lost(&replacement).unwrap();
+        assert_ne!(replacement.reservation, claim.reservation);
+        assert_eq!(replacement.target, claim.target);
+        assert_eq!(run(host, target, reserve()), Err(SeatError::Stale));
+        let fallback = || Operation::Reserve {
+            member: session,
+            id: RequestId::generate(),
+            route: Box::new(RouteRequest {
+                purpose: atoll_routing::Purpose::Fallback,
+                ..Default::default()
+            }),
+            target: claim.target.clone(),
+            reclaim: false,
+            budget: Duration::ZERO,
+        };
+        assert_eq!(run(host, target, fallback()), Err(SeatError::Stale));
+        assert_eq!(seats.status(&replacement).unwrap(), Status::Grant);
+        seats.release(&replacement).unwrap();
+        assert_eq!(run(host, target, reserve()), Err(SeatError::Stale));
+        run(host, target, fallback()).unwrap();
+        return;
+    }
+    let fresh: Claim = serde_json::from_value(run(host, target, reserve()).unwrap()).unwrap();
+    assert_ne!(fresh.reservation, claim.reservation);
+    assert_eq!(fresh.target, claim.target);
+    assert_eq!(fresh.member, session);
+    assert_eq!(seats.status(&claim).unwrap(), Status::Released);
 }

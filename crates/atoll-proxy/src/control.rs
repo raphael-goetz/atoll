@@ -12,7 +12,7 @@ use atoll_routing::{
     seats::{Claim, Member, RequestId},
 };
 use atoll_types::{
-    PlayerId,
+    InstanceId, PlayerId,
     moderation::Check,
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
@@ -70,7 +70,15 @@ struct Guard {
     destination: Option<Arc<Claim>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Migration {
+    pub(crate) destination: InstanceId,
+    pub(crate) epoch: SessionEpoch,
+    pub(crate) capable: bool,
+}
+
 pub(crate) struct Request {
+    pub(crate) migration: Option<Migration>,
     pub(crate) follow: Option<Follow>,
     pub(crate) id: RequestId,
     action: Check,
@@ -171,6 +179,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Sessions {
+    draining: bool,
     active: HashMap<Uuid, Entry>,
     // Classification only. A recent disconnect never grants a seat or access.
     disconnected: VecDeque<(Uuid, Instant)>,
@@ -232,6 +241,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                migration: None,
                 follow: Some(follow),
                 id: RequestId::generate(),
                 action: Check::Follow,
@@ -322,6 +332,56 @@ impl SwitchHandle {
         }
     }
 
+    /// Stop new registrations and return the players still on this listener.
+    /// Call again to cover any sessions that were preparing during the first
+    /// pass. Unconfirmed or busy players may finish before a migration retry.
+    pub fn start_drain(&self) -> Vec<Uuid> {
+        let mut sessions = self.sessions();
+        sessions.draining = true;
+        sessions.active.keys().copied().collect()
+    }
+
+    /// Request a planned move of this exact confirmed session. Only use
+    /// `capable` for native clients known to support Transfer. Others receive
+    /// a reconnect notice. Success means sent, never proof of arrival.
+    pub async fn migrate(
+        &self,
+        player: Uuid,
+        destination: InstanceId,
+        capable: bool,
+    ) -> Result<(), SwitchError> {
+        let (reply, result) = oneshot::channel();
+        {
+            let sessions = self.sessions();
+            let entry = sessions.active.get(&player).ok_or(SwitchError::Offline)?;
+            if !entry.confirmed {
+                return Err(SwitchError::Busy);
+            }
+            let (_, epoch) = entry.identity.ok_or(SwitchError::Denied)?;
+            entry
+                .send
+                .try_send(Request {
+                    migration: Some(Migration {
+                        destination,
+                        epoch,
+                        capable,
+                    }),
+                    follow: None,
+                    id: RequestId::generate(),
+                    action: Check::Transfer,
+                    instance: None,
+                    group: None,
+                    guard: None,
+                    reply,
+                })
+                .map_err(|error| match error {
+                    mpsc::error::TrySendError::Full(_) => SwitchError::Busy,
+                    mpsc::error::TrySendError::Closed(_) => SwitchError::Offline,
+                })?;
+        }
+        result.await.map_err(|_| SwitchError::Offline)?
+    }
+
     /// Wait until the target sends its play login, or until the move fails.
     /// Dropping the caller does not cancel an already submitted move.
     pub async fn switch(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
@@ -389,6 +449,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                migration: None,
                 follow: None,
                 id,
                 action,
@@ -448,7 +509,7 @@ impl SwitchHandle {
         let (send, requests) = mpsc::channel(1);
         let (inbox, notifications) = mpsc::channel(1);
         let mut sessions = self.sessions();
-        if sessions.active.contains_key(&profile.id) {
+        if sessions.draining || sessions.active.contains_key(&profile.id) {
             return Err(ProxyError::Denied);
         }
         let mut reconnect = false;

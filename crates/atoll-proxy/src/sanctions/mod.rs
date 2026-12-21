@@ -17,10 +17,10 @@ use tokio::{sync::watch, task::JoinSet};
 
 use crate::{Proxy, ProxyError, commands};
 use authority::Request;
-pub(crate) use authority::cluster::{BATCH, Inventory, Operation, Survey};
+pub(crate) use authority::cluster::{BATCH, Inventory, Offer, Operation, Survey};
 pub use authority::{
     authority,
-    cluster::{ClusterHandle, Counts, cluster_authority},
+    cluster::{ClusterHandle, Counts, Endpoint, cluster_authority},
     local_authority,
 };
 mod network;
@@ -189,15 +189,29 @@ impl Remote {
     }
 
     async fn request<T: DeserializeOwned>(&self, request: Request) -> Result<T, Failure> {
-        let response = self
-            .client
-            .post(self.url.clone())
-            .bearer_auth(&*self.token)
-            .header("x-atoll-network", self.network.to_string())
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| Failure::Unavailable)?;
+        // Retry only an explicit pre-consumption answer. Uncertain outcomes
+        // always fail closed. The outer login deadline still applies.
+        let mut attempts = 0;
+        let response = loop {
+            let response = self
+                .client
+                .post(self.url.clone())
+                .bearer_auth(&*self.token)
+                .header("x-atoll-network", self.network.to_string())
+                .json(&request)
+                .send()
+                .await
+                .map_err(|_| Failure::Unavailable)?;
+            if matches!(request, Request::Migrate { .. })
+                && response.status() == reqwest::StatusCode::TOO_EARLY
+                && attempts < 5
+            {
+                tokio::time::sleep(Duration::from_millis(25 << attempts)).await;
+                attempts += 1;
+                continue;
+            }
+            break response;
+        };
         if response.status() == reqwest::StatusCode::CONFLICT {
             return Err(Failure::Gap);
         }

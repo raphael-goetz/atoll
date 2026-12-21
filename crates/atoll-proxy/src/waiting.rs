@@ -105,6 +105,10 @@ pub(super) struct Waiting<'a> {
 }
 
 impl<'a> Waiting<'a> {
+    pub(super) fn attachment(&self) -> Option<Attachment> {
+        self.ticket
+    }
+
     pub(super) async fn new(
         proxy: &'a Proxy,
         id: Uuid,

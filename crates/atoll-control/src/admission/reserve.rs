@@ -41,6 +41,12 @@ impl<'a> Candidate<'a> {
 /// The immutable claim carries this deadline to the runtime before Java login.
 pub const MAX_PACK_BUDGET: Duration = Duration::from_secs(25);
 
+#[derive(Default)]
+struct AdmissionWindow<'a> {
+    pack_seconds: u32,
+    grant: Option<&'a Claim>,
+}
+
 impl Authority {
     /// Supply a trusted standalone directory. Once installed, a caller's
     /// candidate cannot replace it. Managed installations use node reports.
@@ -139,14 +145,45 @@ impl Authority {
         candidate: Candidate<'_>,
         budget: Duration,
     ) -> ResultSeat<Claim> {
+        self.reserve_with_grant(id, member, route, candidate, budget, None)
+    }
+
+    /// A planned migration can reclaim only its original grant. Check the
+    /// entire source claim under the allocation writer so a release and new
+    /// reservation for the same player and generation cannot replace it.
+    pub fn reserve_with_grant(
+        &self,
+        id: RequestId,
+        member: Member,
+        route: &RouteRequest,
+        candidate: Candidate<'_>,
+        budget: Duration,
+        grant: Option<&Claim>,
+    ) -> ResultSeat<Claim> {
+        if grant.is_some_and(|pin| {
+            pin.member.player != member.player
+                || (candidate.reclaim && pin.target != candidate.replica.target())
+        }) {
+            return Err(SeatError::Stale);
+        }
         if budget > MAX_PACK_BUDGET || (!budget.is_zero() && candidate.replica.release.is_none()) {
             return Err(SeatError::Ineligible);
         }
         let seconds = u32::try_from(budget.as_nanos().div_ceil(1_000_000_000))
             .map_err(|_| SeatError::Ineligible)?;
-        self.allocate(id, None, &[member], route, candidate, seconds)?
-            .pop()
-            .ok_or(SeatError::Party)
+        self.allocate(
+            id,
+            None,
+            &[member],
+            route,
+            candidate,
+            AdmissionWindow {
+                pack_seconds: seconds,
+                grant,
+            },
+        )?
+        .pop()
+        .ok_or(SeatError::Party)
     }
 
     /// Hold a complete eligible roster at its captured membership revision.
@@ -169,7 +206,7 @@ impl Authority {
             members,
             route,
             Candidate::ordinary(replica, includes_local),
-            0,
+            AdmissionWindow::default(),
         )
     }
 
@@ -180,8 +217,12 @@ impl Authority {
         members: &[Member],
         route: &RouteRequest,
         candidate: Candidate<'_>,
-        pack_seconds: u32,
+        window: AdmissionWindow<'_>,
     ) -> ResultSeat<Vec<Claim>> {
+        let AdmissionWindow {
+            pack_seconds,
+            grant,
+        } = window;
         let Candidate {
             replica,
             includes_local,
@@ -195,6 +236,9 @@ impl Authority {
         // Keep existing receipt hashes for ordinary reservations.
         if pack_seconds != 0 {
             digest.update(&pack_seconds.to_be_bytes());
+        }
+        if let Some(pin) = grant {
+            digest.update(pin.reservation.to_string().as_bytes());
         }
         let fingerprint = *digest.finalize().as_bytes();
         self.write(|ledger, mut context, now| {
@@ -215,6 +259,14 @@ impl Authority {
                 } else {
                     SeatError::Conflict
                 });
+            }
+            // An expired pin allows ordinary fallback. A different live
+            // grant must not be consumed by either a reclaim or fallback.
+            if let Some(pin) = grant
+                && ledger.status(pin, now) != atoll_routing::seats::Status::Grant
+                && (reclaim || ledger.grant(pin.member.player, now).is_some())
+            {
+                return Err(SeatError::Stale);
             }
             // Match seats were charged as one roster before any individual
             // handoff. Only a named, one-use offer can collect that charge.

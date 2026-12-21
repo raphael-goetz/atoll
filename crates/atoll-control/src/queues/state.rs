@@ -157,6 +157,35 @@ impl Book {
         })
     }
 
+    /// A handoff can preserve only an uncommitted, live ticket. Reading this
+    /// proof neither advances the queue nor extends its reconnect deadline.
+    pub(crate) fn transferable(
+        &self,
+        key: Attachment,
+        member: Member,
+        now: Timestamp,
+    ) -> Result<bool, SeatError> {
+        if key.player != member.player {
+            return Err(SeatError::Stale);
+        }
+        let Some(ticket) = self
+            .entries
+            .get(&member.player)
+            .filter(|ticket| ticket.expires > now)
+        else {
+            return Ok(false);
+        };
+        if ticket.owner != key.owner
+            || ticket.epoch != member.epoch
+            || ticket.reference != member.reference
+            || ticket.connecting.is_some()
+            || ticket.offer.is_some()
+        {
+            return Err(SeatError::Stale);
+        }
+        Ok(true)
+    }
+
     fn ticket(&mut self, key: Attachment) -> Result<&mut Ticket, SeatError> {
         self.entries
             .get_mut(&key.player)

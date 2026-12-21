@@ -9,7 +9,9 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 - **Servers and Studio (71)**. Choose a network and open Server groups. Select
   an instance to inspect its health and files, run a console command or pause
-  and resume live logs.
+  and resume live logs. [Queues and matches](api/README.md) shows waiting
+  time, deferrals and match progress. Select a room or match to open its
+  server group or instance.
 - **Arena worlds (25, 29)**. The [arena profile](architecture/distros.md#hosting-arena-matches)
   hosts multiple matches on isolated worlds. Private changes survive a chunk
   unload. Reset discards them and restores the immutable template. The control
@@ -52,9 +54,19 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   can share an authoritative directory, session leases and seat counts.
   During a partition, established players keep playing and new admissions
   pause until reconciliation. The local launcher still starts one listener.
+- **Listener replacement (57)**. A trusted host can [drain a listener](../crates/atoll-proxy/README.md#planned-listener-replacement)
+  and offer a move to an approved endpoint. The receiving proxy authenticates
+  the client again, checks the single-use handoff and requires a fresh pack
+  response. Tests use two listeners, a local account verifier and encrypted
+  protocol clients. A stock Java client check remains open.
 - **Managed maps**. Each new arena generation verifies its assigned map
   before opening. Delivery requires native regions with inspectable spawn
   chunks and supports up to 8 MiB of decoded objects.
+- **Multi-node scheduling (59)**. [Placement policies](architecture/autoscaling.md#placement-across-existing-hosts)
+  enforce inventory freshness, host labels, architecture, link and disk
+  thresholds and failure domains. Starts reserve peak CPU and memory. A
+  disconnected host retains its reservations. Writable worlds remain pinned
+  to their original host until a separate fenced recovery.
 
 ## Landed on main on 20 December
 
@@ -82,14 +94,18 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Work in progress
 
-- **57**. Move players between approved listeners during planned replacement.
-- **59**. Apply node health, resource and affinity requirements to placement.
+- **Rolling deployments (60)**. Operators can [stage, promote or cancel one
+  read-only lobby candidate](../crates/atoll-control/README.md#replace-one-idle-lobby).
+  The previous version stays available while the candidate is isolated.
+  Promotion requires fresh health reports, empty lobbies and no outstanding
+  reservations. Moving active players and upgrading multiple replicas,
+  separate hosts or writable worlds remain open.
 
 ## Open roadmap work by area
 
 | Area | Steps |
 |---|---|
-| Network manager | 57 transfer and cookies, 59 multi-node scheduling, 60 rolling deploys |
+| Network manager | 60 rolling deploys |
 | Server distros | 28 dev, 30 benchmarks |
 | Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
