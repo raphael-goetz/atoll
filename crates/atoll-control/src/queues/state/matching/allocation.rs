@@ -66,13 +66,10 @@ impl Round<'_> {
                     let Some(arena) = &runtime.arena else {
                         continue;
                     };
+                    let manifest = crate::maps::assigned_manifest(tx, &snapshot.desired, a)?;
                     if !runtime.capabilities.contains(crate::ARENA_CAPABILITY)
-                        || arena.matches.len()
-                            >= snapshot
-                                .desired
-                                .manifest(a.template_id, a.revision)?
-                                .capacity
-                                .matches as usize
+                        || runtime.map != manifest.map
+                        || arena.matches.len() >= manifest.capacity.matches as usize
                         || arena.free_slots() == 0
                         || arena.last_command.map_or(0, |ack| ack.sequence)
                             != snapshot
@@ -134,9 +131,7 @@ impl Round<'_> {
                 .and_then(|r| r.arena.as_ref())
                 .map(|report| report.matches.iter().map(|m| m.id).collect())
                 .unwrap_or_default(),
-            map: snapshot
-                .desired
-                .manifest(a.template_id, a.revision)?
+            map: crate::maps::assigned_manifest(tx, &snapshot.desired, a)?
                 .map
                 .map_or_else(|| "empty".to_owned(), |id| id.to_string()),
             roster,
