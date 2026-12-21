@@ -286,7 +286,7 @@ pub(crate) fn ReviewPanel(
         Modal { id: "instance-review", title: "Review · {proposal.title}", kind: ModalKind::Confirmation,
             pending, actions, on_dismiss,
             div { class: "ui-stack",
-                KeyValue { items: vec![
+                KeyValue { compact_terms: true, items: vec![
                     ("Network".into(), proposal.scope.network.clone()),
                     ("Environment".into(), proposal.scope.environment.clone()),
                     ("Target".into(), proposal.scope.target.clone()),

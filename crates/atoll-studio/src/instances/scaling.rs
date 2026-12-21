@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use atoll_types::{Impact, InstanceId};
-use atoll_ui::{Alert, AlertTone, KeyValue, format_number};
+use atoll_ui::{Alert, AlertTone, KeyValue, format_number, format_quantity};
 use dioxus::prelude::*;
 use serde::Deserialize;
 
@@ -135,9 +135,9 @@ pub(super) fn review(impact: &Impact) -> (Vec<(String, String)>, Vec<String>) {
         items.push((
             "Current → proposed".into(),
             format!(
-                "{} → {} replicas",
+                "{} → {}",
                 format_number(plan.before.replicas),
-                format_number(plan.after.replicas)
+                format_quantity(plan.after.replicas as usize, "replica", "replicas")
             ),
         ));
         for (unit, before) in &plan.before.capacity {

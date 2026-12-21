@@ -132,6 +132,7 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         "/maps",
         &[
             "Map library",
+            ">1 map</p>",
             "Isometric previews",
             "ui-reveal map-grid",
             "ui-card-media",

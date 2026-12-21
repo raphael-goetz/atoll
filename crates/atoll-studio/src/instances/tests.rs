@@ -173,7 +173,7 @@ fn proposal() -> Proposal {
         operation: "group.scale",
         input: json!({}),
         scope: Scope {
-            network: "Island".into(),
+            network: "net_01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
             environment: "prod".into(),
             target: "Lobbies".into(),
         },
@@ -194,7 +194,8 @@ fn review_shows_scope_plan_and_blocked_steps_before_confirming() {
     assert!(planning.contains("Nothing changes until you confirm"));
     let ready = html(Review::Ready(Same(plan())), true);
     for cue in [
-        "Island",
+        "ui-key-value-compact",
+        "<dd>net_01ARZ3NDEKTSV4RRFFQ69G5FAV</dd>",
         "prod",
         "Lobbies",
         "Blocked or deferred",
@@ -598,6 +599,30 @@ fn scaling_review_shows_the_frozen_diff_and_blocks_infeasible_changes() {
         assert!(html.contains(cue), "{cue}");
     }
     assert!(!html.contains("Capacity · matches"));
+}
+
+#[test]
+fn fixed_group_and_review_use_a_singular_replica_count() {
+    let network = NetworkId::generate();
+    let mut group = row();
+    group.group.policy = crate::control::Policy::Fixed { replicas: 1 };
+    group.desired = 1;
+    let detail = Detail {
+        row: group,
+        template: None,
+        scaling: None,
+    };
+    let html =
+        render(rsx! { GroupFixture { network, detail: ReadState::Ready(detail), allowed: true } });
+    assert!(html.contains("Fixed · 1 replica</dd>"));
+
+    let mut reviewed = plan();
+    reviewed.impact.changes = scales()["plan"].clone();
+    reviewed.impact.changes["after"]["replicas"] = json!(1);
+    reviewed.impact.changes["target"] = json!(1);
+    let html =
+        render(rsx! { ReviewFixture{ review:Review::Ready(Same(reviewed)), connected:true } });
+    assert!(html.contains("2 → 1 replica</dd>"));
 }
 
 #[test]

@@ -871,6 +871,19 @@ mod tests {
     }
 
     #[test]
+    fn combobox_announces_one_match_in_the_singular() {
+        let html = render(|| {
+            rsx! {
+                ComboBox {
+                    id: "find", label: "Find", options: crate::ReadState::Ready(vec![Choice::new("one", "Lobby")]),
+                    initially_open: true, on_select: |_| {}, on_retry: |_| {},
+                }
+            }
+        });
+        assert!(html.contains(r#"role="status">1 result</span>"#));
+    }
+
+    #[test]
     fn composites_use_real_id_references_and_one_focus_stop() {
         let html = render(|| {
             let choices = vec![Choice::new("a", "Alpha"), Choice::new("b", "Beta")];

@@ -11,7 +11,7 @@ mod gallery;
 pub use chart::*;
 #[cfg(feature = "gallery")]
 pub use gallery::*;
-pub use number::{compact_number, format_number};
+pub use number::{compact_number, format_number, format_quantity};
 pub use table::*;
 
 use crate::{Glyph, Icon};
