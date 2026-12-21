@@ -196,3 +196,12 @@ lowest node ID. Host purchases are outside the scheduler. Inspect
 `group.scaling.plan` for the first placement decision, blocked candidates
 and generation-specific actions. An infeasible multi-replica change commits
 no starts.
+
+In Studio, select **Server groups** and open the group. **Placement
+requirements** lists any explicit policy, including the requirement for
+current node inventory. With access to `group.scaling.plan`, the forecast
+shows the first proposed start and lets you expand the other node decisions.
+A later placement can still block the whole change. In **Scale**, review
+the proposed host and any limits in the returned plan. Confirmation stays
+disabled on a blocked plan. Resolve the limit, then open a fresh plan to
+review the new decision.

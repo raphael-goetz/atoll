@@ -645,3 +645,95 @@ fn only_ready_buffers_need_an_expiring_scale_request() {
     let row = GroupRow::new(info, Vec::new(), now);
     assert_eq!(row.desired, 6);
 }
+
+#[test]
+fn placement_constraints_are_separate_from_the_optional_forecast() {
+    let network = NetworkId::generate();
+    let mut group = row();
+    group.group.placement = Some(
+        serde_json::from_value(json!({
+            "architecture":"aarch64", "required_labels":["private","ssd"],
+            "min_disk_bytes":1_048_576,"min_network_mbps":1_000,"distinct_domain":"rack"
+        }))
+        .unwrap(),
+    );
+    let mut detail = Detail {
+        row: group,
+        template: None,
+        scaling: None,
+    };
+    let html = |detail| {
+        render(rsx! { GroupFixture {network,detail:ReadState::Ready(detail),allowed:false} })
+    };
+    let restricted = html(detail.clone());
+    for label in [
+        "Placement requirements",
+        "Current report required",
+        "aarch64",
+        "private, ssd",
+        "1,048,576 bytes",
+        "1,000 Mbps",
+        "Distinct rack per replica",
+    ] {
+        assert!(restricted.contains(label), "{label}");
+    }
+    assert!(!restricted.contains("First proposed start") && !restricted.contains(">Scale<"));
+
+    let mut data = scales();
+    let host = NodeId::generate();
+    data["plan"]["placement"] = json!([
+        format!("{host} selected to consolidate with 2 cached pins"),
+        "Alternative ranked lower due to higher pressure"
+    ]);
+    detail.scaling = Some(serde_json::from_value(data).unwrap());
+    let projected = html(detail);
+    for label in [
+        "First proposed start",
+        &host.to_string(),
+        "1 other node",
+        "higher pressure",
+    ] {
+        assert!(projected.contains(label), "{label}");
+    }
+    assert!(!projected.contains(">Scale<"));
+}
+
+#[test]
+fn blocked_placement_review_keeps_the_frozen_decision_and_lists_each_limit_once() {
+    let mut reviewed = plan();
+    reviewed.impact.changes = scales()["plan"].clone();
+    let host = NodeId::generate();
+    reviewed.impact.changes["placement"] = json!([
+        format!("{host} selected to spread with 0 cached pins"),
+        "Alternative limited by architecture",
+        "Alternative ranked lower due to looser resource fit"
+    ]);
+    let render_review =
+        |plan| render(rsx! { ReviewFixture {review:Review::Ready(Same(plan)),connected:true} });
+    let ready = render_review(reviewed.clone());
+    assert!(ready.contains("2 other nodes") && !ready.contains("Scaling blocked"));
+    assert!(!ready.contains("disabled=true"));
+    let limits = vec![
+        "Network CPU budget exceeded during startup".to_owned(),
+        "Node limited by occupied failure domain".into(),
+    ];
+    reviewed.impact.changes["blocked"] = json!(limits);
+    reviewed.impact.warnings.extend(limits.clone());
+    let blocked = render_review(reviewed);
+    for label in [
+        &host.to_string(),
+        "2 other nodes",
+        "looser resource fit",
+        "1 more blocking reason",
+        "Scaling blocked",
+        "No changes will apply",
+        "one start is blocked",
+        "disabled",
+    ] {
+        assert!(blocked.contains(label), "{label}");
+    }
+    for limit in limits {
+        assert_eq!(blocked.matches(&limit).count(), 1);
+    }
+    assert!(!blocked.contains("Placement requirements"));
+}
