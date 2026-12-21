@@ -10,6 +10,12 @@ pub fn format_number(value: impl Display) -> String {
     with_separator(value, ",")
 }
 
+/// Label a count, using the singular form only for one.
+pub fn format_quantity(count: usize, singular: &str, plural: &str) -> String {
+    let noun = if count == 1 { singular } else { plural };
+    format!("{} {noun}", format_number(count))
+}
+
 // AnimatedCounter also accepts an explicit separator for existing callers.
 pub(super) fn with_separator(value: impl Display, separator: &str) -> String {
     let text = value.to_string();
@@ -87,6 +93,18 @@ mod tests {
             "", "3 / 4", "v2.1", "1.21.4", "1234 ms", "0004", "1,245", "1 22", "2 003a",
         ] {
             assert_eq!(format_number(label), label);
+        }
+    }
+
+    #[test]
+    fn quantity_groups_digits_and_uses_the_matching_noun() {
+        for (count, label) in [
+            (0, "0 entries"),
+            (1, "1 entry"),
+            (2, "2 entries"),
+            (1_001, "1,001 entries"),
+        ] {
+            assert_eq!(format_quantity(count, "entry", "entries"), label);
         }
     }
 

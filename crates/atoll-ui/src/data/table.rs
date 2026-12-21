@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use dioxus::prelude::*;
 
-use super::{EmptyKind, EmptyState, Skeleton, Status, StatusPill, format_number};
+use super::{EmptyKind, EmptyState, Skeleton, Status, StatusPill, format_number, format_quantity};
 use crate::{
     Button, ButtonVariant, ControlSize, Glyph, Icon, ReadState, Toolbar, ToolbarAction,
     ToolbarPriority, focus_id,
@@ -294,14 +294,8 @@ pub fn DataTable(
     ));
     let selectable = selection != TableSelection::None;
     let span = headings.len() + usize::from(selectable) + usize::from(has_actions);
-    let result_count = format_number(count);
-    let status = sorting.map(|s| {
-        format!(
-            "{} · {} · {result_count} results",
-            headings[s.column],
-            s.direction()
-        )
-    });
+    let results = format_quantity(count, "result", "results");
+    let status = sorting.map(|s| format!("{} · {} · {results}", headings[s.column], s.direction()));
     let page_ids = ids.clone();
     let has_details = columns.iter().any(|column| column.secondary);
     let updates = (pending_rows > 0).then(|| {
@@ -319,7 +313,7 @@ pub fn DataTable(
                     if loading {
                         span { class: "ui-data-caption", role: "status", "Loading rows…" }
                     } else if has_response {
-                        span { class: "ui-data-caption", "{result_count} results" }
+                        span { class: "ui-data-caption", "{results}" }
                     }
                     if let ReadState::Stale { last_updated, .. } = &rows {
                         span { role: "status",
@@ -501,7 +495,7 @@ pub fn DataTable(
             }
             if count > 0 {
                 div { class: "ui-data-paging",
-                    span { role: "status", "{format_number(start + 1)}–{format_number(end)} of {result_count}" }
+                    span { role: "status", "{format_number(start + 1)}–{format_number(end)} of {format_number(count)}" }
                     button { r#type: "button", aria_disabled: "{current == 0}",
                         onclick: move |_| if current > 0 { change_page(current - 1); }, "Previous" }
                     button { r#type: "button", aria_disabled: "{current == last}",
@@ -737,6 +731,7 @@ mod tests {
         assert!(html.contains("data-compact=\"true\""));
         assert_eq!(html.matches("aria-sort=").count(), 1);
         assert!(html.contains("aria-sort=\"descending\""));
+        assert!(html.contains(">3 results</span>"));
         assert!(html.contains("3–3 of 3"));
         assert_eq!(html.matches("scope=\"row\"").count(), 1);
         assert!(html.contains("aria-label=\"Actions for shard-9\""));

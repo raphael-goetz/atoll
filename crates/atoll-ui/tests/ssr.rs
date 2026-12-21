@@ -129,6 +129,8 @@ fn chart_and_table() -> std::io::Result<()> {
     for cue in [
         "No sample",
         "Unavailable",
+        ">1 result</span>",
+        "Group · ascending · 1 result</div>",
         "aria-sort=\"ascending\"",
         "role=\"slider\"",
         "scope=\"row\"",

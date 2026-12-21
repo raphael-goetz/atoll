@@ -84,10 +84,11 @@ pub fn Divider(#[props(default)] vertical: bool, #[props(default)] decorative: b
 }
 
 /// A description list in caller order. Supply already formatted values and units.
+/// Set `compact_terms` for short terms paired with long values such as identifiers.
 #[component]
-pub fn KeyValue(items: Vec<(String, String)>) -> Element {
+pub fn KeyValue(items: Vec<(String, String)>, #[props(default)] compact_terms: bool) -> Element {
     rsx! {
-        dl { class: "ui-key-value",
+        dl { class: if compact_terms { "ui-key-value ui-key-value-compact" } else { "ui-key-value" },
             for (term, value) in items {
                 div { dt { "{term}" } dd { "{value}" } }
             }
@@ -140,6 +141,11 @@ const CSS: &str = r#"
 .ui-key-value > div + div {border-block-start:var(--stroke-hairline) solid var(--border)}
 .ui-key-value dt {color:var(--muted)}
 .ui-key-value dd {margin:0; font:var(--type-code); letter-spacing:var(--tracking-code); text-align:end}
+.ui-key-value-compact > div {grid-template-columns:fit-content(35%) minmax(0,1fr)}
+@container ui-key-value (width < 24rem) {
+    .ui-key-value-compact > div {grid-template-columns:minmax(0,1fr); gap:var(--space-1)}
+    .ui-key-value-compact dd {text-align:start}
+}
 @container ui-key-value (width < 18rem) {
     .ui-key-value > div {grid-template-columns:minmax(0,1fr); gap:var(--space-1)}
     .ui-key-value dd {text-align:start}

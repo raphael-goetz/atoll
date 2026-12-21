@@ -8,7 +8,7 @@ use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
     NumberField, ReadState, RowAction, Scope, Select, StatTile, Status, StatusPill, TableCell,
-    TableColumn, TableIntent, TableRow, Tag, TagTone, format_number,
+    TableColumn, TableIntent, TableRow, Tag, TagTone, format_number, format_quantity,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -107,7 +107,10 @@ impl GroupRow {
 
 fn policy(group: &GroupInfo) -> String {
     let base = match group.policy {
-        Policy::Fixed { replicas } => format!("Fixed · {} replicas", format_number(replicas)),
+        Policy::Fixed { replicas } => format!(
+            "Fixed · {}",
+            format_quantity(replicas as usize, "replica", "replicas")
+        ),
         Policy::ReadyBuffer { ready, max } => format!(
             "Ready buffer · {} idle, at most {}",
             format_number(ready),

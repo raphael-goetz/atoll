@@ -262,7 +262,7 @@ pub fn ComboBox(
                             }
                         }
                     } else if open && count > 0 {
-                        span { class: "ui-sr-only", role: "status", "{count} results" }
+                        span { class: "ui-sr-only", role: "status", {crate::format_quantity(count, "result", "results")} }
                     }
                 }
             }

@@ -19,7 +19,7 @@ use atoll_mapview::stream::Source;
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{
     Alert, AlertTone, Banner, Button, Card, EmptyKind, EmptyState, Glyph, Icon, Reveal, Spinner,
-    Tag, TagTone, TextField, TextKind, Toggle, format_number,
+    Tag, TagTone, TextField, TextKind, Toggle, format_number, format_quantity,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -175,7 +175,7 @@ pub(super) fn Maps(network: Option<String>) -> Element {
                     library.restart();
                 } }
             }
-            p { class:"ui-caption", role:"status", "{format_number(count)} maps" }
+            p { class:"ui-caption", role:"status", {format_quantity(count, "map", "maps")} }
             if items.is_empty() {
                 EmptyState { kind:EmptyKind::FirstUse, illustration:true, title:"No maps yet",
                     guidance:"Import an Anvil world or create a map to start building.",
