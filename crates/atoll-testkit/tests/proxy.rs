@@ -1,5 +1,11 @@
 //! Loopback Java sessions crossing a real proxy and the embedded server.
 
+#[path = "proxy/lobby_burst.rs"]
+mod lobby_burst;
+#[path = "proxy/pack_benchmark.rs"]
+mod pack_benchmark;
+#[path = "proxy/packs.rs"]
+mod packs;
 #[path = "proxy/reservations.rs"]
 mod reservations;
 #[path = "proxy/sanctions.rs"]

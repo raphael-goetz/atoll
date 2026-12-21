@@ -107,6 +107,7 @@ impl Metrics {
             ProxyError::Version => (&self.version, "version"),
             ProxyError::Auth(_) => (&self.auth, "auth"),
             ProxyError::Backend | ProxyError::Full => (&self.unavailable, "backend"),
+            ProxyError::PackUnavailable | ProxyError::PackHeld => (&self.unavailable, "packs"),
             ProxyError::Timeout => (&self.timeout, "timeout"),
             ProxyError::Limit => (&self.overload, "limit"),
             ProxyError::Refused(_) | ProxyError::Restricted(_) | ProxyError::Denied => {

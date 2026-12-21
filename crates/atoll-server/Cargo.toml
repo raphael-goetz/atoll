@@ -17,6 +17,7 @@ dev = ["atoll-pumpkin/full"]
 
 [dependencies]
 anyhow.workspace = true
+atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-node.workspace = true
@@ -43,6 +44,7 @@ axum = { workspace = true, features = ["tokio", "http1"] }
 sysinfo.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
+uuid.workspace = true
 
 [[test]]
 name = "runtime_link"

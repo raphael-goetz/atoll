@@ -9,7 +9,7 @@ use pumpkin_protocol::{
 };
 use uuid::Uuid;
 
-use crate::{WireError, read_varint};
+use crate::{WireError, packs, read_varint};
 
 /// A server correction of the local player's position and view.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,6 +47,10 @@ impl PositionSync {
 pub enum PlayPacket {
     /// Pause gameplay and acknowledge a return to the configuration packet table.
     StartConfiguration,
+    /// Apply a server-provided resource pack and report progress by UUID.
+    PackPush(packs::Push),
+    /// Remove one resource pack, or clear the stack when the UUID is absent.
+    PackPop(Option<Uuid>),
     /// The server has admitted the local player to the world.
     Login {
         /// World-local ID of the client.
@@ -117,6 +121,8 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
     let packet_id = PacketId(read_varint(&mut input)?);
     let packet = match packet_id {
         id::START_CONFIGURATION => PlayPacket::StartConfiguration,
+        id::RESOURCE_PACK_PUSH => PlayPacket::PackPush(packs::read_push(&mut input)?),
+        id::RESOURCE_PACK_POP => PlayPacket::PackPop(packs::read_pop(&mut input)?),
         id::LOGIN => {
             return Ok(PlayPacket::Login {
                 entity_id: input.get_i32_be().map_err(WireError::codec)?,

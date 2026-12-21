@@ -73,6 +73,7 @@ pub struct PendingConnection {
     pub gameprofile: Option<GameProfile>,
     pub config: Option<PlayerConfig>,
     pub brand: Option<String>,
+    pub(super) pack_state: Option<super::PackState>,
     pub packet_limiter: PacketRateLimiter,
     pub verify_token: Option<[u8; 4]>,
     pub session_key_exchange: Option<SessionKeyExchange>,
@@ -134,6 +135,7 @@ impl PendingConnection {
             gameprofile: None,
             config: None,
             brand: None,
+            pack_state: None,
             packet_limiter,
             login_started: false,
             login_success_sent: false,
@@ -635,8 +637,17 @@ impl PendingConnection {
                 Ok(None)
             }
             id if id == SPluginMessage::to_id(version) => {
-                self.handle_plugin_message(SPluginMessage::read(&mut payload, &version)?)
-                    .await;
+                let message = SPluginMessage::read(&mut payload, &version)?;
+                if let Some(hook) = server.pack_channel.get()
+                    && message.channel == hook.name
+                {
+                    self.pack_state = (hook.update)(self.pack_state.as_ref(), message.data);
+                    if self.pack_state.is_none() {
+                        return Ok(Some(PacketHandlerResult::Stop));
+                    }
+                } else {
+                    self.handle_plugin_message(message).await;
+                }
                 Ok(None)
             }
             id if id == SAcknowledgeFinishConfig::to_id(version) => {

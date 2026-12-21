@@ -21,6 +21,18 @@ connections = 0
 # every backend. Keep the replica name for /server and /send.
 # group = "<group id>"
 # instance = "<instance id>"
+# With [packs] enabled, pin a published Java release for this destination.
+# release = "<release id>"
+
+# Optional standalone ZIP host. Use an exclusively owned catalog with
+# releases already published in the configured scope.
+# [packs]
+# catalog = "data/pack-catalog"
+# scope = "local"
+# listen = "localhost:8080"
+# public_base = "http://localhost:8080"
+# prompt = "Load the island resources?"
+# timeout_ms = 20000
 
 # Optional. Replace the placeholders and provision the two private files
 # before enabling this table. Give each proxy its own writable data directory.

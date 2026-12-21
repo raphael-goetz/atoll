@@ -11,39 +11,56 @@ use crate::{Proxy, ProxyError, transport::Peer};
 
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
+// Pack holds count towards limbo occupancy, but never take a queue position.
+#[derive(Default)]
+pub(super) struct Occupants {
+    line: Vec<Uuid>,
+    held: usize,
+}
+
+impl Occupants {
+    fn len(&self) -> usize {
+        self.line.len() + self.held
+    }
+}
+
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
     player: Uuid,
     last_position: usize,
     challenge: Option<i64>,
     pub(super) pulse: Instant,
-    pub(super) retry: Instant,
+    pub(super) retry: Option<Instant>,
     delay: Duration,
 }
 
 impl<'a> Waiting<'a> {
-    pub(super) fn new(proxy: &'a Proxy, player: Uuid) -> Self {
-        let mut line = proxy
+    pub(super) fn new(proxy: &'a Proxy, player: Uuid, pack_hold: bool) -> Self {
+        let mut occupants = proxy
             .waiting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        line.push(player);
-        proxy.metrics.limbo.set(line.len() as f64);
-        tracing::debug!(waiting = line.len(), "Entered proxy limbo");
+        if pack_hold {
+            occupants.held += 1;
+        } else {
+            occupants.line.push(player);
+        }
+        proxy.metrics.limbo.set(occupants.len() as f64);
+        tracing::debug!(waiting = occupants.len(), "Entered proxy limbo");
         Self {
             proxy,
             player,
             last_position: 0,
             challenge: None,
             pulse: Instant::now(),
-            retry: Instant::now() + Duration::from_secs(1),
+            retry: (!pack_hold).then(|| Instant::now() + Duration::from_secs(1)),
             delay: Duration::from_secs(1),
         }
     }
 
     pub(super) fn later(&mut self) {
         self.delay = (self.delay * 2).min(Duration::from_secs(8));
-        self.retry = Instant::now() + self.delay;
+        self.retry = Some(Instant::now() + self.delay);
     }
 
     pub(super) fn reply(&mut self, id: i64) -> Result<(), ProxyError> {
@@ -57,11 +74,24 @@ impl<'a> Waiting<'a> {
         if self.challenge.is_some() {
             return Err(ProxyError::Timeout);
         }
+        if self.retry.is_some() {
+            self.position(client, locale).await?;
+        }
+        let token = rand::random();
+        client.send(limbo::keep_alive(token)?).await?;
+        client.idle();
+        self.challenge = Some(token);
+        self.pulse = Instant::now() + HEARTBEAT;
+        Ok(())
+    }
+
+    async fn position(&mut self, client: &mut Peer, locale: &str) -> Result<(), ProxyError> {
         let position = self
             .proxy
             .waiting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .line
             .iter()
             .position(|id| *id == self.player)
             .ok_or(ProxyError::Backend)?
@@ -75,24 +105,23 @@ impl<'a> Waiting<'a> {
             client.send(limbo::status(&text)?).await?;
             self.last_position = position;
         }
-        let token = rand::random();
-        client.send(limbo::keep_alive(token)?).await?;
-        client.idle();
-        self.challenge = Some(token);
-        self.pulse = Instant::now() + HEARTBEAT;
         Ok(())
     }
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        let mut line = self
+        let mut occupants = self
             .proxy
             .waiting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        line.retain(|id| *id != self.player);
-        self.proxy.metrics.limbo.set(line.len() as f64);
-        tracing::debug!(waiting = line.len(), "Left proxy limbo");
+        if self.retry.is_none() {
+            occupants.held -= 1;
+        } else {
+            occupants.line.retain(|id| *id != self.player);
+        }
+        self.proxy.metrics.limbo.set(occupants.len() as f64);
+        tracing::debug!(waiting = occupants.len(), "Left proxy limbo");
     }
 }

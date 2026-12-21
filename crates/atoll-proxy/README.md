@@ -43,7 +43,7 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.motd`, `proxy.max_players` | Plain display text and advertised maximum. Online count includes local sessions that finished configuration. |
 | `proxy.online_mode` | Defaults to true. False accepts unverified names on loopback, derives offline UUIDs, skips encryption and emits a warning. Use only for local development. |
 | `proxy.compression_threshold` | Byte threshold on the client link. The default is 256. Zero compresses every packet. Use -1 to disable. |
-| `proxy.login_timeout_ms` | A single deadline covering handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. |
+| `proxy.login_timeout_ms` | Deadline for handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. With packs enabled, admitted clients get the additional pack budget during configuration. |
 | `proxy.max_connections` | Hard concurrent socket session limit including incomplete logins and status. Default 512, range 1–65536. |
 | `proxy.switch_staff` | List of UUID strings authorized for `/server` and `/send`. Empty by default. Offline loopback identities are unverified and suitable only for tests. |
 | `proxy.secret_file`, `server.forwarding.secret_file` | Same single-line UTF-8 key, 32–4096 bytes excluding a final line ending. |
@@ -140,6 +140,65 @@ listeners, a trusted control host can collect `SwitchHandle::occupied()`
 from each surviving listener and pass the combined inventory to
 `Authority::resume`. The claims include private identity bindings. Keep
 them out of logs and operator views.
+
+## Resource packs
+
+For a release pin with pack delivery enabled, the authority adds the pack
+timeout to the arrival hold once, rounded up to whole seconds and capped by
+the request replay window. The proxy and managed runtime receive the same
+immutable deadline before forwarding. Client progress cannot extend it.
+The proxy withholds Finish Configuration until required layers are applied
+and confirms occupancy after the normal arrival checks. Declines, failures,
+timeouts and disconnects during configuration retire the pending claim.
+A failed live replacement sends the player to limbo and releases the
+previous seat without a reconnect grant.
+
+For the standalone pair, [stage and publish](../atoll-pack/README.md) a Java
+26.4.1 release, close the publishing store and enable the commented `[packs]`
+table in [the example](atoll.example.toml). Use the same catalog directory
+and authorized scope as the publisher. Set `release` on each participating
+backend to its published `rel_…` ID. The proxy opens the catalog exclusively
+and serves the [public ZIP route](../atoll-api/src/packs.rs) at `packs.listen`.
+Use an externally reachable HTTPS `public_base` behind a reverse proxy for
+remote players. The loopback example only works for local clients.
+
+An embedding process can share its existing store and HTTP listener. Pass
+`PackConfig::new(PackHost::new(store.clone()), scope, public_base)` to
+[`Proxy::with_packs`](src/packs.rs) before serving. Use the same trusted
+public base on the HTTP host. Without pack delivery enabled, a directory
+release is only a routing constraint. With delivery enabled, an absent pin
+selects vanilla and an unavailable pin blocks entry. Keep backend-managed
+pack pushes disabled. The proxy owns the stack and treats a competing
+backend push or removal as a protocol failure.
+
+The [configuration exchange](src/configuration.rs) registers the stack after
+admission and sends the offers alongside the normal Known Packs exchange.
+It preserves the [lobby's precomputed registry and tag frames](../../vendor/pumpkin/crates/pumpkin-core/src/net/java/login/known_packs.rs)
+and waits for every required load before sending Finish. Acceptance and
+download reports are progress. A required failure or timeout sends a
+client-translated disconnect. `packs.timeout_ms` defaults to 20000 and
+accepts 1–25000, below the backend's pending-connection idle timeout.
+Optional layers use vanilla fallbacks until usable.
+
+For live delivery, publish the artifacts first, then update the same backend
+generation's `release` with `DirectoryPublisher::replace`. A custom directory
+can implement `BackendDirectory::pack_updates` with the same snapshot feed.
+Each viewer keeps confirmed identical layers in order. Changed layers are
+withdrawn top-down and offered with fresh UUIDs. A failed required replacement
+moves that viewer to spectator limbo without automatic retries. If limbo is
+unavailable, the connection closes. Reconnect or request an authorized move
+to try again. A standalone static directory takes new pins on restart.
+
+[`PackConfig::observe`](src/packs.rs) receives responses before the gate
+processes them. `Activate` occurs once per connection and release. A confirmed
+rollback produces `Resume`. The [server integration](../atoll-server/README.md#pack-dependent-content)
+receives the current visibility revision before its configuration acknowledgement
+and on each change in play. Reserve `atoll:pack_gate` on both packet tables,
+require trusted forwarding and protect the backend link. Never accept a gate
+from an end client or log observer events.
+
+See the [bot scenarios](../atoll-testkit/tests/proxy/packs.rs) and
+[50-player comparison](../../docs/architecture/distros.md#step-34-proxy-lobby-joins).
 
 ## Network sanctions
 

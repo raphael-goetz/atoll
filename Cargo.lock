@@ -741,11 +741,13 @@ name = "atoll-proxy"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "atoll-api",
  "atoll-auth",
  "atoll-control",
  "atoll-moderation",
  "atoll-observe",
  "atoll-ops",
+ "atoll-pack",
  "atoll-routing",
  "atoll-store",
  "atoll-types",
@@ -778,6 +780,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-observe",
  "atoll-types",
+ "atoll-wire",
  "blake3",
  "pumpkin-config",
  "pumpkin-core",
@@ -785,6 +788,7 @@ dependencies = [
  "pumpkin-util",
  "pumpkin-world",
  "serde",
+ "serde_json",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
@@ -814,6 +818,7 @@ dependencies = [
  "atoll-api",
  "atoll-auth",
  "atoll-client",
+ "atoll-content",
  "atoll-control",
  "atoll-kraken",
  "atoll-node",
@@ -834,6 +839,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -899,11 +905,14 @@ name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "atoll-api",
  "atoll-auth",
+ "atoll-content",
  "atoll-control",
  "atoll-moderation",
  "atoll-observe",
  "atoll-ops",
+ "atoll-pack",
  "atoll-proxy",
  "atoll-pumpkin",
  "atoll-routing",
@@ -915,6 +924,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "md5",
+ "reqwest 0.13.5",
  "serde_json",
  "sysinfo",
  "tempfile",
@@ -956,6 +966,7 @@ name = "atoll-wire"
 version = "0.0.0"
 dependencies = [
  "aes 0.9.4",
+ "atoll-types",
  "cfb8",
  "data-encoding",
  "flate2",

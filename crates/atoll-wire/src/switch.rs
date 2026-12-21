@@ -25,9 +25,11 @@ use pumpkin_protocol::{
     ser::NetworkReadSliceExt,
 };
 use pumpkin_util::text::{TextComponent, TextContent};
+use uuid::Uuid;
 
 use crate::{
-    CURRENT_MC_VERSION, WireError, decode, decode_config, edge, encode, read_varint, write_varint,
+    CURRENT_MC_VERSION, WireError, decode, decode_config, edge, encode, packs, read_varint,
+    write_varint,
 };
 
 /// Request a return to configuration. The client still uses play until its acknowledgement.
@@ -65,6 +67,13 @@ pub enum ClientPacket<'a> {
     Finish,
     /// Reply to the destination's known-packs request.
     KnownPacks,
+    /// A resource pack report belonging to the proxy-owned offer.
+    PackResponse {
+        /// Correlation ID from the push.
+        uuid: Uuid,
+        /// Progress or terminal result, including unrecognized codes.
+        status: packs::Status,
+    },
     /// Echoed challenge, in the specified phase.
     KeepAlive(i64),
     /// Play-phase control traffic needed while the world is loading.
@@ -91,6 +100,8 @@ pub enum BackendPacket {
     Finish,
     /// Begin the known-packs exchange.
     KnownPacks,
+    /// Backend push or pop that would change the proxy-owned pack stack.
+    ResourcePack,
     /// One dynamic registry. A proxy can stage the registry stream until Finish.
     Registry,
     /// The backend asked to reset the client's chat state.
@@ -158,6 +169,10 @@ pub fn backend(packet: &[u8], in_play: bool) -> Result<BackendPacket, WireError>
             Ok(BackendPacket::Login)
         }
         (true, cb::play::PLAYER_CHAT) => Ok(BackendPacket::Chat),
+        (true, cb::play::RESOURCE_PACK_PUSH | cb::play::RESOURCE_PACK_POP)
+        | (false, cb::config::RESOURCE_PACK_PUSH | cb::config::RESOURCE_PACK_POP) => {
+            Ok(BackendPacket::ResourcePack)
+        }
         (false, cb::config::RESET_CHAT) => {
             exhausted(fields)?;
             Ok(BackendPacket::ResetChat)
@@ -316,6 +331,10 @@ impl ClientState {
             return Ok(ClientPacket::Finish);
         }
         match (in_play, id) {
+            (true, sb::play::RESOURCE_PACK) | (false, sb::config::RESOURCE_PACK) => {
+                let (uuid, status) = packs::read_response(packet, in_play)?;
+                return Ok(ClientPacket::PackResponse { uuid, status });
+            }
             (true, sb::play::CLIENT_INFORMATION) | (false, sb::config::CLIENT_INFORMATION) => {
                 self.update_settings(fields)?;
                 if in_play {
@@ -354,10 +373,7 @@ impl ClientState {
             }
             (
                 true,
-                sb::play::ACCEPT_TELEPORTATION
-                | sb::play::CHUNK_BATCH_RECEIVED
-                | sb::play::PONG
-                | sb::play::RESOURCE_PACK,
+                sb::play::ACCEPT_TELEPORTATION | sb::play::CHUNK_BATCH_RECEIVED | sb::play::PONG,
             ) => return Ok(ClientPacket::LoadReply),
             (true, sb::play::CHAT_COMMAND) => {
                 return Ok(ClientPacket::Command(
@@ -418,6 +434,9 @@ impl ClientState {
     }
 
     fn update_payload(&mut self, channel: &str, data: &[u8]) -> Result<(), WireError> {
+        if channel == crate::pack_gate::CHANNEL {
+            return Err(WireError::Invalid("reserved pack gate channel"));
+        }
         if channel == "minecraft:brand" {
             if data.len() > 512 {
                 return Err(WireError::Invalid("oversized client brand"));
@@ -448,6 +467,8 @@ impl ClientState {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::{PlayPacket, decode_play, serverbound};
     use pumpkin_protocol::{
         VarInt,
         java::client::config::{
@@ -455,10 +476,22 @@ mod tests {
         },
     };
     use serde_json::json;
-    use uuid::Uuid;
 
-    use super::*;
-    use crate::{PlayPacket, decode_play, serverbound};
+    #[test]
+    fn client_cannot_forge_proxy_pack_state() -> Result<(), WireError> {
+        let channel = crate::pack_gate::CHANNEL;
+        let data = b"forged";
+        let mut state = ClientState::default();
+        let config = encode(&config::SPluginMessage { channel, data })?;
+        let play = encode(&play::SCustomPayload { channel, data })?;
+        for (frame, in_play) in [(config, false), (play, true)] {
+            assert!(matches!(
+                state.observe(&frame, in_play),
+                Err(WireError::Invalid("reserved pack gate channel"))
+            ));
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_a_complete_configuration_opener_allows_cutover() -> Result<(), WireError> {

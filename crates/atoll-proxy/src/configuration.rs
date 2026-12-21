@@ -12,6 +12,7 @@ use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use crate::{
     ProxyError,
     control::Registration,
+    packs::Viewer,
     placement::{Server, Target},
     revoked,
     sanctions::Gate,
@@ -19,6 +20,7 @@ use crate::{
 };
 
 pub(super) struct Client {
+    pub(super) packs: Option<Box<Viewer>>,
     // Start Configuration is already on the wire when an in-flight chat
     // packet arrives. Defer feedback until play resumes, bounding the queue.
     pub(super) pending_notice: Option<String>,
@@ -37,13 +39,20 @@ impl Client {
         mut old: Option<&mut Server<'_>>,
         gate: &Gate,
     ) -> Result<(), ProxyError> {
+        // A pending required replacement belongs to the world being left.
+        // Retire it before the transition so late reports cannot activate it
+        // during cutover. Already applied layers remain available for reuse.
+        self.retire_incomplete().await?;
         self.link.send(switch::start_configuration()?).await?;
         timeout(self.limit, async {
             loop {
-                let frame = self.link.receive().await?;
+                let frame = self.transition_packet().await?;
                 let kind = self.state.observe(&frame, true)?;
                 match kind {
                     ClientPacket::Acknowledged => break,
+                    ClientPacket::PackResponse { uuid, status } => {
+                        self.pack_response(uuid, status, None, true).await?;
+                    }
                     ClientPacket::Chat
                     | ClientPacket::ChatCommand(_)
                     | ClientPacket::ChatAck
@@ -65,12 +74,14 @@ impl Client {
         })
         .await
         .map_err(|_| ProxyError::Timeout)??;
-        self.link.send(switch::reset_chat()?).await
+        self.link.send(switch::reset_chat()?).await?;
+        self.flush_pops().await
     }
 
     /// The client may still owe KnownPacks or other replies from a failed
     /// negotiation. Fence that stream before exposing a new configuration.
     pub(super) async fn fence(&mut self) -> Result<(), ProxyError> {
+        self.retire_incomplete().await?;
         let nonce = rand::random();
         self.link.send(limbo::config_ping(nonce)?).await?;
         let deadline = Instant::now() + self.limit;
@@ -81,8 +92,17 @@ impl Client {
             if limbo::config_pong(&frame)? == Some(nonce) {
                 return Ok(());
             }
-            if self.state.observe(&frame, false)? == ClientPacket::Finish {
-                return Err(WireError::Invalid("unsolicited configuration acknowledgement").into());
+            match self.state.observe(&frame, false)? {
+                ClientPacket::Finish => {
+                    return Err(
+                        WireError::Invalid("unsolicited configuration acknowledgement").into(),
+                    );
+                }
+                ClientPacket::PackResponse { uuid, status } => {
+                    self.pack_response(uuid, status, None, true).await?;
+                    self.flush_pops().await?;
+                }
+                _ => {}
             }
         }
     }
@@ -113,23 +133,52 @@ impl Client {
     ) -> Result<(), ProxyError> {
         // Preserve time for a fresh negotiation inside the initial login
         // deadline if the server stops responding after its opener.
-        let deadline = Instant::now() + self.limit / 2;
+        let mut deadline = Instant::now() + self.limit / 2;
         for packet in self.state.configuration() {
             server.send(packet).await?;
         }
         let mut exchange = Exchange::default();
+        self.offer_packs(Some(server), gate).await?;
+        let mut finish = None;
         loop {
+            let waiting = self.packs.as_deref().is_some_and(Viewer::waiting);
+            if !waiting && let Some(packet) = finish.take() {
+                if !server.current() {
+                    return Err(ProxyError::Backend);
+                }
+                gate.verify().await?;
+                for frame in exchange.staged {
+                    self.link.send(frame).await?;
+                }
+                self.link.send(packet).await?;
+                break;
+            }
+            let expiry = self.packs.as_deref().and_then(Viewer::deadline);
             // The very first frame was read by prepare(), before attachment.
             let packet = if let Some(first) = server.first.take() {
                 first
             } else {
                 tokio::select! {
-                    () = sleep_until(deadline) => return Err(ProxyError::Backend),
+                    () = sleep_until(deadline), if !waiting => return Err(ProxyError::Backend),
+                    () = sleep_until(expiry.unwrap_or(deadline)), if expiry.is_some() => {
+                        self.expire_packs(None).await?;
+                        continue;
+                    }
                     packet = server.link.receive() => packet.map_err(|_| ProxyError::Backend)?,
                     packet = self.link.receive() => {
                         let packet = packet?;
                         match self.state.observe(&packet, false)? {
                             ClientPacket::Finish => return Err(WireError::Invalid("early configuration acknowledgement").into()),
+                            ClientPacket::PackResponse { uuid, status } => {
+                                if waiting && !server.current() {
+                                    return Err(ProxyError::Backend);
+                                }
+                                self.pack_response(uuid, status, None, false).await?;
+                                if waiting && !self.packs.as_deref().is_some_and(Viewer::waiting) {
+                                    deadline = Instant::now() + self.limit / 2;
+                                }
+                                continue;
+                            }
                             ClientPacket::KnownPacks if !exchange.asked => {
                                 exchange.buffer_reply(packet)?;
                                 continue;
@@ -147,16 +196,17 @@ impl Client {
                 BackendPacket::Disconnect { recoverable } => {
                     return self.kick(packet, recoverable).await;
                 }
+                BackendPacket::ResourcePack => return Err(ProxyError::Backend),
+                _ if finish.is_some() => return Err(ProxyError::Backend),
                 BackendPacket::KnownPacks => exchange.ask()?,
                 BackendPacket::Finish => {
                     if !server.current() || exchange.outstanding || exchange.early.is_some() {
                         return Err(ProxyError::Backend);
                     }
-                    for frame in exchange.staged {
-                        self.link.send(frame).await?;
-                    }
-                    self.link.send(packet).await?;
-                    break;
+                    // Keep the entire precomputed registry tail intact while
+                    // a required application (including a cache hit) settles.
+                    finish = Some(packet);
+                    continue;
                 }
                 _ => {}
             }
@@ -180,6 +230,9 @@ impl Client {
             return Err(ProxyError::Backend);
         }
         gate.verify().await?;
+        if let Some(viewer) = &self.packs {
+            viewer.sync(server, true).await?;
+        }
         server.send(ack).await?;
         server.link.transition(Phase::Play)?;
         self.join(server, gate, registration).await
@@ -207,6 +260,7 @@ impl Client {
                     return self.kick(packet, recoverable).await;
                 }
                 BackendPacket::Login => break packet,
+                BackendPacket::ResourcePack => return Err(ProxyError::Backend),
                 _ => {
                     bytes += packet.capacity();
                     if bytes > 1 << 20 || early.len() >= 32 {
@@ -227,6 +281,7 @@ impl Client {
         }
         gate.arrive(registration, self.state.locale()).await?;
         self.link.send(login).await?;
+        self.flush_pops().await?;
         for packet in early {
             self.link.send(packet).await?;
         }
@@ -237,7 +292,7 @@ impl Client {
         let deadline = Instant::now() + self.limit;
         let mut failed = false;
         loop {
-            let packet = timeout_at(deadline, self.link.receive())
+            let packet = timeout_at(deadline, self.transition_packet())
                 .await
                 .map_err(|_| ProxyError::Timeout)??;
             match self.state.observe(&packet, false)? {
@@ -250,6 +305,10 @@ impl Client {
                 }
                 ClientPacket::KnownPacks => {
                     return Err(WireError::Invalid("unexpected known packs").into());
+                }
+                ClientPacket::PackResponse { uuid, status } => {
+                    self.pack_response(uuid, status, None, true).await?;
+                    continue;
                 }
                 _ => {}
             }
@@ -268,6 +327,7 @@ impl Client {
         gate: &mut Gate,
         registration: &mut Registration,
     ) -> Result<(), ProxyError> {
+        self.offer_packs(None, gate).await?;
         for packet in limbo::configuration()? {
             self.link.send(packet.clone()).await?;
         }
@@ -280,7 +340,7 @@ impl Client {
         for packet in limbo::join(self.online_mode)? {
             self.link.send(packet).await?;
         }
-        Ok(())
+        self.flush_pops().await
     }
 
     pub(super) async fn kick(

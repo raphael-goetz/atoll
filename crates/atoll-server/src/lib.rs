@@ -1,6 +1,7 @@
 //! Atoll's dedicated Java Edition server process.
 
 mod content;
+pub mod packs;
 mod runtime;
 
 use std::{

@@ -31,7 +31,7 @@ use atoll_types::{
 use crate::limits;
 use directory::Cache;
 pub(crate) use directory::invalidate;
-pub use reserve::Candidate;
+pub use reserve::{Candidate, MAX_PACK_BUDGET};
 
 const LEDGER: Table<NetworkId, Ledger> = Table::new("control.seats", 1);
 // The bundled edge checkpoints while it has live players. A long outage

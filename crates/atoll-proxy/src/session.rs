@@ -23,6 +23,7 @@ use crate::{
     Profile, Proxy, ProxyError, SwitchError,
     configuration::Client,
     control::{Registration, Request},
+    packs::{self, Viewer},
     placement::{ATTEMPTS, Target},
     revoked,
     routing::Attempt,
@@ -70,6 +71,7 @@ impl Relay {
                     true
                 }
                 ClientPacket::LoadReply
+                | ClientPacket::PackResponse { .. }
                 | ClientPacket::KeepAlive(_)
                 | ClientPacket::ChatAck
                 | ClientPacket::ChatSession => true,
@@ -98,6 +100,7 @@ impl<'a> Session<'a> {
         host: String,
     ) -> Result<Self, ProxyError> {
         let client = Client {
+            packs: Viewer::new(proxy, profile.id),
             pending_notice: None,
             link,
             state: ClientState::default(),
@@ -175,7 +178,7 @@ impl<'a> Session<'a> {
 
     async fn process(&mut self) -> Result<(), ProxyError> {
         loop {
-            let retry = self.play.waiting.as_ref().map(|w| w.retry);
+            let retry = self.play.waiting.as_ref().and_then(|w| w.retry);
             let request = self
                 .play
                 .relay(async {
@@ -185,12 +188,61 @@ impl<'a> Session<'a> {
                     }
                 })
                 .await;
-            match request {
-                Err(ProxyError::Backend) => self.recover(false).await?,
-                Err(error) => return Err(error),
-                Ok(request) => self.move_to(request).await?,
+            let result = match request {
+                Err(ProxyError::Backend) => self.recover(false).await,
+                Err(error) => Err(error),
+                Ok(request) => self.move_to(request).await,
+            };
+            match result {
+                Err(ProxyError::PackHeld) => self.hold_for_packs().await?,
+                result => result?,
             }
         }
+    }
+
+    // Never leave an unsuccessfully updated viewer in a gameplay world.
+    // Do not automatically retry the failed release on the limbo backoff.
+    async fn hold_for_packs(&mut self) -> Result<(), ProxyError> {
+        self.registration.moving();
+        self.play.departing();
+        self.play.target.server = None;
+        if let Some(identity) = &self.registration.identity {
+            identity.checkpoint().await?;
+        }
+        let target = self
+            .play
+            .proxy
+            .waiting_room(
+                &self.profile,
+                self.registration.identity.as_ref(),
+                Check::Fallback,
+            )
+            .await;
+        let target = match target {
+            Ok(target) => target,
+            Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
+            Err(_) => {
+                return self
+                    .play
+                    .client
+                    .kick(atoll_wire::packs::disconnect(false, true)?, false)
+                    .await;
+            }
+        };
+        self.play
+            .client
+            .leave_play(None, &self.play.target.gate)
+            .await?;
+        self.play.target = target;
+        self.play.configure(&mut self.registration).await?;
+        self.play.wait(true).await?;
+        self.confirm();
+        let message = if self.play.client.state.locale().starts_with("de_") {
+            "Das Ressourcenpaket konnte nicht geladen werden. Bitte verbinde dich erneut."
+        } else {
+            "The resource pack could not be applied. Reconnect to try again."
+        };
+        self.play.client.link.send(limbo::status(message)?).await
     }
 
     async fn move_to(&mut self, request: Option<Request>) -> Result<(), ProxyError> {
@@ -526,12 +578,35 @@ impl Play<'_> {
     }
 
     async fn enter(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
+        self.configure(registration).await?;
+        if self.target.server.is_none() {
+            self.wait(false).await?;
+        }
+        Ok(())
+    }
+
+    async fn wait(&mut self, pack_hold: bool) -> Result<(), ProxyError> {
+        let mut waiting = Waiting::new(self.proxy, self.id, pack_hold);
+        waiting
+            .tick(&mut self.client.link, self.client.state.locale())
+            .await?;
+        self.waiting = Some(waiting);
+        Ok(())
+    }
+
+    async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
         self.entered = false;
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
         }
         match self.client.configure(&mut self.target, registration).await {
             Err(ProxyError::Restricted(reason)) => return self.disconnect(&reason).await,
+            Err(ProxyError::PackUnavailable) => {
+                return self
+                    .client
+                    .kick(atoll_wire::packs::disconnect(false, false)?, false)
+                    .await;
+            }
             result => result?,
         }
         self.entered = true;
@@ -558,12 +633,6 @@ impl Play<'_> {
                 proof.commit().await.map_err(|_| ProxyError::Backend)?;
             }
             server.assignment.seat.established();
-        } else {
-            let mut waiting = Waiting::new(self.proxy, self.id);
-            waiting
-                .tick(&mut self.client.link, self.client.state.locale())
-                .await?;
-            self.waiting = Some(waiting);
         }
         Ok(())
     }
@@ -596,6 +665,13 @@ impl Play<'_> {
                     }
                     return Ok(outcome);
                 }
+                changed = packs::wake(&mut self.client.packs, self.target.server.is_some() && mode == Relay::Playing) => {
+                    if changed {
+                        self.client.update_packs(&mut self.target).await?;
+                    } else {
+                        self.client.expire_packs(self.target.server.as_deref_mut()).await?;
+                    }
+                }
                 () = alarm(pulse) => {
                     if let Some(waiting) = &mut self.waiting {
                         waiting.tick(&mut self.client.link, self.client.state.locale()).await?;
@@ -615,7 +691,7 @@ impl Play<'_> {
                     let packet = packet.map_err(|_| ProxyError::Backend)?;
                     match switch::backend(&packet, true).map_err(|_| ProxyError::Backend)? {
                         BackendPacket::Disconnect { recoverable } => self.client.kick(packet, recoverable).await?,
-                        BackendPacket::Login => return Err(ProxyError::Backend),
+                        BackendPacket::Login | BackendPacket::ResourcePack => return Err(ProxyError::Backend),
                         _ => self.client.link.send(packet).await?,
                     }
                 }
@@ -641,6 +717,19 @@ impl Play<'_> {
             return self.client.link.send(limbo::status(&reason)?).await;
         }
         match kind {
+            ClientPacket::PackResponse { uuid, status } => {
+                // A reply and a directory update may reach select! together.
+                // Retire the superseded UUIDs before considering the reply.
+                if *mode == Relay::Playing
+                    && self.client.packs.as_deref().is_some_and(Viewer::changed)
+                {
+                    self.client.update_packs(&mut self.target).await?;
+                }
+                return self
+                    .client
+                    .pack_response(uuid, status, self.target.server.as_deref_mut(), false)
+                    .await;
+            }
             ClientPacket::Command(command) => {
                 if self.waiting.is_some() && command == "cancel" {
                     return self

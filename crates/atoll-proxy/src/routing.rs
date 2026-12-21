@@ -10,7 +10,7 @@ use atoll_routing::{
     Purpose, Rejection, RouteRequest, Target,
     seats::{RequestId, SeatError},
 };
-use atoll_types::{InstanceId, Timestamp, moderation::Check};
+use atoll_types::{InstanceId, moderation::Check};
 use atoll_wire::PROTOCOL_VERSION;
 use tokio::{sync::watch, time::timeout};
 use uuid::Uuid;
@@ -45,7 +45,7 @@ impl Assignment<'_> {
     /// Recheck eligibility against the latest policy and generation at every
     /// forwarding barrier. A check of an existing hold is not a new allocation.
     pub(super) fn current(&self) -> bool {
-        if Timestamp::now() >= self.seat.claim.expires_at {
+        if self.seat.expired() {
             return false;
         }
         let old = &self.backend;
@@ -247,7 +247,6 @@ impl Proxy {
                 continue;
             }
             match self
-                .seats
                 .reserve(
                     id,
                     member,

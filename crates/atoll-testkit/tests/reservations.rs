@@ -242,6 +242,44 @@ fn role_limits_and_global_counts_span_lobbies_during_moves() {
 }
 
 #[test]
+fn pack_budget_is_pinned_bounded_and_cannot_renew_an_existing_claim() {
+    let (auth, clock) = authority(Limits {
+        hold_seconds: 45,
+        replay_seconds: 60,
+        ..Default::default()
+    });
+    let owner = player(1);
+    let id = RequestId::generate();
+    let reserve = |dest: &Replica, seconds| {
+        auth.reserve_routed_with_packs(
+            id,
+            owner,
+            &RouteRequest::default(),
+            Candidate {
+                replica: dest,
+                includes_local: true,
+                policy: Arc::default(),
+                reclaim: false,
+            },
+            Duration::from_secs(seconds),
+        )
+    };
+    let mut dest = lobby("packs", 1);
+    assert_eq!(reserve(&dest, 1), Err(SeatError::Ineligible));
+    dest.release = Some("published".into());
+    assert_eq!(reserve(&dest, 26), Err(SeatError::Ineligible));
+    let claim = reserve(&dest, 25).unwrap();
+    auth.redeem(&claim).unwrap();
+    clock.store(46, Ordering::SeqCst);
+    assert_eq!(auth.inspect().unwrap().held, 1);
+    assert_eq!(reserve(&dest, 25), Err(SeatError::Replay));
+    assert_eq!(reserve(&dest, 15), Err(SeatError::Conflict));
+    clock.store(60, Ordering::SeqCst);
+    assert_eq!(auth.confirm(&claim, owner.epoch), Err(SeatError::Expired));
+    assert_eq!(auth.inspect().unwrap().held, 0);
+}
+
+#[test]
 fn expiry_generation_phase_and_claimant_are_independent_fences() {
     let (auth, clock) = authority(Limits {
         hold_seconds: 5,
