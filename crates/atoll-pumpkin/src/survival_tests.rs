@@ -1,0 +1,208 @@
+//! Survival acceptance against the pinned engine, with a persistent simulated
+//! player. World generation, AI, redstone and saves use the normal server paths.
+
+use std::{sync::Arc, time::Duration};
+
+use pumpkin_core::{
+    entity::r#type::from_type,
+    world::{BlockFlags, raid::RaiderType},
+};
+use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
+use pumpkin_util::{
+    GameMode, Hand,
+    math::{position::BlockPos, vector3::Vector3},
+};
+use pumpkin_world::{chunk_system::ChunkPos, world_info::data_files::read_world_gen_settings};
+use tokio::time::timeout;
+
+use crate::{Distro, Engine, EngineConfig, RunningEngine, SaveOutcome, WorldKind};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn preset_belongs_to_the_selected_profile() {
+    for (profile, preset) in [
+        (Distro::Lobby, WorldKind::Void),
+        (Distro::Arena, WorldKind::Void),
+        (Distro::Build, WorldKind::Flat),
+        (Distro::Dev, WorldKind::Flat),
+        (Distro::Survival, WorldKind::Normal),
+    ] {
+        assert_eq!(profile.settings().world, preset);
+    }
+    assert_eq!(EngineConfig::default().world, WorldKind::Void);
+}
+
+async fn wait_for_lamp(engine: &RunningEngine, on: bool) -> Result {
+    timeout(Duration::from_secs(30), async {
+        let mut properties = pumpkin_data::block_properties::RedstoneOreLikeProperties::default(
+            &Block::REDSTONE_LAMP,
+        );
+        properties.lit = on;
+        let expected = properties.to_state_id(&Block::REDSTONE_LAMP).as_u16();
+        loop {
+            engine.commands().try_enqueue(|_| ())?.wait().await?;
+            if engine.loaded_block_state([9, 300, 8]) == Some(expected) {
+                return Ok::<_, crate::CommandError>(());
+            }
+        }
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn survival_generates_simulates_and_restores_player_and_terrain() -> Result {
+    let dir = tempfile::tempdir()?;
+    let config = EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..Distro::Survival.settings()
+    };
+    let engine = Engine::start(config.clone()).await?;
+    let settings = engine.effective_settings();
+    assert!(settings.player_data && settings.capabilities.chunk_saving);
+    assert!(settings.capabilities.mob_ai && settings.capabilities.natural_spawning);
+    assert!(settings.capabilities.redstone && settings.capabilities.block_ticks);
+    let read = || read_world_gen_settings(&dir.path().join("world")).unwrap();
+    let original = read();
+    let overworld = "minecraft:overworld";
+    assert_eq!(
+        original.dimensions[overworld].generator.generator_type,
+        "minecraft:noise"
+    );
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    // Search outside both the origin and the actual spawn's preload area.
+    let spawn = world.get_spawn_location().0.0;
+    let far = ChunkPos::new(64 + (spawn.x >> 4).max(0), -64 + (spawn.z >> 4).min(0));
+    // Keep the experiment's chunks resident until shutdown even when the
+    // simulated player has not logged in or is between checkpoints.
+    {
+        let mut tickets = world.level.chunk_loading.lock().unwrap();
+        tickets.add_force_ticket(ChunkPos::new(0, 0));
+        tickets.send_change();
+    }
+    assert!(!world.level.is_chunk_generated(far).await);
+    engine.load_chunk(far.x, far.y, true).await?;
+    assert!(world.level.is_chunk_generated(far).await);
+    assert!(engine.subsystem_work().generation_jobs > 0);
+    engine.load_chunk(0, 0, true).await?;
+
+    // Keep the experiment above natural terrain, independent of the seed.
+    let setup = world.clone();
+    engine
+        .commands()
+        .try_enqueue(move |_| {
+            for x in 6..=11 {
+                for z in 7..=9 {
+                    setup.set_block_state(
+                        &BlockPos::new(x, 299, z),
+                        Block::STONE.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            }
+        })?
+        .wait()
+        .await?;
+    let pos = Vector3::new(8.5, 300.0, 8.5);
+    let player = engine
+        .server
+        .spawn_simulated_player_with_persistence(&world, "Survivor", pos, GameMode::Survival, true)
+        .await?;
+    assert_eq!(player.gamemode(), GameMode::Survival);
+    player.set_held_item(Hand::Right, ItemStack::new(13, &Item::DIAMOND))?;
+    let before = engine.subsystem_work();
+    let target = world.clone();
+    let (_, spawned) = engine
+        .commands()
+        .try_enqueue(move |_| {
+            let entity = from_type(
+                RaiderType::Pillager.entity_type(),
+                Vector3::new(6.5, 300.0, 8.5),
+                &target,
+                uuid::Uuid::new_v4(),
+            );
+            let lamp = BlockPos::new(9, 300, 8);
+            target.set_block_state(
+                &lamp,
+                Block::REDSTONE_LAMP.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            target.set_block_state(
+                &lamp.east(),
+                Block::REDSTONE_BLOCK.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            target.spawn_entity(entity)
+        })?
+        .wait()
+        .await?;
+    assert!(spawned);
+    wait_for_lamp(&engine, true).await?;
+    let target = world.clone();
+    let (_, scheduled) = engine
+        .commands()
+        .try_enqueue(move |_| {
+            let lamp = BlockPos::new(9, 300, 8);
+            target.set_block_state(
+                &lamp.east(),
+                Block::AIR.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            target.is_block_tick_scheduled(&lamp, &Block::REDSTONE_LAMP)
+        })?
+        .wait()
+        .await?;
+    assert!(scheduled);
+    wait_for_lamp(&engine, false).await?;
+    assert!(engine.subsystem_work().mob_ai_steps > before.mob_ai_steps);
+    let SaveOutcome::Saved { generation, .. } = engine.checkpoint().await? else {
+        panic!("no player and region checkpoint");
+    };
+    player.disconnect().await?;
+    drop((player, world));
+    engine.shutdown().await?;
+
+    // A changed launch preset must not replace an existing seed or terrain.
+    let next = Engine::start(EngineConfig {
+        world: WorldKind::Flat,
+        ..config
+    })
+    .await?;
+    assert_eq!(read().seed, original.seed);
+    assert_eq!(
+        read().dimensions[overworld].generator.generator_type,
+        "minecraft:noise"
+    );
+    let world = Arc::clone(&next.server.worlds.load()[0]);
+    {
+        let mut tickets = world.level.chunk_loading.lock().unwrap();
+        tickets.add_force_ticket(ChunkPos::new(0, 0));
+        tickets.send_change();
+    }
+    next.load_chunk(0, 0, false).await?;
+    let player = next
+        .server
+        .spawn_simulated_player_with_persistence(&world, "Survivor", pos, GameMode::Survival, true)
+        .await?;
+    assert_eq!(player.inventory_count(&Item::DIAMOND), 13);
+    assert_eq!(
+        next.loaded_block_state([9, 300, 8]),
+        Some(Block::REDSTONE_LAMP.default_state.id.as_u16())
+    );
+    player.disconnect().await?;
+    drop((player, world));
+    let SaveOutcome::Saved {
+        generation: reopened,
+        ..
+    } = next.drain(Duration::ZERO).await?
+    else {
+        panic!("missing shutdown checkpoint");
+    };
+    assert!(reopened > generation);
+    Ok(())
+}

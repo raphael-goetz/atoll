@@ -60,10 +60,10 @@ impl Distro {
             distro: Some(self),
             lobby: (self == Self::Lobby).then(crate::LobbyConfig::default),
             arena: (self == Self::Arena).then(crate::ArenaConfig::default),
-            world: if persistent {
-                WorldKind::Flat
-            } else {
-                WorldKind::Void
+            world: match self {
+                Self::Lobby | Self::Arena => WorldKind::Void,
+                Self::Build | Self::Dev => WorldKind::Flat,
+                Self::Survival => WorldKind::Normal,
             },
             storage: StorageConfig {
                 mode: if persistent {

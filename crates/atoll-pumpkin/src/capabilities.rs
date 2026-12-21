@@ -115,6 +115,8 @@ mod tests {
             data_dir: dir.path().into(),
             online_mode: false,
             port: 0,
+            // The census fixture needs the same player clearance across seeds.
+            world: crate::WorldKind::Flat,
             ..crate::Distro::Survival.settings()
         })
         .await?;
@@ -197,6 +199,12 @@ mod tests {
                 port: 0,
                 view_distance: 3,
                 simulation_distance: 2,
+                // Keep the fixed test position clear of generated terrain.
+                world: if persistent {
+                    crate::WorldKind::Flat
+                } else {
+                    crate::WorldKind::Void
+                },
                 ..distro.settings()
             })
             .await?;

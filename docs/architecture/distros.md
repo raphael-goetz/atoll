@@ -29,7 +29,7 @@ become off. An empty chunk is initialized air. No generation worker runs for
 |---|---|---|---|---|---|---|---|
 | Java, inventories, interactions, displays | Always | On | On | On | On | On | Restart |
 | Default game mode | Always | Adventure | Survival | Creative | Survival | Creative | Restart |
-| New world preset | Always | Void | Void | Flat | Flat | Flat | Restart |
+| New world preset | Normal needs generation | Void | Void | Flat | Normal | Flat | Restart |
 | Storage provider | Writes need `world-write` | Read-only | Read-only | Writable | Writable | Writable | Restart |
 | Missing chunks | Generate needs `worldgen` | Empty | Empty | Generate | Generate | Generate | Restart |
 | World generation | `worldgen` | Absent | Absent | On | On | On | Restart |
@@ -190,6 +190,35 @@ generation jobs, mob AI steps, natural spawning censuses and comparator passes.
 The [profile test](../../crates/atoll-pumpkin/src/capabilities.rs) also exercises
 those counters with the corresponding features enabled. A colocated interaction
 entity gives an otherwise unpickable block display a clickable target.
+
+## Running Survival
+
+A new Survival world uses Pumpkin's normal overworld generator, seed handling
+and spawn search. Leave generation enabled for that first start. To create a
+superflat world instead, set `world = "flat"` under `[server]`. The preset
+in the applied settings is the request for a new world. A saved `level.dat`
+and generator settings take precedence on restart, including older Survival
+worlds created with the flat default. The loader refuses to initialize a
+nonempty terrain directory that has lost its metadata.
+
+The profile enables persistent terrain and player data, lighting, daylight,
+weather, AI, automatic spawning, redstone, block updates and flowing fluids.
+Game rules can pause supported systems. A successful checkpoint requires
+both player and region flushes. Preserve the last complete checkpoint if
+the writer reports a failure. The [Survival test](../../crates/atoll-pumpkin/src/survival_tests.rs)
+expands the world, exercises a live mob and the scheduled turn-off of a
+redstone lamp, checkpoints a persistent simulated player's inventory and
+checks the seed, lamp and item count after reopening the same directory.
+
+Known limits at the [pinned version](../adr/0002-pumpkin-integration.md)
+include the following.
+
+- Atoll [starts only the overworld](../../crates/atoll-pumpkin/src/config.rs).
+  Nether and End travel are unavailable.
+- Pumpkin's [tripwire handler](../../vendor/pumpkin/crates/pumpkin-core/src/block/blocks/redstone/tripwire.rs)
+  marks a cut wire disarmed but leaves the shears' durability unchanged.
+- The [mob experience calculation](../../vendor/pumpkin/crates/pumpkin-core/src/entity/mob/mod.rs)
+  returns the base reward and omits vanilla enchantment processing.
 
 ## Hosting arena matches
 
