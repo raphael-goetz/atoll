@@ -74,6 +74,8 @@ pub struct Block {
     /// Resistance to mining. Zero means instant breaking.
     #[schemars(range(min = 0))]
     pub hardness: f32,
+    /// Custom item that places this block. An item places at most one block.
+    pub item: Option<ContentId>,
     /// Independent rolls on breaking the block.
     #[serde(default)]
     pub drops: Vec<DropEntry>,
@@ -140,6 +142,9 @@ impl Block {
         }
         if self.light > 15 {
             cx.invalid("/light", "Block light must be between 0 and 15");
+        }
+        if let Some(item) = self.item {
+            cx.reference("/item", item, Kind::Item);
         }
         for (index, drop) in self.drops.iter().enumerate() {
             cx.at(&format!("/drops/{index}"), |cx| drop.inspect(cx));

@@ -99,6 +99,7 @@ pub struct BlockRegistry {
     vanilla: BTreeMap<CarrierState, CarrierState>,
     usage: Vec<PoolStatus>,
     sounds: BTreeMap<ContentId, Key>,
+    placing: BTreeMap<ContentId, ContentId>,
 }
 
 impl BlockRegistry {
@@ -156,9 +157,19 @@ impl BlockRegistry {
             .collect();
         let mut blocks = BTreeMap::new();
         let mut sounds = BTreeMap::new();
-        for entry in &content.entries {
+        let mut placing = BTreeMap::new();
+        for (index, entry) in content.entries.iter().enumerate() {
             match &entry.definition {
                 Definition::Block(block) => {
+                    if let Some(item) = block.item
+                        && placing.insert(item, entry.id).is_some()
+                    {
+                        return Err(Diagnostic::error(
+                            DiagnosticCode::DuplicateId,
+                            format!("/entries/{index}/definition/data/item"),
+                            "Another block is already placed by this item",
+                        ));
+                    }
                     let mut block = block.clone();
                     block.variants.sort_by(|a, b| a.when.cmp(&b.when));
                     blocks.insert(
@@ -196,6 +207,7 @@ impl BlockRegistry {
             world,
             blocks,
             sounds,
+            placing,
             usage: usage.into_values().collect(),
             vanilla: allocations.vanilla_mappings(),
         })
@@ -219,6 +231,11 @@ impl BlockRegistry {
     /// Resolve a sound event in this release.
     pub fn sound(&self, id: ContentId) -> Option<&Key> {
         self.sounds.get(&id)
+    }
+
+    /// The active block placed by a custom item, from its validated identity.
+    pub fn placed_by(&self, item: ContentId) -> Option<&RegisteredBlock> {
+        self.get(*self.placing.get(&item)?)
     }
 
     /// Reject removed blocks, incompatible schemas, unsupported properties and
