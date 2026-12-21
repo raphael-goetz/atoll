@@ -118,7 +118,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 71 | Instances and logs UI | Group and instance pages, scaling, live console, log streaming, file browser | 19 | ✅ |
 | 72 | Content editor UI | Items, blocks and furniture with live 3D preview using the shared model crate in WASM | 35, 37 | ⬜ |
 | 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
-| 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ⬜ |
+| 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ✅ |
 | 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
