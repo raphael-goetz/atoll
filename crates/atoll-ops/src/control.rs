@@ -245,6 +245,9 @@ contracts! {
         domain::CreateTemplate => "template.create", "network.write", Write, "Create an empty process template";
         domain::PublishTemplate => "template.publish", "network.write", Write, "Verify dependencies and publish an immutable revision";
         domain::CreateGroup => "group.create", "network.write", Write, "Create a group and reserve its initial placements";
+        domain::BeginCanary => "group.deploy.begin", "network.write", Write, "Stage one isolated read-only lobby revision alongside the serving generation";
+        domain::FinishCanary<true> => "group.deploy.promote", "network.write", Write, "Admit a verified lobby revision and drain its empty predecessor";
+        domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";

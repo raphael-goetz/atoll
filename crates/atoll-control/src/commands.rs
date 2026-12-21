@@ -486,6 +486,7 @@ impl Change for CreateGroup {
             policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
             counter: None,
             placement: self.placement.clone(),
+            canary: None,
             manual: None,
         };
         if s.desired.groups.insert(id, group).is_some() {
@@ -598,6 +599,11 @@ pub(crate) fn plan_group(
         .groups
         .get_mut(&id)
         .ok_or_else(|| missing("Unknown group"))?;
+    if group.canary.is_some() {
+        return Err(conflict(
+            "Promote or cancel the pending lobby canary before scaling",
+        ));
+    }
     if group.manual.is_some_and(|m| m.expires_at <= now) {
         group.manual = None;
         s.dirty = true;
@@ -645,6 +651,13 @@ impl<const STOP: bool> Change for Shutdown<STOP> {
     ) -> Result<Prepared<Assignment>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
+        if let Some(canary) = &s.desired.group(self.group_id)?.canary
+            && canary.candidate != self.instance_id
+        {
+            return Err(conflict(
+                "Cancel the canary before withdrawing the serving lobby",
+            ));
+        }
         let intent = if STOP { Intent::Stop } else { Intent::Drain };
         let plan = simulate(
             &s.desired,
@@ -673,7 +686,11 @@ impl<const STOP: bool> Change for Shutdown<STOP> {
     }
 }
 
-fn stage(s: &mut Snapshot, plan: Reconciliation, now: Timestamp) -> Result<Impact, ApiError> {
+pub(crate) fn stage(
+    s: &mut Snapshot,
+    plan: Reconciliation,
+    now: Timestamp,
+) -> Result<Impact, ApiError> {
     let group = s.desired.group(plan.group_id)?;
     let env = s
         .desired
@@ -817,7 +834,11 @@ impl Change for Report {
         {
             return Err(conflict("Only a failed running assignment may restart"));
         }
+        let trial = s.desired.group(a.group_id)?.canary.clone();
+        let candidate = trial.as_ref().is_some_and(|c| c.matches(a));
+        let canary_group = a.group_id;
         let mut replacement = if self.restart
+            && !candidate
             && a.restarts < MAX_RESTARTS
             && crate::planner::can_restart(tx, now, &s.desired, &s.observed, a)?
         {
@@ -899,6 +920,30 @@ impl Change for Report {
                 );
             }
             s.desired.assignments.insert(next.id, next);
+            s.dirty = true;
+        }
+        if let Some(trial) = trial
+            && self.phase.terminal()
+            && (candidate
+                || trial.serving == self.instance_id && trial.serving_generation == self.generation)
+        {
+            // The loss of either lifetime invalidates this exact trial.
+            // A retry of the serving process retains the original revision.
+            // Withdraw the isolated process without releasing its reservation
+            // until the agent confirms exit for that generation.
+            s.desired
+                .groups
+                .get_mut(&canary_group)
+                .ok_or_else(|| missing("Unknown group"))?
+                .canary = None;
+            s.desired
+                .assignments
+                .get_mut(&trial.candidate)
+                .filter(|a| trial.matches(a))
+                .ok_or_else(|| missing("Unknown candidate assignment"))?
+                .intent = Intent::Stop;
+            effects.changes["canary_ended"] =
+                json!({"candidate":trial.candidate,"generation":trial.generation});
             s.dirty = true;
         }
         let mut prepared = s.prepare(output, effects);

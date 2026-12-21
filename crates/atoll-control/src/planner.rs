@@ -55,7 +55,7 @@ pub struct Totals {
 }
 
 impl Totals {
-    fn new(group: &Group, replicas: u32, ready: u32) -> Self {
+    pub(crate) fn new(group: &Group, replicas: u32, ready: u32) -> Self {
         let c = &group.capacity;
         let scaled = |count: u32| {
             [
@@ -146,12 +146,16 @@ pub fn reconcile(
     group_id: GroupId,
     now: Timestamp,
 ) -> Result<Reconciliation, ApiError> {
+    if desired.group(group_id)?.canary.is_some() {
+        return Err(conflict("Scaling paused during a lobby canary"));
+    }
     simulate(desired, observed, group_id, now, None, None, |_| Ok(None))
 }
 
 #[derive(Default)]
 pub(crate) struct Constraints {
     pub target: u32,
+    pub required_node: Option<NodeId>,
     pub retire: BTreeSet<InstanceId>,
     pub expired: BTreeSet<InstanceId>,
     pub ready: BTreeSet<InstanceId>,
@@ -268,6 +272,9 @@ pub(crate) fn simulate(
         }
     } else if count + exiting < target {
         let mut reservations = Reservations::load(desired, observed, group, now, None, sample)?;
+        if let Some(id) = guard.and_then(|g| g.required_node) {
+            reservations.restrict_to(id);
+        }
         // Prefer the lifetime that just exited over slots retired by an
         // earlier scale-down, so an intentional move retains its identity.
         exited.sort_by_key(|a| observed.get(&a.id).map(|status| status.at));

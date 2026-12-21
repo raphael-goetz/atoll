@@ -327,10 +327,11 @@ impl Instance {
                 || matches!(self.phase, Phase::Draining | Phase::Saving)
                 || matches!(phase, Some(RuntimePhase::Draining | RuntimePhase::Saving)),
             failed: self.phase == Phase::Failed || phase == Some(RuntimePhase::Failed),
-            blocked: matches!(
-                self.group_kind,
-                None | Some(GroupKind::Proxy | GroupKind::Limbo)
-            ),
+            blocked: self.canary
+                || matches!(
+                    self.group_kind,
+                    None | Some(GroupKind::Proxy | GroupKind::Limbo)
+                ),
             lease_until,
             release: runtime
                 .and_then(|report| report.release)

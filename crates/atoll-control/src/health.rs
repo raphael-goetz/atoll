@@ -222,7 +222,8 @@ impl Instance {
     }
 
     fn serving<'a>(&self, runtime: &'a RuntimeReport) -> Option<&'a RuntimeReport> {
-        (self.assignment.intent == Intent::Run
+        (!self.canary
+            && self.assignment.intent == Intent::Run
             && matches!(self.phase, Phase::Ready | Phase::Allocated)
             && runtime.phase.accepting()
             && runtime.metrics.tick_count >= 2)
@@ -345,7 +346,7 @@ impl Change for Heartbeat {
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<Timestamp>, ApiError> {
-        let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        let mut state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
         let last = tx.get(LAST_CURSOR, &(self.network_id, self.node_id))?;
         // A node may just have committed lifecycle transitions from the same
         // poll. Those advance the network cursor before its next heartbeat.
@@ -358,11 +359,15 @@ impl Change for Heartbeat {
             ));
         }
         self.validate(tx, &state)?;
-        let impact = Impact {
+        let halted = crate::deploy::check_heartbeat(&mut state, self)?;
+        let mut impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),
             ..Impact::default()
         };
+        if !halted.is_empty() {
+            impact.changes["canary_halted"] = json!(halted);
+        }
         let mut prepared = state.prepare(now, impact);
         // Reject out-of-order concurrent submissions without depending on
         // unrelated placements or exposing inventory in plan summaries.
@@ -496,6 +501,7 @@ mod tests {
     fn ready_instance(node_id: NodeId, now: Timestamp) -> Instance {
         Instance {
             group_kind: Some(crate::GroupKind::Lobby),
+            canary: false,
             spectator_limit: None,
             live_at: None,
             runtime: None,
@@ -709,6 +715,7 @@ mod tests {
                 },
                 counter: None,
                 placement: None,
+                canary: None,
                 manual: None,
             },
         );

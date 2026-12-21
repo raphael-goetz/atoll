@@ -11,6 +11,7 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | --- | --- | --- |
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
+| `network.write` | `group.deploy.begin`, `group.deploy.promote`, `group.deploy.cancel` | Installation or matching network. Protected deployments require `ops.production` approval. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
 | `network.scale` | `group.scale`, `group.scaling.set`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
@@ -49,6 +50,91 @@ operation grant. The agent can then apply the confirmed plan. See the
 Use ordered batches for independent changes. A placement plan binds the
 network's desired and observed revisions. If an earlier step changes these
 revisions, inspect the committed receipts and replan against the new state.
+
+## Replace one idle lobby
+
+The first deployment workflow supports a read-only Lobby group with one
+fixed replica. The serving lobby keeps its original assignment while one
+extra process starts on the same node. The extra process needs a second
+port and room for its full startup peak. The node and network must also
+have enough capacity for the old process and their configured headroom.
+
+1. Publish a new revision of the same template with `template.publish`.
+   Keep the same player and participant limits, counters, pack and content
+   release. Both revisions must be retained and verifiable. This workflow
+   excludes map bindings, writable worlds, active manual overrides and
+   changes to a different workload kind.
+2. Read `group.get` to find the current revision. Fill in `begin.json`
+   with the installation's IDs, both revision numbers and your limits.
+   The sample values illustrate the units. Set each limit for your own host.
+
+```json
+{
+  "network_id": "<network ID>",
+  "group_id": "<lobby group ID>",
+  "expected_revision": 1,
+  "revision": 2,
+  "limits": {
+    "max_startup_seconds": 120,
+    "max_tick_ns": 50000000,
+    "max_rss_bytes": 1073741824,
+    "min_tps_milli": 18000
+  }
+}
+```
+
+3. With `ATOLL_SERVER` and an authorized `ATOLL_SESSION` configured,
+   review the placement and cost before accepting the change.
+
+```sh
+atoll ops call group.deploy.begin --input @begin.json --dry-run
+atoll ops call group.deploy.begin --input @begin.json --review
+```
+
+4. Inspect `group.get` and `instance.list`. The group's `revision` is
+   still the serving revision. `canary` identifies the candidate and the
+   original generation. Managed routing blocks the candidate even after
+   its first Ready report. Scaling pauses for the group until the trial
+   ends. The candidate must remain isolated from direct client access.
+5. Copy `canary.candidate` and `canary.generation` into `decision.json`
+   with the same network and group IDs.
+
+```json
+{
+  "network_id": "<network ID>",
+  "group_id": "<lobby group ID>",
+  "candidate": "<candidate instance ID>",
+  "generation": 1
+}
+```
+
+6. Choose one decision. To promote, run
+   `atoll ops call group.deploy.promote --input @decision.json --review`.
+   To keep the original revision and withdraw only the trial process, run
+   `atoll ops call group.deploy.cancel --input @decision.json --review`.
+
+Promotion checks the first Ready transition against the startup deadline
+and requires fresh samples from both lifetimes. A reported candidate tick,
+resident memory or tick-rate breach while ready sets `canary.halted`.
+Later healthy samples cannot clear it. A failed trial process ends the trial
+without automatic retries. If the incumbent exits, the trial ends and any
+eligible retry uses the original revision. Neither case promotes a candidate.
+A local shutdown drains the isolated process before the incumbent. A ready
+trial needs fresh empty occupancy evidence before cancellation.
+Missing timing or memory evidence prevents promotion. The measurements come from heartbeat samples of the isolated
+process. They cannot establish disconnect rates under player traffic.
+
+The admission writer rechecks actual occupancy, reservations, active work
+and queued demand. Promotion requires both processes to be empty and
+routable once isolation is lifted. It changes the group revision, opens
+admission to the candidate and withdraws the old generation together.
+The node still has to acknowledge the old generation's exit. To roll back
+after promotion, wait for that acknowledgement and start another trial
+with the prior retained revision as the target.
+
+This workflow does not transfer connected players, move a lobby to a
+different node or replace multiple replicas in batches. It does not upgrade
+matches, migrate world data or perform automatic promotion.
 
 ## Route new arrivals
 
