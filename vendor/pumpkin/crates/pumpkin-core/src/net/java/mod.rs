@@ -137,6 +137,27 @@ fn can_bundle_motion_extras(version: JavaMinecraftVersion, extras: &[Bytes]) -> 
             }))
 }
 
+/// One handler lookup per broadcast and owning server, even for an audience
+/// containing connections to more than one embedded host.
+#[derive(Default)]
+pub(crate) struct BroadcastObservers(Option<(std::sync::Weak<Server>, bool)>);
+
+impl BroadcastObservers {
+    fn enabled(&mut self, server: &std::sync::Weak<Server>) -> Option<bool> {
+        if let Some((owner, enabled)) = &self.0
+            && owner.ptr_eq(server)
+        {
+            return Some(*enabled);
+        }
+        let enabled = server
+            .upgrade()?
+            .plugin_manager
+            .has_handlers::<PacketSentEvent>();
+        self.0 = Some((server.clone(), enabled));
+        Some(enabled)
+    }
+}
+
 struct OutgoingEvent {
     player: Arc<Player>,
     server: Arc<Server>,
@@ -173,6 +194,7 @@ fn finish_outgoing_event(
 #[repr(C)]
 pub struct JavaClient {
     pub id: u64,
+    server: std::sync::Weak<Server>,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
     /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
     /// for a plugin that converts them.
@@ -260,6 +282,7 @@ impl JavaClient {
 
         Self {
             id: pending.id,
+            server: pending.server,
             gameprofile,
             config: ArcSwap::from_pointee(config),
             server_address: pending.server_address,
@@ -662,7 +685,7 @@ impl JavaClient {
     /// (cancellable) for packets in the play state when `observe` is set, so packet-level
     /// plugins (anti-cheats, protocol libraries) see every outbound packet. `observe` is
     /// `false` for packets a plugin injected itself, to avoid echoing them back.
-    fn outgoing_event(&self, observe: bool) -> Option<OutgoingEvent> {
+    fn outgoing_event(&self, observe: bool, handlers: Option<bool>) -> Option<OutgoingEvent> {
         let current_version = self.version.load() == CURRENT_MC_VERSION;
         if current_version
             && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
@@ -672,7 +695,7 @@ impl JavaClient {
         let player = self.player.load_full();
         let player = player.as_ref().clone()?;
         let server = player.world().server.upgrade()?;
-        if !server.plugin_manager.has_handlers::<PacketSentEvent>() {
+        if !handlers.unwrap_or_else(|| server.plugin_manager.has_handlers::<PacketSentEvent>()) {
             return None;
         }
 
@@ -685,7 +708,14 @@ impl JavaClient {
 
     /// Defers packet events to the writer so tick-time enqueues never wait on plugins.
     fn outgoing_transform(&self, observe: bool) -> Option<Transform> {
-        let outgoing = self.outgoing_event(observe)?;
+        self.transform_with_observers(observe, None)
+    }
+
+    fn transform_with_observers(&self, observe: bool, handlers: Option<bool>) -> Option<Transform> {
+        if handlers == Some(false) {
+            return None;
+        }
+        let outgoing = self.outgoing_event(observe, handlers)?;
         Some(Box::new(move |data| {
             Box::pin(async move {
                 let Some(event) = packet_sent_event(outgoing.player, &data) else {
@@ -807,6 +837,16 @@ impl JavaClient {
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
         self.send_and_wait(packet, OutgoingPacket::high_priority, false, None)
             .await
+    }
+
+    pub(crate) fn enqueue_broadcast(&self, data: Bytes, observers: &mut BroadcastObservers) {
+        if self.close_token.is_cancelled() {
+            return;
+        }
+        if let Some(len) = self.reserve_bytes(data.len()) {
+            let transform = self.transform_with_observers(true, observers.enabled(&self.server));
+            self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len);
+        }
     }
 
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {

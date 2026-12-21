@@ -1866,6 +1866,7 @@ impl World {
         packet: &P,
         recipients: impl Iterator<Item = &'a JavaClient>,
     ) {
+        let mut observers = crate::net::java::BroadcastObservers::default();
         let mut packet_data = None;
         for recipient in recipients {
             let data = match &packet_data {
@@ -1886,7 +1887,7 @@ impl World {
                     }
                 }
             };
-            recipient.try_enqueue_packet(data.clone());
+            recipient.enqueue_broadcast(data.clone(), &mut observers);
         }
     }
 
