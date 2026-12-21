@@ -129,7 +129,7 @@ fn group_detail_shows_template_capacity_cost_and_row_actions() {
     let detail = Detail {
         row: row(),
         template: Some("lobby-template".into()),
-        cost: Some("0 EUR/month incremental on existing fixed-price hosts".into()),
+        scaling: Some(serde_json::from_value(scales()).unwrap()),
     };
     let html =
         render(rsx! { GroupFixture { network, detail: ReadState::Ready(detail), allowed: true } });
@@ -137,7 +137,9 @@ fn group_detail_shows_template_capacity_cost_and_row_actions() {
         "lobby-template · revision 3",
         "Fixed · 2 replicas",
         "Idle capacity",
-        "0 EUR/month incremental",
+        "€0.00/month",
+        "Warm pool",
+        "5 occupied · 1 reserved · 2 queued",
         "Capacity by state",
         "Scale",
         "Actions for ",
@@ -558,4 +560,63 @@ fn instance_routes_round_trip_with_views_and_paths() {
         assert_eq!(parsed.network(), Ok(Some(network)));
     }
     assert!("/groups/..%2Fx".parse::<Route>().is_err());
+}
+
+fn scales() -> Value {
+    json!({
+        "forecast": {
+            "unit":"players", "occupied":5, "reserved":1, "queued":2, "warm_ready":0,
+            "warm_target":1, "starting":1, "reasons":["Scheduled minimum active"]
+        },
+        "plan": {
+            "target":3, "before":{"replicas":2, "capacity":{"players":40,"matches":0}},
+            "after":{"replicas":3,"capacity":{"players":60,"matches":0}},
+            "actions":[{"action":"start","id":InstanceId::generate(),"generation":7}],
+            "blocked":[],"incremental_monthly_cents":0
+        }
+    })
+}
+
+#[test]
+fn scaling_review_shows_the_frozen_diff_and_blocks_infeasible_changes() {
+    let mut reviewed = plan();
+    let data = scales();
+    reviewed.impact.changes = data["plan"].clone();
+    reviewed.impact.changes["forecast"] = data["forecast"].clone();
+    assert!(!super::scaling::blocked(&reviewed.impact));
+    reviewed.impact.changes["blocked"] = json!(["Node budget exhausted"]);
+    assert!(super::scaling::blocked(&reviewed.impact));
+    let html =
+        render(rsx! { ReviewFixture{ review:Review::Ready(Same(reviewed)), connected:true } });
+    for cue in [
+        "2 → 3 replicas",
+        "40 → 60",
+        "generation 7",
+        "Scheduled minimum active",
+        "disabled",
+    ] {
+        assert!(html.contains(cue), "{cue}");
+    }
+    assert!(!html.contains("Capacity · matches"));
+}
+
+#[test]
+fn only_ready_buffers_need_an_expiring_scale_request() {
+    let now = Timestamp::now();
+    let network = NetworkId::generate();
+    let mut info = group(GroupId::generate());
+    let request = super::groups::scale_input(network, &info, 0, 1, now);
+    assert_eq!(
+        request,
+        json!({"network_id":network,"group_id":info.id,"replicas":0})
+    );
+    info.policy = crate::control::Policy::ReadyBuffer { ready: 1, max: 8 };
+    info.target = Some(6);
+    let request = super::groups::scale_input(network, &info, 4, 1, now);
+    assert_eq!(
+        request["expires_at"],
+        json!(now.checked_add(std::time::Duration::from_secs(3600)))
+    );
+    let row = GroupRow::new(info, Vec::new(), now);
+    assert_eq!(row.desired, 6);
 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, GroupId, Impact, NetworkId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
     NumberField, ReadState, RowAction, Scope, Select, StatTile, Status, StatusPill, TableCell,
@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ChangeDialog, GroupInfo, Proposal, Replica, failure, read, short};
+use super::{ChangeDialog, GroupInfo, Proposal, Replica, failure, read, scaling::Scaling, short};
 use crate::{
     Route,
     control::{self, Phase, Policy},
@@ -37,7 +37,9 @@ impl GroupRow {
             .iter()
             .filter(|r| r.running() && r.base.phase == Phase::Allocated)
             .count() as u32;
-        let desired = control::desired(group.policy, group.manual, allocated, now);
+        let desired = group
+            .target
+            .unwrap_or_else(|| control::desired(group.policy, group.manual, allocated, now));
         Self {
             group,
             replicas,
@@ -336,8 +338,8 @@ struct Template {
 pub(crate) struct Detail {
     pub row: GroupRow,
     pub template: Option<String>,
-    /// Side-effect-free cost statement from a dry run of `group.reconcile`.
-    pub cost: Option<String>,
+    /// Demand and cost from the read-only scaling plan.
+    pub(super) scaling: Option<Scaling>,
 }
 
 async fn load_detail(
@@ -348,7 +350,7 @@ async fn load_detail(
     templates: bool,
 ) -> Result<Detail, ApiError> {
     let input = json!({"network_id": network, "group_id": group});
-    let info = read::<GroupInfo>(client, "group.get", &input).await?;
+    let mut info = read::<GroupInfo>(client, "group.get", &input).await?;
     let replicas = control::list::<Replica>(client, "instance.list", input.clone()).await?;
     let template = if templates {
         control::list::<Template>(client, "template.list", json!({"network_id": network}))
@@ -359,19 +361,17 @@ async fn load_detail(
     } else {
         None
     };
-    let cost = if estimate {
-        client
-            .dry_run("group.reconcile", &input)
-            .await
-            .ok()
-            .and_then(|impact: Impact| impact.cost)
+    let scaling = if estimate {
+        let view = read::<Scaling>(client, "group.scaling.plan", &input).await?;
+        info.target = Some(view.plan.target);
+        Some(view)
     } else {
         None
     };
     Ok(Detail {
         row: GroupRow::new(info, replicas, Timestamp::now()),
         template,
-        cost,
+        scaling,
     })
 }
 
@@ -394,7 +394,7 @@ pub(crate) fn GroupScreen(group: String) -> Element {
     }
     let client = session.client;
     let expired = session.expired;
-    let estimate = allowed(&session, "group.reconcile");
+    let estimate = allowed(&session, "group.scaling.plan");
     let templates = allowed(&session, "template.list");
     let mut detail = use_signal(|| ReadState::<Detail>::Loading);
     let mut updated = use_signal(String::new);
@@ -528,7 +528,7 @@ pub(crate) fn GroupPanel(
         .template
         .clone()
         .unwrap_or_else(|| short(&group.template_id.to_string()));
-    let cost = data.cost.clone();
+    let cost = data.scaling.as_ref().map(Scaling::cost);
     let replicas = row
         .replicas
         .iter()
@@ -601,10 +601,11 @@ pub(crate) fn GroupPanel(
                     StatTile { label: "Idle capacity", reading: reading(optional(row.idle_seats()), "Free seats on healthy replicas") }
                     StatTile { label: "Estimated cost",
                         reading: match &cost {
-                            Some(cost) => reading(cost.clone(), "From a dry run of group.reconcile"),
+                            Some(cost) => reading(cost.clone(), "Incremental monthly cost on current hosts"),
                             None => atoll_ui::Reading::Unavailable { last_updated: "no estimate".into() },
                         } }
                 }
+                if let Some(view) = &data.scaling { {view.render()} }
                 {capacity(row)}
             }
         }
@@ -627,10 +628,22 @@ pub(crate) fn GroupPanel(
     }
 }
 
-/// Collect the target, then hand a proposal to the plan review. The review
-/// renders the plan through [super::PlanSummary], the single boundary where
-/// step 58's side-effect-free scaling plan (CL-007) will add affected
-/// instances, capacity changes, blocked steps and incremental monthly cost.
+pub(super) fn scale_input(
+    network: NetworkId,
+    group: &GroupInfo,
+    count: u32,
+    hours: u64,
+    now: Timestamp,
+) -> Value {
+    let mut input = json!({"network_id": network, "group_id": group.id, "replicas": count});
+    if matches!(group.policy, Policy::ReadyBuffer { .. }) {
+        let until = now.checked_add(std::time::Duration::from_secs(hours.clamp(1, 24) * 3600));
+        input["expires_at"] = json!(until);
+    }
+    input
+}
+
+/// Collect the target and hand an exact proposal to plan review.
 #[component]
 pub(crate) fn ScaleDialog(
     network: NetworkId,
@@ -640,21 +653,25 @@ pub(crate) fn ScaleDialog(
     on_review: EventHandler<Proposal>,
 ) -> Element {
     let group = row.group.clone();
-    let buffer = matches!(group.policy, Policy::ReadyBuffer { .. });
+    let (buffer, limit) = match group.policy {
+        Policy::Fixed { .. } => (false, 4096),
+        Policy::ReadyBuffer { max, .. } => (true, max),
+    };
     let mut replicas = use_signal(|| row.desired.to_string());
     let mut hours = use_signal(|| "1".to_owned());
-    let parsed = replicas().parse::<u32>().ok().filter(|n| *n <= 1000);
+    let parsed = replicas().parse::<u32>().ok().filter(|n| *n <= limit);
     let error = parsed
         .is_none()
-        .then(|| "Enter a whole number from 0 to 1,000.".to_owned());
+        .then(|| format!("Enter a whole number from 0 to {}.", format_number(limit)));
     let submit = move |_| {
         let Some(count) = parsed else { return };
-        let mut input = json!({"network_id": network, "group_id": group.id, "replicas": count});
-        if buffer {
-            let hours = hours.peek().parse::<u64>().unwrap_or(1).clamp(1, 24);
-            let until = Timestamp::now().checked_add(std::time::Duration::from_secs(hours * 3600));
-            input["expires_at"] = until.map_or(Value::Null, |t| json!(t));
-        }
+        let input = scale_input(
+            network,
+            &group,
+            count,
+            hours.peek().parse::<u64>().unwrap_or(1),
+            Timestamp::now(),
+        );
         on_review.call(Proposal {
             title: format!("Scale {} to {count}", group.name),
             operation: "group.scale",
@@ -670,7 +687,7 @@ pub(crate) fn ScaleDialog(
             },
             div { class: "ui-stack",
                 p { "Currently {format_number(row.running())} running of {format_number(row.desired)} desired. Nothing changes until you review and confirm the plan." }
-                NumberField { id: "group-scale-replicas", label: "Desired replicas", value: replicas(), max: 1000,
+                NumberField { id: "group-scale-replicas", label: "Desired replicas", value: replicas(), max: limit as i32,
                     error, on_edit: move |value| replicas.set(value) }
                 if buffer {
                     Select { id: "group-scale-expiry", label: "Override for", value: hours(),

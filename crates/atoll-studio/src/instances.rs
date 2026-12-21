@@ -5,6 +5,7 @@
 mod detail;
 mod files;
 mod groups;
+mod scaling;
 mod streams;
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,6 @@ use atoll_types::{
 };
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, KeyValue, Modal, ModalKind, Scope, Status, StatusPill,
-    format_number,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -100,6 +100,7 @@ pub(crate) struct GroupInfo {
     #[serde(default)]
     pub capacity: Seats,
     pub policy: control::Policy,
+    pub target: Option<u32>,
     pub manual: Option<control::Override>,
 }
 
@@ -232,32 +233,15 @@ pub(crate) enum Review {
     },
 }
 
-/// The impact of a reviewed plan. Step 58 adds a dedicated, side-effect-free
-/// scaling plan (CL-007) with affected instances, capacity changes and blocked
-/// steps. The scale dialog renders it through this one boundary.
+/// Display only the immutable impact included in this reviewed plan.
 #[component]
 pub(crate) fn PlanSummary(impact: Same<Impact>) -> Element {
     let impact = impact.0;
-    let resources = if impact.resources.is_empty() {
-        "No instances change".to_owned()
-    } else {
-        format!(
-            "{} affected: {}",
-            format_number(impact.resources.len()),
-            impact
-                .resources
-                .iter()
-                .map(|id| short(id))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
+    let (items, reasons) = scaling::review(&impact);
     rsx! {
         div { class: "ui-stack",
-            KeyValue { items: vec![
-                ("Affected instances".into(), resources),
-                ("Estimated cost".into(), impact.cost.clone().unwrap_or_else(|| "Unknown".into())),
-            ] }
+            KeyValue { items }
+            for reason in reasons { p { class: "ui-caption", "{reason}" } }
             for warning in &impact.warnings {
                 Alert { title: "Blocked or deferred", tone: AlertTone::Warning, body: warning.clone() }
             }
@@ -283,7 +267,9 @@ pub(crate) fn ReviewPanel(
         Review::Failed { plan, .. } => plan.as_ref().map(|plan| plan.0.clone()),
         Review::Planning => None,
     };
-    let ready = matches!(review, Review::Ready(_)) && connected;
+    let ready = matches!(review, Review::Ready(_))
+        && connected
+        && !plan.as_ref().is_some_and(|p| scaling::blocked(&p.impact));
     let confirm = plan.clone();
     let variant = if proposal.destructive {
         ButtonVariant::Destructive
