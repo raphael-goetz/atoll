@@ -114,15 +114,24 @@ placement before its immediate equipment update, rejects creative cloning
 and blocks taking a vanilla crafting result made with a custom ingredient.
 It also inspects the held stack before a drop and the item entity before a
 pickup. A full creative inventory cannot discard a leftover custom pickup.
+Recipe-book auto-fill skips custom stacks, because vanilla ingredients match
+only the carrier. A dispenser refuses to run a carrier's vanilla behavior for
+a custom stack and keeps it. Droppers and hoppers move the server's stack
+unchanged, and a later pickup is checked as above.
+
+Wear is the only mutable state of a custom stack. The engine accepts a
+`minecraft:damage` value below the stack's durability that the server itself
+recorded. Clients cannot write one, because creative input of custom stacks
+is refused. A refresh, restart or release switch keeps the wear, so none of
+them repairs a stack. If a new release lowers the durability to or below the
+recorded wear, the stack becomes the retired fallback with its wear intact.
 
 ## Boundaries and tests
 
-The engine rebuilds from trusted local player saves. It does not retain
-source-release provenance or a history of wear. A change to the damage
-component can therefore disable a stack until a refresh rebuilds it.
-Recipe-book auto-fill, indirect inventory transfers and complete validation
-of multi-slot transactions still need coverage under the
-[pre-write contract](../development/custom-items.md#rt-019-pre-write-contract).
+The engine rebuilds from trusted local player saves against the installed
+release. It does not record which release wrote a save and keeps no earlier
+registries, so it cannot yet run the source-release check of the
+[pre-write contract](../development/custom-items.md#saves-and-viewer-state).
 A server switch needs the destination to receive that inventory from its
 owner. Installing a registry does not transport an inventory or push a pack.
 The proxy tracks pack readiness. [ViewerPacks](../../crates/atoll-server/src/packs.rs)

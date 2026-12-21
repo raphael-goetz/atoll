@@ -130,8 +130,9 @@ and needs no store, network or engine access.
    ownership and permissions separately. A valid stack alone cannot authorize
    creation, duplication or an action. Validate all affected stacks before
    committing any slot. Recheck the release and inventory version at commit.
-   Reject unmodeled mutable state, including arbitrary current damage. Future
-   support for wear must verify it against the server's prior state.
+   Reject unmodeled mutable state. The engine accepts only wear the server
+   recorded itself, below the stack's durability, and keeps it across
+   refreshes (see the [item runtime](../architecture/items.md#behavior)).
 
 ## Saves and viewer state
 

@@ -10,7 +10,7 @@ use atoll_pumpkin::{
     items::{ItemActionKind, ItemError, ItemEvent, ItemListener, Refusal, SlotStack},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
-use atoll_wire::items::ItemPacket;
+use atoll_wire::items::{Click, ItemPacket};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -79,6 +79,15 @@ fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
                 "components": {"use_cooldown": {"seconds": 2.0}}
             }),
         )?,
+        item(
+            6,
+            "port:blade",
+            json!({
+                "display_name": [{"text": "Blade"}], "model": model,
+                "material": "minecraft:iron_sword",
+                "components": {"max_stack_size": 1, "durability": 10}
+            }),
+        )?,
     ];
     let mut selectors = BTreeMap::new();
     let keys = [
@@ -87,6 +96,7 @@ fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
         "port:snack",
         "port:crown",
         "port:stone",
+        "port:blade",
     ];
     let mut kept = Vec::new();
     for (index, entry) in all.drain(..).enumerate() {
@@ -440,5 +450,228 @@ async fn items_keep_identity_across_restarts_and_retire_to_the_fallback() -> Res
     if revived != given.stack {
         bail!("revived stack differs: {revived:?}");
     }
+    Ok(())
+}
+
+type Slots = BTreeMap<usize, SlotStack>;
+
+/// Wait until the server-side inventory satisfies `done`. The server handles
+/// one connection's packets in order, so a visible later effect also proves
+/// that every earlier packet, including a refused one, has been handled.
+async fn settle(
+    engine: &RunningEngine,
+    player: Uuid,
+    mut done: impl FnMut(&Slots) -> bool,
+) -> Result<Slots> {
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            let slots = engine.inventory(player)?;
+            if done(&slots) {
+                return Ok(slots);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("inventory never settled")?
+}
+
+/// Count the items of `item` in the player's inventory and check that every
+/// stack of it is the canonical stack for its count.
+fn holdings(engine: &RunningEngine, slots: &Slots, item: ContentId) -> Result<u8> {
+    let mut total = 0;
+    for stack in slots.values() {
+        let identity = stack.component("minecraft:custom_data").unwrap_or_default();
+        if identity.contains(&item.to_string()) {
+            assert_eq!(stack, &engine.describe_item(item, stack.count)?);
+            total += stack.count;
+        }
+    }
+    Ok(total)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inventory_transactions_keep_custom_stacks_server_owned() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut bot = Bot::connect_embedded(engine, BotOptions::named("Sorter")).await?;
+        engine
+            .install_items(registry(&[1, 2, 5], false)?, "en")
+            .await?;
+        let player = bot.uuid();
+        let wand = engine.give_item(player, id(1)?, 1).await?.stack;
+        let relic = engine.give_item(player, id(2)?, 1).await?.stack;
+        let runes = engine.give_item(player, id(5)?, 2).await?.stack;
+        received(&mut bot, &runes).await?;
+
+        // Recipe auto-fill matches carriers only. The two custom papers must
+        // stay in place instead of filling the book recipe's paper slots.
+        // The number-key swap after it moves the runes into hotbar slot 4.
+        bot.place_recipe("minecraft:book", false).await?;
+        bot.click(38, 4, Click::Swap).await?;
+        let slots = settle(engine, player, |slots| slots.get(&4) == Some(&runes)).await?;
+        assert_eq!((slots.get(&0), slots.get(&1)), (Some(&wand), Some(&relic)));
+        assert!(!slots.contains_key(&2));
+
+        // A left drag splits the stack evenly. Both halves are canonical.
+        let single = engine.describe_item(id(5)?, 1)?;
+        bot.click(40, 0, Click::Pickup).await?;
+        for (slot, button) in [(-999, 0), (9, 1), (10, 1), (-999, 2)] {
+            bot.click(slot, button, Click::QuickCraft).await?;
+        }
+        let slots = settle(engine, player, |slots| {
+            slots.get(&9) == Some(&single) && slots.get(&10) == Some(&single)
+        })
+        .await?;
+        assert_eq!(holdings(engine, &slots, id(5)?)?, 2);
+
+        // A double click collects both halves onto the cursor again.
+        bot.click(9, 0, Click::Pickup).await?;
+        bot.click(9, 0, Click::PickupAll).await?;
+        bot.click(11, 0, Click::Pickup).await?;
+        let slots = settle(engine, player, |slots| slots.get(&11) == Some(&runes)).await?;
+        assert!(!slots.contains_key(&9) && !slots.contains_key(&10));
+        assert_eq!(holdings(engine, &slots, id(5)?)?, 2);
+
+        // A shift-click moves the whole stack back into the hotbar.
+        bot.quick_move(11).await?;
+        let slots = settle(engine, player, |slots| {
+            (0..9).any(|slot| slots.get(&slot) == Some(&runes))
+        })
+        .await?;
+        assert!(!slots.contains_key(&11));
+        assert_eq!(holdings(engine, &slots, id(5)?)?, 2);
+        let hotbar = (0..9i16)
+            .find(|slot| slots.get(&(*slot as usize)) == Some(&runes))
+            .context("runes left the hotbar")?;
+
+        // A survival clone never copies a server-owned stack. The swap after
+        // it proves that the server has handled both clicks.
+        bot.click(36, 2, Click::Clone).await?;
+        bot.click(20, 0, Click::Pickup).await?;
+        bot.click(36 + hotbar, 6, Click::Swap).await?;
+        let slots = settle(engine, player, |slots| slots.get(&6) == Some(&runes)).await?;
+        assert_eq!(holdings(engine, &slots, id(1)?)?, 1);
+        assert_eq!(slots.get(&0), Some(&wand));
+        assert!(!slots.contains_key(&20));
+        bot.disconnect().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn creative_clone_and_middle_drag_cannot_copy_custom_stacks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..Distro::Dev.settings()
+    })
+    .await?;
+    engine.install_items(registry(&[5], false)?, "en").await?;
+    let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Copier")).await?;
+    let player = bot.uuid();
+    let runes = engine.give_item(player, id(5)?, 2).await?.stack;
+    received(&mut bot, &runes).await?;
+
+    // Middle click in creative would put a full copy on the cursor.
+    bot.click(36, 2, Click::Clone).await?;
+    bot.click(20, 0, Click::Pickup).await?;
+    bot.click(36, 3, Click::Swap).await?;
+    let slots = settle(&engine, player, |slots| slots.get(&3) == Some(&runes)).await?;
+    assert!(!slots.contains_key(&20));
+    assert_eq!(holdings(&engine, &slots, id(5)?)?, 2);
+
+    // A creative middle drag would stamp copies into every dragged slot.
+    bot.click(39, 0, Click::Pickup).await?;
+    for (slot, button) in [(-999, 8), (21, 9), (22, 9), (-999, 10)] {
+        bot.click(slot, button, Click::QuickCraft).await?;
+    }
+    bot.click(40, 0, Click::Pickup).await?;
+    let slots = settle(&engine, player, |slots| slots.get(&4) == Some(&runes)).await?;
+    assert!(!slots.contains_key(&21) && !slots.contains_key(&22));
+    assert_eq!(holdings(&engine, &slots, id(5)?)?, 2);
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durability_wear_is_kept_and_never_repaired_by_a_refresh() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = || EngineConfig {
+        data_dir: dir.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        world: WorldKind::Flat,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..EngineConfig::default()
+    };
+    let engine = Engine::start(config()).await?;
+    engine.install_items(registry(&[6], false)?, "en").await?;
+    let (sender, mut events) = mpsc::unbounded_channel();
+    engine.subscribe_items(Arc::new(Recorder(sender)));
+    let mut holder = Bot::connect_embedded(&engine, BotOptions::named("Fencer")).await?;
+    let target = Bot::connect_embedded(&engine, BotOptions::named("Dummy")).await?;
+    let player = holder.uuid();
+    let blade = engine.give_item(player, id(6)?, 1).await?.stack;
+    received(&mut holder, &blade).await?;
+    assert_eq!(blade.material, "minecraft:iron_sword");
+
+    // A landed hit wears the blade on the server. Hits inside the victim's
+    // invulnerability window do not, so retry a few times.
+    let mut worn = None;
+    for _ in 0..20 {
+        holder.attack(target.entity_id()).await?;
+        let hit = next(&mut events, ItemActionKind::Hit).await?;
+        assert_eq!((hit.item, hit.refused), (id(6)?, None));
+        let held = engine
+            .inventory(player)?
+            .get(&0)
+            .cloned()
+            .filter(|held| held.component("minecraft:damage").is_some());
+        if held.is_some() {
+            worn = held;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    let worn = worn.context("no hit landed")?;
+    for field in [
+        "minecraft:custom_data",
+        "minecraft:item_model",
+        "minecraft:max_damage",
+    ] {
+        assert_eq!(worn.component(field), blade.component(field), "{field}");
+    }
+
+    // The worn stack keeps its behavior and moves like any other stack.
+    holder.attack(target.entity_id()).await?;
+    let hit = next(&mut events, ItemActionKind::Hit).await?;
+    assert_eq!(hit.refused, None);
+    holder.click(36, 5, Click::Swap).await?;
+    let slots = settle(&engine, player, |slots| slots.contains_key(&5)).await?;
+    let moved = slots.get(&5).cloned().context("swap refused")?;
+    assert_eq!(
+        moved.component("minecraft:custom_data"),
+        blade.component("minecraft:custom_data")
+    );
+    ensure!(moved.component("minecraft:damage").is_some());
+
+    // Neither a restart nor a release refresh repairs it.
+    target.disconnect().await?;
+    holder.disconnect().await?;
+    engine.shutdown().await?;
+    let engine = Engine::start(config()).await?;
+    engine.install_items(registry(&[6], true)?, "en").await?;
+    let holder = Bot::connect_embedded(&engine, BotOptions::named("Fencer")).await?;
+    let slots = settle(&engine, holder.uuid(), |slots| slots.contains_key(&5)).await?;
+    assert_eq!(slots.get(&5), Some(&moved));
+    holder.disconnect().await?;
+    engine.shutdown().await?;
     Ok(())
 }

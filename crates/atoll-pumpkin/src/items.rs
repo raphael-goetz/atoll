@@ -28,7 +28,8 @@ use pumpkin_core::{
 use pumpkin_data::{
     data_component::DataComponent,
     data_component_impl::{
-        CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemModelImpl, LoreImpl, read_data,
+        CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl, ItemModelImpl, LoreImpl,
+        read_data,
     },
     item::Item,
     item_stack::ItemStack,
@@ -350,13 +351,37 @@ fn cooldown_group(patch: &ItemComponents, model: &Key) -> String {
         .to_string()
 }
 
-/// The defined fallback for a retired or unknown definition. Material, count
-/// and identity stay; presentation becomes a labeled barrier and every
-/// behavior component is dropped. The identity is never removed.
-fn retired(material: &'static Item, count: u8, id: ItemIdentity) -> ItemStack {
-    let mut patch = Vec::with_capacity(4);
+/// A canonical stack with the server-recorded wear of `damage`. Wear is the
+/// only mutable state a custom stack carries. It is valid only below the
+/// definition's durability, so neither a refresh nor a release switch can
+/// repair, break or invent it. Clients cannot write it: creative input of
+/// custom stacks is refused, and every other path copies server stacks.
+fn worn(canonical: ItemStack, damage: i32) -> Option<ItemStack> {
+    if damage == 0 {
+        return Some(canonical);
+    }
+    let max = canonical.get_max_damage().unwrap_or(0);
+    if damage < 0 || damage >= max || canonical.is_unbreakable() {
+        return None;
+    }
+    let mut stack = canonical;
+    stack.set_data_component(DamageImpl { damage });
+    Some(stack)
+}
+
+/// The defined fallback for a retired or unknown definition. Material, count,
+/// identity and recorded wear stay; presentation becomes a labeled barrier and
+/// every behavior component is dropped. The identity is never removed.
+fn retired(material: &'static Item, count: u8, id: ItemIdentity, damage: i32) -> ItemStack {
+    let mut patch = Vec::with_capacity(5);
     if let Ok(entry) = identity(id, true) {
         patch.push(entry);
+    }
+    if damage != 0 {
+        patch.push(component(
+            DataComponent::Damage,
+            DamageImpl { damage }.to_dyn(),
+        ));
     }
     patch.push(component(
         DataComponent::ItemModel,
@@ -497,10 +522,20 @@ impl Installed {
     }
 
     fn matches(&self, identity: ItemIdentity, stack: &ItemStack) -> bool {
-        self.templates.get(&identity.id).is_some_and(|template| {
-            (1..=template.get_max_stack_size()).contains(&stack.item_count)
-                && same_components(template, stack)
-        })
+        self.canonical(identity, stack)
+            .is_some_and(|expected| same_stack(&expected, stack))
+    }
+
+    /// The stack this release defines for a saved or held stack: the same ID
+    /// and count, the template's components and the stack's valid wear.
+    /// `None` when the definition is absent, incompatible or cannot hold
+    /// the count or wear.
+    fn canonical(&self, identity: ItemIdentity, stack: &ItemStack) -> Option<ItemStack> {
+        self.registry
+            .get(identity.id)
+            .filter(|item| item.schema_version == identity.schema_version)?;
+        let canonical = self.stack(identity.id, stack.item_count).ok()?;
+        worn(canonical, stack.get_damage())
     }
 }
 
@@ -542,12 +577,9 @@ impl ItemRuntime {
             let Classified::Custom { identity, .. } = classify(&stack) else {
                 continue;
             };
-            let canonical = active
-                .registry
-                .get(identity.id)
-                .filter(|item| item.schema_version == identity.schema_version)
-                .and_then(|_| active.stack(identity.id, stack.item_count).ok())
-                .unwrap_or_else(|| retired(stack.item, stack.item_count, identity));
+            let canonical = active.canonical(identity, &stack).unwrap_or_else(|| {
+                retired(stack.item, stack.item_count, identity, stack.get_damage())
+            });
             if !same_stack(&canonical, &stack) {
                 inventory.set_stack(slot, canonical);
                 changed += 1;
@@ -686,7 +718,10 @@ impl ItemHook for Hook {
             Classified::Custom {
                 identity,
                 inert: true,
-            } => same_stack(&retired(stack.item, stack.item_count, identity), stack),
+            } => same_stack(
+                &retired(stack.item, stack.item_count, identity, stack.get_damage()),
+                stack,
+            ),
             Classified::Custom {
                 identity,
                 inert: false,
@@ -695,6 +730,10 @@ impl ItemHook for Hook {
                 .current()
                 .is_some_and(|active| active.matches(identity, stack)),
         }
+    }
+
+    fn reserved(&self, stack: &ItemStack) -> bool {
+        classify(stack) != Classified::Vanilla || self.0.reserved_model(stack)
     }
 }
 

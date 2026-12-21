@@ -216,6 +216,90 @@ pub fn quick_move(slot: i16) -> Result<Vec<u8>, WireError> {
     })
 }
 
+/// A container click mode, as the Java client names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Pick up or place with the cursor.
+    Pickup,
+    /// Shift-click between inventory sections.
+    QuickMove,
+    /// Number key: swap with this hotbar slot (0 to 8) or 40 for the off hand.
+    Swap,
+    /// Middle click: copy a stack in creative mode.
+    Clone,
+    /// Drop the slot's stack (button 1) or one item (button 0).
+    Throw,
+    /// Drag: buttons 0, 1 and 2 start, extend and end a left drag; 8, 9 and
+    /// 10 a creative middle drag.
+    QuickCraft,
+    /// Double click: collect matching stacks onto the cursor.
+    PickupAll,
+}
+
+/// Click a player inventory window slot (`-999` is outside the window).
+/// Omit predictions and request a full resync, so a bot compares the server's
+/// own post-click contents.
+pub fn click(slot: i16, button: i8, mode: Click) -> Result<Vec<u8>, WireError> {
+    use pumpkin_protocol::{
+        VarInt,
+        codec::item_stack_seralizer::OptionalItemStackHash,
+        java::server::play::{SClickSlot, SlotActionType},
+    };
+    if !(0..=45).contains(&slot) && slot != -999 {
+        return Err(WireError::Invalid("player inventory slot out of range"));
+    }
+    let mode = match mode {
+        Click::Pickup => SlotActionType::Pickup,
+        Click::QuickMove => SlotActionType::QuickMove,
+        Click::Swap => SlotActionType::Swap,
+        Click::Clone => SlotActionType::Clone,
+        Click::Throw => SlotActionType::Throw,
+        Click::QuickCraft => SlotActionType::QuickCraft,
+        Click::PickupAll => SlotActionType::PickupAll,
+    };
+    crate::encode(&SClickSlot {
+        sync_id: VarInt(0),
+        revision: VarInt(-1),
+        slot,
+        button,
+        mode,
+        length_of_array: VarInt(0),
+        array_of_changed_slots: Vec::new(),
+        carried_item: OptionalItemStackHash(None),
+    })
+}
+
+/// The recipe book display ID of the first plain crafting recipe that
+/// produces `result`, in the order the pinned engine numbers them.
+pub fn crafting_display(result: &str) -> Option<i32> {
+    use pumpkin_data::recipes::{CraftingRecipeTypes as R, RECIPES_CRAFTING};
+    RECIPES_CRAFTING
+        .iter()
+        .filter(|recipe| {
+            !matches!(
+                recipe,
+                R::CraftingSpecial(_) | R::CraftingDecoratedPot { .. }
+            )
+        })
+        .position(|recipe| match recipe {
+            R::CraftingShaped { result: out, .. }
+            | R::CraftingShapeless { result: out, .. }
+            | R::CraftingTransmute { result: out, .. } => out.id == result,
+            _ => false,
+        })
+        .and_then(|index| i32::try_from(index).ok())
+}
+
+/// Ask the server to auto-fill the player's crafting grid from the recipe book.
+pub fn place_recipe(display: i32, use_max: bool) -> Result<Vec<u8>, WireError> {
+    use pumpkin_protocol::{VarInt, java::server::play::SPlaceRecipe};
+    crate::encode(&SPlaceRecipe {
+        container_id: 0,
+        recipe_display_id: VarInt(display),
+        use_max_items: use_max,
+    })
+}
+
 /// Encode a creative paper stack with optional claimed identity or model.
 /// The server must decide whether the client can write it.
 pub fn creative_paper(

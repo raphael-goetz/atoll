@@ -48,6 +48,12 @@ pub trait ItemHook: Send + Sync {
     fn allow_move(&self, _stack: &ItemStack) -> bool {
         true
     }
+
+    /// Is this stack owned by the host? Vanilla recipe auto-fill and
+    /// dispenser behaviors skip it, because they only know its carrier.
+    fn reserved(&self, _stack: &ItemStack) -> bool {
+        false
+    }
 }
 
 /// Validate actual inventory contents, never the client's predicted slot hashes.

@@ -15,6 +15,21 @@ impl Bot {
         self.send(items::quick_move(slot)?, Change::None).await
     }
 
+    /// Click a player inventory window slot in any mode.
+    pub async fn click(&self, slot: i16, button: i8, mode: items::Click) -> Result<(), BotError> {
+        self.send(items::click(slot, button, mode)?, Change::None)
+            .await
+    }
+
+    /// Auto-fill the inventory crafting grid with the recipe that makes `result`.
+    pub async fn place_recipe(&self, result: &str, use_max: bool) -> Result<(), BotError> {
+        let display = items::crafting_display(result).ok_or(atoll_wire::WireError::Invalid(
+            "no crafting recipe for result",
+        ))?;
+        self.send(items::place_recipe(display, use_max)?, Change::None)
+            .await
+    }
+
     /// Ask a creative server to replace a window slot with a paper stack.
     pub async fn creative_paper(
         &self,
