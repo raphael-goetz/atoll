@@ -25,7 +25,7 @@ fn denied() -> ApiError {
     ApiError::new(ErrorCode::Forbidden, "Case access denied")
 }
 
-fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
+pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
     ctx.principal
         .scope
         .strip_prefix("network:")
@@ -33,7 +33,7 @@ fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
         .ok_or_else(denied)
 }
 
-fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
+pub(super) fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
     if !matches!(
         ctx.principal.kind(),
         PrincipalKind::Staff | PrincipalKind::Api | PrincipalKind::Agent
@@ -47,7 +47,7 @@ fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
 }
 
 // A linked web session of the reporting player, never a staff account.
-fn player(ctx: &Context) -> Result<(NetworkId, PlayerRef), ApiError> {
+pub(super) fn player(ctx: &Context) -> Result<(NetworkId, PlayerRef), ApiError> {
     let principal = &ctx.principal;
     if principal.kind() != PrincipalKind::Local
         || principal.credential().is_none()

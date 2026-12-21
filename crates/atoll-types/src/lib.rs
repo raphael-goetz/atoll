@@ -18,7 +18,7 @@ mod time;
 
 pub use error::{ApiError, ErrorCode};
 pub use id::{
-    AccountId, CaseId, ContentId, GroupId, InstanceId, NetworkId, NodeId, OperationId,
+    AccountId, AppealId, CaseId, ContentId, GroupId, InstanceId, NetworkId, NodeId, OperationId,
     ParseIdError, PlayerId, ReleaseId, TemplateId, TicketId, TokenId,
 };
 pub use operations::{
