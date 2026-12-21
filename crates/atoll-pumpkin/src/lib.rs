@@ -2,6 +2,7 @@
 
 mod arena;
 mod arrival;
+mod build;
 mod capabilities;
 mod checkpoint;
 mod config;
@@ -42,6 +43,7 @@ pub use arena::{
     ArenaConfig, ArenaError, MAX_MATCHES, MatchId, MatchInfo, MatchSlots, MatchState, MatchTemplate,
 };
 pub use arrival::{ArrivalError, Redemption, ReservedSeat};
+pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
@@ -111,7 +113,7 @@ impl Engine {
     /// Run on a Tokio runtime with I/O and timers enabled. Use a separate writable
     /// instance directory per engine. Conversion requires an explicit import.
     pub async fn start(config: EngineConfig) -> Result<RunningEngine, EngineError> {
-        Self::start_inner(config, None).await
+        Self::start_inner(config, None, None).await
     }
 
     /// Require a reservation on each trusted TCP connection before Velocity
@@ -125,17 +127,22 @@ impl Engine {
                 "managed admission requires forwarding",
             ));
         }
-        Self::start_inner(config, Some(gate)).await
+        Self::start_inner(config, Some(gate), None).await
     }
 
     async fn start_inner(
         mut config: EngineConfig,
         gate: Option<Arc<AdmissionGate>>,
+        build: Option<Arc<BuildAccess>>,
     ) -> Result<RunningEngine, EngineError> {
         config.normalize_legacy();
         config.validate()?;
         let applied = settings::Applied::new(config.clone());
-        let (basic, mut advanced) = config.settings()?;
+        let (mut basic, mut advanced) = config.settings()?;
+        if build.is_some() {
+            // Admission and interaction privileges come from the project.
+            basic.spawn_protection = 0;
+        }
         let trusted_proxies = if let Some(forwarding) = config.forwarding {
             let (secret, peers) = tokio::task::spawn_blocking(move || forwarding.load()).await??;
             advanced.networking.proxy.velocity.secret = secret;
@@ -189,6 +196,9 @@ impl Engine {
             prepared = prepared.with_static_world(policy.for_level());
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
+        if config.distro == Some(Distro::Build) {
+            build::install(&server, build)?;
+        }
         // Placement must be in effect before the listener admits anyone.
         let arena = config.arena.map(|arena| {
             arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"))

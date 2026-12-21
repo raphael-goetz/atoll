@@ -39,6 +39,30 @@ impl TickContext<'_> {
         crate::packs::current(self.server, player)
     }
 
+    /// Commit one authorized host edit in a loaded build chunk. The host
+    /// must recheck the project grant in this same tick-boundary command.
+    pub fn edit_build_block(&self, [x, y, z]: [i32; 3], state: u16) -> Option<u16> {
+        use pumpkin_data::BlockStateId;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::world::BlockFlags;
+        self.server.player_access.get()?;
+        if !(-64..320).contains(&y)
+            || x.unsigned_abs() > 29_999_984
+            || z.unsigned_abs() > 29_999_984
+        {
+            return None;
+        }
+        let world = self.server.worlds.load();
+        let world = world.first()?;
+        let pos = BlockPos::new(x, y, z);
+        world.get_block_state_id_if_loaded(&pos)?;
+        Some(
+            world
+                .set_block_state(&pos, BlockStateId::new(state)?, BlockFlags::NOTIFY_ALL)
+                .as_u16(),
+        )
+    }
+
     /// Close admission while allowing current players to leave.
     pub fn drain(&self) {
         self.server.close_admission();

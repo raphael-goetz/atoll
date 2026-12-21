@@ -320,6 +320,47 @@ match while the other can still remove its bar. A second test changes a
 block 40 chunks from spawn and schedules a tick in another untouched chunk.
 Both changes survive unloading and reloading until reset.
 
+## Hosting a build project
+
+Create one [Project](../../crates/atoll-build/src/host.rs) per catalog scope,
+map and branch in the trusted host. Share its clones between visitors. Pass a
+private storage root and an idle grace period. A standalone Build instance
+without a project provider admits spectators only. Starting a process or
+possessing its address grants no creative role.
+
+Use the authenticated principal and its verified Java UUID when requesting a
+visit. Keep the visit handle until the player leaves. The host checks
+`maps.read` and the [branch policy](../../crates/atoll-world/src/access.rs)
+before loading a world. Editing also needs `maps.write` and edit grants for
+the world and every applicable protected region. A block change can update
+neighbors, so restricted builders can observe the branch but cannot change
+it with vanilla tools. The engine restores a player's saved data before
+applying the project role. The interaction gate follows mutable packet
+handlers, and checks for revocation also run on keepalive.
+
+The first visit acquires the branch writer and loads the spawn. Other
+visitors share that load or its error. New flat and void branches use their
+generator. Materialized worlds import from a private export. Conversion
+runs only on the copy. A failed open requires a fresh host. A session
+selects creative flight and damage, environmental cycles, automatic
+spawning, block ticks, redstone and fluids. Redstone requires block ticks.
+Select a new profile between sessions. Changing one project's settings
+leaves other engines running with their own settings.
+
+Call `Project::evict_idle` periodically with the host's monotonic clock.
+Online players, visit handles, pending edits and queued commits all hold
+the engine. The first idle poll starts the grace period. After expiry the
+host drains the engine and checks the generation and digest of its complete
+player and chunk checkpoint. Only a verified checkpoint advances the
+branch. The catalog keeps terrain and gameplay metadata. Player files are
+private to the session. On failed publication the writer stays fenced and
+the host retains the checkpoint for explicit recovery.
+
+The [session tests](../../crates/atoll-build/src/tests.rs) use a private
+loopback server. This API is for an embedded host with access to the
+catalog. Managed visit routing, editor commands and Studio controls are
+separate integration work.
+
 ## Revisions and live changes
 
 Startup logs a JSON settings report with the profile version, compiled and

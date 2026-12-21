@@ -56,6 +56,7 @@ jobs:
               - 'crates/atoll/**'
               - 'crates/atoll-wire/**'
               - 'crates/atoll-pumpkin/**'
+              - 'crates/atoll-build/**'
               - 'crates/atoll-server/**'
               - 'crates/atoll-testkit/**'
               - 'crates/atoll-proxy/**'
@@ -103,13 +104,13 @@ jobs:
       - name: Clippy
         run: >-
           cargo clippy --locked --workspace
-          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server
+          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
           --all-targets -- -D warnings
       - name: Tests
         run: >-
           cargo test --locked --workspace
-          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server
+          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
       - name: Browser WASM
         run: >-
@@ -123,7 +124,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --locked --workspace
-          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server
+          --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll --no-deps
 
   engine:
@@ -150,20 +151,20 @@ jobs:
       - name: Clippy
         run: >-
           cargo clippy --locked
-          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
           --all-targets -- -D warnings
       - name: Build
         run: >-
           cargo build --locked
-          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Tests
         run: >-
           cargo test --locked
-          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Rustdoc
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --locked
-          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
+          -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
           --no-deps

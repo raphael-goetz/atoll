@@ -408,6 +408,18 @@ dependencies = [
 [[package]]
 name = "atoll-build"
 version = "0.0.0"
+dependencies = [
+ "atoll-ops",
+ "atoll-pumpkin",
+ "atoll-store",
+ "atoll-testkit",
+ "atoll-world",
+ "md5",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "atoll-chat"

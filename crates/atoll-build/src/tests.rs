@@ -1,0 +1,387 @@
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use atoll_ops::Principal;
+use atoll_store::{Storage, Store};
+use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_world::{
+    Generator, MapAccess, MapAction, MapBounds, MapId, MapPolicy, MapStore, ProtectedRegion,
+    RegionShape,
+};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+use crate::{Error, Physics, Project, Visit};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+const GRACE: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(25);
+const STONE: u16 = 1;
+
+struct Fixture {
+    store: Store,
+    root: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path().join("catalog"))?;
+        Ok(Self { store, root })
+    }
+
+    fn create(&self, name: &str, terrain: Generator) -> Result<MapId> {
+        let maps = MapStore::new(self.store.clone());
+        let initial = maps.stage_new(terrain)?;
+        Ok(self
+            .store
+            .write(|tx| Ok(maps.create(tx, "local", name, None, &initial)?.id))?)
+    }
+
+    fn host(&self, map: MapId, physics: Physics) -> Project {
+        Project::new(
+            self.store.clone(),
+            self.root.path().join("instances"),
+            "local".into(),
+            map,
+            "main".into(),
+            physics,
+            GRACE,
+        )
+    }
+}
+
+fn id(name: &str) -> Uuid {
+    uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
+}
+
+fn writer() -> Principal {
+    Principal::new("builder", ["maps.read", "maps.write"])
+}
+
+async fn connect(visit: &Visit, name: &str) -> Result<Bot> {
+    let mut bot = Bot::connect(
+        visit.address(),
+        BotOptions {
+            name: name.into(),
+            ..Default::default()
+        },
+    )
+    .await?;
+    bot.wait_for(|event| matches!(event, BotEvent::ChunkBatchFinished), WAIT)
+        .await?;
+    Ok(bot)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn creative_edits_lease_pending_work_and_restore_one_branch() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Castle", Generator::Flat)?;
+    let host = fixture.host(map, Physics::default());
+    let reader = Principal::new("viewer", ["maps.read"]);
+    let (writer_visit, viewer) = tokio::try_join!(
+        host.visit(writer(), id("Creator")),
+        host.visit(reader, id("Reader")),
+    )?;
+    assert!(Arc::ptr_eq(&writer_visit.engine, &viewer.engine));
+    assert!(matches!(viewer.begin_edit(), Err(Error::Forbidden)));
+    let mut editor = connect(&writer_visit, "Creator").await?;
+    let mut observer = connect(&viewer, "Reader").await?;
+    assert_eq!(
+        viewer.engine.build_role(observer.uuid()),
+        Some(crate::BuildRole::Visitor)
+    );
+    assert_eq!(
+        writer_visit.engine.build_role(editor.uuid()),
+        Some(crate::BuildRole::Builder {
+            flight: true,
+            damage: false,
+        })
+    );
+    let [x, y, z] = editor.position().map(|n| n.floor() as i32);
+    let pos = [x + 1, y + 1, z];
+    let task = writer_visit.begin_edit()?;
+    task.set_block(pos, STONE)
+        .await
+        .expect("committing a project edit");
+    editor.dig(pos, 1).await?;
+    editor
+        .wait_for(|event| matches!(event, BotEvent::BlockAck(_)), WAIT)
+        .await?;
+    assert_eq!(
+        writer_visit
+            .block(pos)
+            .expect("reading the creative dig result"),
+        0,
+        "creative dig"
+    );
+
+    let [x, y, z] = observer.position();
+    let target = [x.floor() as i32 + 1, y.floor() as i32 + 1, z.floor() as i32];
+    task.set_block(target, STONE)
+        .await
+        .expect("preparing a visitor edit probe");
+    observer.dig(target, 1).await?;
+    observer.use_item_on(target, 3).await?;
+    // Observe the next movement packet as a barrier after both attempts.
+    observer.step([x, y + 0.1, z], 0.0, 0.0, false).await?;
+    timeout(WAIT, async {
+        while !viewer
+            .engine
+            .online_players()
+            .iter()
+            .any(|p| p.uuid == observer.uuid() && p.y > y + 0.05)
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        viewer
+            .block(target)
+            .expect("checking the visitor edit result"),
+        STONE
+    );
+    editor.disconnect().await?;
+    observer.disconnect().await?;
+    timeout(WAIT, async {
+        while !viewer.engine.online_players().is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    drop((writer_visit, viewer));
+    let now = Instant::now();
+    assert!(host.evict_idle(now).await?.is_none());
+    assert!(
+        host.evict_idle(now + GRACE).await?.is_none(),
+        "pending edit"
+    );
+    task.set_block(pos, STONE)
+        .await
+        .expect("committing a project edit");
+    drop(task);
+    assert!(host.evict_idle(now + GRACE).await?.is_none());
+    let saved = host.evict_idle(now + 2 * GRACE).await?.unwrap();
+    let maps = MapStore::new(fixture.store.clone());
+    assert_eq!(maps.writer_generation("local", map, "main")?, None);
+    assert_eq!(
+        maps.read_metadata("local", "builder", map, "main")?.0,
+        saved
+    );
+    let next = host.visit(writer(), id("Creator")).await?;
+    let hold = next.engine.hold_build_chunk(pos).await?;
+    assert_eq!(next.block(pos).expect("reading the reopened chunk"), STONE);
+    drop(hold);
+    drop(next);
+    assert!(host.evict_idle(now + 3 * GRACE).await?.is_none());
+    assert!(host.evict_idle(now + 4 * GRACE).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn branch_grants_and_physics_are_local_and_revocable() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Castle", Generator::Void)?;
+    let maps = MapStore::new(fixture.store.clone());
+    let (head, mut metadata) = maps.read_metadata("local", "admin", map, "main")?;
+    metadata.regions.insert(
+        "keep".into(),
+        ProtectedRegion {
+            dimension: "minecraft:overworld".into(),
+            shape: RegionShape::Cuboid {
+                bounds: MapBounds {
+                    min: [0; 3],
+                    max: [5; 3],
+                },
+            },
+            priority: 1,
+            rules: Default::default(),
+        },
+    );
+    maps.update_metadata("local", map, "main", head, &metadata)?;
+    let host = fixture.host(map, Physics::default());
+    let other = fixture.host(
+        fixture.create("Sky", Generator::Flat)?,
+        Physics {
+            flight: false,
+            damage: true,
+            environment: true,
+            spawning: true,
+            block_ticks: true,
+            redstone: true,
+            fluids: true,
+        },
+    );
+    let mut outsider = writer();
+    outsider.scope = "other".into();
+    assert!(matches!(
+        host.visit(outsider, id("X")).await,
+        Err(Error::Forbidden)
+    ));
+    assert_eq!(maps.writer_generation("local", map, "main")?, None);
+    let first = host.visit(writer(), id("Creator")).await?;
+    let second = other.visit(writer(), id("Another")).await?;
+    let pending = first.begin_edit()?;
+    let a = first.capabilities();
+    let b = second.capabilities();
+    assert!(
+        !a.daylight_cycle
+            && !a.weather_cycle
+            && !a.block_ticks
+            && !a.redstone
+            && !a.fluids
+            && !a.natural_spawning
+    );
+    assert!(
+        b.daylight_cycle
+            && b.weather_cycle
+            && b.block_ticks
+            && b.redstone
+            && b.fluids
+            && b.natural_spawning
+    );
+    let player = connect(&second, "Another").await?;
+    assert!(matches!(
+        second.engine.build_role(player.uuid()),
+        Some(crate::BuildRole::Builder {
+            flight: false,
+            damage: true
+        })
+    ));
+    player.disconnect().await?;
+    timeout(WAIT, async {
+        while !second.engine.online_players().is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    use MapAction::{Admin, Edit, Read};
+    let policy = MapPolicy {
+        map,
+        version: 0,
+        policy: Some(MapAccess {
+            world: [
+                ("admin".into(), [Admin].into()),
+                ("builder".into(), [Read, Edit].into()),
+            ]
+            .into(),
+            regions: [(
+                "keep".into(),
+                [
+                    ("admin".into(), [Admin].into()),
+                    ("builder".into(), [Read].into()),
+                ]
+                .into(),
+            )]
+            .into(),
+        }),
+    };
+    fixture
+        .store
+        .write(|tx| Ok(policy.commit(tx, "local", "admin")?))?;
+    assert!(matches!(
+        pending.set_block([0; 3], STONE).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        host.visit(Principal::new("unknown", ["maps.read"]), id("Nobody"))
+            .await,
+        Err(Error::Forbidden)
+    ));
+    let reader = host.visit(writer(), id("Visitor")).await?;
+    assert!(matches!(reader.begin_edit(), Err(Error::Forbidden)));
+    assert!(second.begin_edit().is_ok());
+    drop((pending, first, reader, second));
+    for host in [host, other] {
+        let now = Instant::now();
+        assert!(host.evict_idle(now).await?.is_none());
+        assert!(host.evict_idle(now + GRACE).await?.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_load_is_shared_and_releases_writer() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let project = fixture.host(
+        map,
+        Physics {
+            redstone: true,
+            ..Physics::default()
+        },
+    );
+    let (a, b) = tokio::join!(
+        project.visit(writer(), id("A")),
+        project.visit(writer(), id("B"))
+    );
+    assert!(matches!(
+        (a, b),
+        (Err(Error::Engine(_)), Err(Error::Unavailable))
+            | (Err(Error::Unavailable), Err(Error::Engine(_)))
+    ));
+    assert_eq!(
+        MapStore::new(fixture.store).writer_generation("local", map, "main")?,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_flush_preserves_the_branch_and_writer_for_recovery() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Fenced", Generator::Flat)?;
+    let maps = MapStore::new(fixture.store.clone());
+    let head = maps.read_metadata("local", "builder", map, "main")?.0;
+    let host = fixture.host(map, Physics::default());
+    let visitor = host.visit(writer(), id("Creator")).await?;
+    let generation = maps.writer_generation("local", map, "main")?.unwrap();
+    let root = std::fs::read_dir(fixture.root.path().join("instances"))?
+        .next()
+        .unwrap()?
+        .path();
+    let control = root.join("instance/world/.atoll");
+    std::fs::write(control.join("generation"), (generation + 1).to_string())?;
+    drop(visitor);
+    let now = Instant::now();
+    assert!(host.evict_idle(now).await?.is_none());
+    assert!(host.evict_idle(now + GRACE).await.is_err());
+    assert_eq!(maps.read_metadata("local", "builder", map, "main")?.0, head);
+    assert_eq!(
+        maps.writer_generation("local", map, "main")?,
+        Some(generation)
+    );
+    assert!(!control.join("CURRENT").exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_host_has_no_implicit_builder_and_read_only_projects_fail_early() -> Result {
+    use atoll_pumpkin::{Distro, Engine, EngineConfig, EngineError};
+    let root = tempfile::tempdir()?;
+    let config = EngineConfig {
+        data_dir: root.path().join("fresh"),
+        online_mode: false,
+        port: 0,
+        ..Distro::Build.settings()
+    };
+    let mut invalid = config.clone();
+    invalid.capabilities.chunk_saving = false;
+    assert!(matches!(
+        Engine::start_build(invalid, Arc::new(|_| None)).await,
+        Err(EngineError::InvalidConfig(_))
+    ));
+    assert!(!config.data_dir.exists());
+    let engine = Engine::start_build(config, Arc::new(|_| None)).await?;
+    assert!(
+        Bot::connect(engine.local_addr(), BotOptions::default())
+            .await
+            .is_err()
+    );
+    assert!(engine.online_players().is_empty());
+    engine.shutdown().await?;
+    Ok(())
+}

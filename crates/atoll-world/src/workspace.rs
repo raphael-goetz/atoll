@@ -50,6 +50,61 @@ impl Workspace {
     }
 }
 
+/// A scoped role held only while the same writer, branch revision and
+/// access policy remain current. Rechecking it needs no terrain or metadata IO.
+#[derive(Clone)]
+pub struct WorkspaceGrant {
+    workspace: Workspace,
+    version: u64,
+    head: BlobId,
+    editor: bool,
+}
+
+impl WorkspaceGrant {
+    /// Whether a checked visitor has edit authority for every affected region.
+    pub fn editor(&self) -> bool {
+        self.editor
+    }
+
+    /// Check for a retired writer, changed terrain or revoked world policy.
+    pub fn check(&self, tx: &impl ReadTransaction) -> Result<()> {
+        self.workspace.check(tx)?;
+        let (scope, map, branch) = &self.workspace.key;
+        if catalog::head(tx, scope, *map, branch)? != self.head
+            || crate::access::policy_version(tx, scope, *map)? != self.version
+        {
+            return Err(WorldError::Forbidden);
+        }
+        Ok(())
+    }
+}
+
+impl MapStore {
+    /// Resolve the authenticated actor's role for this branch. Vanilla edits
+    /// can affect neighboring blocks, so a restricted region makes the entire
+    /// visit read-only unless every applicable region permits edits.
+    pub fn workspace_grant(&self, workspace: &Workspace, actor: &str) -> Result<WorkspaceGrant> {
+        let (scope, map, branch) = &workspace.key;
+        Ok(self.store.read(|tx| {
+            workspace.check(tx)?;
+            let head = catalog::head(tx, scope, *map, branch)?;
+            self.authorize_map(tx, scope, *map, actor, crate::MapAction::Read, head)?;
+            let editor =
+                match self.authorize_map(tx, scope, *map, actor, crate::MapAction::Edit, head) {
+                    Ok(()) => true,
+                    Err(WorldError::Forbidden) => false,
+                    Err(error) => return Err(error.into()),
+                };
+            Ok(WorkspaceGrant {
+                workspace: workspace.clone(),
+                head,
+                version: crate::access::policy_version(tx, scope, *map)?,
+                editor,
+            })
+        })?)
+    }
+}
+
 #[derive(Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Current {

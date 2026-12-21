@@ -1,3 +1,185 @@
-//! World editing tools for build servers, including selections, masks, patterns, brushes and undo.
-//!
-//! Roadmap step 76.
+//! Writable creative sessions for a trusted host sharing the map catalog.
+//! Bind authenticated accounts to verified Java UUIDs before issuing visits.
+//! Call Project::evict_idle periodically, including after the last visit.
+
+mod host;
+#[cfg(test)]
+mod tests;
+
+use std::{net::SocketAddr, sync::Arc};
+
+use atoll_ops::Principal;
+use atoll_pumpkin::{BuildRole, CommandError, EngineError, RunningEngine, SubsystemCapabilities};
+use atoll_store::{Storage, Store};
+use atoll_world::{WorkspaceGrant, WorldError};
+use uuid::Uuid;
+
+pub use host::Project;
+
+/// Independent project settings. Terrain capabilities are fixed while the
+/// world is open. Install a new profile between sessions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Physics {
+    /// Permit creative flight.
+    pub flight: bool,
+    /// Builders take ordinary damage.
+    pub damage: bool,
+    /// Let the sun and weather advance.
+    pub environment: bool,
+    /// Permit automatic mob spawners.
+    pub spawning: bool,
+    /// Scheduled and random block updates.
+    pub block_ticks: bool,
+    /// Redstone behavior requires block updates.
+    pub redstone: bool,
+    /// Fluid simulation.
+    pub fluids: bool,
+}
+
+impl Default for Physics {
+    fn default() -> Self {
+        Self {
+            flight: true,
+            damage: false,
+            environment: false,
+            spawning: false,
+            block_ticks: false,
+            redstone: false,
+            fluids: false,
+        }
+    }
+}
+
+/// A session never advertises readiness or a successful save after failure.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The actor has no, or no longer has, the requested authority.
+    #[error("build permission denied")]
+    Forbidden,
+    /// This UUID already has a visit or is still disconnecting.
+    #[error("visit already active")]
+    Busy,
+    /// A previous open failed. A trusted host must start a fresh session.
+    #[error("build session unavailable")]
+    Unavailable,
+    /// Failed to publish a verified writer receipt.
+    #[error("build checkpoint requires recovery")]
+    Recovery,
+    /// Target must be a loaded in-bounds block and the state must be valid.
+    #[error("invalid or unloaded block")]
+    Block,
+    /// Catalog failure.
+    #[error(transparent)]
+    World(#[from] WorldError),
+    /// Host IO failure.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// Engine initialization or save failed.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    /// Engine cannot accept the command.
+    #[error(transparent)]
+    Command(#[from] CommandError),
+    /// Host worker failed.
+    #[error(transparent)]
+    Worker(#[from] tokio::task::JoinError),
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+struct Access {
+    store: Store,
+    principal: Principal,
+    grant: WorkspaceGrant,
+    physics: Physics,
+}
+
+impl Access {
+    fn role(&self) -> Option<BuildRole> {
+        if !self.principal.allows("maps.read") {
+            return None;
+        }
+        self.store.read(|tx| Ok(self.grant.check(tx)?)).ok()?;
+        if self.grant.editor() && self.principal.allows("maps.write") {
+            Some(BuildRole::Builder {
+                flight: self.physics.flight,
+                damage: self.physics.damage,
+            })
+        } else {
+            Some(BuildRole::Visitor)
+        }
+    }
+
+    fn edit(&self) -> Result<()> {
+        if matches!(self.role(), Some(BuildRole::Builder { .. })) {
+            Ok(())
+        } else {
+            Err(Error::Forbidden)
+        }
+    }
+}
+
+/// Keep this handle alive for the lifetime of a visit, including login.
+/// Dropping it revokes further interactions and releases the visit hold.
+pub struct Visit {
+    engine: Arc<RunningEngine>,
+    roster: Arc<host::Roster>,
+    id: Uuid,
+    access: Arc<Access>,
+}
+
+impl Visit {
+    /// Loopback Java listener after the spawn chunk became available.
+    pub fn address(&self) -> SocketAddr {
+        self.engine.local_addr()
+    }
+
+    /// The effective engine switches on this session.
+    pub fn capabilities(&self) -> SubsystemCapabilities {
+        self.engine.capabilities()
+    }
+
+    /// A read against the live session, denied on revocation.
+    pub fn block(&self, pos: [i32; 3]) -> Result<u16> {
+        self.access.role().ok_or(Error::Forbidden)?;
+        self.engine.loaded_block_state(pos).ok_or(Error::Block)
+    }
+
+    /// Retain the world through an asynchronous edit, even after logout.
+    pub fn begin_edit(&self) -> Result<Edit> {
+        self.access.edit()?;
+        Ok(Edit {
+            engine: self.engine.clone(),
+            access: self.access.clone(),
+        })
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        host::lock(&self.roster).remove(&self.id);
+    }
+}
+
+/// A pending operation keeps the world alive. Permissions are checked again
+/// inside the command that actually commits the edit.
+pub struct Edit {
+    engine: Arc<RunningEngine>,
+    access: Arc<Access>,
+}
+
+impl Edit {
+    /// Hold a chunk through a tick-boundary edit. Return the previous state.
+    pub async fn set_block(&self, pos: [i32; 3], state: u16) -> Result<u16> {
+        self.access.edit()?;
+        let chunk = self.engine.hold_build_chunk(pos).await?;
+        let access = self.access.clone();
+        let pending = self.engine.clone();
+        let command = self.engine.commands().try_enqueue(move |tick| {
+            let _hold = (chunk, pending);
+            access.edit()?;
+            tick.edit_build_block(pos, state).ok_or(Error::Block)
+        })?;
+        command.wait().await?.1
+    }
+}
