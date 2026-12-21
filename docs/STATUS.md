@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated 21 December 2026._
+_Last updated 22 December 2026._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
@@ -67,6 +67,30 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   thresholds and failure domains. Starts reserve peak CPU and memory. A
   disconnected host retains its reservations. Writable worlds remain pinned
   to their original host until a separate fenced recovery.
+- **Reports and cases (84)**. `/report <player> <reason>` and the
+  `moderation.case.*` operations open [cases](architecture/cases.md) with a
+  timeline, comments and a resolution. Two staff members claiming at once
+  leave exactly one owner. A report freezes the chat evidence it refers to.
+  Evidence is erased after its retention period and the case after the audit
+  period; open cases and holds defer both.
+- **Appeals (85)**. A sanctioned player appeals their own sanction with
+  `/appeal`, which works while muted or confined, or from a linked web
+  session while banned. The appeal reopens the sanction's [case](architecture/appeals.md).
+  The staff members who issued the sanction can never claim or decide it.
+  A reduction or lift is an ordinary sanction decision, so live sessions and
+  logins follow it at once. Appeal texts follow the privacy registry.
+- **Custom blocks in the engine (37, part)**. A managed server installs the
+  blocks of its release after the engine starts. Players place them, other
+  players see the substituted state and hear the place sound, and the blocks
+  survive a restart. Without the pack a client sees the block's declared
+  fallback. `block.allocations` lists each active appearance. Breaking a
+  custom block, with its drop and sound, has no passing test yet. See the
+  [block runtime](architecture/block-runtime.md).
+- **Chat pipeline (83, proxy part)**. Chat on a proxy runs through one
+  [pipeline](architecture/chat.md): channels, filters, rate limits, delivery
+  outcomes and evidence buffers. The proxy drops chat signatures and delivers
+  unsigned chat. A relay between proxies and chat that game servers produce
+  themselves remain open.
 
 ## Landed on main on 20 December
 
@@ -106,12 +130,12 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 | Area | Steps |
 |---|---|
 | Server distros | 28 dev, 30 benchmarks |
-| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 breaking custom blocks (drops and sounds), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
-| Moderation and support | 83 part B (proxy and server chat dispatch, signed chat, switching), 84 reports and cases, 85 appeals, 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
+| Moderation and support | 83 part B (chat across proxies, chat that game servers produce themselves), 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
 | Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
-| AI workflow | 96 Studio copilot |
+| AI workflow | 96 Tern (Studio assistant) |
 | Release | 97 operations hardening, 98 packaging and docs, 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups

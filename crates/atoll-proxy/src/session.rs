@@ -945,6 +945,9 @@ impl Play<'_> {
         if self.chat_input(kind, input).await? {
             return Ok(());
         }
+        if let Some(reply) = self.target.gate.appeal(kind).await {
+            return self.client.link.send(limbo::status(&reply)?).await;
+        }
         if let Some(reason) = self
             .target
             .gate

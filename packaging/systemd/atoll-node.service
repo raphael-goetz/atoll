@@ -1,0 +1,58 @@
+# Split role: a node agent that supervises game servers for a remote control
+# plane. Provision node.toml and the node credentials first (see the
+# installation guide).
+[Unit]
+Description=Atoll node agent
+Documentation=file:/usr/local/share/doc/atoll/README.md
+After=network-online.target
+Wants=network-online.target
+Conflicts=atoll.service
+
+[Service]
+Type=exec
+User=atoll
+Group=atoll
+# Required: ATOLL_CONTROL_URL and ATOLL_NODE_TOKEN, plus ATOLL_ENROLLMENT_TOKEN
+# until the node is activated. Keep this file mode 0600 and owned by root.
+EnvironmentFile=/etc/atoll/node.env
+ExecStart=/usr/local/bin/atoll node run --control ${ATOLL_CONTROL_URL} --data-dir /var/lib/atoll/node
+# Restarting the agent leaves its monitors and game servers running. They are
+# adopted again on start. Drain the node from control before a host shutdown.
+KillMode=process
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+StateDirectory=atoll atoll/node
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/atoll
+UMask=0077
+LimitNOFILE=65536
+
+# Hardening. The node root is the only writable path.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# ProtectControlGroups stays off so an optional delegated cgroup_root in
+# node.toml stays writable. MemoryDenyWriteExecute stays off for the planned
+# WebAssembly game host.
+
+[Install]
+WantedBy=multi-user.target

@@ -457,6 +457,35 @@ impl Gate {
             .flatten()
     }
 
+    /// Handle `/appeal` before any sanction check, so a muted or confined
+    /// player can still appeal. Returns the reply for an appeal command.
+    pub(crate) async fn appeal(&self, packet: ClientPacket<'_>) -> Option<String> {
+        let (ClientPacket::Command(command) | ClientPacket::ChatCommand(command)) = packet else {
+            return None;
+        };
+        let command = match super::authority::appeal::parse(command)? {
+            Ok(command) => command,
+            Err(usage) => return Some(usage.into()),
+        };
+        let Some(route) = self.0.as_ref() else {
+            return Some("Appeals are unavailable on this server.".into());
+        };
+        let Some(epoch) = self.epoch() else {
+            return Some("Appeals are unavailable right now. Try again later.".into());
+        };
+        let reply = route
+            .shared
+            .remote
+            .request(Request::Appeal {
+                player: route.player,
+                epoch,
+                command,
+            })
+            .await
+            .ok();
+        Some(reply.unwrap_or_else(|| "Appeal not accepted. Try again later.".into()))
+    }
+
     /// File a report for this exact session with frozen evidence.
     pub(crate) async fn report(
         &self,

@@ -1,5 +1,7 @@
 //! Sanction decisions cross the registry, durable feed, proxy and Java socket.
 
+#[path = "sanctions/appeals.rs"]
+mod appeals;
 #[path = "sanctions/chat.rs"]
 mod chat;
 #[path = "sanctions/relay.rs"]

@@ -8,15 +8,16 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
     RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
 };
+use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
 use atoll_pumpkin::{
-    ArenaError, Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate,
-    MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
+    Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate, MissingChunkPolicy,
+    RunningEngine, SaveOutcome, StorageMode,
 };
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::{Args, Config, actors, content, log_auth};
+use crate::{Args, Config, actors, content, games::MatchGames, log_auth};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -169,6 +170,7 @@ async fn serve(
     )
     .await?;
     report.release = active.as_ref().map(|(_, release)| *release);
+    let blocks = active.clone();
     let mut actors = actors::Commands::new(active);
     let map = if let Some(revision) = required.map {
         ensure!(
@@ -193,6 +195,19 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
+    // Game builds staged next to the instance data. Delivery of a template's
+    // pinned component by the node agent is not wired yet. Only an arena with
+    // at least one valid staged build starts the game host and its driver:
+    // without one no assignment can resolve, and other servers pay nothing.
+    let staged = server.data_dir.join("games");
+    let games = if server.arena.is_some() && staged.is_dir() {
+        let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+        let activated = games.load_dir(&staged)?;
+        info!(activated, "game builds loaded");
+        (activated > 0).then_some(games)
+    } else {
+        None
+    };
     let mut engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
         Engine::start_managed(
@@ -218,9 +233,23 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
+    crate::blocks::install(&engine, blocks.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
-    let serving = supervise(&mut engine, link, report, signal, map.as_ref(), &mut actors).await;
+    let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
+    let serving = supervise(
+        &mut engine,
+        link,
+        report,
+        signal,
+        map.as_ref(),
+        games.as_ref(),
+        &mut actors,
+    )
+    .await;
+    if let Some(driver) = driver {
+        driver.abort();
+    }
     engine.close_admission();
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
@@ -280,6 +309,7 @@ async fn supervise(
     report: &mut RuntimeReport,
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
+    games: Option<&Arc<MatchGames>>,
     actors: &mut actors::Commands,
 ) -> Result<()> {
     if let Some(map) = map {
@@ -311,7 +341,7 @@ async fn supervise(
                     && report.phase.accepting()
                     && arena.last_command.map_or(0, |ack| ack.sequence).checked_add(1) == Some(command.sequence)
                 {
-                    let operation = apply_match(engine, command, map);
+                    let operation = apply_match(engine, command, map, games);
                     tokio::pin!(operation);
                     // Opening a world may take longer than the monitor lease.
                     // Keep the link alive without starting another operation.
@@ -349,19 +379,40 @@ async fn apply_match(
     engine: &RunningEngine,
     command: ArenaCommand,
     map: Option<&ArenaMap>,
-) -> Result<MatchId, ArenaError> {
+    games: Option<&Arc<MatchGames>>,
+) -> Result<MatchId> {
     match command.action {
         ArenaAction::Create { revision } => {
             Ok(engine.create_match(match_template(map, revision)).await?.id)
         }
-        ArenaAction::Start { match_id } => Ok(engine.start_match(MatchId(match_id))?.id),
+        ArenaAction::Start { match_id } => {
+            let id = engine.start_match(MatchId(match_id))?.id;
+            if let Some(games) = games {
+                games.start_round(id);
+            }
+            Ok(id)
+        }
         ArenaAction::Reset { match_id } => {
+            // The round end before the reset is the game's safe point.
+            if let Some(games) = games {
+                games.end_round(MatchId(match_id), RoundOutcome::Aborted);
+            }
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
             Ok(info.id)
         }
         ArenaAction::Close { match_id } => {
             engine.close_match(MatchId(match_id)).await?;
+            if let Some(games) = games {
+                games.detach(MatchId(match_id));
+            }
             Ok(MatchId(match_id))
+        }
+        ArenaAction::Game { match_id, build } => {
+            let games = games.context("no game builds are staged on this server")?;
+            let id = engine.match_info(MatchId(match_id))?.id;
+            let seed = (command.generation << 32) | u64::from(match_id);
+            games.assign(id, seed, &build.to_string())?;
+            Ok(id)
         }
     }
 }

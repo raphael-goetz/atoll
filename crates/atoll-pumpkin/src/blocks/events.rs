@@ -1,0 +1,365 @@
+//! Placement, breaking and interaction hooks. Each handler resolves the
+//! committed definition, writes through [`BlockRuntime::write`] and dispatches
+//! effects only after the commit succeeded.
+
+use std::sync::Arc;
+
+use atoll_content::{
+    BlockAxis, ContentId, HorizontalFacing, ItemIdentity, LogicalBlockState, RegisteredBlock,
+};
+use pumpkin_core::{
+    entity::{EntityBase, player::Player},
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        block::{
+            block_break::BlockBreakEvent,
+            block_piston::{BlockPistonExtendEvent, BlockPistonRetractEvent},
+            note_play::NotePlayEvent,
+        },
+        player::player_interact_event::{InteractAction, PlayerInteractEvent},
+    },
+    server::Server,
+    world::World,
+};
+use pumpkin_data::{
+    BlockDirection,
+    data_component_impl::CustomDataImpl,
+    item::Item,
+    item_stack::ItemStack,
+    sound::SoundCategory,
+    tag::{RegistryKey, get_tag_ids},
+};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::{GameMode, math::position::BlockPos};
+use rand::RngExt;
+
+use super::{BlockContent, BlockRuntime};
+
+const ID: &str = "atoll:id";
+const SCHEMA: &str = "atoll:schema_version";
+
+/// Read Atoll's identity fields from a stack. Grants nothing by itself.
+pub(super) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
+    let data = &stack.get_data_component::<CustomDataImpl>()?.data;
+    Some(ItemIdentity {
+        id: data.get_string(ID)?.parse().ok()?,
+        schema_version: u32::try_from(data.get_int(SCHEMA)?).ok()?,
+    })
+}
+
+/// Build the engine stack for a release item. The identity component is
+/// complete. The remaining component patch belongs to the item runtime.
+pub(super) fn stack(content: &BlockContent, item: ContentId, count: u8) -> Option<ItemStack> {
+    let built = content.items.stack(item, count, &content.locale).ok()?;
+    let base = Item::from_registry_key(built.material.as_str())?;
+    let mut stack = ItemStack::new(count, base);
+    let mut data = NbtCompound::new();
+    data.put_string(ID, built.custom_data.id.to_string());
+    data.put_int(
+        SCHEMA,
+        i32::try_from(built.custom_data.schema_version).ok()?,
+    );
+    stack.set_data_component(CustomDataImpl::new(data));
+    Some(stack)
+}
+
+pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
+    let manager = &server.plugin_manager;
+    let handler = Arc::new(Hooks(Arc::clone(runtime)));
+    // Run first so later handlers observe the committed result.
+    manager.register_blocking::<PlayerInteractEvent, _>(
+        handler.clone(),
+        EventPriority::Highest,
+        None,
+    );
+    manager.register_blocking::<BlockBreakEvent, _>(handler.clone(), EventPriority::Highest, None);
+    manager.register_blocking::<NotePlayEvent, _>(handler.clone(), EventPriority::Highest, None);
+    manager.register_blocking::<BlockPistonExtendEvent, _>(
+        handler.clone(),
+        EventPriority::Highest,
+        None,
+    );
+    manager.register_blocking::<BlockPistonRetractEvent, _>(handler, EventPriority::Highest, None);
+}
+
+struct Hooks(Arc<BlockRuntime>);
+
+fn outward(player: &Player) -> HorizontalFacing {
+    // A placed block faces the player, opposite to the view direction.
+    use pumpkin_data::block_properties::HorizontalFacing as Facing;
+    match player.get_entity().get_horizontal_facing() {
+        Facing::North => HorizontalFacing::South,
+        Facing::South => HorizontalFacing::North,
+        Facing::East => HorizontalFacing::West,
+        Facing::West => HorizontalFacing::East,
+    }
+}
+
+fn axis(face: BlockDirection) -> BlockAxis {
+    match face {
+        BlockDirection::Down | BlockDirection::Up => BlockAxis::Y,
+        BlockDirection::North | BlockDirection::South => BlockAxis::Z,
+        BlockDirection::East | BlockDirection::West => BlockAxis::X,
+    }
+}
+
+fn center(position: &BlockPos) -> pumpkin_util::math::vector3::Vector3<f64> {
+    position.to_centered_f64()
+}
+
+impl Hooks {
+    fn play(&self, world: &Arc<World>, position: &BlockPos, sound: Option<ContentId>) {
+        if let Some(key) = sound.and_then(|id| self.0.registry().sound(id)) {
+            world.play_custom_sound(
+                key.as_str(),
+                SoundCategory::Blocks,
+                &center(position),
+                1.0,
+                1.0,
+            );
+        }
+    }
+
+    fn resync(world: &Arc<World>, positions: &[BlockPos]) {
+        let changes: Vec<_> = positions
+            .iter()
+            .map(|p| (*p, world.get_block_state_id(p)))
+            .collect();
+        world.queue_block_updates(&changes);
+        world.flush_block_updates();
+    }
+
+    fn place(
+        &self,
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        clicked: BlockPos,
+        face: BlockDirection,
+        hand: pumpkin_util::Hand,
+        block: &RegisteredBlock,
+    ) {
+        let replaceable = |pos: &BlockPos| world.get_block_state(pos).replaceable();
+        let target = if replaceable(&clicked) && self.0.stored(&clicked).is_none() {
+            clicked
+        } else {
+            clicked.offset(face.to_offset())
+        };
+        let expected = world.get_block_state_id(&target);
+        let blocked = !replaceable(&target)
+            || self.0.stored(&target).is_some()
+            || !player.can_interact_with_block_at(&target, 1.0)
+            || (block.block.collision != atoll_content::CollisionClass::None
+                && occupied(world, &target));
+        let logical = LogicalBlockState {
+            id: block.id,
+            schema_version: block.schema_version,
+            properties: block
+                .block
+                .placement_properties(outward(player), axis(face)),
+        };
+        if blocked
+            || self
+                .0
+                .write(world, target, Some(logical), expected)
+                .is_err()
+        {
+            Self::resync(world, &[clicked, target]);
+            return;
+        }
+        let inventory = player.inventory();
+        let mut held = inventory.get_stack_in_hand(hand);
+        held.decrement_unless_creative(player.gamemode.load(), 1);
+        inventory.set_stack_in_hand(hand, held);
+        self.play(world, &target, block.block.sounds.place);
+    }
+
+    fn drops(
+        &self,
+        world: &Arc<World>,
+        position: &BlockPos,
+        block: &RegisteredBlock,
+        tool: &ItemStack,
+    ) {
+        if let Some(requirement) = &block.block.tool
+            && requirement.required_for_drops
+            && !has_tag(tool, requirement.tag.as_str())
+        {
+            return;
+        }
+        let mut rng = rand::rng();
+        for drop in &block.block.drops {
+            if rng.random::<f32>() >= drop.chance {
+                continue;
+            }
+            let mut remaining = rng.random_range(drop.min..=drop.max);
+            let limit = self
+                .0
+                .content
+                .items
+                .get(drop.item)
+                .and_then(|item| item.patch.max_stack_size)
+                .map_or(1, u16::from)
+                .max(1);
+            while remaining > 0 {
+                let count = remaining.min(limit);
+                remaining -= count;
+                let Ok(count) = u8::try_from(count) else {
+                    break;
+                };
+                if let Some(stack) = stack(&self.0.content, drop.item, count) {
+                    world.drop_stack(position, stack);
+                }
+            }
+        }
+    }
+
+    fn break_block(&self, event: &mut BlockBreakEvent) {
+        let position = event.block_position;
+        let Some(stored) = self.0.stored(&position) else {
+            return;
+        };
+        // Owned cells never break through the carrier's vanilla path.
+        event.cancelled = true;
+        let (Some(player), Some(block)) = (event.player.clone(), self.0.active(&position)) else {
+            return;
+        };
+        let Some(expected) = self.0.engine_state(stored.carrier) else {
+            return;
+        };
+        let world = Arc::clone(&event.world);
+        if self.0.write(&world, position, None, expected).is_err() {
+            return;
+        }
+        self.play(&world, &position, block.block.sounds.break_sound);
+        if player.gamemode.load() != GameMode::Creative {
+            let tool = player.inventory().held_item();
+            self.drops(&world, &position, &block, &tool);
+        }
+    }
+
+    fn interact(&self, event: &mut PlayerInteractEvent) {
+        if event.action != InteractAction::RightClickBlock {
+            return;
+        }
+        let (Some(clicked), Some(face)) = (event.clicked_pos, event.clicked_face) else {
+            return;
+        };
+        let player = Arc::clone(&event.player);
+        let world = player.world();
+        if !self.0.is_world(&world) || player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
+        let held = player.inventory().get_stack_in_hand(event.hand);
+        if let Some(identity) = identity(&held)
+            && let Some(block) = self.0.registry().placed_by(identity.id)
+            && self
+                .0
+                .content
+                .items
+                .get(identity.id)
+                .is_some_and(|item| item.schema_version == identity.schema_version)
+        {
+            event.cancelled = true;
+            let block = block.clone();
+            self.place(&player, &world, clicked, face, event.hand, &block);
+            return;
+        }
+        if self.0.stored(&clicked).is_none()
+            || (player.get_entity().is_sneaking() && !held.is_empty())
+        {
+            return;
+        }
+        // Suppress the carrier's own use, such as note tuning.
+        event.cancelled = true;
+        if let Some(block) = self.0.active(&clicked) {
+            self.play(&world, &clicked, block.block.sounds.interact);
+        }
+    }
+}
+
+fn occupied(world: &Arc<World>, target: &BlockPos) -> bool {
+    world.players.load().iter().any(|player| {
+        let feet = player.position();
+        let column = (feet.x.floor() as i32, feet.z.floor() as i32);
+        let y = feet.y.floor() as i32;
+        column == (target.0.x, target.0.z) && (y == target.0.y || y + 1 == target.0.y)
+    })
+}
+
+fn has_tag(stack: &ItemStack, tag: &str) -> bool {
+    let id = stack.item.id;
+    [tag, tag.strip_prefix("minecraft:").unwrap_or(tag)]
+        .into_iter()
+        .filter_map(|name| get_tag_ids(RegistryKey::Item, name))
+        .any(|ids| ids.contains(&id))
+}
+
+impl EventRwHandler<PlayerInteractEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerInteractEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.interact(event) })
+    }
+}
+
+impl EventRwHandler<BlockBreakEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockBreakEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.0.is_world(&event.world) {
+                self.break_block(event);
+            }
+        })
+    }
+}
+
+impl EventRwHandler<NotePlayEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut NotePlayEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.0.stored(&event.block_pos).is_some() {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+fn moves_owned(runtime: &BlockRuntime, world: &Arc<World>, blocks: &[BlockPos]) -> bool {
+    runtime.is_world(world) && blocks.iter().any(|p| runtime.stored(p).is_some())
+}
+
+impl EventRwHandler<BlockPistonExtendEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockPistonExtendEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if moves_owned(&self.0, &event.world, &event.blocks) {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+impl EventRwHandler<BlockPistonRetractEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockPistonRetractEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if moves_owned(&self.0, &event.world, &event.blocks) {
+                event.cancelled = true;
+            }
+        })
+    }
+}

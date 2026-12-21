@@ -143,6 +143,14 @@ period and the rest of the case the `audit` period, both counted from
 resolution. Open cases are deferred with an `active_case` exception. See
 [case retention](cases.md#retention-and-erasure).
 
+## Appeals
+
+The `appeals` source owns appeal records and their per-sanction index.
+Statements and reasoned responses are the appellant's personal data. A
+decided appeal follows the `audit` period counted from the decision. A
+pending appeal is deferred with an `active_case` exception. See
+[appeal retention](appeals.md#retention-and-erasure).
+
 ## Kraken attribution and content retention
 
 The [Kraken history guide](../development/kraken-history.md) describes the

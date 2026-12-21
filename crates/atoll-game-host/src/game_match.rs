@@ -1,0 +1,502 @@
+//! One match: one store, one instance, its roster, timers, scores and budget.
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use uuid::Uuid;
+use wasmtime::{Store, Trap};
+
+use crate::{
+    Budget, Builds, Effect, EndReason, GameBuild, MatchError, Refusal, ReloadPolicy, RoundOutcome,
+    bindings::{
+        Game,
+        atoll::game::types::{GameEvent, MatchInfo, Player, Setting, Signal, TimerFired},
+    },
+    bounded,
+    state::{MatchData, MatchState, Member},
+};
+
+/// Whether a match still runs guest code.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MatchStatus {
+    /// Callbacks are delivered.
+    Running,
+    /// The guest is stopped and its handles and timers are released.
+    Ended(EndReason),
+}
+
+/// A running match of one game build. Callbacks run on the caller's thread and
+/// return once the guest finished or its budget ran out.
+pub struct GameMatch {
+    id: u32,
+    seed: u64,
+    build: Arc<GameBuild>,
+    builds: Arc<Builds>,
+    budget: Budget,
+    clock: Arc<AtomicU64>,
+    store: Store<MatchState>,
+    instance: Option<Game>,
+    status: MatchStatus,
+    round: u32,
+    reloads: u32,
+    /// Build assigned to this match, applied at its next safe point.
+    pending: Option<Arc<GameBuild>>,
+}
+
+fn info(id: u32, seed: u64, build: &GameBuild) -> MatchInfo {
+    MatchInfo {
+        match_id: id,
+        seed,
+        game: build.manifest.game.clone(),
+        version: build.manifest.version.clone(),
+        settings: build
+            .manifest
+            .settings
+            .iter()
+            .map(|(key, value)| Setting {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn new_store(
+    build: &GameBuild,
+    budget: Budget,
+    seed: u64,
+    clock: &Arc<AtomicU64>,
+) -> Store<MatchState> {
+    let state = MatchState::new(budget, build.manifest.capabilities.clone(), seed, clock);
+    let mut store = Store::new(build.pre.engine(), state);
+    store.limiter(|state| state);
+    store
+}
+
+/// Run one callback with a fresh fuel budget. Classifies a failure.
+fn run<R>(
+    store: &mut Store<MatchState>,
+    instance: &Game,
+    callback: &'static str,
+    call: impl FnOnce(&Game, &mut Store<MatchState>) -> wasmtime::Result<R>,
+) -> Result<R, EndReason> {
+    store.data_mut().begin_callback();
+    let fuel = store.data().budget.fuel_per_callback;
+    store.set_fuel(fuel).map_err(|error| EndReason::Trap {
+        callback,
+        message: bounded(&format!("{error:#}")),
+    })?;
+    call(instance, store).map_err(|error| {
+        if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
+            EndReason::FuelExhausted { callback }
+        } else if store.data().memory_exceeded {
+            EndReason::MemoryLimit {
+                callback,
+                limit: store.data().budget.memory_bytes,
+            }
+        } else {
+            EndReason::Trap {
+                callback,
+                message: bounded(&format!("{error:#}")),
+            }
+        }
+    })
+}
+
+/// Instantiate a build and deliver `match-created`.
+fn instantiate(
+    store: &mut Store<MatchState>,
+    build: &GameBuild,
+    info: &MatchInfo,
+) -> Result<Game, MatchError> {
+    store.data_mut().begin_callback();
+    let fuel = store.data().budget.fuel_per_callback;
+    store
+        .set_fuel(fuel)
+        .map_err(|error| MatchError::Instantiate(bounded(&format!("{error:#}"))))?;
+    let instance = build
+        .pre
+        .instantiate(&mut *store)
+        .map_err(|error| MatchError::Instantiate(bounded(&format!("{error:#}"))))?;
+    run(store, &instance, "match-created", |game, store| {
+        game.atoll_game_callbacks().call_match_created(store, info)
+    })
+    .map_err(MatchError::Ended)?
+    .map_err(|reason| MatchError::Rejected(bounded(&reason)))?;
+    Ok(instance)
+}
+
+impl GameMatch {
+    pub(crate) fn start(
+        id: u32,
+        seed: u64,
+        build: Arc<GameBuild>,
+        builds: Arc<Builds>,
+        budget: Budget,
+    ) -> Result<Self, MatchError> {
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut store = new_store(&build, budget, seed, &clock);
+        let instance = instantiate(&mut store, &build, &info(id, seed, &build))?;
+        tracing::info!(match_id = id, game = %build.manifest.game, version = %build.manifest.version, "game match started");
+        Ok(Self {
+            id,
+            seed,
+            build,
+            builds,
+            budget,
+            clock,
+            store,
+            instance: Some(instance),
+            status: MatchStatus::Running,
+            round: 0,
+            reloads: 0,
+            pending: None,
+        })
+    }
+
+    /// Instantiate a build in a throwaway store and deliver `match-created`.
+    pub(crate) fn trial(build: &GameBuild, budget: &Budget) -> Result<(), String> {
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut store = new_store(build, *budget, 0, &clock);
+        instantiate(&mut store, build, &info(0, 0, build))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Host-local match number.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The build this match currently runs.
+    pub fn build(&self) -> &Arc<GameBuild> {
+        &self.build
+    }
+
+    /// Whether the guest still runs.
+    pub fn status(&self) -> &MatchStatus {
+        &self.status
+    }
+
+    /// Completed hot reloads.
+    pub fn reloads(&self) -> u32 {
+        self.reloads
+    }
+
+    /// Current round number, zero before the first round.
+    pub fn round(&self) -> u32 {
+        self.round
+    }
+
+    /// Whether a round is in progress.
+    pub fn round_active(&self) -> bool {
+        self.store.data().data.round_active
+    }
+
+    /// Completed match ticks.
+    pub fn tick_count(&self) -> u64 {
+        self.store.data().data.tick
+    }
+
+    /// Players in the match roster, by engine identity.
+    pub fn players(&self) -> Vec<Uuid> {
+        self.data()
+            .roster
+            .values()
+            .map(|member| member.uuid)
+            .collect()
+    }
+
+    /// Diagnostic lines written by the guest, oldest first.
+    pub fn log(&self) -> Vec<String> {
+        self.data().log.iter().cloned().collect()
+    }
+
+    /// Calls refused for missing capabilities.
+    pub fn refusals(&self) -> &[Refusal] {
+        &self.data().refusals
+    }
+
+    /// Current scores by objective and player.
+    pub fn scores(&self) -> &BTreeMap<(String, Uuid), i32> {
+        &self.data().scores
+    }
+
+    /// Pending timers.
+    pub fn pending_timers(&self) -> usize {
+        self.data().timers.len()
+    }
+
+    /// Take the effects queued since the last call, in call order.
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.store.data_mut().data.effects)
+    }
+
+    fn data(&self) -> &MatchData {
+        &self.store.data().data
+    }
+
+    fn data_mut(&mut self) -> &mut MatchData {
+        &mut self.store.data_mut().data
+    }
+
+    /// Deliver one callback. A failure ends the match.
+    fn deliver(
+        &mut self,
+        callback: &'static str,
+        call: impl FnOnce(&Game, &mut Store<MatchState>) -> wasmtime::Result<()>,
+    ) -> bool {
+        let Some(instance) = &self.instance else {
+            return false;
+        };
+        match run(&mut self.store, instance, callback, call) {
+            Ok(()) => true,
+            Err(reason) => {
+                self.end(reason);
+                false
+            }
+        }
+    }
+
+    /// Stop the guest and release its handles, timers and instance.
+    fn end(&mut self, reason: EndReason) {
+        if self.status != MatchStatus::Running {
+            return;
+        }
+        tracing::warn!(match_id = self.id, %reason, "game match ended");
+        self.instance = None;
+        let data = self.data_mut();
+        data.roster.clear();
+        data.timers.clear();
+        data.round_active = false;
+        data.finish = None;
+        self.status = MatchStatus::Ended(reason);
+    }
+
+    /// End the round the guest finished during the last callback.
+    fn settle(&mut self) {
+        if let Some(outcome) = self.data_mut().finish.take() {
+            self.end_round(outcome);
+        }
+    }
+
+    /// Add a player to the roster and deliver `player-joined`. Returns the
+    /// match-scoped handle, or none if the player is already in the match or
+    /// the match ended.
+    pub fn player_joined(&mut self, uuid: Uuid, name: &str) -> Option<u32> {
+        if self.status != MatchStatus::Running || self.data().handle(uuid).is_some() {
+            return None;
+        }
+        let data = self.data_mut();
+        data.next_handle = data.next_handle.checked_add(1)?;
+        let handle = data.next_handle;
+        data.roster.insert(
+            handle,
+            Member {
+                uuid,
+                name: name.to_owned(),
+            },
+        );
+        let player = Player {
+            id: handle,
+            name: name.to_owned(),
+        };
+        self.deliver("player-joined", |game, store| {
+            game.atoll_game_callbacks()
+                .call_player_joined(store, &player)
+        });
+        self.settle();
+        Some(handle)
+    }
+
+    /// Remove a player from the roster and deliver `player-left`.
+    pub fn player_left(&mut self, uuid: Uuid) {
+        let Some(handle) = self.data().handle(uuid) else {
+            return;
+        };
+        self.data_mut().roster.remove(&handle);
+        self.deliver("player-left", |game, store| {
+            game.atoll_game_callbacks().call_player_left(store, handle)
+        });
+        self.settle();
+    }
+
+    /// Start the next round.
+    pub fn start_round(&mut self) {
+        if self.status != MatchStatus::Running || self.data().round_active {
+            return;
+        }
+        self.round = self.round.saturating_add(1);
+        self.data_mut().round_active = true;
+        let round = self.round;
+        self.deliver("round-started", |game, store| {
+            game.atoll_game_callbacks().call_round_started(store, round)
+        });
+        self.settle();
+    }
+
+    /// Advance one match tick: deliver `tick`, then due timers in order.
+    pub fn tick(&mut self) {
+        if self.status != MatchStatus::Running {
+            return;
+        }
+        let tick = {
+            let data = self.data_mut();
+            data.tick = data.tick.saturating_add(1);
+            data.tick
+        };
+        self.clock.store(tick, Ordering::Relaxed);
+        if !self.deliver("tick", |game, store| {
+            game.atoll_game_callbacks().call_tick(store, tick)
+        }) {
+            return;
+        }
+        self.settle();
+        while let Some(entry) = self.data().timers.first_key_value().map(|(key, _)| *key) {
+            if entry.0 > tick {
+                break;
+            }
+            let Some((id, tag)) = self.data_mut().timers.remove(&entry) else {
+                break;
+            };
+            let event = GameEvent::Timer(TimerFired { id, tag });
+            if !self.deliver("on-event", |game, store| {
+                game.atoll_game_callbacks().call_on_event(store, &event)
+            }) {
+                return;
+            }
+            self.settle();
+        }
+    }
+
+    /// Deliver a named signal event.
+    pub fn signal(&mut self, name: &str, payload: &str) {
+        let event = GameEvent::Signal(Signal {
+            name: name.to_owned(),
+            payload: payload.to_owned(),
+        });
+        self.deliver("on-event", |game, store| {
+            game.atoll_game_callbacks().call_on_event(store, &event)
+        });
+        self.settle();
+    }
+
+    /// End the current round, deliver `round-ended` and pass the safe point.
+    pub fn end_round(&mut self, outcome: RoundOutcome) {
+        if self.status != MatchStatus::Running || !self.data().round_active {
+            return;
+        }
+        {
+            let data = self.data_mut();
+            data.round_active = false;
+            data.finish = None;
+        }
+        let round = self.round;
+        if self.deliver("round-ended", |game, store| {
+            game.atoll_game_callbacks()
+                .call_round_ended(store, round, outcome.into())
+        }) {
+            self.safe_point();
+        }
+    }
+
+    /// Between rounds: move to the active build if it allows replacing running
+    /// matches. Players are replayed to the new instance with their handles.
+    /// Timers of the old instance are dropped. On failure the match stays on
+    /// its current build.
+    fn safe_point(&mut self) {
+        let next = match self.pending.take() {
+            Some(assigned) => assigned,
+            None => match self.builds.active(&self.build.manifest.game) {
+                Some(active) if active.manifest.reload == ReloadPolicy::BetweenRounds => active,
+                _ => return,
+            },
+        };
+        if next.same(&self.build) {
+            return;
+        }
+        let mut store = new_store(&next, self.budget, self.seed, &self.clock);
+        let mut data = std::mem::take(self.data_mut());
+        data.timers.clear();
+        let roster: Vec<_> = data
+            .roster
+            .iter()
+            .map(|(handle, member)| Player {
+                id: *handle,
+                name: member.name.clone(),
+            })
+            .collect();
+        store.data_mut().data = data;
+        let replay = instantiate(&mut store, &next, &info(self.id, self.seed, &next))
+            .map_err(|error| error.to_string())
+            .and_then(|instance| {
+                for player in &roster {
+                    run(&mut store, &instance, "player-joined", |game, store| {
+                        game.atoll_game_callbacks()
+                            .call_player_joined(store, player)
+                    })
+                    .map_err(|reason| reason.to_string())?;
+                }
+                Ok(instance)
+            });
+        match replay {
+            Ok(instance) => {
+                tracing::info!(
+                    match_id = self.id,
+                    from = %self.build.manifest.version,
+                    to = %next.manifest.version,
+                    "game match reloaded"
+                );
+                self.store = store;
+                self.instance = Some(instance);
+                self.build = next;
+                self.reloads = self.reloads.saturating_add(1);
+            }
+            Err(error) => {
+                tracing::warn!(match_id = self.id, %error, "game reload failed, keeping build");
+                let mut data = std::mem::take(&mut store.data_mut().data);
+                // Effects from the failed instance never reach players.
+                data.effects.clear();
+                data.finish = None;
+                *self.data_mut() = data;
+                self.store
+                    .data_mut()
+                    .push_log(format!("reload to {} failed", next.manifest.version));
+            }
+        }
+    }
+
+    /// Assign a build to this match, for example from the control plane. It
+    /// replaces the running build at once between rounds, otherwise at the
+    /// end of the current round, whatever its reload policy.
+    pub fn assign(&mut self, build: Arc<GameBuild>) {
+        if self.status != MatchStatus::Running {
+            return;
+        }
+        self.pending = Some(build);
+        if !self.data().round_active {
+            self.safe_point();
+        }
+    }
+
+    /// Close the match: an active round is aborted and the instance released.
+    pub fn close(&mut self) {
+        if self.data().round_active {
+            let round = self.round;
+            self.data_mut().round_active = false;
+            self.deliver("round-ended", |game, store| {
+                game.atoll_game_callbacks().call_round_ended(
+                    store,
+                    round,
+                    RoundOutcome::Aborted.into(),
+                )
+            });
+        }
+        self.end(EndReason::Closed);
+    }
+}

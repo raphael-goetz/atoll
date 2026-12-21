@@ -44,6 +44,7 @@ use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
 use super::social::Query;
+pub(crate) mod appeal;
 pub(crate) mod cluster;
 pub(crate) mod relay;
 
@@ -123,6 +124,11 @@ pub(super) enum Request {
         player: PlayerId,
         epoch: SessionEpoch,
         name: String,
+    },
+    Appeal {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        command: appeal::Appeal,
     },
     Report {
         player: PlayerId,
@@ -494,6 +500,11 @@ impl Host {
                 epoch,
                 name,
             } => encode(self.chat_lookup(&principal, proxy, player, epoch, &name)?)?,
+            Request::Appeal {
+                player,
+                epoch,
+                command,
+            } => encode(self.appeal(proxy, player, epoch, command)?)?,
             Request::Report {
                 player,
                 epoch,

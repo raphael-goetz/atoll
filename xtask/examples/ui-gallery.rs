@@ -529,9 +529,9 @@ fn Dialogs() -> Element {
             }
             for (id,kind,title,docked) in [
                 ("inspector",DrawerKind::Inspector,"Properties",false),
-                ("copilot",DrawerKind::Copilot,"Copilot",false),
+                ("assistant",DrawerKind::Assistant,ASSISTANT_NAME,false),
                 ("docked",DrawerKind::Inspector,"Properties",true),
-                ("assistant",DrawerKind::Copilot,"Copilot",true)
+                ("assistant-docked",DrawerKind::Assistant,ASSISTANT_NAME,true)
             ] {
                 Drawer { key:"{id}", id, kind, docked, title, on_dismiss: |_| {},
                     footer:rsx! { Button {label:"Cancel", on_press: |_| {} } },
@@ -653,7 +653,7 @@ html[data-theme=light] .gallery-switch a[href="light.html"],
 .gallery .ui-main .ui-bar { position:static }
 .gallery .gallery-rail .ui-permanent { display:block; position:static; inline-size:var(--layout-rail); block-size:auto }
 .gallery-pair,.gallery-drawers,.gallery-icons { display:grid; inline-size:100%; gap:var(--space-4); grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr)); align-items:start }
-.gallery-drawers { grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--layout-copilot)),1fr)) }
+.gallery-drawers { grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--layout-assistant)),1fr)) }
 @media (width < 768px) {
   .gallery-pair,.gallery-drawers { grid-template-columns:minmax(0,1fr) }
   .gallery-preview > header { padding:var(--space-2); justify-content:center }

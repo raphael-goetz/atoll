@@ -6,6 +6,7 @@
 //! Owners check [Retention::disposition] in erasure, preview and enforcement,
 //! including for indexes and derived data. See `docs/architecture/privacy.md`.
 
+mod appeals;
 mod cases;
 mod files;
 mod handlers;
@@ -75,6 +76,7 @@ impl Default for Registry {
             &[audit::ROWS.name],
             atoll_moderation::privacy::TABLES.as_slice(),
             atoll_moderation::cases::privacy::TABLES,
+            atoll_moderation::appeals::privacy::TABLES,
             atoll_social::privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             privacy::DERIVED_TABLES,

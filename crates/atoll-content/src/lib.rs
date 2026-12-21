@@ -143,6 +143,10 @@ macro_rules! definitions {
         /// A kind tag and its corresponding authored payload.
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(tag = "kind", content = "data", rename_all = "snake_case", deny_unknown_fields)]
+        #[expect(
+            clippy::large_enum_variant,
+            reason = "authoring documents, not a hot path; boxing would change the public API"
+        )]
         pub enum Definition {
             $(
                 #[doc = concat!("A [`", stringify!($name), "`] document.")]

@@ -170,6 +170,16 @@ decisions. Use `RunningEngine::pack_gate` outside the ticker to inspect the
 latest proxy state. A player's gate cannot establish that the server has
 installed or verified a template's required pack artifacts.
 
+### Custom blocks
+
+When the pinned release has blocks, the [block loader](src/blocks.rs) installs
+them right after the engine starts. It reads the same `registry` artifact as
+the actor loader, so grant it the same way. Items and blocks come from one
+release. Viewers see carriers only once the proxy reports that release's base
+pack usable. Others see each block's fallback. Read-only terrain skips
+installation. The [block runtime](../../docs/architecture/block-runtime.md)
+covers placement, breaking, views and the world sidecar.
+
 ### Testing released actors
 
 The [managed actor handler](src/actors.rs) accepts `actor.spawn`, `actor.play`,

@@ -1,8 +1,10 @@
 //! Atoll's dedicated Java Edition server process.
 
 mod actors;
+mod blocks;
 mod console;
 mod content;
+pub mod games;
 pub mod packs;
 mod runtime;
 
