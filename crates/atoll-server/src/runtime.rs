@@ -195,15 +195,15 @@ async fn serve(
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
     // Game builds staged next to the instance data. Delivery of a template's
-    // pinned component by the node agent is not wired yet.
-    let games = if server.arena.is_some() {
+    // pinned component by the node agent is not wired yet. Only an arena with
+    // at least one valid staged build starts the game host and its driver:
+    // without one no assignment can resolve, and other servers pay nothing.
+    let staged = server.data_dir.join("games");
+    let games = if server.arena.is_some() && staged.is_dir() {
         let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
-        let staged = server.data_dir.join("games");
-        if staged.is_dir() {
-            let activated = games.load_dir(&staged)?;
-            info!(activated, "game builds loaded");
-        }
-        Some(games)
+        let activated = games.load_dir(&staged)?;
+        info!(activated, "game builds loaded");
+        (activated > 0).then_some(games)
     } else {
         None
     };
@@ -404,7 +404,7 @@ async fn apply_match(
             Ok(MatchId(match_id))
         }
         ArenaAction::Game { match_id, build } => {
-            let games = games.context("this server hosts no games")?;
+            let games = games.context("no game builds are staged on this server")?;
             let id = engine.match_info(MatchId(match_id))?.id;
             let seed = (command.generation << 32) | u64::from(match_id);
             games.assign(id, seed, &build.to_string())?;

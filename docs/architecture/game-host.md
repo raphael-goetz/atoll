@@ -110,7 +110,9 @@ reset is a safe point.
 
 The managed arena runtime (`crates/atoll-server/src/runtime.rs`) loads every
 `<name>.wasm` with its `<name>.json` manifest from `games/` under the instance
-data directory at startup and forwards `start`, `reset` and `close` commands
+data directory at startup. Only an arena with at least one valid staged build
+creates the Wasmtime engine and the per-tick driver; lobbies and arenas without
+staged builds run no game host code. The runtime forwards `start`, `reset` and `close` commands
 to `MatchGames`. The control plane assigns a build to one match with the
 `arena.match.game` operation (`network.scale`): it checks that the component
 digest is in the blob store and queues `ArenaAction::Game`. The server
