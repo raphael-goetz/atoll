@@ -295,9 +295,10 @@ sequence cannot repeat an operation. Draining disables delivery. A pending
 command or any open match protects an arena from scale-down even if no
 players are present. Closing the last match starts a new idle window.
 
-Matchmaking still needs to bind reservations to match placements. The
-future game host can attach one game component per match, keyed by the
-match number.
+[Managed matchmaking](../../crates/atoll-control/README.md#managed-matchmaking)
+binds each seat to the assigned match slot and reset counter. After every
+player arrives, the allocator requests Start and waits for the runtime to
+acknowledge it. A reset invalidates offers for the previous round.
 
 For a published map, use `map.template.publish` with a reviewed release
 or channel. The controller resolves the channel once per process generation.
