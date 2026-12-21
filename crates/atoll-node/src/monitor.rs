@@ -17,7 +17,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Child, Command, ExitStatus, Stdio},
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
 };
@@ -302,7 +302,7 @@ impl Launch {
         command
     }
 
-    fn spawn(&self, directory: &Path) -> io::Result<Child> {
+    fn spawn(&self, directory: &Path, lease: Option<&File>) -> io::Result<Child> {
         let mut command = if self.cgroup_root.is_some() {
             let mut helper = Command::new(std::env::current_exe()?);
             helper
@@ -316,9 +316,23 @@ impl Launch {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        spawn(&mut command, lease)
     }
+}
+
+/// The only way this crate starts a child. A spawn holds a process-wide lock,
+/// so no other thread's child can start while a lease copy is inheritable.
+/// With a lease, exactly this child gets a copy of it. The descriptor itself
+/// stays close-on-exec, and the copy exists only until the spawn returns.
+pub(crate) fn spawn(command: &mut Command, lease: Option<&File>) -> io::Result<Child> {
+    static SPAWNS: Mutex<()> = Mutex::new(());
+    let _exclusive = SPAWNS.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(unix)]
+    let _copy = lease.map(inheritable_copy).transpose()?;
+    #[cfg(not(unix))]
+    let _ = lease;
+    command.spawn()
 }
 
 /// Internal Linux helper. Join the prepared cgroup before replacing this
@@ -357,7 +371,7 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
         return Ok(());
     }
     // Created before the claim, so every claim of this version has a lease.
-    let server_lease = inheritable_lease(directory)?;
+    let server_lease = server_lease(directory)?;
     let mut state = Status::new(&launch);
     fs::create_dir_all(directory.join("../data"))?;
     let mut system = System::new().map_err(io::Error::other)?;
@@ -377,7 +391,7 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
         return state.finish(directory, "link_setup_failed");
     };
     drop(probe);
-    let Ok(mut child) = launch.spawn(directory) else {
+    let Ok(mut child) = launch.spawn(directory, server_lease.as_ref()) else {
         return state.finish(directory, "spawn_failed");
     };
     // The child holds its inherited copy from the moment it exists.
@@ -431,16 +445,14 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     state.finish(directory, reason)
 }
 
-/// Lock `server.lock` with a descriptor that the next spawned process
-/// inherits. Every process sharing it keeps the lock until it exits, so the
-/// OS releases it only after the whole server tree is gone, whatever happens
-/// to this monitor. Other platforms create no lease and fall back to the
-/// recorded PID and start time.
-fn inheritable_lease(directory: &Path) -> io::Result<Option<File>> {
+/// Lock `server.lock`. The server inherits a copy of this open file (see
+/// `spawn`), and every process sharing it keeps the lock until it exits, so
+/// the OS releases it only after the whole server tree is gone, whatever
+/// happens to this monitor. Other platforms create no lease and fall back to
+/// the recorded PID and start time.
+fn server_lease(directory: &Path) -> io::Result<Option<File>> {
     #[cfg(unix)]
     {
-        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
-
         let lease = File::options()
             .read(true)
             .write(true)
@@ -452,8 +464,6 @@ fn inheritable_lease(directory: &Path) -> io::Result<Option<File>> {
             TryLockError::WouldBlock => io::Error::other("server lease already held"),
             TryLockError::Error(e) => e,
         })?;
-        // This process starts no other child while the descriptor exists.
-        fcntl_setfd(&lease, fcntl_getfd(&lease)?.difference(FdFlags::CLOEXEC))?;
         Ok(Some(lease))
     }
     #[cfg(not(unix))]
@@ -461,6 +471,13 @@ fn inheritable_lease(directory: &Path) -> io::Result<Option<File>> {
         let _ = directory;
         Ok(None)
     }
+}
+
+/// A descriptor on the same open file, and so the same lock, that survives
+/// `exec`. Only `spawn` creates one, and only for the length of one spawn.
+#[cfg(unix)]
+fn inheritable_copy(lease: &File) -> io::Result<rustix::fd::OwnedFd> {
+    Ok(rustix::io::dup(lease)?)
 }
 
 fn start_logs(
@@ -783,13 +800,38 @@ pub(crate) mod tests {
         let _serial = serial();
         let directory = tempfile::tempdir()?;
         let dir = directory.path();
-        let lease = inheritable_lease(dir)?.ok_or(io::ErrorKind::Unsupported)?;
-        let mut child = Command::new("sleep").arg("30").spawn()?;
+        let lease = server_lease(dir)?.ok_or(io::ErrorKind::Unsupported)?;
+        let mut child = spawn(Command::new("sleep").arg("30"), Some(&lease))?;
         drop(lease);
         let probe = File::options().write(true).open(dir.join(SERVER_LOCK))?;
         assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
         child.kill()?;
         child.wait()?;
+        probe.try_lock()?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_intended_child_gets_the_lease() -> io::Result<()> {
+        use rustix::io::{FdFlags, fcntl_getfd};
+
+        let _serial = serial();
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let lease = server_lease(dir)?.ok_or(io::ErrorKind::Unsupported)?;
+        // The lease itself never survives an exec, whoever spawns.
+        assert!(fcntl_getfd(&lease)?.contains(FdFlags::CLOEXEC));
+        let mut server = spawn(Command::new("sleep").arg("30"), Some(&lease))?;
+        // A child started afterwards through the same door gets no copy.
+        let mut other = spawn(Command::new("sleep").arg("30"), None)?;
+        drop(lease);
+        let probe = File::options().write(true).open(dir.join(SERVER_LOCK))?;
+        other.kill()?;
+        other.wait()?;
+        assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
+        server.kill()?;
+        server.wait()?;
         probe.try_lock()?;
         Ok(())
     }
