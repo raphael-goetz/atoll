@@ -8,7 +8,7 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
     RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
 };
-use atoll_node::RuntimeLink;
+use atoll_node::{ArenaMap, RuntimeLink};
 use atoll_pumpkin::{
     ArenaError, Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate,
     MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
@@ -119,6 +119,22 @@ fn check_content_location(server: &EngineConfig) -> Result<()> {
     Ok(())
 }
 
+// Keep the runtime link responsive while the private export is being
+// written and while the engine validates the assigned entry points.
+async fn preparing<T>(
+    link: &mut RuntimeLink,
+    report: &RuntimeReport,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = time::sleep(REPORT_INTERVAL) => link.report(report).await?,
+        }
+    }
+}
+
 async fn serve(
     args: Args,
     link: &mut RuntimeLink,
@@ -154,6 +170,22 @@ async fn serve(
     )
     .await?;
     report.release = active.as_ref().map(|(_, release)| *release);
+    let map = if let Some(revision) = required.map {
+        ensure!(
+            server.arena.is_some() && !required.writable,
+            "published snapshots require a disposable arena"
+        );
+        Some(
+            preparing(link, report, async move {
+                tokio::task::spawn_blocking(move || ArenaMap::restore(revision))
+                    .await?
+                    .context("restoring assigned arena")
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
     // Cache recovery can outlast the launch instruction. Recheck before
     // acquiring a writer or binding the Java endpoint.
     link.report(report).await?;
@@ -169,6 +201,10 @@ async fn serve(
                 Box::pin(async move {
                     let pending = handoff::accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
+                        slot: pending
+                            .claim()
+                            .placement
+                            .and_then(|m| m.slot.map(|id| (MatchId(id), m.resets))),
                         player: pending.claim().member.player,
                         spectator: pending.spectator(),
                         expires_at: pending.claim().expires_at,
@@ -182,11 +218,9 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
-    crate::ready(&engine)?;
-
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
-    let serving = supervise(&mut engine, link, report, signal).await;
+    let serving = supervise(&mut engine, link, report, signal, map.as_ref()).await;
     engine.close_admission();
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
@@ -245,7 +279,20 @@ async fn supervise(
     link: &mut RuntimeLink,
     report: &mut RuntimeReport,
     signal: impl Future<Output = io::Result<()>>,
+    map: Option<&ArenaMap>,
 ) -> Result<()> {
+    if let Some(map) = map {
+        let template = match_template(Some(map), 0);
+        preparing(link, report, async {
+            engine
+                .verify_match_template(&template, &map.spawns)
+                .await
+                .context("verifying assigned arena spawns")
+        })
+        .await?;
+        report.map = Some(map.revision);
+    }
+    crate::ready(engine)?;
     tokio::pin!(signal);
     let mut interval = time::interval(REPORT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -263,7 +310,7 @@ async fn supervise(
                     && report.phase.accepting()
                     && arena.last_command.map_or(0, |ack| ack.sequence).checked_add(1) == Some(command.sequence)
                 {
-                    let operation = apply_match(engine, command);
+                    let operation = apply_match(engine, command, map);
                     tokio::pin!(operation);
                     // Opening a world may take longer than the monitor lease.
                     // Keep the link alive without starting another operation.
@@ -286,16 +333,27 @@ async fn supervise(
     Ok(())
 }
 
-async fn apply_match(engine: &RunningEngine, command: ArenaCommand) -> Result<MatchId, ArenaError> {
+fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
+    MatchTemplate {
+        map: map.map_or_else(
+            || "empty".to_owned(),
+            |snapshot| snapshot.revision.to_string(),
+        ),
+        revision,
+        snapshot: map.map(ArenaMap::snapshot),
+    }
+}
+
+async fn apply_match(
+    engine: &RunningEngine,
+    command: ArenaCommand,
+    map: Option<&ArenaMap>,
+) -> Result<MatchId, ArenaError> {
     match command.action {
-        ArenaAction::Create { revision } => Ok(engine
-            .create_match(MatchTemplate {
-                map: "empty".into(),
-                revision,
-                snapshot: None,
-            })
-            .await?
-            .id),
+        ArenaAction::Create { revision } => {
+            Ok(engine.create_match(match_template(map, revision)).await?.id)
+        }
+        ArenaAction::Start { match_id } => Ok(engine.start_match(MatchId(match_id))?.id),
         ArenaAction::Reset { match_id } => {
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
             Ok(info.id)

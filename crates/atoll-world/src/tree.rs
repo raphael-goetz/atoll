@@ -394,6 +394,10 @@ impl MapStore {
             return Err(invalid("level.dat", "generator has not been materialized"));
         }
         self.verify(revision)?;
+        self.write_snapshot(&m, destination)
+    }
+
+    pub(crate) fn write_snapshot(&self, m: &Manifest, destination: &Path) -> Result<()> {
         let parent = destination
             .parent()
             .ok_or_else(|| invalid("destination", "missing parent"))?;

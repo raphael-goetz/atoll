@@ -216,6 +216,17 @@ impl Authority {
                     SeatError::Conflict
                 });
             }
+            // Match seats were charged as one roster before any individual
+            // handoff. Only a named, one-use offer can collect that charge.
+            if let [member] = members
+                && route.purpose == Purpose::PartyMove
+                && !reclaim
+                && let Some(claim) = context.with_queues(|_, book| book.offer(*member, id, now))?
+            {
+                context.validate_offer(ledger, &claim, route, replica, now)?;
+                context.remember(id, fingerprint, &limits, now)?;
+                return Ok(vec![claim]);
+            }
             // Ranking and the store write can straddle the grace deadline.
             // A stale grant must take the ordinary fallback path instead.
             if reclaim && (route.purpose != Purpose::Reconnect
@@ -329,6 +340,11 @@ impl Authority {
                     )?
                 }
             };
+            if reclaim {
+                for claim in claims.iter().filter(|claim| claim.placement.is_some()) {
+                    context.validate(ledger, claim, claim.member.epoch, now)?;
+                }
+            }
             context.remember(id, fingerprint, &limits, now)?;
             if let Context::Managed(tx, network, _) = &mut context {
                 let instance = replica.replica.parse().map_err(|_| SeatError::Stale)?;
@@ -354,4 +370,33 @@ fn check_target(expected: &Replica, current: &Replica) -> ResultSeat<()> {
         return Err(SeatError::Stale);
     }
     Ok(())
+}
+
+impl Context<'_> {
+    fn validate_offer(
+        &self,
+        ledger: &atoll_routing::seats::Ledger,
+        claim: &Claim,
+        route: &RouteRequest,
+        replica: &Replica,
+        now: atoll_types::Timestamp,
+    ) -> ResultSeat<()> {
+        if claim.target != replica.target()
+            || ledger.status(claim, now) != atoll_routing::seats::Status::Held
+        {
+            return Err(SeatError::Stale);
+        }
+        let Self::Managed(tx, network, cache) = self else {
+            return Err(SeatError::Ineligible);
+        };
+        let dest = self.destination(claim, now)?;
+        check_target(replica, &dest)?;
+        let directory = cache.get(&**tx, *network, now)?;
+        let seconds =
+            u64::try_from(now.into_jiff().as_second()).map_err(|_| SeatError::Unavailable)?;
+        if route.role() != claim.role || !directory.policy.allows_held(route, &dest, seconds) {
+            return Err(SeatError::Ineligible);
+        }
+        self.validate(ledger, claim, claim.member.epoch, now)
+    }
 }

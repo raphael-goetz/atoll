@@ -21,6 +21,11 @@ pub enum ArenaAction {
         /// Instance template revision.
         revision: u64,
     },
+    /// Start after the complete roster has arrived.
+    Start {
+        /// Generation-local match number.
+        match_id: u32,
+    },
     /// Discard this round and reopen the same template.
     Reset {
         /// Instance-local match number.
@@ -108,6 +113,15 @@ impl CreateMatch {
     ) -> Result<Prepared<ArenaCommand>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
+        if crate::queues::load(tx, self.network_id)?.protected(
+            self.instance_id,
+            self.generation,
+            update.map(|(slot, _)| slot),
+        ) {
+            return Err(conflict(
+                "Match allocator owns the slot or pending arena command",
+            ));
+        }
         let instance = ListInstances {
             network_id: self.network_id,
             group_id: Some(self.group_id),
@@ -120,13 +134,16 @@ impl CreateMatch {
         if a.generation != self.generation {
             return Err(conflict("The instance restarted. Reload the match list"));
         }
-        let manifest = s.desired.manifest(a.template_id, a.revision)?;
-        if manifest.check_profile()? != GroupKind::Arena || manifest.map.is_some() {
-            return Err(conflict("Choose an arena template without a map pin"));
+        let manifest = crate::maps::assigned_manifest(tx, &s.desired, a)?;
+        if manifest.check_profile()? != GroupKind::Arena {
+            return Err(conflict("Choose an arena template"));
         }
         let runtime = instance
             .serving_runtime(now)
             .ok_or_else(|| conflict("A current accepting runtime report is required"))?;
+        if runtime.map != manifest.map {
+            return Err(conflict("Wait for the assigned map to be restored"));
+        }
         let arena = runtime
             .arena
             .as_ref()

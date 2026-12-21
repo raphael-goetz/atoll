@@ -149,6 +149,7 @@ fn agent_contract_requires_the_node_audience_and_network_header() {
         "node.enroll",
         "node.heartbeat",
         "node.artifact",
+        "node.map",
     ] {
         let post = &doc["paths"][format!("/v1/operations/{name}")]["post"];
         assert_eq!(post["security"], json!([{"node":[]}]));

@@ -13,10 +13,10 @@ mod sessions;
 
 pub use changes::{Change, commit, preview};
 pub use queries::{
-    admission_allowed, audience, follow, invite_delivery, lookup, overview, reservation_roster,
-    roster, waiting_allowed,
+    admission_allowed, audience, follow, invite_delivery, lookup, overview, remains_solo,
+    reservation_roster, roster, waiting_allowed, waiting_party,
 };
-pub use repository::{TOPIC, maintain, subscribe};
+pub use repository::{TOPIC, maintain, revision, subscribe};
 pub use sessions::{bind_peer, session};
 
 use atoll_types::{ApiError, ErrorCode};

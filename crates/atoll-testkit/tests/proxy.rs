@@ -2,6 +2,8 @@
 
 #[path = "proxy/lobby_burst.rs"]
 mod lobby_burst;
+#[path = "proxy/matchmaking.rs"]
+mod matchmaking;
 #[path = "proxy/pack_benchmark.rs"]
 mod pack_benchmark;
 #[path = "proxy/packs.rs"]
@@ -651,6 +653,7 @@ async fn runtime_checks_the_forwarded_player_and_spectator_role_before_confirmat
         let loaded = loaded.clone();
         Box::pin(async move {
             Ok(ManagedArrival {
+                slot: None,
                 player: PlayerId(Profile::offline("Observer").id),
                 spectator: true,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
@@ -879,5 +882,88 @@ async fn priority_reconnect_and_a_failed_dial_preserve_the_same_ticket() -> Resu
     assert_eq!(after.tickets[1].ticket, original);
     fast.disconnect().await?;
     regular.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters() -> Result {
+    use atoll_pumpkin::{Distro, ManagedArrival, MatchTemplate};
+    use atoll_types::{PlayerId, Timestamp};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let mut config = Distro::Arena.settings();
+    config.data_dir = dir.path().join("arena");
+    config.forwarding = forwarded_config(dir.path(), &key, Ipv4Addr::LOCALHOST.into())?.forwarding;
+    config.online_mode = false;
+    config.april_fools = false;
+    config.port = 0;
+    config.view_distance = 2;
+    config.simulation_distance = 2;
+    let (loaded, mut confirmations) = tokio::sync::mpsc::channel(2);
+    // Control verifies the offer elsewhere. Here the proxy, forwarded Java
+    // login, world placement, load acknowledgement and reset are all real.
+    let slot = Arc::new(AtomicU32::new(0));
+    let selected = slot.clone();
+    let gate: Arc<atoll_pumpkin::AdmissionGate> = Arc::new(move |_, _| {
+        let loaded = loaded.clone();
+        let id = atoll_pumpkin::MatchId(selected.load(Ordering::Acquire));
+        Box::pin(async move {
+            Ok(ManagedArrival {
+                slot: Some((id, 0)),
+                player: PlayerId(Profile::offline("Entrant").id),
+                spectator: false,
+                expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
+                confirm: Box::pin(
+                    async move { loaded.try_send(()).map_err(std::io::Error::other) },
+                ),
+            })
+        })
+    });
+    let server = Engine::start_managed(config, gate).await?;
+    let template = MatchTemplate {
+        map: "empty".into(),
+        revision: 1,
+        snapshot: None,
+    };
+    let other = server.create_match(template.clone()).await?.id;
+    let target = server.create_match(template).await?.id;
+    slot.store(target.0, Ordering::Release);
+    let edge = start(server.local_addr(), key, offline(), Arc::default()).await?;
+    let first = Bot::connect(edge.addr, BotOptions::named("Entrant")).await?;
+    assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
+    assert_eq!(server.match_info(target)?.players, 1);
+    assert_eq!(server.match_info(other)?.players, 0);
+    assert!(matches!(
+        server.place_player(first.uuid(), other),
+        Err(atoll_pumpkin::ArenaError::Managed)
+    ));
+    assert!(matches!(
+        server.unplace_player(first.uuid()),
+        Err(atoll_pumpkin::ArenaError::Managed)
+    ));
+    first.disconnect().await?;
+    timeout(WAIT, async {
+        while server
+            .match_info(target)
+            .is_ok_and(|info| info.players > 0 || info.placed > 0)
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    server.reset_match(target).await?;
+    let mut stale = Bot::connect(edge.addr, BotOptions::named("Entrant")).await?;
+    stale
+        .wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+            WAIT,
+        )
+        .await?;
+    assert!(server.online_players().is_empty());
+    assert!(confirmations.try_recv().is_err());
+    stale.disconnect().await?;
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
     Ok(())
 }

@@ -271,7 +271,7 @@ Each runtime report of an arena instance lists its slot capacity and every
 match with its number, template, state, reset count and player count. Control
 keeps the latest report, so `instance.list` shows the matches over REST, CLI
 and MCP. The free slot count is the capacity minus the listed matches.
-For a managed arena without a published map, set `capacity.matches` on
+For a managed arena, set `capacity.matches` on
 the template and `server.arena.matches` in the server configuration. The
 lower limit applies. Omitting the template limit offers zero managed slots.
 
@@ -282,7 +282,7 @@ retired process from reaching its replacement.
 
 | Operation | Additional input | Effect |
 | --- | --- | --- |
-| `arena.match.create` | None | Open an empty match on the assigned template revision. |
+| `arena.match.create` | None | Open the assigned world, or an empty world for a mapless template. |
 | `arena.match.reset` | `match_id` | Disconnect the round, discard changes and reopen the same template. |
 | `arena.match.close` | `match_id` | Disconnect the round and release its slot. |
 
@@ -299,13 +299,24 @@ Matchmaking still needs to bind reservations to match placements. The
 future game host can attach one game component per match, keyed by the
 match number.
 
-Managed published maps need a separate restore step. The [node renderer](../../crates/atoll-node/src/artifacts.rs)
-currently rejects a raw map pin. A trusted host must resolve the assignment's
-immutable pin, verify and export the complete snapshot into a private
-directory, and load each required spawn through
-[`MapStore::prepare_instance`](../../crates/atoll-world/src/allocation.rs).
-Only then may control mark the generation ready. An operator must never
-supply an arbitrary host path as a map selector.
+For a published map, use `map.template.publish` with a reviewed release
+or channel. The controller resolves the channel once per process generation.
+The authenticated `node.map` read checks ownership, generation, run intent and
+the exact map revision. It revalidates the publication and delivers only the
+world files, metadata and referenced region objects. The delivery limit is
+8 MiB of decoded objects counting repeated file references, 4,096 references
+and 256 regions. Native terrain and entity regions are required. No implicit
+Anvil conversion runs. The publication validator must be able to inspect the
+spawn terrain, so opaque PCHK records at required positions remain unsupported.
+
+The child [verifies each object](../../crates/atoll-world/src/delivery.rs)
+against the assigned revision, creates a private tree and opens a disposable
+world to check the floor and clearance at every overworld start (1 to 128).
+The controller commits the node's matching map acknowledgement and the
+generation's ready transition together. Created matches report the map's
+digest and process template revision. Their resets reuse that exact snapshot.
+The [managed link test](../../crates/atoll-server/tests/runtime_link.rs)
+covers arena startup, create, reset and close both with and without a map.
 
 The [arena test](../../crates/atoll-testkit/tests/arena.rs) runs two matches
 of one published flat map in one process. Bots in one match never see chat,

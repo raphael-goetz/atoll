@@ -210,7 +210,7 @@ impl Engine {
             .await
             .map_err(setup_error)?;
         let managed = if let (Some(gate), Some(peers)) = (gate, trusted_proxies.as_ref()) {
-            Some((listener, peers.clone(), gate))
+            Some((listener, peers.clone(), gate, arena.clone()))
         } else {
             pumpkin.tcp_listener = Some(listener);
             pumpkin.trusted_velocity_proxies = trusted_proxies;
@@ -235,12 +235,13 @@ impl Engine {
             if ready.send(()).is_err() {
                 pumpkin.server.stop();
             }
-            if let Some((listener, peers, gate)) = managed {
+            if let Some((listener, peers, gate, arena)) = managed {
                 drop(pumpkin.server.spawn_task(transport::listen(
                     Arc::clone(&pumpkin.server),
                     listener,
                     peers,
                     gate,
+                    arena,
                     Arc::clone(&local_clients),
                 )));
             }

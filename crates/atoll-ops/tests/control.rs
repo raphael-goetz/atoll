@@ -1,6 +1,8 @@
 //! Exercise the same plan, commit, authorization and recovery path as a remote node.
 #![cfg(test)]
 
+#[path = "control/matchmaking.rs"]
+mod matchmaking;
 #[path = "control/scaling.rs"]
 mod scaling;
 
@@ -316,6 +318,10 @@ impl Fixture {
     }
 
     async fn with_distro(host: &Host, capacity: Value, distro: &str) -> Self {
+        Self::with_replicas(host, capacity, distro, 1).await
+    }
+
+    async fn with_replicas(host: &Host, capacity: Value, distro: &str, replicas: u32) -> Self {
         let op = host.operator();
         let created = op
             .change(
@@ -357,7 +363,7 @@ impl Fixture {
         );
         let group = op.change("group.create", json!({
             "network_id":network,"name":"hub","environment":"dev","kind":distro,
-            "template_id":template["template_id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+            "template_id":template["template_id"],"revision":1,"policy":{"fixed":{"replicas":replicas}}
         })).await;
         Self {
             network,

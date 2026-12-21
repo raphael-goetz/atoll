@@ -1,3 +1,4 @@
+pub(crate) mod matching;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -15,6 +16,16 @@ const ROSTER_SECONDS: u32 = 60;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Ticket {
+    #[serde(default)]
+    reference: Option<atoll_types::players::PlayerRef>,
+    #[serde(default)]
+    party: Option<atoll_routing::seats::PartyRevision>,
+    #[serde(default)]
+    facts: atoll_routing::matchmaking::Facts,
+    #[serde(default)]
+    offer: Option<matching::Offer>,
+    #[serde(default)]
+    reason: Option<atoll_routing::matchmaking::Deferred>,
     id: ReservationId,
     owner: SessionEpoch,
     epoch: SessionEpoch,
@@ -65,6 +76,8 @@ fn after(now: Timestamp, seconds: u32) -> Timestamp {
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Book {
+    #[serde(default)]
+    leases: BTreeMap<ReservationId, matching::Lease>,
     sequence: u64,
     rankings: u64,
     ranked: Option<Timestamp>,
@@ -74,7 +87,7 @@ pub(crate) struct Book {
 
 impl Book {
     pub(crate) fn active(&self, now: Timestamp) -> bool {
-        self.entries.values().any(|ticket| ticket.expires > now)
+        !self.leases.is_empty() || self.entries.values().any(|ticket| ticket.expires > now)
     }
 
     pub(crate) fn join(
@@ -89,7 +102,8 @@ impl Book {
         let room = policy.room(host);
         let group = room.map(|r| r.group);
         let prior = self.entries.get(&member.player);
-        if prior.is_some_and(|t| t.room != group) {
+        if prior.is_some_and(|t| t.room != group) || group.is_some() && self.matched(member.player)
+        {
             return Err(SeatError::Ineligible);
         }
         if prior.is_none() {
@@ -106,6 +120,11 @@ impl Book {
         }
         let owner = SessionEpoch::generate();
         let ticket = self.entries.entry(member.player).or_insert_with(|| Ticket {
+            reference: member.reference,
+            party: None,
+            facts: Default::default(),
+            offer: None,
+            reason: None,
             id: ReservationId::generate(),
             owner,
             epoch: member.epoch,
@@ -119,6 +138,7 @@ impl Book {
             expires: now,
             connecting: None,
         });
+        ticket.reference = member.reference;
         ticket.owner = owner;
         ticket.epoch = member.epoch;
         ticket.priority = permissions
@@ -129,6 +149,7 @@ impl Book {
             .unwrap_or(0);
         ticket.ready = false;
         ticket.connecting = None;
+        ticket.offer = None;
         ticket.renew(policy, now);
         Ok(Attachment {
             player: member.player,
@@ -156,6 +177,7 @@ impl Book {
         }
         ticket.ready = false;
         ticket.connecting = None;
+        ticket.offer = None;
         ticket.live_until = now;
         ticket.expires = if retain {
             after(now, policy.grace_seconds)
@@ -169,6 +191,7 @@ impl Book {
         for ticket in self.entries.values_mut().filter(|t| t.live_until > now) {
             ticket.ready = false;
             ticket.connecting = None;
+            ticket.offer = None;
             ticket.live_until = now;
             ticket.expires = after(now, policy.grace_seconds);
         }
@@ -183,7 +206,7 @@ impl Book {
         let mut present = BTreeSet::new();
         for t in self.entries.values() {
             if let Some(group) = t.room
-                && t.live_until > now
+                && t.waiting(now)
                 && t.ready
             {
                 ready.entry(group).or_default().push((t.sequence, t.id));
@@ -197,7 +220,9 @@ impl Book {
                 if room.deadline.is_some_and(|end| now >= end) {
                     // Only the frozen participants time out. Pending readiness,
                     // reconnect grace and in-flight transfers retain ownership.
-                    expired.extend(room.locked.iter().copied());
+                    if rule.matchmaking.is_none() {
+                        expired.extend(room.locked.iter().copied());
+                    }
                     *room = Countdown::default();
                     continue;
                 }
@@ -276,7 +301,7 @@ impl Book {
         policy
             .rooms
             .iter()
-            .any(|r| r.group == group && r.capacity == 1)
+            .any(|r| r.group == group && r.capacity == 1 && r.matchmaking.is_none())
             && self
                 .rooms
                 .get(&group)
@@ -331,6 +356,11 @@ impl Book {
         }
         let room = ticket.room.and_then(|group| self.rooms.get(&group));
         Ok(Position {
+            deferred: ticket.reason,
+            offer: ticket
+                .offer
+                .as_ref()
+                .map(|offer| (offer.request, offer.claim.target.clone())),
             rank: ticket.rank(now),
             group: ticket.room.or(policy.lobby),
             room: ticket.room.is_some(),
@@ -342,7 +372,7 @@ impl Book {
                     locked.contains(&ticket.id).then_some(0)
                 }
             }),
-            may_try: self.eligible(policy, now, ticket),
+            may_try: ticket.offer.is_some() || self.eligible(policy, now, ticket),
         })
     }
 
@@ -374,6 +404,48 @@ impl Book {
                 .any(|t| t.room.is_none() && t.waiting(now))
     }
 
+    pub(crate) fn bind(
+        &mut self,
+        player: PlayerId,
+        party: Option<atoll_routing::seats::PartyRevision>,
+        facts: atoll_routing::matchmaking::Facts,
+    ) {
+        if let Some(t) = self.entries.get_mut(&player) {
+            t.party = party;
+            t.facts = facts;
+        }
+    }
+
+    pub(crate) fn offer(
+        &self,
+        member: Member,
+        id: atoll_routing::seats::RequestId,
+        now: Timestamp,
+    ) -> Option<Claim> {
+        let ticket = self.entries.get(&member.player)?;
+        let offer = ticket.offer.as_ref()?;
+        (offer.request == id
+            && offer.claim.member == member
+            && ticket.ready
+            && ticket.live_until > now
+            && offer.claim.expires_at > now)
+            .then(|| offer.claim.clone())
+    }
+
+    pub(crate) fn protected(
+        &self,
+        instance: atoll_types::InstanceId,
+        generation: u64,
+        slot: Option<u32>,
+    ) -> bool {
+        self.leases.values().any(|lease| {
+            lease.view.instance == instance
+                && lease.view.generation == generation
+                && (lease.view.phase != super::MatchPhase::Running
+                    || slot.is_some() && slot == lease.view.slot)
+        })
+    }
+
     pub(crate) fn connecting(&self) -> bool {
         self.entries.values().any(|t| t.connecting.is_some())
     }
@@ -391,6 +463,7 @@ impl Book {
                 .is_some_and(|id| !charged.contains(&(*player, id)))
             {
                 ticket.connecting = None;
+                ticket.offer = None;
             }
         }
     }
@@ -420,8 +493,34 @@ impl Book {
             self.entries.remove(&claim.member.player);
         } else {
             ticket.connecting = None;
+            ticket.offer = None;
         }
         true
+    }
+
+    pub(crate) fn dedicated(
+        &self,
+        group: GroupId,
+    ) -> impl Iterator<Item = (atoll_types::InstanceId, u64)> + '_ {
+        self.leases
+            .values()
+            .filter(move |lease| {
+                lease.view.group == group && lease.view.phase != super::MatchPhase::Closing
+            })
+            .map(|lease| (lease.view.instance, lease.view.generation))
+    }
+
+    pub(crate) fn queued_rounds(&self, group: GroupId, players: u64, seats: u32) -> u64 {
+        // Pending arena creates already consume a slot in the runtime forecast.
+        let preparing: u64 = self
+            .leases
+            .values()
+            .filter(|l| l.view.group == group && l.view.phase == super::MatchPhase::Preparing)
+            .map(|l| u64::from(l.view.players))
+            .sum();
+        players
+            .saturating_sub(preparing)
+            .div_ceil(u64::from(seats.max(1)))
     }
 
     pub(crate) fn demand(&self, group: GroupId, lobby: Option<GroupId>, now: Timestamp) -> u64 {
@@ -454,6 +553,7 @@ impl Book {
 
     pub(crate) fn inspect(&self, now: Timestamp) -> QueueView {
         let mut view = QueueView {
+            matches: self.leases.values().map(|l| l.view.clone()).collect(),
             rankings: self.rankings,
             rooms: self.rooms.clone(),
             ..self.counts(now)
@@ -461,6 +561,7 @@ impl Book {
         for t in self.entries.values().filter(|t| t.expires > now) {
             let detached = t.live_until <= now;
             view.tickets.push(TicketView {
+                deferred: t.reason,
                 ticket: t.id,
                 room: t.room,
                 sequence: t.sequence,

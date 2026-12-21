@@ -36,6 +36,9 @@ impl Inventory {
                     generation: s.generation,
                     live: s.pid.is_some(),
                     ready: s.ready
+                        // A child can become ready between this tick's
+                        // status check and collection. Wait for pin commit.
+                        && (w.manifest.map.is_none() || matches!(w.phase, atoll_control::Phase::Ready | atoll_control::Phase::Allocated))
                         && w.assignment.intent == Intent::Run
                         && s.runtime.as_ref().is_some_and(|r| r.phase.accepting()),
                     runtime: s.runtime,

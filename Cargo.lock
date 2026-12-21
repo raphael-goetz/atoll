@@ -661,6 +661,7 @@ dependencies = [
  "atoll-ops",
  "atoll-store",
  "atoll-types",
+ "atoll-world",
  "axum",
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -852,6 +853,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "xxhash-rust",
+ "zrip",
 ]
 
 [[package]]

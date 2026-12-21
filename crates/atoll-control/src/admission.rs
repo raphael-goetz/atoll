@@ -34,12 +34,12 @@ use directory::Cache;
 pub(crate) use directory::invalidate;
 pub use reserve::{Candidate, MAX_PACK_BUDGET};
 
-const LEDGER: Table<NetworkId, Ledger> = Table::new("control.seats", 1);
+pub(crate) const LEDGER: Table<NetworkId, Ledger> = Table::new("control.seats", 1);
 // The bundled edge checkpoints while it has live players. A long outage
 // cannot create fresh grace time when the installation finally restarts.
 const EDGE_SEEN: Table<NetworkId, Timestamp> = Table::new("control.seat_edge_seen", 1);
 
-fn load(tx: &impl ReadTransaction, network: NetworkId) -> atoll_store::Result<Ledger> {
+pub(crate) fn load(tx: &impl ReadTransaction, network: NetworkId) -> atoll_store::Result<Ledger> {
     Ok(tx
         .get(LEDGER, &network)?
         .map(|row| row.value)
@@ -328,6 +328,12 @@ impl Authority {
 
     /// Update metrics and reap idle expiries. Avoid a store write while idle.
     pub fn refresh(&self) -> ResultSeat<()> {
+        if !self.needs_reconciliation()
+            && let Source::Managed(store, network) = &*self.source
+        {
+            crate::queues::run_once(store, *network, (self.clock)())
+                .map_err(|e| self.unavailable(e))?;
+        }
         let (expired, occupied) = self.read(|ledger, now| {
             Ok((
                 ledger.has_expired(now),
@@ -572,6 +578,13 @@ impl Context<'_> {
         let dest = self.destination(claim, now)?;
         let revision = match self {
             Self::Managed(tx, network, cache) => {
+                if claim.placement.is_some()
+                    && !crate::queues::load(&**tx, *network)
+                        .map_err(|_| SeatError::Unavailable)?
+                        .valid_match(tx, *network, ledger, claim, now)
+                {
+                    return Err(SeatError::Stale);
+                }
                 verify_session(
                     &**tx,
                     *network,
@@ -591,7 +604,7 @@ impl Context<'_> {
     }
 }
 
-fn verify_session(
+pub(crate) fn verify_session(
     tx: &impl ReadTransaction,
     network: NetworkId,
     member: Member,

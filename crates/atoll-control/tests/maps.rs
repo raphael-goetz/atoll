@@ -407,6 +407,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     );
     let mut runtime = RuntimeReport {
         phase: RuntimePhase::Ready,
+        map: Some(first),
         connection_limit: 4,
         participant_limit: 4,
         capabilities: first_work.manifest.required_capabilities.clone(),
@@ -439,6 +440,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
                 generation,
                 phase,
                 reason: "test".into(),
+                map: None,
                 capacity: None,
                 outcome: (phase == Phase::Failed).then_some(RuntimeOutcome::EngineFailed),
                 restart,
@@ -454,6 +456,49 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     assert_eq!(
         report(Phase::Ready, false).unwrap_err().code,
         ErrorCode::Conflict
+    );
+    for (generation, map) in [(generation, second), (generation + 1, first)] {
+        let request = FetchArtifact {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            digest: map,
+        };
+        assert_eq!(
+            request.arena_objects(store, node).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        let receipt = Report {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            phase: Phase::Ready,
+            reason: "runtime_ready".into(),
+            capacity: None,
+            outcome: None,
+            map: Some(map),
+            restart: false,
+        };
+        assert_eq!(
+            apply(store, node, receipt).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+    }
+    // The test fixture is Anvil and only admissible to the memory adapter.
+    assert_eq!(
+        FetchArtifact {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            digest: first
+        }
+        .arena_objects(store, node)
+        .unwrap_err()
+        .code,
+        ErrorCode::NotFound
     );
     maps.prepare_instance(instance_id, generation, &mut MemoryRuntime::default())
         .unwrap();
@@ -543,4 +588,137 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     assert_eq!(restarted.assignment.generation, generation + 1);
     assert_eq!(restarted.manifest.map, Some(second));
     assert!(artifact(first).is_err());
+}
+
+#[test]
+fn matchmaking_keeps_the_rotated_assignment_pin_after_a_channel_rollback() {
+    use atoll_control::{
+        admission::Authority,
+        queues::{MatchPhase, SetQueueSettings},
+    };
+    use atoll_routing::seats::Member;
+    use atoll_types::{
+        InstanceId,
+        players::{PlayerRef, SessionEpoch},
+        social::SessionEvent,
+    };
+
+    let s = Scenario::new();
+    let store = &s.store;
+    let network = s.network_id;
+    let node = Boundary::Node(network, s.token);
+    let mut template = s.template(MapSelector::Channel("live".into()));
+    template.template.manifest.capacity.matches = 1;
+    let published = apply(store, LOCAL, template).unwrap();
+    s.point("live", s.next, 1, false);
+    let revision = published.template.revision;
+    let group = s.group("rotated", revision, 1);
+    let poll = || {
+        store
+            .read(|tx| {
+                Ok(Poll {
+                    network_id: network,
+                    node_id: s.node_id,
+                    after: 0,
+                }
+                .query(tx, node)?)
+            })
+            .unwrap()
+    };
+    let work = poll().assignments.remove(0);
+    assert_eq!(work.manifest.map, Some(s.second));
+    s.point("live", s.original, 2, true);
+    let a = work.assignment;
+    for phase in [Phase::Preparing, Phase::Starting, Phase::Ready] {
+        apply(
+            store,
+            node,
+            Report {
+                network_id: network,
+                node_id: s.node_id,
+                instance_id: a.id,
+                generation: a.generation,
+                phase,
+                reason: "test".into(),
+                capacity: None,
+                outcome: None,
+                restart: false,
+                map: (phase == Phase::Ready).then_some(s.second),
+            },
+        )
+        .unwrap();
+    }
+    let report = |matches: serde_json::Value, ack: serde_json::Value| {
+        let mut runtime = RuntimeReport {
+            phase: RuntimePhase::Ready,
+            map: Some(s.second),
+            connection_limit: 4,
+            participant_limit: 4,
+            connections: Some(0),
+            participants: Some(0),
+            capabilities: work.manifest.required_capabilities.clone(),
+            arena: Some(
+                serde_json::from_value(json!({"capacity":1,"matches":matches,"last_command":ack}))
+                    .unwrap(),
+            ),
+            ..Default::default()
+        };
+        runtime
+            .capabilities
+            .extend(["java", "velocity", atoll_control::ARENA_CAPABILITY].map(str::to_owned));
+        runtime.metrics.tick_count = 2;
+        let heartbeat:Heartbeat=serde_json::from_value(json!({
+            "network_id":network,"node_id":s.node_id,"generation":poll().generation,
+            "labels":[],"architecture":"test","logical_cpus":1,"total_memory_bytes":100,
+            "available_memory_bytes":50,"cpu_millis":10,"cached_digests":[],
+            "instances":[{"instance_id":a.id,"generation":a.generation,"ready":true,"live":true,
+                "cpu_millis":10,"rss_bytes":20,"attempts":1,"limits_enforced":false,"runtime":runtime}]
+        })).unwrap();
+        apply(store, node, heartbeat).unwrap();
+    };
+    report(json!([]), json!(null));
+    let settings:SetQueueSettings=serde_json::from_value(json!({
+        "network_id":network,"expected_revision":0,"policy":{"rooms":[{
+            "host":"play.example","group":group,"minimum":1,"shorten_at":1,"capacity":1,
+            "countdown_seconds":0,"short_seconds":0,
+            "matchmaking":{"revision":1,"teams":1,"team_size":1,"prepare_seconds":20,"round_seconds":120}
+        }]}
+    })).unwrap();
+    apply(store, LOCAL, settings).unwrap();
+    let reference = PlayerRef::generate();
+    let epoch = SessionEpoch::generate();
+    store
+        .write(|tx| {
+            Ok(atoll_social::session(
+                tx,
+                network,
+                reference,
+                SessionEvent::Connected {
+                    epoch,
+                    server: InstanceId::generate(),
+                },
+                Timestamp::now(),
+            )?)
+        })
+        .unwrap();
+    let seats = Authority::managed(store.clone(), network);
+    let member = Member {
+        player: "00000000000000000000000000000001".parse().unwrap(),
+        epoch,
+        reference: Some(reference),
+    };
+    let ticket = seats.enqueue(member, "play.example", &[]).unwrap();
+    seats.queue_position(ticket, true).unwrap();
+    seats.refresh().unwrap();
+    let create = poll().assignments[0].arena_command.unwrap();
+    report(
+        json!([{"id":7,"revision":revision,"map":s.second,"resets":0,"state":"ready","players":0}]),
+        json!({"sequence":create.sequence,"match_id":7}),
+    );
+    seats.refresh().unwrap();
+    assert_eq!(
+        seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Transferring
+    );
+    assert!(seats.queue_position(ticket, true).unwrap().offer.is_some());
 }

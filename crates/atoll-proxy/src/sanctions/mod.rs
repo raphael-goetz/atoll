@@ -5,6 +5,7 @@
 mod authority;
 mod gate;
 mod replica;
+pub(crate) mod social;
 
 use std::{collections::BTreeMap, net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
 

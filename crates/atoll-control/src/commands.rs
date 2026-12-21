@@ -1,4 +1,4 @@
-use atoll_store::{ReadTransaction, Storage, Store};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store};
 use atoll_types::{
     ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
@@ -730,6 +730,10 @@ pub struct Report {
     pub reason: String,
     /// If supplied by the runtime, limits must match the published revision.
     pub capacity: Option<Capacity>,
+    /// Verified world revision restored for this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub map: Option<BlobId>,
     /// Final engine acknowledgement, if received before process exit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<RuntimeOutcome>,
@@ -789,6 +793,19 @@ impl Change for Report {
             }
         }
         let phase = a.phase(&s.observed);
+        if let Some(revision) = self.map {
+            if self.phase != Phase::Ready
+                || a.intent != Intent::Run
+                || phase.terminal()
+                || s.desired.group(a.group_id)?.kind != GroupKind::Arena
+                || crate::maps::assigned_manifest(tx, &s.desired, a)?.map != Some(revision)
+            {
+                return Err(conflict(
+                    "Map acknowledgement differs from the active arena pin",
+                ));
+            }
+            s.maps.confirm_arena(tx, a, revision)?;
+        }
         s.maps.report(tx, self.network_id, a, self.phase)?;
         if self.restart
             && (self.phase != Phase::Failed || a.intent != Intent::Run || phase.terminal())

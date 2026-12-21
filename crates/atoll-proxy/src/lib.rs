@@ -133,6 +133,8 @@ pub trait AdmissionPolicy: Send + Sync {
     }
 }
 
+type MatchContext = dyn Fn(Uuid) -> atoll_routing::matchmaking::Facts + Send + Sync;
+
 type RoutingContext = dyn Fn(Uuid) -> RouteRequest + Send + Sync;
 
 /// One listener's state. Dropping its [`Proxy::serve`] future cancels its connections.
@@ -141,6 +143,7 @@ pub struct Proxy {
     secret: String,
     directory: Arc<dyn BackendDirectory>,
     routing_context: Option<Arc<RoutingContext>>,
+    match_context: Option<Arc<MatchContext>>,
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
     packs: Option<Arc<packs::PackConfig>>,
@@ -186,6 +189,7 @@ impl Proxy {
             secret,
             directory,
             routing_context: None,
+            match_context: None,
             verifier,
             policy: None,
             packs: None,
@@ -199,6 +203,17 @@ impl Proxy {
             seats,
             chunks: atoll_wire::ChunkCache::default(),
         })
+    }
+
+    /// Supply trusted matchmaking facts from an in-process snapshot.
+    /// No client-provided rating or latency measurement is accepted.
+    #[must_use]
+    pub fn with_match_context(
+        mut self,
+        context: impl Fn(Uuid) -> atoll_routing::matchmaking::Facts + Send + Sync + 'static,
+    ) -> Self {
+        self.match_context = Some(Arc::new(context));
+        self
     }
 
     /// Install an effective-policy source before accepting logins.
@@ -243,10 +258,13 @@ impl Proxy {
             }
         };
         tokio::pin!(refresh);
+        let social = sanctions::social::serve(&proxy);
+        tokio::pin!(social);
         loop {
             tokio::select! {
                 biased;
                 () = &mut refresh => return Err(ProxyError::Backend),
+                () = &mut social => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }

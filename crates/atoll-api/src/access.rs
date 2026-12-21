@@ -135,6 +135,7 @@ pub(super) fn node_operation(name: &str) -> bool {
             | NODE_HEARTBEAT
             | NODE_ENROLL
             | NODE_ARTIFACT
+            | atoll_ops::control::NODE_MAP
             | atoll_ops::instances::NODE_ACCESS
     )
 }

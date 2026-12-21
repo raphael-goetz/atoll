@@ -140,7 +140,15 @@ these views without exposing player or session identities. Use
       "shorten_at": 4,
       "capacity": 4,
       "countdown_seconds": 20,
-      "short_seconds": 5
+      "short_seconds": 5,
+      "matchmaking": {
+        "revision": 1,
+        "teams": 2,
+        "team_size": 1,
+        "capabilities": ["java", "velocity"],
+        "prepare_seconds": 30,
+        "round_seconds": 600
+      }
     }]
   }
 }
@@ -163,9 +171,46 @@ plus grace, subject to outstanding reservation deadlines.
 
 Ready population starts and shortens the countdown. Dropping below the
 minimum cancels it. When time runs out the room closes and publishes the
-ordered ticket roster. A solo room can place its one player. Larger rosters
-await the match allocator. A departure invalidates the roster, and a roster
-still awaiting allocation after 60 seconds expires so new players can join.
+ordered ticket roster. Without `matchmaking`, only a solo room transfers
+automatically. A departure invalidates the roster. After 60 seconds without
+allocation a managed matching room reopens with its tickets intact. A plain
+waiting room expires the frozen tickets.
+
+### Managed matchmaking
+
+A managed proxy checks each room once per second. It rechecks party membership
+against the revision captured at enrollment, then selects the oldest feasible
+combination of whole parties and solo players. A revision mismatch requires
+the party to rejoin. Configure at most 16 seats per match. A room can wait
+for more candidates than a single match requires. The bounded search defers
+an incompatible roster with a reason visible in `queue.inspect`. The tickets
+keep their original arrival times. `seed` breaks team ties and `friendly_fire`
+pins the gameplay policy to the resulting claims.
+
+For ranked modes, for example, set `rating` to
+`{"initial":50,"increment":25,"every_seconds":10,"maximum":500}` and
+`max_latency_ms` to the required ceiling. The host must provide the selected
+ladder and latency measurements through the [proxy](../atoll-proxy/README.md).
+Without them a ranked ticket is deferred.
+
+Use a game group with an explicit `waiting` report for an exclusive round or
+an arena group with match management for shared slots. Select the matching
+`exclusive_rounds` or `matches` counter for round-based scaling. A pending
+creation consumes capacity before any players transfer. The allocator prefers
+a busier compatible arena with room for the entire roster.
+
+`queue.inspect.matches` follows each lease through preparation, transfer,
+start, running and closure. An arena must acknowledge the assigned revision,
+map, generation and slot before any seat is offered. Each player receives an
+individual one-use offer for an already charged seat. The match starts only
+after all players have confirmed arrival and the runtime acknowledges start.
+Cancellation invalidates outstanding offers immediately. Failed preparation
+releases unconfirmed holds, retains ambiguous arrivals for reconciliation,
+and closes the slot, including late successful creates. Reconnecting within
+the seat grace window preserves the original slot and team. Ended rounds
+release their slot once the arena acknowledges closure. Standalone edges
+reject matchmaking settings because they lack managed membership and slot
+authorities.
 
 ## Bring up a desired group
 

@@ -765,18 +765,53 @@ async fn a_killed_process_tree_restarts_with_a_new_generation() -> Result<()> {
     let (mut network, ready) = Network::start(data, true).await?;
     let (old, generation, monitor, server) = lobby(data, &ready)?;
     let agent = Pid::from_u32(ready.node_pid);
-    let owned = tree(&processes(), network.pid());
-    ensure!(owned.contains(&monitor) && owned.contains(&server));
-    // Like a supervisor's SIGKILL of the whole tree. The monitor dies before
-    // its server, so no exit can be recorded.
-    for pid in [agent, monitor] {
-        signal(pid, Signal::Kill)?;
+    let host = network.pid();
+    let before = processes();
+    let owned = tree(&before, host);
+    for (pid, parent) in [(agent, host), (monitor, agent), (server, monitor)] {
+        ensure!(
+            before.process(pid).and_then(|p| p.parent()) == Some(parent),
+            "unexpected parent for {pid}"
+        );
     }
-    confirm_exit(&[agent, monitor]).await?;
-    for pid in [server, network.pid()] {
-        signal(pid, Signal::Kill)?;
-    }
-    network.0.wait().await?;
+    let send = |pid, signal| -> Result<()> {
+        let birth = before
+            .process(pid)
+            .context("missing original process")?
+            .start_time();
+        let now = processes();
+        let target = now
+            .process(pid)
+            .with_context(|| format!("missing process {pid}"))?;
+        ensure!(target.start_time() == birth, "process {pid} was replaced");
+        ensure!(
+            target.kill_with(signal) == Some(true),
+            "could not signal {pid}"
+        );
+        Ok(())
+    };
+    // Freeze supervision before killing the agent. Otherwise the host can
+    // adopt the old monitor, record the lost server and exit before SIGKILL.
+    send(host, Signal::Stop)?;
+    let killed = send(agent, Signal::Kill);
+    network.0.start_kill()?;
+    let status = network.0.wait().await?;
+    ensure!(std::os::unix::process::ExitStatusExt::signal(&status) == Some(9));
+    killed?;
+    confirm_exit(&[host, agent]).await?;
+    // Stop only after the process group is orphaned. The server must not
+    // exit on monitor loss before we kill it, or leave an exit receipt.
+    let _guard = Survivor(
+        server,
+        before
+            .process(server)
+            .context("server missing")?
+            .start_time(),
+    );
+    send(server, Signal::Stop)?;
+    send(monitor, Signal::Kill)?;
+    confirm_exit(&[monitor]).await?;
+    send(server, Signal::Kill)?;
     confirm_exit(&owned).await?;
     ensure!(exit_receipt(&old)?.is_null(), "an exit was recorded");
 

@@ -200,6 +200,35 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     ));
     maps.export(id, &root.join("release"))?;
     assert_eq!(fs::read(root.join("release").join(region))?, bytes);
+    let mut metadata = maps.metadata(id)?;
+    metadata.spawns.insert(
+        "start".into(),
+        crate::Spawn {
+            position: crate::Position {
+                dimension: "minecraft:overworld".into(),
+                xyz: [3.5, 64.0, 3.5],
+            },
+            yaw: 0.0,
+            pitch: 0.0,
+            purpose: "player".into(),
+            team: None,
+        },
+    );
+    let pinned = maps.stage_metadata(id, &metadata)?.id();
+    let objects = maps.arena_tree(pinned)?;
+    assert!(!objects.contains_key(&id), "no editor history");
+    let mut objects: Vec<_> = objects.into_values().collect();
+    let restored = root.join("restored");
+    assert_eq!(
+        MapStore::restore_arena(pinned, objects.clone(), &restored)?,
+        [[3, 64, 3]]
+    );
+    assert_eq!(fs::read(restored.join(region))?, bytes);
+    let bad = root.join("invalid");
+    assert!(MapStore::restore_arena(id, objects.clone(), &bad).is_err());
+    objects[0].push(42);
+    assert!(MapStore::restore_arena(pinned, objects, &bad).is_err());
+    assert!(!bad.exists());
     let entities = "dimensions/minecraft/overworld/entities";
     fs::create_dir_all(input.join(entities))?;
     fs::write(input.join("level.dat"), LEVEL)?;
