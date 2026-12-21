@@ -34,6 +34,7 @@ use crate::{
 };
 
 pub(super) struct Session<'a> {
+    migrating: bool,
     profile: Profile,
     host: String,
     ip: IpAddr,
@@ -111,6 +112,7 @@ impl<'a> Session<'a> {
             online_mode: proxy.config.online_mode,
         };
         let mut session = Self {
+            migrating: false,
             play: Play {
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
@@ -142,7 +144,25 @@ impl<'a> Session<'a> {
 
     pub(super) async fn run(mut self) -> Result<(), ProxyError> {
         let result = self.monitored().await;
-        if !matches!(
+        if self.migrating {
+            // Closing both TCP halves immediately can reset a client still
+            // acknowledging chunks before it reads Transfer or Disconnect.
+            // Retire the backend first. Discard bounded client input until
+            // the peer closes, without relaying or accepting any more play.
+            self.play.target.server = None;
+            self.play.waiting = None;
+            // The old socket can no longer act on behalf of this player.
+            // Release ownership now so the new login need not wait for EOF.
+            drop(self.registration);
+            let _ = timeout(Duration::from_secs(2), async {
+                while let Ok(batch) = self.play.client.link.receive_batch().await {
+                    if batch.iter().any(Result::is_err) {
+                        break;
+                    }
+                }
+            })
+            .await;
+        } else if !matches!(
             result,
             Err(ProxyError::Wire(WireError::Io(_)) | ProxyError::Io(_) | ProxyError::Timeout)
         ) {
@@ -212,6 +232,33 @@ impl<'a> Session<'a> {
                 Err(ProxyError::Backend) => self.recover(false).await,
                 Err(error) => Err(error),
                 Ok(request) => {
+                    if let Some(migration) = request.as_ref().and_then(|req| req.migration) {
+                        let reply = request.ok_or(ProxyError::Denied)?.reply;
+                        match self.prepare_migration(migration).await {
+                            Ok(packets) => {
+                                // Only this writer can send Transfer. Once sent, the old
+                                // backend closes and the existing grant clock starts.
+                                self.registration.moving();
+                                // Do not let a slow reader hold a moving registration
+                                // past the handoff lifetime or owner lease.
+                                timeout(Duration::from_secs(2), async {
+                                    for packet in packets {
+                                        self.play.client.link.send(packet).await?;
+                                    }
+                                    Ok::<_, ProxyError>(())
+                                })
+                                .await
+                                .map_err(|_| ProxyError::Timeout)??;
+                                self.migrating = true;
+                                let _ = reply.send(Ok(()));
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                                continue;
+                            }
+                        }
+                    }
                     if request.is_none()
                         && let Some(waiting) = &mut self.play.waiting
                         && !waiting
@@ -228,6 +275,60 @@ impl<'a> Session<'a> {
                 result => result?,
             }
         }
+    }
+
+    async fn prepare_migration(
+        &self,
+        migration: crate::control::Migration,
+    ) -> Result<Vec<Vec<u8>>, SwitchError> {
+        use crate::sanctions::{Gate, Offer, Operation};
+        use atoll_wire::migration::{Cookie, store, transfer};
+        let proxy = self.play.proxy;
+        let network = proxy.seats.network.as_ref().ok_or(SwitchError::Denied)?;
+        let identity = self
+            .registration
+            .identity
+            .as_ref()
+            .ok_or(SwitchError::Denied)?;
+        let member = identity.member().map_err(|_| SwitchError::Stale)?;
+        if member.epoch != migration.epoch {
+            return Err(SwitchError::Stale);
+        }
+        if !proxy.config.online_mode {
+            return Err(SwitchError::Denied);
+        }
+        let gate = Gate::new(Some(identity), None, Check::Transfer);
+        identity
+            .checkpoint()
+            .await
+            .map_err(|_| SwitchError::Denied)?;
+        gate.verify().await.map_err(|_| SwitchError::Denied)?;
+        let offer: Offer = network
+            .call(Operation::Issue {
+                member,
+                destination: migration.destination,
+                host: self.host.clone(),
+                waiting: self.play.waiting.as_ref().and_then(Waiting::attachment),
+            })
+            .await
+            .map_err(|_| SwitchError::Unavailable)?;
+        self.play
+            .target
+            .check()
+            .await
+            .map_err(|_| SwitchError::Denied)?;
+        gate.verify().await.map_err(|_| SwitchError::Denied)?;
+        if !migration.capable {
+            return Ok(vec![
+                limbo::disconnect("Server restarting. Please reconnect.")
+                    .map_err(|_| SwitchError::Unavailable)?,
+            ]);
+        }
+        let endpoint = offer.endpoint;
+        Ok(vec![
+            store(Cookie(offer.cookie)).map_err(|_| SwitchError::Unavailable)?,
+            transfer(&endpoint.host, endpoint.port).map_err(|_| SwitchError::Unavailable)?,
+        ])
     }
 
     // Never leave an unsuccessfully updated viewer in a gameplay world.

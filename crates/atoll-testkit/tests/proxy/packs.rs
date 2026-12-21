@@ -28,7 +28,12 @@ pub(super) fn publish_base(store: &Store, required: bool) -> Result<ReleaseId> {
 
 // A language entry changes the base ZIP. A vanilla sound alias changes
 // only the optional audio ZIP, with no synthetic hashes or hand-built manifest.
-fn publish(store: &Store, required: bool, label: &str, audio: Option<&str>) -> Result<ReleaseId> {
+pub(super) fn publish(
+    store: &Store,
+    required: bool,
+    label: &str,
+    audio: Option<&str>,
+) -> Result<ReleaseId> {
     let release = ReleaseId::generate();
     let mut files = BTreeMap::from([(
         "assets/test/lang/en_us.json".into(),

@@ -187,6 +187,13 @@ impl Authority {
         })
     }
 
+    /// Verify the exact waiting attachment and source session without
+    /// granting readiness, changing rank or extending the grace period.
+    /// Absence or expiry returns false. A conflicting, live attachment fails.
+    pub fn transferable_ticket(&self, key: Attachment, member: Member) -> ResultSeat<bool> {
+        self.queue_change(None, |_, book, now| book.transferable(key, member, now))
+    }
+
     /// Refresh the connection lease and return its shared position snapshot.
     pub fn queue_position(&self, key: Attachment, ready: bool) -> ResultSeat<Position> {
         self.queue_positions(&[(key, ready)])?

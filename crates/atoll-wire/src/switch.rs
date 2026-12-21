@@ -155,6 +155,15 @@ pub fn backend(packet: &[u8], in_play: bool) -> Result<BackendPacket, WireError>
         edge::config_finished(packet, false)?;
     }
     match (in_play, id) {
+        (true, cb::play::TRANSFER) | (false, cb::config::TRANSFER) => {
+            Err(WireError::Invalid("backend transfer forbidden"))
+        }
+        (true, cb::play::COOKIE_REQUEST | cb::play::STORE_COOKIE)
+        | (false, cb::config::COOKIE_REQUEST | cb::config::STORE_COOKIE)
+            if fields.get_str_borrowed().map_err(WireError::codec)? == crate::migration::KEY =>
+        {
+            Err(WireError::Invalid("reserved edge cookie"))
+        }
         (true, cb::play::DISCONNECT) | (false, cb::config::DISCONNECT) => {
             // Unknown rich-text forms must never turn a ban into fallback.
             let transient = fields
@@ -331,6 +340,12 @@ impl ClientState {
             return Ok(ClientPacket::Finish);
         }
         match (in_play, id) {
+            (true, sb::play::COOKIE_RESPONSE) | (false, sb::config::COOKIE_RESPONSE)
+                if fields.get_str_borrowed().map_err(WireError::codec)?
+                    == crate::migration::KEY =>
+            {
+                return Err(WireError::Invalid("reserved edge cookie"));
+            }
             (true, sb::play::RESOURCE_PACK) | (false, sb::config::RESOURCE_PACK) => {
                 let (uuid, status) = packs::read_response(packet, in_play)?;
                 return Ok(ClientPacket::PackResponse { uuid, status });
