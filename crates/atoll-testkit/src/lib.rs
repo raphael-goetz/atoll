@@ -140,6 +140,10 @@ pub enum BotEvent {
     },
     /// A system message or overlay.
     SystemMessage(String),
+    /// A boss bar appeared with this identifier.
+    BossbarAdded(Uuid),
+    /// A boss bar with this identifier was hidden or removed.
+    BossbarRemoved(Uuid),
     /// The client finished receiving and acknowledged a batch of terrain.
     ChunkBatchFinished,
     /// A complete terrain and lighting packet, when requested in the bot options.

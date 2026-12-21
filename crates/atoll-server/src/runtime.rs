@@ -4,7 +4,9 @@
 use std::{collections::BTreeSet, io, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
+use atoll_control::{
+    ArenaReport, MatchReport, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
+};
 use atoll_node::RuntimeLink;
 use atoll_pumpkin::{
     Distro, Engine, EngineConfig, MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
@@ -203,6 +205,7 @@ async fn serve(
     report.metrics.participants = 0;
     report.connections = Some(0);
     report.participants = Some(0);
+    report.arena = None;
     ensure!(connected, "lost monitor during shutdown");
     link.report(report)
         .await
@@ -239,6 +242,7 @@ async fn sample(
     report: &mut RuntimeReport,
 ) -> Result<()> {
     report.metrics = engine.sample_runtime_metrics().await?;
+    report.arena = arena_report(engine);
     report.connections = Some(report.metrics.players);
     report.participants = Some(report.metrics.participants);
     report.phase = match report.phase {
@@ -251,9 +255,78 @@ async fn sample(
     link.report(report).await.context("reporting runtime state")
 }
 
+/// Free match slots and match states of an arena, none for other profiles.
+fn arena_report(engine: &RunningEngine) -> Option<ArenaReport> {
+    let slots = engine.match_slots()?;
+    let matches = engine.matches().ok()?;
+    Some(ArenaReport {
+        capacity: slots.capacity,
+        matches: matches
+            .into_iter()
+            .map(|m| MatchReport {
+                id: m.id.0,
+                map: m.map,
+                revision: m.revision,
+                state: m.state.as_str().into(),
+                resets: m.resets,
+                players: u32::try_from(m.players).unwrap_or(u32::MAX),
+            })
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn arena_reports_advertise_free_match_slots() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("instance");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let created = engine
+            .create_match(atoll_pumpkin::MatchTemplate {
+                map: "duel".into(),
+                revision: 2,
+                snapshot: None,
+            })
+            .await?;
+        engine.start_match(created.id)?;
+        let report = RuntimeReport {
+            arena: arena_report(&engine),
+            ..RuntimeReport::default()
+        };
+        report
+            .validate(&RuntimeRequirements::default())
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let arena = report.arena.context("arena report missing")?;
+        assert_eq!((arena.capacity, arena.free_slots()), (4, 3));
+        assert_eq!(
+            arena.matches,
+            [MatchReport {
+                id: created.id.0,
+                map: "duel".into(),
+                revision: 2,
+                state: "running".into(),
+                resets: 0,
+                players: 0,
+            }]
+        );
+        engine.shutdown().await?;
+
+        let mut lobby = Distro::Lobby.settings();
+        lobby.data_dir = root.path().join("lobby");
+        lobby.port = 0;
+        lobby.online_mode = false;
+        let engine = Engine::start(lobby).await?;
+        assert_eq!(arena_report(&engine), None);
+        engine.shutdown().await?;
+        Ok(())
+    }
 
     fn rendered_static(distro: Distro) -> EngineConfig {
         // See crates/atoll-node/src/artifacts.rs, render().

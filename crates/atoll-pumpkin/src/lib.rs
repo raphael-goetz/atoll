@@ -1,5 +1,6 @@
 //! Independently hosted Pumpkin instances with tick-boundary commands and telemetry.
 
+mod arena;
 mod arrival;
 mod capabilities;
 mod checkpoint;
@@ -33,6 +34,9 @@ use pumpkin_core::{
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
+pub use arena::{
+    ArenaConfig, ArenaError, MAX_MATCHES, MatchId, MatchInfo, MatchSlots, MatchState, MatchTemplate,
+};
 pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;
@@ -158,6 +162,10 @@ impl Engine {
             prepared = prepared.with_static_world(policy.for_level());
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
+        // Placement must be in effect before the listener admits anyone.
+        let arena = config.arena.map(|arena| {
+            arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"))
+        });
         let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
             .await
             .map_err(setup_error)?;
@@ -203,6 +211,7 @@ impl Engine {
             next_local_client,
             ticks,
             storage: active_storage,
+            arena,
             outcome: None,
             task: Some(task),
         };
@@ -244,6 +253,7 @@ pub struct RunningEngine {
     next_local_client: Arc<AtomicU64>,
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
+    arena: Option<Arc<arena::Arena>>,
     outcome: Option<SaveOutcome>,
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }

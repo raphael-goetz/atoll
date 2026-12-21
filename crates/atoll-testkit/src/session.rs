@@ -396,6 +396,8 @@ impl Play {
                 });
             }
             PlayPacket::Chat { sender, text } => self.emit(BotEvent::Chat { sender, text }),
+            PlayPacket::BossbarAdded(id) => self.emit(BotEvent::BossbarAdded(id)),
+            PlayPacket::BossbarRemoved(id) => self.emit(BotEvent::BossbarRemoved(id)),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             PlayPacket::Health(health) if health <= 0.0 => {

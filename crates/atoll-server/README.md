@@ -188,7 +188,10 @@ from the instance's writable paths.
 | `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens no temporary world. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
-To run a match on a published arena, replace the example's storage table.
+The arena distro hosts several disposable matches in one process, each in
+memory on a published snapshot. See [Hosting arena matches](../../docs/architecture/distros.md#hosting-arena-matches).
+To run a single persistent match per process instead, replace the example's
+storage table.
 
 ```toml
 [server.storage]

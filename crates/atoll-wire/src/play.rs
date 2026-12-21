@@ -69,6 +69,10 @@ pub enum PlayPacket {
     },
     /// Plain text of a system message.
     SystemMessage(String),
+    /// A boss bar appeared with this identifier.
+    BossbarAdded(Uuid),
+    /// A boss bar with this identifier was hidden or removed.
+    BossbarRemoved(Uuid),
     /// Server-supplied disconnect reason.
     Disconnect(String),
     /// The local player's health in half hearts. Zero or less means dead.
@@ -163,6 +167,14 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
                     .get_str_bounded_borrowed(256)
                     .map_err(WireError::codec)?
                     .to_owned(),
+            });
+        }
+        id::BOSS_EVENT => {
+            let uuid = input.get_uuid().map_err(WireError::codec)?;
+            return Ok(match read_varint(&mut input)? {
+                0 => PlayPacket::BossbarAdded(uuid),
+                1 => PlayPacket::BossbarRemoved(uuid),
+                _ => PlayPacket::Other,
             });
         }
         id::SYSTEM_CHAT => {

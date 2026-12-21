@@ -57,7 +57,7 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Guest imports and ambient host access | No guest linker | Absent | Absent | Absent | Absent | Absent | Rebuild |
 
 Lobby reads baked light from the published map. Arena retains uniform
-full brightness. Automatic spawning controls natural,
+full brightness and hosts several matches, see [Hosting arena matches](#hosting-arena-matches). Automatic spawning controls natural,
 special, world generation and spawner populations. Explicit summons and saved
 mobs have separate lifecycles. Player movement, collision and projectiles stay
 available with environmental updates disabled. The host command queue stays
@@ -190,6 +190,113 @@ generation jobs, mob AI steps, natural spawning censuses and comparator passes.
 The [profile test](../../crates/atoll-pumpkin/src/capabilities.rs) also exercises
 those counters with the corresponding features enabled. A colocated interaction
 entity gives an otherwise unpickable block display a clickable target.
+
+## Hosting arena matches
+
+One arena process hosts several matches. The `[server.arena]` table sets the
+number of match slots and the chunk radius that stays loaded around each
+match spawn. Both are restart settings. The defaults are four slots and a
+radius of two.
+
+```toml
+[server]
+distro = "arena"
+
+[server.arena]
+matches = 4
+pinned_radius = 2
+```
+
+The arena profile requires read-only storage without chunk saving. Its
+primary world stays empty. `RunningEngine::create_match` opens a separate
+Pumpkin overworld per match from a published revision, the directory that
+[`MapStore::export`](../../crates/atoll-world/README.md) wrote for it.
+The snapshot is checked like a lobby source and held with a shared lock while
+any match uses it. Terrain, entities and POIs are read from it on demand.
+Without a snapshot a match starts on initialized air. The
+[arena adapter](../../crates/atoll-pumpkin/src/arena.rs) returns once the
+pinned area is loaded. The match is then `ready`. Every chunk of the pinned
+area must be complete in the snapshot or absent. A chunk saved halfway through
+generation never finishes loading without a generator, and creation fails
+after ten seconds. `start_match` marks it
+`running` for a game host. A full instance refuses another match.
+
+Each match keeps its overlay in memory: changed chunks, block entities,
+entities, scheduled ticks, scoreboard, weather and time. Nothing is written.
+The private match directory holds only empty storage folders and is removed
+with the match. Chunks in the pinned area never unload. Elsewhere, unchanged
+chunks unload as usual. A changed chunk stays in memory when it unloads,
+together with its block entities, scheduled ticks and entity records, and the
+next load returns it instead of the snapshot.
+Entity records count as changed once their entities were active.
+`MatchInfo::kept_chunks` counts the kept chunks. Matches share the snapshot
+files and the operating system's page cache. They do not yet share encoded
+chunk packets. The lobby's packet cache requires frozen terrain.
+
+Kept chunks cost memory until the match resets or closes. Each holds its block
+sections: about 4 KiB for every 16-block section that mixes block types, or
+8 KiB past 256 states, and almost nothing for a uniform section. Heightmaps
+add about 1 KiB, and block entities, scheduled ticks and entity records add
+their own data. The arena's full-bright light is dropped when a chunk unloads
+and applied again when it loads. A chunk with four mixed sections therefore
+costs about 17 KiB, and 1,000 changed chunks about 17 MiB. Loaded chunks cost
+about 96 KiB more each for their full-bright light. No limit applies yet, so
+a long match on a large map grows with the area its players change.
+
+`reset_match` opens a fresh world from the same revision, waits for its
+pinned area and swaps it in. It then disconnects the players of the old
+world and stops that world without saving it. All of its overlay is dropped.
+Placed players can rejoin at once. `close_match` discards the world, frees
+the slot and forgets the placements.
+
+The host places a player with `place_player` before the player connects.
+A placed player enters that match. While it resets, the login is refused
+before configuration so the player can retry. Unplaced players wait in the
+empty primary world. Chat, tab list entries and join and leave messages only
+reach players in the same world. Players respawn at the spawn of their own
+match. Entity tracking, sounds and block updates are already per world. A
+match host sends a message through the command queue with
+`TickContext::broadcast_to_match`, and only that match receives it.
+`TickContext::broadcast` stays an instance notice for every player, for
+example before a drain. Each match has its own scoreboard and boss bar names.
+A custom boss bar reaches only its listed players in the world that owns it.
+The host can add or remove a bar with `TickContext::add_match_bossbar` and
+`TickContext::remove_match_bossbar`. Reset discards both the scoreboard and
+the bars. Raid, wither and dragon bars already belong to
+their world. Difficulty is one setting per instance, so a change reaches
+every match. Pumpkin's management protocol is disabled.
+See [patches P026 to P028](../../vendor/PATCHES.md).
+
+Each runtime report of an arena instance lists its slot capacity and every
+match with its number, template, state, reset count and player count. Control
+keeps the latest report, so `instance.list` shows the matches over REST, CLI
+and MCP. The free slot count is the capacity minus the listed matches.
+Creating, resetting and closing a match currently require the embedded
+engine API. Managed operations still need a generation check, command
+delivery to a running arena and acknowledgement in its report. Matchmaking
+also needs to bind reservations to match placements. The future game host
+can attach one game component per match, keyed by the match number.
+
+Managed published maps need a separate restore step. The [node renderer](../../crates/atoll-node/src/artifacts.rs)
+currently rejects a raw map pin. A trusted host must resolve the assignment's
+immutable pin, verify and export the complete snapshot into a private
+directory, and load each required spawn through
+[`MapStore::prepare_instance`](../../crates/atoll-world/src/allocation.rs).
+Only then may control mark the generation ready. An operator must never
+supply an arbitrary host path as a map selector.
+
+The [arena test](../../crates/atoll-testkit/tests/arena.rs) runs two matches
+of one published flat map in one process. Bots in one match never see chat,
+host messages or entities from the other. Blocks, an entity and a scheduled
+tick changed in one match stay out of the other match and the snapshot. A
+reset during play restores all three, and the instance directory gains no
+files. The test prints the time from the reset request to readiness and
+asserts that it stays under one second. It also prints the time until a
+player is back in. Both matches use the same boss bar name and list the
+same players. Bots see only their own bar, and a reset clears it in one
+match while the other can still remove its bar. A second test changes a
+block 40 chunks from spawn and schedules a tick in another untouched chunk.
+Both changes survive unloading and reloading until reset.
 
 ## Revisions and live changes
 

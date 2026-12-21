@@ -9117,6 +9117,31 @@
       },
       "instance.list.Output": {
         "$defs": {
+          "ArenaReport": {
+            "additionalProperties": false,
+            "description": "Match slots of an arena generation, for matchmaking and the instance list.",
+            "properties": {
+              "capacity": {
+                "description": "Matches this generation can host at once.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "matches": {
+                "description": "Current matches in creation order.",
+                "items": {
+                  "$ref": "#/components/schemas/instance.list.Output/$defs/MatchReport"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "capacity",
+              "matches"
+            ],
+            "type": "object"
+          },
           "GroupId": {
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -9309,6 +9334,53 @@
                 "type": "string"
               }
             ]
+          },
+          "MatchReport": {
+            "additionalProperties": false,
+            "description": "One match of an arena generation. Contains no player identities.",
+            "properties": {
+              "id": {
+                "description": "Number, unique within the generation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "map": {
+                "description": "Published map of the match template.",
+                "type": "string"
+              },
+              "players": {
+                "description": "Players in the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets since the match was created.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Immutable map revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`ready`, `running` or `resetting`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "map",
+              "revision",
+              "state",
+              "resets",
+              "players"
+            ],
+            "type": "object"
           },
           "NodeId": {
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -9610,6 +9682,17 @@
             "additionalProperties": false,
             "description": "One observation on an authenticated, generation-specific runtime link.",
             "properties": {
+              "arena": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/ArenaReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Match slots, reported only by arena generations."
+              },
               "capabilities": {
                 "description": "Subsystems available in the running engine.",
                 "items": {
@@ -31043,6 +31126,31 @@
       },
       "node.health.Output": {
         "$defs": {
+          "ArenaReport": {
+            "additionalProperties": false,
+            "description": "Match slots of an arena generation, for matchmaking and the instance list.",
+            "properties": {
+              "capacity": {
+                "description": "Matches this generation can host at once.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "matches": {
+                "description": "Current matches in creation order.",
+                "items": {
+                  "$ref": "#/components/schemas/node.health.Output/$defs/MatchReport"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "capacity",
+              "matches"
+            ],
+            "type": "object"
+          },
           "HealthSample": {
             "description": "One controller-timestamped observation in a ten-second bucket.",
             "properties": {
@@ -31269,6 +31377,53 @@
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "MatchReport": {
+            "additionalProperties": false,
+            "description": "One match of an arena generation. Contains no player identities.",
+            "properties": {
+              "id": {
+                "description": "Number, unique within the generation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "map": {
+                "description": "Published map of the match template.",
+                "type": "string"
+              },
+              "players": {
+                "description": "Players in the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets since the match was created.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Immutable map revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`ready`, `running` or `resetting`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "map",
+              "revision",
+              "state",
+              "resets",
+              "players"
+            ],
+            "type": "object"
           },
           "NetworkId": {
             "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -31519,6 +31674,17 @@
             "additionalProperties": false,
             "description": "One observation on an authenticated, generation-specific runtime link.",
             "properties": {
+              "arena": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/ArenaReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Match slots, reported only by arena generations."
+              },
               "capabilities": {
                 "description": "Subsystems available in the running engine.",
                 "items": {
@@ -31622,6 +31788,31 @@
       },
       "node.heartbeat.Input": {
         "$defs": {
+          "ArenaReport": {
+            "additionalProperties": false,
+            "description": "Match slots of an arena generation, for matchmaking and the instance list.",
+            "properties": {
+              "capacity": {
+                "description": "Matches this generation can host at once.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "matches": {
+                "description": "Current matches in creation order.",
+                "items": {
+                  "$ref": "#/components/schemas/node.heartbeat.Input/$defs/MatchReport"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "capacity",
+              "matches"
+            ],
+            "type": "object"
+          },
           "InstanceHealth": {
             "additionalProperties": false,
             "description": "One supervised process, including any interval spent waiting for a retry.",
@@ -31705,6 +31896,53 @@
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "MatchReport": {
+            "additionalProperties": false,
+            "description": "One match of an arena generation. Contains no player identities.",
+            "properties": {
+              "id": {
+                "description": "Number, unique within the generation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "map": {
+                "description": "Published map of the match template.",
+                "type": "string"
+              },
+              "players": {
+                "description": "Players in the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets since the match was created.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Immutable map revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`ready`, `running` or `resetting`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "map",
+              "revision",
+              "state",
+              "resets",
+              "players"
+            ],
+            "type": "object"
           },
           "NetworkId": {
             "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -31954,6 +32192,17 @@
             "additionalProperties": false,
             "description": "One observation on an authenticated, generation-specific runtime link.",
             "properties": {
+              "arena": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/ArenaReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Match slots, reported only by arena generations."
+              },
               "capabilities": {
                 "description": "Subsystems available in the running engine.",
                 "items": {

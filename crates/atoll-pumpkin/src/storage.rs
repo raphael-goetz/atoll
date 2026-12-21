@@ -327,7 +327,7 @@ fn import(source: &Path, root: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn check_format(root: &Path) -> Result<(), EngineError> {
+pub(crate) fn check_format(root: &Path) -> Result<(), EngineError> {
     if AnvilLevelInfo::requires_conversion(root).map_err(setup_error)? {
         return Err(EngineError::ConversionRequired);
     }

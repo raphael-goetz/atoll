@@ -36,6 +36,8 @@ pub struct SettingsReport {
     pub distro: Option<Distro>,
     /// Spawn, border and time for a static lobby.
     pub lobby: Option<crate::LobbyConfig>,
+    /// Match slots for an arena.
+    pub arena: Option<crate::ArenaConfig>,
     /// Built-in defaults version, independent of the operator's revision.
     pub profile_version: Option<u32>,
     /// Last successfully applied revision.
@@ -97,6 +99,7 @@ impl Applied {
         SettingsReport {
             distro: c.distro,
             lobby: c.lobby,
+            arena: c.arena,
             profile_version: c.distro.map(|_| Distro::VERSION),
             revision: c.revision,
             applied_tick: self.tick,
@@ -149,6 +152,7 @@ impl EngineConfig {
         }
         if self.workers != new.workers
             || self.lobby != new.lobby
+            || self.arena != new.arena
             || self.view_distance != new.view_distance
             || self.command_capacity != new.command_capacity
             || self.max_players != new.max_players

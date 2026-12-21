@@ -1,0 +1,743 @@
+//! Several disposable matches in one arena process.
+//!
+//! Each match is a separate Pumpkin world on an immutable published snapshot.
+//! Terrain, entities and POIs are read from the snapshot on demand. Every change
+//! stays in that world's memory and is never written. Unchanged chunks unload as
+//! usual. A changed chunk, its block entities and its entity records stay in
+//! memory after it unloads and return on the next load. The match pins its
+//! spawn area so players spawn without waiting for terrain. A reset opens a
+//! fresh world from the same snapshot and discards the old one with its changed
+//! chunks, entities, scheduled ticks, scoreboard and players. Unplaced players
+//! wait in the empty primary world, which is isolated as well.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, File},
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::{Duration, Instant},
+};
+
+use pumpkin_core::{server::Server, world::World};
+use pumpkin_data::{Block, BlockStateId, entity::EntityType};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
+};
+use pumpkin_world::{chunk_system::ChunkPos, tick::TickPriority, world::BlockFlags};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{CommandError, EngineError, RunningEngine, storage};
+
+/// Match slots for the arena profile, also accepted as `[server.arena]`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ArenaConfig {
+    /// Concurrent matches. Free slots are advertised to the control plane.
+    pub matches: NonZeroU16,
+    /// Chunk radius around each match spawn that stays loaded while the match
+    /// exists, so a reset match is ready to play at once. Changes outside it
+    /// stay in memory when their chunk unloads.
+    pub pinned_radius: u8,
+}
+
+impl Default for ArenaConfig {
+    fn default() -> Self {
+        Self {
+            matches: NonZeroU16::new(4).unwrap_or(NonZeroU16::MIN),
+            pinned_radius: 2,
+        }
+    }
+}
+
+/// Upper bound on slots. Each match adds a line to the runtime report frame.
+pub const MAX_MATCHES: u16 = 32;
+
+impl ArenaConfig {
+    pub(crate) fn validate(&self) -> Result<(), EngineError> {
+        if self.matches.get() > MAX_MATCHES {
+            return Err(EngineError::InvalidConfig(
+                "arena.matches must be between 1 and 32",
+            ));
+        }
+        if self.pinned_radius > 8 {
+            return Err(EngineError::InvalidConfig(
+                "arena.pinned_radius must be between 0 and 8",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Process-local match number, unique for the lifetime of one arena instance.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[serde(transparent)]
+pub struct MatchId(pub u32);
+
+impl std::fmt::Display for MatchId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Published map revision a match is created from.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct MatchTemplate {
+    /// Published map name.
+    pub map: String,
+    /// Immutable revision of that map.
+    pub revision: u64,
+    /// Complete native snapshot exported for that revision. Its bytes are never
+    /// changed. Without one, the match starts on initialized air.
+    pub snapshot: Option<PathBuf>,
+}
+
+/// Lifecycle of one match slot. A closed match is removed from the list.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MatchState {
+    /// The base state is loaded and players can be placed.
+    Ready,
+    /// The host started the round.
+    Running,
+    /// A fresh world is being prepared. Placed players join it once ready.
+    Resetting,
+}
+
+impl MatchState {
+    /// Lowercase name used in reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::Resetting => "resetting",
+        }
+    }
+}
+
+/// Observed state of one match. Contains no player identities.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct MatchInfo {
+    /// Process-local number.
+    pub id: MatchId,
+    /// Template the match was created from.
+    pub map: String,
+    /// Template revision.
+    pub revision: u64,
+    /// Current lifecycle state.
+    pub state: MatchState,
+    /// Completed resets since creation.
+    pub resets: u64,
+    /// Players currently in the match world.
+    pub players: usize,
+    /// Players placed in this match, online or not.
+    pub placed: usize,
+    /// Loaded entities other than players, including those from the snapshot.
+    pub entities: usize,
+    /// Changed chunks kept in memory after they unloaded. Each holds a decoded
+    /// chunk until the match resets or closes.
+    pub kept_chunks: usize,
+}
+
+/// Free and used slots of an arena instance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct MatchSlots {
+    /// Configured concurrent matches.
+    pub capacity: u16,
+    /// Matches that currently exist.
+    pub used: u16,
+}
+
+impl MatchSlots {
+    /// Slots that can still take a new match.
+    pub fn free(self) -> u16 {
+        self.capacity.saturating_sub(self.used)
+    }
+}
+
+/// A match operation failed. The other matches are unaffected.
+#[derive(Debug, thiserror::Error)]
+pub enum ArenaError {
+    /// The instance runs another profile.
+    #[error("this instance does not host matches")]
+    NotArena,
+    /// Every configured slot holds a match.
+    #[error("all match slots are in use")]
+    Full,
+    /// No match with this number exists.
+    #[error("unknown match")]
+    UnknownMatch,
+    /// Another reset of this match is still in progress.
+    #[error("match is resetting")]
+    Busy,
+    /// The snapshot is not a complete native map.
+    #[error("invalid match template: {0}")]
+    Template(&'static str),
+    /// The engine could not open, change or close the match world.
+    #[error("match world failed: {0}")]
+    World(String),
+    /// The base area did not load in time.
+    #[error("match did not become ready within {0:?}")]
+    NotReady(Duration),
+    /// The engine stopped or rejected the request.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+}
+
+impl From<CommandError> for ArenaError {
+    fn from(error: CommandError) -> Self {
+        Self::Engine(error.into())
+    }
+}
+
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Entry {
+    template: MatchTemplate,
+    world: Arc<World>,
+    root: PathBuf,
+    state: MatchState,
+    resets: u64,
+    generation: u32,
+    _lease: Option<File>,
+}
+
+pub(crate) struct Arena {
+    config: ArenaConfig,
+    root: PathBuf,
+    staging: Option<Uuid>,
+    next: Mutex<u32>,
+    matches: Mutex<BTreeMap<MatchId, Entry>>,
+    placements: Mutex<HashMap<Uuid, MatchId>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Arena {
+    /// Install match placement before the listener accepts players.
+    pub(crate) fn install(server: &Server, config: ArenaConfig, root: PathBuf) -> Arc<Self> {
+        let arena = Arc::new(Self {
+            config,
+            root,
+            staging: server.worlds.load().first().map(|world| world.uuid),
+            next: Mutex::new(0),
+            matches: Mutex::default(),
+            placements: Mutex::default(),
+        });
+        let weak: Weak<Self> = Arc::downgrade(&arena);
+        server.isolate_worlds(Box::new(move |player| {
+            let arena = weak.upgrade()?;
+            let Some(id) = lock(&arena.placements).get(&player).copied() else {
+                return arena.staging;
+            };
+            // A placed player waits for a reset instead of entering staging.
+            lock(&arena.matches)
+                .get(&id)
+                .filter(|entry| entry.state != MatchState::Resetting)
+                .map(|entry| entry.world.uuid)
+        }));
+        arena
+    }
+
+    pub(crate) fn world(&self, id: MatchId) -> Result<Arc<World>, ArenaError> {
+        lock(&self.matches)
+            .get(&id)
+            .map(|entry| Arc::clone(&entry.world))
+            .ok_or(ArenaError::UnknownMatch)
+    }
+
+    fn info(&self, id: MatchId, entry: &Entry) -> MatchInfo {
+        let placed = lock(&self.placements)
+            .values()
+            .filter(|placed| **placed == id)
+            .count();
+        MatchInfo {
+            id,
+            map: entry.template.map.clone(),
+            revision: entry.template.revision,
+            state: entry.state,
+            resets: entry.resets,
+            players: entry.world.players.load().len(),
+            placed,
+            entities: entry.world.entities.load().len(),
+            kept_chunks: entry.world.level.kept_chunk_count(),
+        }
+    }
+}
+
+/// Check the snapshot like a lobby source and hold a shared lock that
+/// excludes a writer for as long as a match uses it.
+fn lease(template: &MatchTemplate) -> Result<Option<File>, ArenaError> {
+    let map = &template.map;
+    if map.is_empty()
+        || map.len() > 64
+        || !map
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+    {
+        return Err(ArenaError::Template(
+            "map names use 1 to 64 lowercase letters, digits, '.', '_' or '-'",
+        ));
+    }
+    let Some(source) = &template.snapshot else {
+        return Ok(None);
+    };
+    let source = fs::canonicalize(source).map_err(EngineError::from)?;
+    #[cfg(unix)]
+    let lease = Some(crate::instance::lock_world(&source, true)?);
+    #[cfg(not(unix))]
+    let lease = None;
+    storage::validate_tree(&source, true).map_err(EngineError::from)?;
+    if !source.join("level.dat").is_file()
+        || source
+            .join(".atoll-base")
+            .try_exists()
+            .map_err(EngineError::from)?
+    {
+        return Err(ArenaError::Template(
+            "a match requires a complete native map snapshot",
+        ));
+    }
+    storage::check_format(&source)?;
+    Ok(lease)
+}
+
+fn spawn_area(world: &World, radius: u8) -> Vec<ChunkPos> {
+    let info = world.level_info.load();
+    let (cx, cz) = (info.spawn_x >> 4, info.spawn_z >> 4);
+    let radius = i32::from(radius);
+    let mut area = Vec::new();
+    for x in -radius..=radius {
+        for z in -radius..=radius {
+            area.push(ChunkPos::new(cx + x, cz + z));
+        }
+    }
+    area
+}
+
+/// Open a world for `template` and wait until its pinned area is loaded.
+async fn open(
+    server: &Arc<Server>,
+    root: PathBuf,
+    template: &MatchTemplate,
+    radius: u8,
+) -> Result<Arc<World>, ArenaError> {
+    let opener = Arc::clone(server);
+    let snapshot = template.snapshot.clone();
+    let world = tokio::task::spawn_blocking(move || opener.open_match_world(root, snapshot))
+        .await
+        .map_err(EngineError::from)?
+        .map_err(ArenaError::World)?;
+    let area = spawn_area(&world, radius);
+    {
+        let mut loading = lock(&world.level.chunk_loading);
+        for pos in &area {
+            loading.add_force_ticket(*pos);
+        }
+        loading.send_change();
+    }
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while !area.iter().all(|pos| world.level.is_chunk_loaded(pos)) {
+        if Instant::now() >= deadline {
+            discard(server, &world).await;
+            return Err(ArenaError::NotReady(READY_TIMEOUT));
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    Ok(world)
+}
+
+/// Keeps one chunk of a match loaded at full level until dropped.
+struct ChunkHold {
+    world: Arc<World>,
+    pos: ChunkPos,
+}
+
+impl ChunkHold {
+    /// Load the chunk if needed. Fails if it does not load in time.
+    async fn new(world: &Arc<World>, pos: ChunkPos) -> Result<Self, ArenaError> {
+        {
+            let mut loading = lock(&world.level.chunk_loading);
+            loading.add_force_ticket(pos);
+            loading.send_change();
+        }
+        let hold = Self {
+            world: Arc::clone(world),
+            pos,
+        };
+        let deadline = Instant::now() + READY_TIMEOUT;
+        while !world.level.is_chunk_loaded(&pos) {
+            if Instant::now() >= deadline {
+                return Err(ArenaError::NotReady(READY_TIMEOUT));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(hold)
+    }
+}
+
+impl Drop for ChunkHold {
+    fn drop(&mut self) {
+        let mut loading = lock(&self.world.level.chunk_loading);
+        loading.remove_force_ticket(self.pos);
+        loading.send_change();
+    }
+}
+
+/// Remove a world from the published list, disconnect its players and stop
+/// its storage. The world is never saved. Failures are logged, not retried.
+async fn discard(server: &Arc<Server>, world: &Arc<World>) {
+    let reason = TextComponent::text("The match was reset or closed.");
+    server.unpublish_match_world(world, &reason);
+    // Let disconnects detach their players before the references are released.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !world.players.load().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    if let Err(error) = server.close_match_world(world).await {
+        tracing::warn!(%error, "match world shutdown failed");
+    }
+}
+
+fn remove_root(root: &Path) {
+    // The root only ever holds empty storage folders.
+    if let Err(error) = fs::remove_dir_all(root)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not remove a match directory");
+    }
+}
+
+impl RunningEngine {
+    fn arena(&self) -> Result<&Arc<Arena>, ArenaError> {
+        self.arena.as_ref().ok_or(ArenaError::NotArena)
+    }
+
+    /// Configured and used match slots, or none for another profile.
+    pub fn match_slots(&self) -> Option<MatchSlots> {
+        let arena = self.arena.as_ref()?;
+        Some(MatchSlots {
+            capacity: arena.config.matches.get(),
+            used: u16::try_from(lock(&arena.matches).len()).unwrap_or(u16::MAX),
+        })
+    }
+
+    /// Every current match in creation order.
+    pub fn matches(&self) -> Result<Vec<MatchInfo>, ArenaError> {
+        let arena = self.arena()?;
+        let matches = lock(&arena.matches);
+        Ok(matches
+            .iter()
+            .map(|(id, entry)| arena.info(*id, entry))
+            .collect())
+    }
+
+    /// One match, if it exists.
+    pub fn match_info(&self, id: MatchId) -> Result<MatchInfo, ArenaError> {
+        let arena = self.arena()?;
+        let matches = lock(&arena.matches);
+        let entry = matches.get(&id).ok_or(ArenaError::UnknownMatch)?;
+        Ok(arena.info(id, entry))
+    }
+
+    /// Create a match from a published revision. Returns once the base area
+    /// around the snapshot's spawn is loaded and players can be placed.
+    pub async fn create_match(&self, template: MatchTemplate) -> Result<MatchInfo, ArenaError> {
+        let arena = Arc::clone(self.arena()?);
+        let lease = lease(&template)?;
+        let id = {
+            let matches = lock(&arena.matches);
+            if matches.len() >= usize::from(arena.config.matches.get()) {
+                return Err(ArenaError::Full);
+            }
+            let mut next = lock(&arena.next);
+            *next += 1;
+            MatchId(*next)
+        };
+        let root = arena.root.join(format!("{id}.0"));
+        let world = open(
+            &self.server,
+            root.clone(),
+            &template,
+            arena.config.pinned_radius,
+        )
+        .await;
+        let world = match world {
+            Ok(world) => world,
+            Err(error) => {
+                remove_root(&root);
+                return Err(error);
+            }
+        };
+        let entry = Entry {
+            template,
+            world: Arc::clone(&world),
+            root: root.clone(),
+            state: MatchState::Ready,
+            resets: 0,
+            generation: 0,
+            _lease: lease,
+        };
+        let info = {
+            let mut matches = lock(&arena.matches);
+            (matches.len() < usize::from(arena.config.matches.get())).then(|| {
+                let info = arena.info(id, &entry);
+                matches.insert(id, entry);
+                info
+            })
+        };
+        let Some(info) = info else {
+            discard(&self.server, &world).await;
+            remove_root(&root);
+            return Err(ArenaError::Full);
+        };
+        tracing::info!(match_id = id.0, "match ready");
+        Ok(info)
+    }
+
+    /// Mark a ready match as running. The host owns the round from here.
+    pub fn start_match(&self, id: MatchId) -> Result<MatchInfo, ArenaError> {
+        let arena = self.arena()?;
+        let mut matches = lock(&arena.matches);
+        let entry = matches.get_mut(&id).ok_or(ArenaError::UnknownMatch)?;
+        match entry.state {
+            MatchState::Resetting => return Err(ArenaError::Busy),
+            MatchState::Ready | MatchState::Running => entry.state = MatchState::Running,
+        }
+        Ok(arena.info(id, entry))
+    }
+
+    /// Return a match to its base state. Players in the old world are
+    /// disconnected and placed players can rejoin the fresh world. Returns the
+    /// match and the time from request to readiness.
+    pub async fn reset_match(&self, id: MatchId) -> Result<(MatchInfo, Duration), ArenaError> {
+        let started = Instant::now();
+        let arena = Arc::clone(self.arena()?);
+        let (template, root, previous_state) = {
+            let mut matches = lock(&arena.matches);
+            let entry = matches.get_mut(&id).ok_or(ArenaError::UnknownMatch)?;
+            if entry.state == MatchState::Resetting {
+                return Err(ArenaError::Busy);
+            }
+            let previous_state = entry.state;
+            entry.state = MatchState::Resetting;
+            entry.generation += 1;
+            (
+                entry.template.clone(),
+                arena.root.join(format!("{id}.{}", entry.generation)),
+                previous_state,
+            )
+        };
+        let fresh = open(
+            &self.server,
+            root.clone(),
+            &template,
+            arena.config.pinned_radius,
+        )
+        .await;
+        // Swap under the lock. Discard whichever world lost, outside it.
+        let (stale, stale_root, result) = {
+            let mut matches = lock(&arena.matches);
+            match (matches.get_mut(&id), fresh) {
+                (Some(entry), Ok(world)) => {
+                    let old = std::mem::replace(&mut entry.world, world);
+                    let old_root = std::mem::replace(&mut entry.root, root);
+                    entry.state = MatchState::Ready;
+                    entry.resets += 1;
+                    (Some(old), old_root, Ok(arena.info(id, entry)))
+                }
+                (Some(entry), Err(error)) => {
+                    // Keep playing on the current world.
+                    entry.state = previous_state;
+                    (None, root, Err(error))
+                }
+                // Closed while resetting. Nothing references the new world.
+                (None, fresh) => (fresh.ok(), root, Err(ArenaError::UnknownMatch)),
+            }
+        };
+        let elapsed = started.elapsed();
+        if let Some(world) = stale {
+            discard(&self.server, &world).await;
+        }
+        remove_root(&stale_root);
+        let info = result?;
+        tracing::info!(match_id = id.0, ms = elapsed.as_millis(), "match reset");
+        Ok((info, elapsed))
+    }
+
+    /// Discard a match and free its slot. Placed players are released.
+    pub async fn close_match(&self, id: MatchId) -> Result<(), ArenaError> {
+        let arena = Arc::clone(self.arena()?);
+        let entry = lock(&arena.matches)
+            .remove(&id)
+            .ok_or(ArenaError::UnknownMatch)?;
+        lock(&arena.placements).retain(|_, placed| *placed != id);
+        discard(&self.server, &entry.world).await;
+        remove_root(&entry.root);
+        tracing::info!(match_id = id.0, "match closed");
+        Ok(())
+    }
+
+    /// Place a player in a match for their next login on this instance. A
+    /// login without a placement enters staging. Replaces an earlier placement.
+    pub fn place_player(&self, player: Uuid, id: MatchId) -> Result<(), ArenaError> {
+        let arena = self.arena()?;
+        // Keep the match registered through the placement update so a
+        // concurrent close cannot leave a dangling placement.
+        let matches = lock(&arena.matches);
+        if !matches.contains_key(&id) {
+            return Err(ArenaError::UnknownMatch);
+        }
+        lock(&arena.placements).insert(player, id);
+        Ok(())
+    }
+
+    /// Forget a placement. Returns the match the player was placed in.
+    pub fn unplace_player(&self, player: Uuid) -> Result<Option<MatchId>, ArenaError> {
+        Ok(lock(&self.arena()?.placements).remove(&player))
+    }
+
+    /// Set a block in one match at a tick boundary, loading its chunk if
+    /// needed. The change outlives the chunk's unload. Returns the previous
+    /// state ID.
+    pub async fn set_match_block(
+        &self,
+        id: MatchId,
+        [x, y, z]: [i32; 3],
+        state: u16,
+    ) -> Result<u16, ArenaError> {
+        let world = self.arena()?.world(id)?;
+        let state = BlockStateId::new(state)
+            .ok_or_else(|| ArenaError::World("unknown block state".into()))?;
+        let pos = BlockPos::new(x, y, z);
+        let _hold = ChunkHold::new(&world, pos.chunk_position()).await?;
+        let receipt = self.commands().try_enqueue(move |_| {
+            world
+                .set_block_state(&pos, state, BlockFlags::NOTIFY_ALL)
+                .as_u16()
+        })?;
+        Ok(receipt.wait().await?.1)
+    }
+
+    /// The state ID at a position of one match, loading its chunk if needed.
+    pub async fn match_block(&self, id: MatchId, [x, y, z]: [i32; 3]) -> Result<u16, ArenaError> {
+        let world = self.arena()?.world(id)?;
+        let pos = BlockPos::new(x, y, z);
+        let _hold = ChunkHold::new(&world, pos.chunk_position()).await?;
+        world
+            .get_block_state_id_if_loaded(&pos)
+            .map(BlockStateId::as_u16)
+            .ok_or_else(|| ArenaError::World("chunk unloaded while held".into()))
+    }
+
+    /// Whether the chunk at these chunk coordinates is loaded in one match.
+    pub fn match_chunk_loaded(&self, id: MatchId, [x, z]: [i32; 2]) -> Result<bool, ArenaError> {
+        let world = self.arena()?.world(id)?;
+        Ok(world.level.is_chunk_loaded(&ChunkPos::new(x, z)))
+    }
+
+    /// Spawn a vanilla entity, such as `armor_stand`, in one match.
+    pub async fn spawn_match_entity(
+        &self,
+        id: MatchId,
+        entity: &str,
+        [x, y, z]: [f64; 3],
+    ) -> Result<Uuid, ArenaError> {
+        let world = self.arena()?.world(id)?;
+        let kind = EntityType::from_name(entity.trim_start_matches("minecraft:"))
+            .ok_or_else(|| ArenaError::World("unknown entity type".into()))?;
+        let uuid = Uuid::new_v4();
+        let receipt = self.commands().try_enqueue(move |_| {
+            let entity =
+                pumpkin_core::entity::r#type::from_type(kind, Vector3::new(x, y, z), &world, uuid);
+            world.spawn_entity(entity)
+        })?;
+        if receipt.wait().await?.1 {
+            Ok(uuid)
+        } else {
+            Err(ArenaError::World("entity was not spawned".into()))
+        }
+    }
+
+    /// Whether an entity with this UUID is in one match.
+    pub fn match_has_entity(&self, id: MatchId, entity: Uuid) -> Result<bool, ArenaError> {
+        let world = self.arena()?.world(id)?;
+        Ok(world
+            .entities
+            .load()
+            .iter()
+            .any(|existing| existing.get_entity().entity_uuid == entity))
+    }
+
+    /// Schedule a tick for the block at a position, loading its chunk if
+    /// needed. Needs block ticks.
+    pub async fn schedule_match_tick(
+        &self,
+        id: MatchId,
+        [x, y, z]: [i32; 3],
+        delay: u8,
+    ) -> Result<(), ArenaError> {
+        let world = self.arena()?.world(id)?;
+        let pos = BlockPos::new(x, y, z);
+        let _hold = ChunkHold::new(&world, pos.chunk_position()).await?;
+        let receipt = self.commands().try_enqueue(move |_| {
+            let block = Block::from_state_id(world.get_block_state_id(&pos));
+            world.schedule_block_tick(block, pos, delay, TickPriority::Normal);
+        })?;
+        receipt.wait().await?;
+        Ok(())
+    }
+
+    /// Whether a tick is pending for the block at a position of one match,
+    /// loading its chunk if needed.
+    pub async fn match_tick_scheduled(
+        &self,
+        id: MatchId,
+        [x, y, z]: [i32; 3],
+    ) -> Result<bool, ArenaError> {
+        let world = self.arena()?.world(id)?;
+        let pos = BlockPos::new(x, y, z);
+        let _hold = ChunkHold::new(&world, pos.chunk_position()).await?;
+        let block = Block::from_state_id(world.get_block_state_id(&pos));
+        Ok(world.level.is_block_tick_scheduled(&pos, block))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Distro, Engine};
+    use pumpkin_core::world::scoreboard::ScoreboardBuilder;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scoreboard_belongs_to_a_single_round() -> Result<(), ArenaError> {
+        let root = tempfile::tempdir().map_err(EngineError::from)?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let server = Engine::start(config).await?;
+        let template = MatchTemplate {
+            map: "duel".to_owned(),
+            revision: 1,
+            snapshot: None,
+        };
+        let a = server.create_match(template.clone()).await?.id;
+        let b = server.create_match(template).await?.id;
+        let arena = server.arena()?;
+        let board = |id| arena.world(id).map(|w| Arc::clone(&w.scoreboard));
+        *lock(board(a)?.as_ref()) = ScoreboardBuilder::new()
+            .objective("kills", TextComponent::text("Kills"))
+            .build();
+        assert!(lock(board(a)?.as_ref()).get_objective("kills").is_some());
+        assert!(lock(board(b)?.as_ref()).get_objective("kills").is_none());
+        server.reset_match(a).await?;
+        assert!(lock(board(a)?.as_ref()).get_objective("kills").is_none());
+        server.shutdown().await?;
+        Ok(())
+    }
+}

@@ -25,6 +25,11 @@ drain_grace_seconds = 0
 # border_diameter = 512
 # time = 6000
 
+# Arena only. Concurrent matches and the chunk radius kept loaded around each match spawn.
+# [server.arena]
+# matches = 4
+# pinned_radius = 2
+
 # For a proxy backend, use a separate port, keep the listener private, and
 # uncomment all three lines. The proxy owns authentication regardless of
 # online_mode. "localhost" trusts IPv4 loopback only.

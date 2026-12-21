@@ -59,6 +59,7 @@ impl Distro {
         EngineConfig {
             distro: Some(self),
             lobby: (self == Self::Lobby).then(crate::LobbyConfig::default),
+            arena: (self == Self::Arena).then(crate::ArenaConfig::default),
             world: if persistent {
                 WorldKind::Flat
             } else {
@@ -168,6 +169,18 @@ impl EngineConfig {
             return Err(EngineError::UnavailableCapabilities(
                 missing.into_iter().collect::<Vec<_>>().join(", "),
             ));
+        }
+        if let Some(arena) = &self.arena {
+            arena.validate()?;
+            // Match worlds are discarded on reset. Nothing in them may be saved.
+            if self.lobby.is_some()
+                || self.storage.mode != StorageMode::ReadOnly
+                || self.capabilities.chunk_saving
+            {
+                return Err(EngineError::InvalidConfig(
+                    "arena matches require read-only storage without chunk saving",
+                ));
+            }
         }
         self.validate_lobby()
     }

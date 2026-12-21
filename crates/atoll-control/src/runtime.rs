@@ -116,6 +116,45 @@ impl RuntimeOutcome {
     }
 }
 
+/// Most matches one arena report may list. Keeps the report within a link frame.
+pub const MAX_ARENA_MATCHES: u16 = 32;
+
+/// Match slots of an arena generation, for matchmaking and the instance list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArenaReport {
+    /// Matches this generation can host at once.
+    pub capacity: u16,
+    /// Current matches in creation order.
+    pub matches: Vec<MatchReport>,
+}
+
+impl ArenaReport {
+    /// Slots that can take another match.
+    pub fn free_slots(&self) -> u16 {
+        let used = u16::try_from(self.matches.len()).unwrap_or(u16::MAX);
+        self.capacity.saturating_sub(used)
+    }
+}
+
+/// One match of an arena generation. Contains no player identities.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatchReport {
+    /// Number, unique within the generation.
+    pub id: u32,
+    /// Published map of the match template.
+    pub map: String,
+    /// Immutable map revision.
+    pub revision: u64,
+    /// `ready`, `running` or `resetting`.
+    pub state: String,
+    /// Completed resets since the match was created.
+    pub resets: u64,
+    /// Players in the match.
+    pub players: u32,
+}
+
 /// One observation on an authenticated, generation-specific runtime link.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +180,9 @@ pub struct RuntimeReport {
     pub participants: Option<u32>,
     /// Present exactly in the stopped and failed phases.
     pub outcome: Option<RuntimeOutcome>,
+    /// Match slots, reported only by arena generations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arena: Option<ArenaReport>,
 }
 
 fn runtime_tag(name: &str) -> bool {
@@ -166,6 +208,22 @@ impl RuntimeReport {
                 "capabilities",
                 "Report up to 32 short subsystem names",
             ));
+        }
+        if let Some(arena) = &self.arena {
+            let mut ids = BTreeSet::new();
+            if !(1..=MAX_ARENA_MATCHES).contains(&arena.capacity)
+                || arena.matches.len() > usize::from(arena.capacity)
+                || arena.matches.iter().any(|m| {
+                    !ids.insert(m.id)
+                        || !runtime_tag(&m.map)
+                        || !matches!(m.state.as_str(), "ready" | "running" | "resetting")
+                })
+            {
+                return Err(invalid(
+                    "arena",
+                    "Report 1 to 32 slots and at most that many matches with unique numbers, map names and states",
+                ));
+            }
         }
         let valid_outcome = match &self.outcome {
             Some(outcome) => outcome.valid_for(self.phase, expected.writable),
@@ -211,6 +269,17 @@ impl RuntimeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn duel(id: u32) -> MatchReport {
+        MatchReport {
+            id,
+            map: "duel".into(),
+            revision: 3,
+            state: "running".into(),
+            resets: 1,
+            players: 0,
+        }
+    }
 
     #[test]
     fn readiness_requires_complete_ticks_and_the_published_inputs() {
@@ -264,9 +333,43 @@ mod tests {
                 outcome: Some(RuntimeOutcome::Discarded),
                 ..report.clone()
             },
+            RuntimeReport {
+                arena: Some(ArenaReport::default()),
+                ..report.clone()
+            },
+            RuntimeReport {
+                arena: Some(ArenaReport {
+                    capacity: 1,
+                    matches: vec![duel(1), duel(2)],
+                }),
+                ..report.clone()
+            },
+            RuntimeReport {
+                arena: Some(ArenaReport {
+                    capacity: 2,
+                    matches: vec![duel(1), duel(1)],
+                }),
+                ..report.clone()
+            },
+            RuntimeReport {
+                arena: Some(ArenaReport {
+                    capacity: 2,
+                    matches: vec![MatchReport {
+                        state: "Lost".into(),
+                        ..duel(1)
+                    }],
+                }),
+                ..report.clone()
+            },
         ] {
             assert!(invalid.validate(&expected).is_err());
         }
+        let arena = ArenaReport {
+            capacity: 4,
+            matches: vec![duel(1), duel(3)],
+        };
+        assert_eq!(arena.free_slots(), 2);
+        report.arena = Some(arena);
         for participants in [Some(0), None] {
             report.participants = participants;
             let bytes = serde_json::to_vec(&report).unwrap();

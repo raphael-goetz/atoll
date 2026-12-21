@@ -25,7 +25,7 @@ atoll-observe.workspace = true
 atoll-types.workspace = true
 blake3.workspace = true
 pumpkin-config.workspace = true
-pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "dimension"] }
+pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "dimension", "entity_type"] }
 # The workspace paths enable upstream defaults, including native plugins.
 pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
 pumpkin-util.workspace = true

@@ -121,6 +121,8 @@ pub struct EngineConfig {
     pub distro: Option<crate::Distro>,
     /// Static overworld policy for the lobby profile.
     pub lobby: Option<crate::LobbyConfig>,
+    /// Match slots for the arena profile. Isolates worlds and places each login.
+    pub arena: Option<crate::ArenaConfig>,
     /// Monotonic configuration revision within this instance.
     pub revision: NonZeroU64,
     /// Required version of the compiled vanilla data registries.
@@ -166,6 +168,7 @@ impl Default for EngineConfig {
         Self {
             distro: None,
             lobby: None,
+            arena: None,
             revision: NonZeroU64::MIN,
             registry_version: pumpkin_core::entity::player::DATA_VERSION,
             player_data: cfg!(feature = "world-write"),

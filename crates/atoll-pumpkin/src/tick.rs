@@ -3,7 +3,7 @@ mod runtime;
 use std::{
     num::NonZeroU16,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
@@ -21,12 +21,13 @@ use pumpkin_util::text::TextComponent;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::{EngineError, RunningEngine};
+use crate::{EngineError, MatchId, RunningEngine, arena::Arena};
 use runtime::{RuntimeSampler, TickWindow};
 
 /// Short-lived access to this instance at the start of a tick.
 pub struct TickContext<'a> {
     server: &'a Server,
+    arena: Option<&'a Arena>,
     /// One-based number of the tick about to run.
     pub tick: u64,
 }
@@ -37,11 +38,67 @@ impl TickContext<'_> {
         self.server.close_admission();
     }
 
-    /// Send a plain system message to current players.
+    /// Send a plain system message to every current player. This is an
+    /// instance notice: in an arena it reaches every match and the players
+    /// waiting outside one. A match host uses [`Self::broadcast_to_match`].
     pub fn broadcast(&self, message: impl Into<String>) {
         let text = TextComponent::text(message.into());
         self.server
             .for_each_player(|player| player.send_system_message(&text));
+    }
+
+    /// Send a plain system message to the players in one match only. Returns
+    /// how many received it: zero for an unknown match or another profile.
+    pub fn broadcast_to_match(&self, id: MatchId, message: impl Into<String>) -> usize {
+        let Some(world) = self.arena.and_then(|arena| arena.world(id).ok()) else {
+            return 0;
+        };
+        let text = TextComponent::text(message.into());
+        let players = world.players.load();
+        for player in players.iter() {
+            player.send_system_message(&text);
+        }
+        players.len()
+    }
+
+    /// Show a named bar to listed players in this match, including on rejoin.
+    /// Returns its packet UUID, or none if the match is absent, the name
+    /// already exists in this match or no recipients were supplied.
+    pub fn add_match_bossbar(
+        &self,
+        id: MatchId,
+        name: &str,
+        title: &str,
+        recipients: &[Uuid],
+    ) -> Option<Uuid> {
+        use pumpkin_core::world::bossbar::Bossbar;
+        let world = self.arena?.world(id).ok()?;
+        let mut bars = world
+            .bossbars
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if recipients.is_empty() || bars.has_bossbar(name) {
+            return None;
+        }
+        let bar = Bossbar::new(TextComponent::text(title.to_owned()));
+        let uuid = bar.uuid;
+        bars.create_bossbar(name.to_owned(), bar, Some(world.uuid));
+        bars.set_players(self.server, name.to_owned(), recipients.to_vec())
+            .ok()?;
+        Some(uuid)
+    }
+
+    /// Remove a named bar from one match. A reset also discards its bars.
+    pub fn remove_match_bossbar(&self, id: MatchId, name: &str) -> bool {
+        let Some(world) = self.arena.and_then(|arena| arena.world(id).ok()) else {
+            return false;
+        };
+        world
+            .bossbars
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove_bossbar(self.server, name.to_owned())
+            .is_ok()
     }
 
     /// Request a disconnect. Returns false if the player is already offline.
@@ -84,6 +141,7 @@ pub struct CommandQueue {
     sender: TickCommands,
     rejected: Counter,
     content_ns: Arc<AtomicU64>,
+    arena: Option<Weak<Arena>>,
 }
 
 impl CommandQueue {
@@ -97,9 +155,15 @@ impl CommandQueue {
         command: impl FnOnce(&TickContext<'_>) -> T + Send + 'static,
     ) -> Result<CommandReceipt<T>, CommandError> {
         let (send, receive) = oneshot::channel();
+        let arena = self.arena.clone();
         self.sender
             .try_enqueue(move |server, tick| {
-                let result = command(&TickContext { server, tick });
+                let arena = arena.as_ref().and_then(Weak::upgrade);
+                let result = command(&TickContext {
+                    server,
+                    arena: arena.as_deref(),
+                    tick,
+                });
                 let _ = send.send((tick, result));
             })
             .map_err(|error| match error {
@@ -266,6 +330,7 @@ impl Ticks {
                     sender,
                     rejected,
                     content_ns,
+                    arena: None,
                 },
                 latest,
                 sampler,
@@ -279,7 +344,9 @@ impl Ticks {
 impl RunningEngine {
     /// Get a producer for this instance's bounded queue.
     pub fn commands(&self) -> CommandQueue {
-        self.ticks.commands.clone()
+        let mut commands = self.ticks.commands.clone();
+        commands.arena = self.arena.as_ref().map(Arc::downgrade);
+        commands
     }
 
     /// Copy the most recent completed tick without retaining a lock.
