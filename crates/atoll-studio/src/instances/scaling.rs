@@ -164,7 +164,9 @@ impl Projection {
             }
             if let Some((first, rest)) = self.placement.split_first() {
                 div {
-                    h4 { class:"ui-data-heading", "First proposed start" }
+                    h4 { class:"ui-data-heading",
+                        if self.blocked.is_empty() { "First proposed start" } else { "First simulated start" }
+                    }
                     p { "{first}" }
                     {more(rest,"other node","other nodes")}
                 }
@@ -215,24 +217,36 @@ pub(super) fn review(impact: &Impact) -> Element {
     let mut reasons = Vec::new();
     let projection = serde_json::from_value::<Projection>(impact.changes.clone()).ok();
     if let Some(plan) = &projection {
-        items.push(("Affected instances".into(), plan.summary()));
-        items.push(("Target replicas".into(), format_number(plan.target)));
-        items.push((
-            "Current → proposed".into(),
-            format!(
-                "{} → {}",
+        let simulated = !plan.blocked.is_empty();
+        if simulated {
+            // The after totals include feasible placements up to the first
+            // rejected start. None of those actions can be applied.
+            items.push(("Requested replicas".into(), format_number(plan.target)));
+            items.push((
+                "Current replicas".into(),
                 format_number(plan.before.replicas),
-                format_quantity(plan.after.replicas as usize, "replica", "replicas")
-            ),
-        ));
-        for (unit, before) in &plan.before.capacity {
-            if let Some(after) = plan.after.capacity.get(unit)
-                && (*before != 0 || *after != 0)
-            {
-                items.push((
-                    format!("Capacity · {unit}"),
-                    format!("{} → {}", format_number(before), format_number(after)),
-                ));
+            ));
+            items.push(("Changes to apply".into(), "0".into()));
+        } else {
+            items.push(("Affected instances".into(), plan.summary()));
+            items.push(("Target replicas".into(), format_number(plan.target)));
+            items.push((
+                "Current → proposed".into(),
+                format!(
+                    "{} → {}",
+                    format_number(plan.before.replicas),
+                    format_quantity(plan.after.replicas as usize, "replica", "replicas")
+                ),
+            ));
+            for (unit, before) in &plan.before.capacity {
+                if let Some(after) = plan.after.capacity.get(unit)
+                    && (*before != 0 || *after != 0)
+                {
+                    items.push((
+                        format!("Capacity · {unit}"),
+                        format!("{} → {}", format_number(before), format_number(after)),
+                    ));
+                }
             }
         }
         if let Ok(forecast) = serde_json::from_value::<Forecast>(impact.changes["forecast"].clone())
@@ -255,10 +269,29 @@ pub(super) fn review(impact: &Impact) -> Element {
             },
         ));
     }
-    items.push((
-        "Estimated cost".into(),
-        impact.cost.clone().unwrap_or_else(|| "Unknown".into()),
-    ));
+    let cost = impact.cost.clone().unwrap_or_else(|| "Unknown".into());
+    let mut simulation = Vec::new();
+    if let Some(plan) = projection.as_ref().filter(|plan| !plan.blocked.is_empty()) {
+        simulation.push((
+            "Simulated replicas".into(),
+            format_number(plan.after.replicas),
+        ));
+        simulation.push(("Simulated actions".into(), plan.summary()));
+        for (unit, after) in &plan.after.capacity {
+            if *after != 0
+                || plan
+                    .before
+                    .capacity
+                    .get(unit)
+                    .is_some_and(|count| *count != 0)
+            {
+                simulation.push((format!("Simulated capacity · {unit}"), format_number(after)));
+            }
+        }
+        simulation.push(("Simulated cost".into(), cost));
+    } else {
+        items.push(("Estimated cost".into(), cost));
+    }
     // Control mirrors placement blockers in warnings. Render them once,
     // preserving any additional warnings, including on non-scaling plans.
     let warnings = impact.warnings.iter().filter(|warning| {
@@ -270,6 +303,12 @@ pub(super) fn review(impact: &Impact) -> Element {
         KeyValue { items }
         for reason in reasons { p { class: "ui-caption", "{reason}" } }
         if let Some(plan) = &projection { {plan.diagnostics()} }
+        if !simulation.is_empty() {
+            details {class:"ui-disclosure",
+                summary { "Partial simulation only" }
+                KeyValue {items:simulation}
+            }
+        }
         for warning in warnings {
             Alert { title: "Blocked or deferred", tone: AlertTone::Warning, body: warning.clone() }
         }

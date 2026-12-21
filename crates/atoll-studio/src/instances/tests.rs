@@ -182,8 +182,8 @@ fn proposal() -> Proposal {
 }
 
 #[component]
-fn ReviewFixture(review: Review, connected: bool) -> Element {
-    rsx! { ReviewPanel { proposal: proposal(), review, connected, on_confirm: |_| {}, on_dismiss: |_| {} } }
+fn ReviewFixture(review: Review, connected: bool, request: Option<Proposal>) -> Element {
+    rsx! { ReviewPanel { proposal: request.unwrap_or_else(proposal), review, connected, on_confirm: |_| {}, on_dismiss: |_| {} } }
 }
 
 #[test]
@@ -579,14 +579,12 @@ fn scales() -> Value {
 }
 
 #[test]
-fn scaling_review_shows_the_frozen_diff_and_blocks_infeasible_changes() {
+fn feasible_scaling_review_shows_the_frozen_diff() {
     let mut reviewed = plan();
     let data = scales();
     reviewed.impact.changes = data["plan"].clone();
     reviewed.impact.changes["forecast"] = data["forecast"].clone();
     assert!(!super::scaling::blocked(&reviewed.impact));
-    reviewed.impact.changes["blocked"] = json!(["Node budget exhausted"]);
-    assert!(super::scaling::blocked(&reviewed.impact));
     let html =
         render(rsx! { ReviewFixture{ review:Review::Ready(Same(reviewed)), connected:true } });
     for cue in [
@@ -594,11 +592,54 @@ fn scaling_review_shows_the_frozen_diff_and_blocks_infeasible_changes() {
         "40 → 60",
         "generation 7",
         "Scheduled minimum active",
-        "disabled",
+        "Current → proposed",
     ] {
         assert!(html.contains(cue), "{cue}");
     }
     assert!(!html.contains("Capacity · matches"));
+}
+
+#[test]
+fn blocked_five_replica_request_never_presents_one_feasible_start_as_applicable() {
+    let mut reviewed = plan();
+    reviewed.impact.changes = json!({
+        "target":5, "before":{"replicas":0,"capacity":{"players":0}},
+        "after":{"replicas":1,"capacity":{"players":20}},
+        "actions":[{"action":"start","id":InstanceId::generate(),"generation":7}],
+        "blocked":["Network CPU budget exceeded during startup"],
+        "placement":["Host selected to consolidate with 2 cached pins"]
+    });
+    let mut proposal = proposal();
+    proposal.title = "Scale Lobbies to 5".into();
+    proposal.input = json!({"replicas":5});
+    assert!(super::scaling::blocked(&reviewed.impact));
+    let html = render(rsx! {
+        ReviewFixture {request:proposal, review:Review::Ready(Same(reviewed)),connected:true}
+    });
+    for cue in [
+        "Scale Lobbies to 5",
+        "Requested replicas</dt><dd>5",
+        "Current replicas</dt><dd>0",
+        "Changes to apply</dt><dd>0",
+        "No changes will apply",
+        "disabled",
+        "Partial simulation only",
+        "Simulated replicas</dt><dd>1",
+        "Simulated capacity · players</dt><dd>20",
+        "First simulated start",
+        "generation 7",
+    ] {
+        assert!(html.contains(cue), "{cue}");
+    }
+    for cue in [
+        "Current → proposed",
+        "0 → 1 replica",
+        "0 → 20",
+        "First proposed start",
+        "Affected instances",
+    ] {
+        assert!(!html.contains(cue), "{cue}");
+    }
 }
 
 #[test]
