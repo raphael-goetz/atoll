@@ -72,8 +72,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 41 | Blockbench import | `.bbmodel` to model IR with hierarchy, cubes, UVs, textures and animations; a reference model corpus imports; unsupported features are reported | 31 | ✅ |
 | 42 | Model baking | Bones become item models and atlases in the pack | 33, 41 | ✅ |
-| 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | 🔄 |
-| 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | 🔄 |
+| 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | ✅ |
+| 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | ✅ |
 | 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ⬜ |
 | 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 | ⬜ |
 | 47 | Sounds | Custom sound events, spatial and music regions, per-player playback | 33 | ⬜ |
@@ -149,7 +149,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 92 | Game SDK and stdlib | Permissive guest SDK with macros and a standard library: lifecycle, teams, kits, objectives, cooldowns, stats | 91 | ⬜ |
 | 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ⬜ |
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
-| 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | 🔄 |
+| 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
 | 96 | Studio copilot | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades, optional container and Kubernetes/Agones drivers | 60 | ⬜ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ⬜ |

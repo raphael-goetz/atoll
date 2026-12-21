@@ -1,0 +1,103 @@
+# Actor runtime
+
+Steps 43B and 44B run released rigs on a live instance. The pure planner and
+animation graph from part A ([rig runtime](../development/rig-runtime.md),
+[animation runtime](../development/animation-runtime.md)) decide what each
+viewer needs. The [engine adapter](../../crates/atoll-pumpkin/src/actors.rs)
+only collects viewers, steps every actor once per tick and encodes the plan.
+The boundaries follow [CT-043, CT-044 and CT-048](../requirements/content.md)
+and the entity visuals rule in [ADR 0002](../adr/0002-pumpkin-integration.md).
+
+## Displays
+
+An actor is server state, never an engine entity. Each visible bone is one
+client-side item display whose stack carries the bone's `minecraft:item_model`
+from the pack manifest. IDs come from the engine's entity counter
+(`Entity::reserve_ids`), so they never collide with world entities, and every
+viewer sees the same IDs. Nothing is saved with the world and Pumpkin's tracker
+never sees the displays, so a private audience cannot leak through broadcasts.
+No vendor patch is needed.
+
+- **Pairing** requires a loaded Java session in the play state that holds the
+  actor's chunk, matches the audience and stands within `range`. A released
+  actor also requires a usable base pack for its release on that connection.
+  An active release with a declined optional base does not qualify. The first
+  packets are the spawn and complete metadata with a zero interpolation window.
+- **Updates** follow the planner's per-viewer cadence. The planner sends
+  only changed transforms. Updates resend the start delta and set the duration
+  to the cadence, so the client interpolates between targets. Jumps snap.
+- **Unpairing** on loss of range, audience or readiness removes all of
+  the actor's displays for that viewer. Removal clears every pairing. A
+  departed or reconfiguring connection is skipped and starts over on return.
+- **Batching** encodes each change once and shares it across the batch's
+  viewers. The queue sends removals first, then spawns and updates. It splits
+  at 4,096 packets per bundle and omits delimiters for a single packet.
+
+## Animation
+
+Each actor owns a clock over the shared `Machine` and `Player`, the code Studio
+previews use. Spawning prepares the graph and validates all annotations
+before the first tick. Its override layer has a synthetic bind-pose state,
+one state per clip and a trigger per clip. `play` and `stop` are
+any-state transitions with the spawn's blend time, and they interrupt each
+other. Clip loop modes, easing and markers come from the spawn request.
+Only the last destination requested before each tick boundary takes effect.
+
+While no viewer qualifies the clock still advances and fires markers,
+but skips pose sampling. Markers reach subscribers after the tick's packets
+are queued, outside the runtime lock, in actor order and then travel order.
+Every crossing is delivered once. Payloads stay inert references. Subscribers
+such as custom mobs (step 46) and the game host (step 91) authorize and play
+sounds, particles or scripts themselves.
+
+## Counters
+
+The tick registry exports gauges for live actors (`atoll_actors`), visible
+bones (`atoll_actor_bones`) and paired displays (`atoll_actor_displays`), and
+counters for spawned actors, display spawns, updates, removals, packets,
+bundles and events (`atoll_actor_*_total`). `Actors::stats` returns the same
+values to tests and tools. The [bot test](../../crates/atoll-testkit/tests/actors.rs)
+asserts the behaviour through these counters and the decoded packets, without
+timing checks. A [proxy test](../../crates/atoll-testkit/tests/proxy/packs.rs)
+checks two sessions on the same release with different base pack outcomes.
+
+## Testing a released actor
+
+The [registry](../../crates/atoll-ops/src/actors.rs) exposes four writes under
+the `instance.console` grant. Each takes the `network_id`, `group_id`,
+`instance_id` and `generation` of a supervised server plus a caller-selected
+`actor` number (an unsigned 32-bit integer local to that generation).
+
+| Operation | Additional input | Effect on delivery |
+| --- | --- | --- |
+| `actor.spawn` | `release`, `rig` content ID, `position` as [X, Y, Z] in blocks | Place the rig at rest under an unused number |
+| `actor.play` | `clip` as an exact imported name | Fade to that clip |
+| `actor.stop` | None | Return to the bind pose |
+| `actor.remove` | None | Despawn the displays and free the number |
+
+Dry-run and plan leave the queue untouched. Apply rechecks the approved change
+and commits it, the audit entry and receipt together. Spawn pins the private
+registry digest from the published Java pack in the operator's scope. All four
+share the [console queue](../../crates/atoll-control/src/access.rs) with other
+operator commands. Its limits are five lines per ten seconds per instance,
+256 bytes per encoded line and a delivery lifetime of 60 seconds. A receipt
+confirms queueing. Check the instance log for runtime rejection, such as a
+duplicate number, missing clip or incompatible release.
+
+The [server](../../crates/atoll-server/src/actors.rs) consumes the reserved
+`atoll:actor` lines before the game command dispatcher. It checks the assigned
+release and the digest of the private `registry` artifact in the verified
+Kraken view. That registry supplies both the baked graph and the active rig's
+model reference. The server verifies the model artifact at its namespaced
+path against the reference before importing the clips. Grant the server
+both artifacts when [provisioning its cache](../../crates/atoll-server/README.md).
+The proxy must offer the matching base pack for clients to see these actors.
+
+## Limits
+
+- Actors live in the instance's default world and do not move after spawning.
+- Party audiences are rejected until the engine has party membership.
+- Actors use the engine's client-loaded and chunk readiness checks. A viewer
+  that loses readiness for a tick receives a fresh pose on return.
+- A process restart discards every actor. A command addressed to an older
+  generation cannot affect an actor in the replacement process.
