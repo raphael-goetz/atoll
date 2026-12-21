@@ -354,7 +354,13 @@ pub(crate) fn evaluate(
         quarantine,
         unfinished_save,
     } = assess(tx, s, id, now)?;
-    let paused = s.desired.group(id)?.canary.is_some();
+    let rollout = s
+        .desired
+        .group(id)?
+        .rollout
+        .as_ref()
+        .is_some_and(crate::Rollout::pauses_scaling);
+    let paused = s.desired.group(id)?.canary.is_some() || rollout;
     if paused {
         // Keep the read-only scaling view useful during a deployment.
         // Changes are fenced separately in plan_group and run_once.
@@ -385,8 +391,11 @@ pub(crate) fn evaluate(
         },
     )?;
     if paused {
-        plan.blocked
-            .push("Scaling paused during a lobby canary. Inspect group.get".into());
+        plan.blocked.push(if rollout {
+            "Scaling paused during a rollout. Inspect group.get".into()
+        } else {
+            "Scaling paused during a lobby canary. Inspect group.get".into()
+        });
         return Ok((f, plan));
     }
     if guarded && plan.after.replicas > plan.target {

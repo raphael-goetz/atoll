@@ -9,6 +9,12 @@ mod style;
 #[path = "../../crates/atoll/src/assets.rs"]
 mod host_assets;
 
+// Every scroll container in the shipped stylesheet must contain its
+// absolutely positioned descendants, or they stretch the document.
+#[cfg(test)]
+#[path = "../../crates/atoll-ui/src/css_audit.rs"]
+mod css_audit;
+
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -435,6 +441,7 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
         assert_eq!(count, 4);
         assert_eq!(fonts.len(), 4);
         assert!(!stylesheet.contains("url(\"fonts/"));
+        assert_eq!(css_audit::violations(&stylesheet), Vec::<String>::new());
         assert_eq!(stylesheet.matches("SIL OPEN FONT LICENSE").count(), 4);
         for name in fonts {
             assert!(stylesheet.contains(&format!("url(\"/{name}\")")));

@@ -15,7 +15,7 @@ pub(super) const STUDIO_CSS: &str = r#"
 .studio-fullscreen-result { display:none }
 :fullscreen .studio-fullscreen-result { display:block }
 .studio-catalog > .ui-pane:not(:fullscreen) { display:none }
-.studio-operation-list { max-block-size:50dvh; overflow:auto; padding:var(--space-1); margin:calc(-1 * var(--space-1)) }
+.studio-operation-list { max-block-size:50dvh; overflow:auto; position:relative; padding:var(--space-1); margin:calc(-1 * var(--space-1)) }
 .studio-catalog :fullscreen .studio-operation-list { max-block-size:none }
 @container studio-console (width >= 68rem) {
   .studio-console-layout:has(.studio-catalog) { grid-template-columns:18rem minmax(0,1fr) }
@@ -26,7 +26,7 @@ pub(super) const STUDIO_CSS: &str = r#"
 .studio-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--ui-gap) }
 .studio-waiting { display:grid; justify-items:center; text-align:center; gap:var(--space-3); padding-block:var(--space-8) }
 .studio-topics { margin:0; padding-inline-start:var(--space-5) }
-.studio-events { max-block-size:32rem; overflow:auto; padding:var(--space-1) }
+.studio-events { max-block-size:32rem; overflow:auto; position:relative; padding:var(--space-1) }
 @media (width < 768px) {
   .studio-freshness > div { margin-inline-start:0 }
 }
@@ -73,7 +73,7 @@ pub(super) const STUDIO_CSS: &str = r#"
 .map-camera-settings .ui-row { align-items:end }
 .map-camera-settings ul,.map-entries { padding:0; list-style:none; margin:0 }
 .map-entries > li { gap:var(--space-2) }
-.map-inspector { max-block-size:80dvh; overflow:auto; scrollbar-gutter:stable }
+.map-inspector { max-block-size:80dvh; overflow:auto; position:relative; scrollbar-gutter:stable }
 :fullscreen > .map-inspector { max-block-size:none; overflow:visible }
 .map-placeholder { display:grid; place-items:center; min-block-size:20rem; padding:var(--space-4) }
 @container map-page (width < 46rem) {
@@ -95,7 +95,7 @@ pub(super) const STUDIO_CSS: &str = r#"
 .kr-stack { gap:var(--space-3) }
 .k-split { grid-template-columns:minmax(0,2fr) minmax(0,1fr) }
 .k-library { grid-template-columns:minmax(0,1fr) minmax(0,2fr) }
-.k-tree { max-block-size:48dvh; overflow:auto; margin-block-end:var(--space-3) }
+.k-tree { max-block-size:48dvh; overflow:auto; position:relative; margin-block-end:var(--space-3) }
 .k-tree .ui-tree [role=treeitem] { grid-template-columns:auto minmax(0,1fr); row-gap:var(--space-half) }
 .k-tree .ui-tree .ui-caption { grid-column:2 }
 .k-explorer-heading { grid-template-columns:auto minmax(0,1fr); align-items:center }

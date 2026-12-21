@@ -53,6 +53,10 @@ pub struct Limits {
     pub concurrent: usize,
     /// Maximum descriptors or top-level list items per response.
     pub page_size: usize,
+    /// Serialized byte budget for a discovery page, or for a top-level read
+    /// list with its continuation. A page ends before the next item would
+    /// exceed it but always holds at least one item.
+    pub page_bytes: usize,
     /// Maximum outstanding deliveries per subscriber.
     pub event_window: usize,
     /// Deadline to free space once the acknowledgement window fills.
@@ -66,6 +70,7 @@ impl Default for Limits {
             requests_per_minute: 240,
             concurrent: 16,
             page_size: 100,
+            page_bytes: 512 * 1024,
             event_window: 32,
             ack_timeout: Duration::from_secs(5),
         }
@@ -207,14 +212,24 @@ async fn list(
             "",
             &Value::Null,
             query.cursor.as_ref(),
-            api.limits.page_size,
+            &api.limits,
         )?;
-        let (next_cursor, _) = pages.slice(&mut items)?;
+        let (next_cursor, _) = pages.slice(&mut items, discovery_envelope()?)?;
         Ok(Json(Page { items, next_cursor }).into_response())
     })
     .await
     .unwrap_or_else(|_| Err(internal()))
     .map_err(|e| Failure::new(trace, e))
+}
+
+/// Serialized bytes of a discovery page outside its list and continuation.
+fn discovery_envelope() -> Result<usize, ApiError> {
+    let empty = serde_json::to_vec(&Page::<()> {
+        items: Vec::new(),
+        next_cursor: None,
+    })
+    .map_err(|_| internal())?;
+    Ok(empty.len().saturating_sub("[]".len() + "null".len()))
 }
 
 async fn openapi(
@@ -336,7 +351,7 @@ async fn invoke(
                     name,
                     input,
                     request.cursor.as_ref(),
-                    api.limits.page_size,
+                    &api.limits,
                 )?;
                 query.prepare(descriptor, input)?;
                 pages = Some(query);

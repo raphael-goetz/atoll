@@ -1,5 +1,6 @@
 //! Atoll's dedicated Java Edition server process.
 
+mod actors;
 mod console;
 mod content;
 pub mod packs;

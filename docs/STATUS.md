@@ -83,7 +83,12 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 - **Moderation:** step 82 (sanctions enforced network-wide at login, transfer and live; a live ban
   disconnects in 36 ms at p99 on two proxies; `atoll up` enforces out of the box).
 - **Demo:** step 20 (the M2 demo).
-- **First parts** of steps 35, 37, 39, 43, 44, 55, 83 and 90.
+- **Actors:** steps 43 and 44 (a released rig as one item display entity per bone with per-viewer
+  tracking; animation with blending, state machines and keyframe events; spawn, play, stop and
+  remove operations).
+- **AI workflow:** step 95 (MCP v1: the tool catalog, resources and prompts with plan and apply,
+  approval tokens and audit; checked with Claude Code and Codex as real clients).
+- **First parts** of steps 35, 37, 39, 55, 83 and 90.
 - **UI v2:** the component library redesigned in the pixel studio style (dark-first, square corners,
   Jersey 10 and Tiny5 pixel faces, saturated tags, the pressable game button) across fourteen
   families: foundation, controls, advanced forms, display and feedback, tables and charts, network
@@ -94,12 +99,11 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Work in progress
 
-- **Rolling deployments (60)**. Operators can [stage, promote or cancel one
-  read-only lobby candidate](../crates/atoll-control/README.md#replace-one-idle-lobby).
-  The previous version stays available while the candidate is isolated.
-  Promotion requires fresh health reports, empty lobbies and no outstanding
-  reservations. Moving active players and upgrading multiple replicas,
-  separate hosts or writable worlds remain open.
+- **Rolling deployments (60)**. [Group rollouts](architecture/rollouts.md)
+  support canaries and bounded batches across hosts. Proxies move lobby
+  sessions using seat reservations. Active matches finish before shutdown.
+  Health failures trigger rollback. Writable worlds restart in place after a
+  checkpoint and confirmed exit. Protected steps require staff review.
 
 ## Open roadmap work by area
 
@@ -107,12 +111,12 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 |---|---|
 | Network manager | 60 rolling deploys |
 | Server distros | 28 dev, 30 benchmarks |
-| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
 | Moderation and support | 83 part B (proxy and server chat dispatch, signed chat, switching), 84 reports and cases, 85 appeals, 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
 | Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
-| AI workflow | 95 final milestone (full tool catalog and end-to-end model workflows), 96 Studio copilot |
+| AI workflow | 96 Studio copilot |
 | Release | 97 operations hardening, 98 packaging and docs, 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups

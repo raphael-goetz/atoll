@@ -360,6 +360,7 @@ impl Change for Heartbeat {
         }
         self.validate(tx, &state)?;
         let halted = crate::deploy::check_heartbeat(&mut state, self)?;
+        let rolled_back = crate::rollout::check_heartbeat(&mut state, self)?;
         let mut impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),
@@ -367,6 +368,9 @@ impl Change for Heartbeat {
         };
         if !halted.is_empty() {
             impact.changes["canary_halted"] = json!(halted);
+        }
+        if !rolled_back.is_empty() {
+            impact.changes["rollout_rolled_back"] = json!(rolled_back);
         }
         let mut prepared = state.prepare(now, impact);
         // Reject out-of-order concurrent submissions without depending on
@@ -502,6 +506,7 @@ mod tests {
         Instance {
             group_kind: Some(crate::GroupKind::Lobby),
             canary: false,
+            retiring: false,
             spectator_limit: None,
             live_at: None,
             runtime: None,
@@ -716,6 +721,7 @@ mod tests {
                 counter: None,
                 placement: None,
                 canary: None,
+                rollout: None,
                 manual: None,
             },
         );

@@ -252,6 +252,7 @@ impl Proxy {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 proxy.waiters.refresh(&proxy).await;
+                proxy.switches.evacuate(&proxy.directory.snapshot());
                 if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
                     tracing::debug!(?reason, "Seat authority refresh or recovery deferred");
                 }
