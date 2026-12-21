@@ -2,6 +2,7 @@
 
 mod console;
 mod content;
+pub mod games;
 pub mod packs;
 mod runtime;
 

@@ -126,6 +126,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 sha1 = { version = "0.11.0", default-features = false }
 similar = { version = "2.7", default-features = false, features = ["text"] }
 wasmtime = { version = "51.0.2", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false }
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgl", "webgpu", "wgsl"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

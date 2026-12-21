@@ -19,6 +19,7 @@ dev = ["atoll-pumpkin/full"]
 anyhow.workspace = true
 atoll-content.workspace = true
 atoll-control.workspace = true
+atoll-game-host = { path = "../atoll-game-host" }
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-node.workspace = true
 atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false }
@@ -34,6 +35,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+atoll-game-host = { path = "../atoll-game-host", features = ["testing"] }
+md5.workspace = true
 xxhash-rust.workspace = true
 zrip.workspace = true
 atoll-api.workspace = true
