@@ -1,0 +1,97 @@
+//! Loadouts, statistics and round results: what a match hands to durable storage.
+//!
+//! Guests never write progress themselves. The `kits`, `stats` and `results`
+//! capabilities only record validated values in the match. When a round ends
+//! the host seals one immutable [`RoundRecord`] (result and statistics
+//! together) and hands it to the host's [`ProgressSink`]. A record the sink
+//! refuses stays in the match's outbox, in order, until a later attempt
+//! succeeds.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::RoundOutcome;
+
+/// One filled inventory slot of an equipped kit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KitSlot {
+    /// Inventory slot: 0 to 8 hotbar, 9 to 35 main, 36 to 39 armor, 40 offhand.
+    pub slot: u8,
+    /// Namespaced item ID.
+    pub item: String,
+    /// Stack size from 1 to 99.
+    pub count: u8,
+}
+
+/// The kit a player of the match currently has equipped.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Loadout {
+    /// Kit identifier from the game definition.
+    pub kit: String,
+    /// Filled slots in slot order.
+    pub slots: Vec<KitSlot>,
+}
+
+/// A player's final place in a round.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    /// Engine identity of the player.
+    pub player: Uuid,
+    /// 1 is first. Equal ranks are ties.
+    pub rank: u32,
+    /// Final score.
+    pub score: i32,
+}
+
+/// The result a game committed for a round.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoundResult {
+    /// Winning team or player label, none for a draw or no contest.
+    pub winner: Option<String>,
+    /// Places by player.
+    pub placements: Vec<Placement>,
+    /// Short human-readable summary.
+    pub summary: String,
+}
+
+/// One sealed round: written once, never changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoundRecord {
+    /// Host-local match number.
+    pub match_id: u32,
+    /// Game identifier.
+    pub game: String,
+    /// Build label.
+    pub version: String,
+    /// Component digest of the build that played the round.
+    pub digest: String,
+    /// Round number within the match.
+    pub round: u32,
+    /// How the round ended.
+    pub outcome: RoundOutcome,
+    /// The committed result, none if the game committed none (for example on abort).
+    pub result: Option<RoundResult>,
+    /// Statistic changes during the round, by player and statistic.
+    pub stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
+}
+
+impl RoundRecord {
+    /// Idempotency key for storage: retries of the same record use the same key.
+    pub fn key(&self) -> String {
+        format!(
+            "{}/{}/{}/{}",
+            self.game, self.digest, self.match_id, self.round
+        )
+    }
+}
+
+/// Durable storage for sealed rounds, for example the server's store.
+///
+/// `commit` must be idempotent per [`RoundRecord::key`]: after a crash or an
+/// error the host offers the same record again.
+pub trait ProgressSink: Send + Sync {
+    /// Store a record. An error keeps the record in the match outbox.
+    fn commit(&self, record: &RoundRecord) -> Result<(), String>;
+}

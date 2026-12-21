@@ -1,7 +1,7 @@
 //! One match: one store, one instance, its roster, timers, scores and budget.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -12,7 +12,8 @@ use uuid::Uuid;
 use wasmtime::{Store, Trap};
 
 use crate::{
-    Budget, Builds, Effect, EndReason, GameBuild, MatchError, Refusal, ReloadPolicy, RoundOutcome,
+    Budget, Builds, Effect, EndReason, GameBuild, Loadout, MatchError, ProgressSink, Refusal,
+    ReloadPolicy, RoundOutcome, RoundRecord,
     bindings::{
         Game,
         atoll::game::types::{GameEvent, MatchInfo, Player, Setting, Signal, TimerFired},
@@ -46,7 +47,13 @@ pub struct GameMatch {
     reloads: u32,
     /// Build assigned to this match, applied at its next safe point.
     pending: Option<Arc<GameBuild>>,
+    progress: Option<Arc<dyn ProgressSink>>,
+    /// Sealed rounds not yet accepted by the sink, oldest first.
+    outbox: VecDeque<RoundRecord>,
 }
+
+/// Sealed rounds a match keeps while its sink refuses them.
+const OUTBOX: usize = 64;
 
 fn info(id: u32, seed: u64, build: &GameBuild) -> MatchInfo {
     MatchInfo {
@@ -138,6 +145,7 @@ impl GameMatch {
         build: Arc<GameBuild>,
         builds: Arc<Builds>,
         budget: Budget,
+        progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<Self, MatchError> {
         let clock = Arc::new(AtomicU64::new(0));
         let mut store = new_store(&build, budget, seed, &clock);
@@ -156,6 +164,8 @@ impl GameMatch {
             round: 0,
             reloads: 0,
             pending: None,
+            progress,
+            outbox: VecDeque::new(),
         })
     }
 
@@ -227,6 +237,68 @@ impl GameMatch {
         &self.data().scores
     }
 
+    /// The kit a player of the match has equipped.
+    pub fn loadout(&self, player: Uuid) -> Option<&Loadout> {
+        self.data().loadouts.get(&player)
+    }
+
+    /// Statistic totals of the match by player and statistic.
+    pub fn stats(&self) -> &BTreeMap<(Uuid, String), i64> {
+        &self.data().stats
+    }
+
+    /// Sealed rounds the progress sink has not accepted yet, oldest first.
+    /// Without a sink every sealed round stays here until taken.
+    pub fn unsettled(&self) -> impl Iterator<Item = &RoundRecord> {
+        self.outbox.iter()
+    }
+
+    /// Take the sealed rounds the progress sink has not accepted.
+    pub fn take_unsettled(&mut self) -> Vec<RoundRecord> {
+        self.outbox.drain(..).collect()
+    }
+
+    /// Offer the outbox to the progress sink again, in order. Returns how
+    /// many records are still unsettled.
+    pub fn retry_settlement(&mut self) -> usize {
+        let Some(sink) = &self.progress else {
+            return self.outbox.len();
+        };
+        while let Some(record) = self.outbox.front() {
+            if let Err(error) = sink.commit(record) {
+                tracing::warn!(match_id = self.id, key = %record.key(), %error, "round record not stored yet");
+                break;
+            }
+            self.outbox.pop_front();
+        }
+        self.outbox.len()
+    }
+
+    /// Seal the round that just ended: its result and statistic changes.
+    fn seal_round(&mut self, outcome: RoundOutcome) {
+        let (result, stats) = {
+            let data = self.data_mut();
+            (data.result.take(), std::mem::take(&mut data.round_stats))
+        };
+        let record = RoundRecord {
+            match_id: self.id,
+            game: self.build.manifest.game.clone(),
+            version: self.build.manifest.version.clone(),
+            digest: self.build.digest(),
+            round: self.round,
+            outcome,
+            result,
+            stats,
+        };
+        if self.outbox.len() >= OUTBOX
+            && let Some(dropped) = self.outbox.pop_front()
+        {
+            tracing::error!(match_id = self.id, key = %dropped.key(), "round record outbox full, oldest dropped");
+        }
+        self.outbox.push_back(record);
+        self.retry_settlement();
+    }
+
     /// Pending timers.
     pub fn pending_timers(&self) -> usize {
         self.data().timers.len()
@@ -270,9 +342,14 @@ impl GameMatch {
         }
         tracing::warn!(match_id = self.id, %reason, "game match ended");
         self.instance = None;
+        if self.data().round_active {
+            self.data_mut().round_active = false;
+            self.seal_round(RoundOutcome::Aborted);
+        }
         let data = self.data_mut();
         data.roster.clear();
         data.timers.clear();
+        data.loadouts.clear();
         data.round_active = false;
         data.finish = None;
         self.status = MatchStatus::Ended(reason);
@@ -319,7 +396,9 @@ impl GameMatch {
         let Some(handle) = self.data().handle(uuid) else {
             return;
         };
-        self.data_mut().roster.remove(&handle);
+        let data = self.data_mut();
+        data.roster.remove(&handle);
+        data.loadouts.remove(&uuid);
         self.deliver("player-left", |game, store| {
             game.atoll_game_callbacks().call_player_left(store, handle)
         });
@@ -397,10 +476,12 @@ impl GameMatch {
             data.finish = None;
         }
         let round = self.round;
-        if self.deliver("round-ended", |game, store| {
+        let delivered = self.deliver("round-ended", |game, store| {
             game.atoll_game_callbacks()
                 .call_round_ended(store, round, outcome.into())
-        }) {
+        });
+        self.seal_round(outcome);
+        if delivered {
             self.safe_point();
         }
     }
@@ -496,6 +577,7 @@ impl GameMatch {
                     RoundOutcome::Aborted.into(),
                 )
             });
+            self.seal_round(RoundOutcome::Aborted);
         }
         self.end(EndReason::Closed);
     }

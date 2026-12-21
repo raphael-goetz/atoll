@@ -18,16 +18,25 @@ pub enum Capability {
     Timers,
     /// `atoll:game/scores`: per-player scores of the match.
     Scores,
+    /// `atoll:game/kits`: equip resolved kit layouts.
+    Kits,
+    /// `atoll:game/stats`: per-player statistics, committed with the round.
+    Stats,
+    /// `atoll:game/results`: the durable result of a round.
+    Results,
 }
 
 impl Capability {
     /// Every capability, in interface order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Messages,
         Self::Teleport,
         Self::Blocks,
         Self::Timers,
         Self::Scores,
+        Self::Kits,
+        Self::Stats,
+        Self::Results,
     ];
 
     /// The WIT interface name without package or version.
@@ -38,6 +47,9 @@ impl Capability {
             Self::Blocks => "blocks",
             Self::Timers => "timers",
             Self::Scores => "scores",
+            Self::Kits => "kits",
+            Self::Stats => "stats",
+            Self::Results => "results",
         }
     }
 
