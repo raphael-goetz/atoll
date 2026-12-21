@@ -9,6 +9,7 @@ use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
 };
+use crate::chunk::format::LightContainer;
 use crate::chunk::io::Dirtiable;
 use crate::level::{Level, LoadedChunkChange, MissingChunkPolicy, SyncChunk};
 use dashmap::DashMap;
@@ -104,6 +105,8 @@ pub struct GenerationSchedule {
     listener: Arc<ChunkListener>,
     static_world: bool,
     lighting_config: LightingEngineConfig,
+    keep_changes: bool,
+    scheduled: Arc<dashmap::DashSet<ChunkPos>>,
     last_unload: std::time::Instant,
     generation_pool: Option<Arc<rayon::ThreadPool>>,
 }
@@ -113,7 +116,14 @@ impl GenerationSchedule {
         if self.static_world {
             chunk.section.freeze();
         }
+        // Unloaded chunks are removed from the active tick set. Register
+        // pending work after publication so it can resume on the next tick.
+        let resume =
+            self.keep_changes && (chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks());
         let previous = self.public_chunk_map.insert(pos, chunk);
+        if resume {
+            self.scheduled.insert(pos);
+        }
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
@@ -226,6 +236,8 @@ impl GenerationSchedule {
                     chunk_map: HashMap::default(),
                     static_world: level_sched.static_world.is_some(),
                     lighting_config,
+                    keep_changes: level_sched.keep_changes,
+                    scheduled: level_sched.chunks_with_scheduled_ticks.clone(),
                     last_unload: std::time::Instant::now(),
                     generation_pool,
                 };
@@ -237,6 +249,9 @@ impl GenerationSchedule {
     }
 
     fn apply_lighting_override(&self, chunk: &SyncChunk) {
+        // A level that keeps changes applies the override on every load.
+        // Marking the chunk changed would keep every loaded chunk in memory.
+        let changed = !self.keep_changes;
         match self.lighting_config {
             LightingEngineConfig::Full => {
                 let mut engine = chunk
@@ -249,7 +264,9 @@ impl GenerationSchedule {
                 for section in &mut engine.sky_light {
                     section.fill(15);
                 }
-                chunk.dirty.store(true, Relaxed);
+                if changed {
+                    chunk.dirty.store(true, Relaxed);
+                }
             }
             LightingEngineConfig::Dark => {
                 let mut engine = chunk
@@ -262,9 +279,33 @@ impl GenerationSchedule {
                 for section in &mut engine.sky_light {
                     section.fill(0);
                 }
-                chunk.dirty.store(true, Relaxed);
+                if changed {
+                    chunk.dirty.store(true, Relaxed);
+                }
             }
             LightingEngineConfig::Default => {}
+        }
+    }
+
+    /// A kept chunk gets the override again when it loads, so its uniform
+    /// light needs no arrays in the meantime.
+    fn compact_override_light(&self, chunk: &SyncChunk) {
+        let value = match self.lighting_config {
+            LightingEngineConfig::Full => 15,
+            LightingEngineConfig::Dark => 0,
+            LightingEngineConfig::Default => return,
+        };
+        let mut engine = chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let light = &mut *engine;
+        for section in light
+            .block_light
+            .iter_mut()
+            .chain(light.sky_light.iter_mut())
+        {
+            *section = LightContainer::Empty(value);
         }
     }
 
@@ -1088,6 +1129,14 @@ impl GenerationSchedule {
                 if cfg!(feature = "world-write") && dirty && level.capabilities.chunk_saving {
                     chunks.push((pos, chunk));
                 } else {
+                    if dirty
+                        && level.keep_changes
+                        && let Chunk::Level(chunk) = chunk
+                    {
+                        self.compact_override_light(&chunk);
+                        // Kept before the write lock is released, so a reload finds it.
+                        level.keep_chunk(pos, chunk);
+                    }
                     clean.push(pos);
                 }
             }

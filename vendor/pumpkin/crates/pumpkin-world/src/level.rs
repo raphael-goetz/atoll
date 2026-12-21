@@ -112,6 +112,10 @@ pub struct LevelOptions {
     pub capabilities: SubsystemCapabilities,
     pub missing_chunks: MissingChunkPolicy,
     pub storage: StoragePolicy,
+    /// Keep changed chunks and entity records in memory when they unload, and
+    /// return them on the next load instead of storage. Only for levels that
+    /// do not save chunks, which would otherwise drop the changes.
+    pub keep_changes: bool,
 }
 
 /// Standalone servers retain automatic conversion. A managed world is
@@ -212,6 +216,8 @@ pub struct Level {
     pub static_world: Option<StaticWorld>,
     pub capabilities: SubsystemCapabilities,
     pub missing_chunks: MissingChunkPolicy,
+    /// See [`LevelOptions::keep_changes`]. Never set for a level that saves chunks.
+    pub keep_changes: bool,
     pub(crate) executors: ChunkExecutors,
     pub seed: Seed,
     biome_zoom_seed: i64,
@@ -230,6 +236,9 @@ pub struct Level {
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
+    /// Changed chunks of a level that keeps changes, once they unloaded. A
+    /// reload shares the same data, so a loaded entry costs nothing extra.
+    kept_chunks: DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
@@ -734,6 +743,7 @@ impl Level {
             static_world: options.static_world,
             capabilities,
             missing_chunks,
+            keep_changes: options.keep_changes && !capabilities.chunk_saving,
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
@@ -758,6 +768,7 @@ impl Level {
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
+            kept_chunks: DashMap::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::new(DashMap::new()),
@@ -909,6 +920,7 @@ impl Level {
         }
         self.save_entity_regions().await;
         self.loaded_entity_chunks.clear();
+        self.kept_chunks.clear();
         self.flush_all_regions().await
     }
 
@@ -1100,7 +1112,8 @@ impl Level {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if loading.ticket.contains_key(&pos)
                     || saved_chunk.live.load(Ordering::Acquire)
-                    || (level.capabilities.chunk_saving && saved_chunk.is_dirty())
+                    || ((level.capabilities.chunk_saving || level.keep_changes)
+                        && saved_chunk.is_dirty())
                 {
                     continue;
                 }
@@ -1190,6 +1203,11 @@ impl Level {
         for pos in scheduled_chunk_pos {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                 let chunk = chunk.value();
+                // Once time advances on a snapshot queue, unloading must not
+                // restore its original delay or resurrect consumed work.
+                if self.keep_changes {
+                    chunk.mark_dirty(true);
+                }
                 // Leave disabled queues intact for a subsequent full simulation.
                 if self.capabilities.block_ticks {
                     ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
@@ -1239,6 +1257,10 @@ impl Level {
         let mut entity_chunks_to_remove: Vec<_> = self
             .loaded_entity_chunks
             .iter()
+            // Kept records have nothing left to save and are never evicted.
+            .filter(|entry| {
+                !(self.keep_changes && entry.is_dirty() && !entry.live.load(Ordering::Acquire))
+            })
             .map(|entry| *entry.key())
             .collect();
         entity_chunks_to_remove
@@ -1303,9 +1325,9 @@ impl Level {
         Some(f(&chunk))
     }
 
-    /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
+    /// Returns whether the chunk at `pos` is currently loaded, kept in memory or exists on disk.
     pub async fn is_chunk_generated(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) {
+        if self.is_chunk_loaded(&pos) || self.kept_chunks.contains_key(&pos) {
             return true;
         }
         self.chunk_saver
@@ -1652,6 +1674,21 @@ impl Level {
         self.loaded_chunks.contains_key(coordinates)
     }
 
+    /// Changed chunks kept in memory after they unloaded, loaded again or not.
+    #[must_use]
+    pub fn kept_chunk_count(&self) -> usize {
+        self.kept_chunks.len()
+    }
+
+    /// Keep a changed chunk that unloads. Call before its write lock is released.
+    pub(crate) fn keep_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
+        self.kept_chunks.insert(pos, chunk);
+    }
+
+    pub(crate) fn kept_chunk(&self, pos: &Vector2<i32>) -> Option<SyncChunk> {
+        self.kept_chunks.get(pos).map(|chunk| chunk.clone())
+    }
+
     /// Reserve before checking identity. The scheduler checks this set and
     /// removes the published chunk in the same critical section.
     /// Returns None if already reserved or no longer published with this
@@ -1901,7 +1938,7 @@ impl Level {
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
-                if persist {
+                if persist || self.keep_changes {
                     chunk.mark_dirty(true);
                 }
             })
@@ -1934,6 +1971,9 @@ impl Level {
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.fluid_ticks.schedule_tick(&scheduled_tick, tick_order);
+                if self.keep_changes {
+                    chunk.mark_dirty(true);
+                }
             })
             .is_some()
         {

@@ -2005,6 +2005,7 @@ impl Server {
         }
         let mut options = self.level_options.clone();
         options.storage = pumpkin_world::level::StoragePolicy::Managed { base: base.clone() };
+        options.keep_changes = true;
         let info = match &base {
             Some(base) => AnvilLevelInfo
                 .read_world_info(base)

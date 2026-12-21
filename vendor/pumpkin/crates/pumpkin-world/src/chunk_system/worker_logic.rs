@@ -210,7 +210,7 @@ pub async fn io_read_work(
             let mut lock_rx = recv.lock().await;
             lock_rx.recv().await
         };
-        let Some(batch) = batch else {
+        let Some(mut batch) = batch else {
             break;
         };
         for pos in &batch {
@@ -226,6 +226,26 @@ pub async fn io_read_work(
                     break;
                 }
                 notified.await;
+            }
+        }
+
+        if level.keep_changes {
+            // A changed chunk kept in memory replaces the stored one.
+            let mut closed = false;
+            batch.retain(|pos| {
+                let Some(chunk) = level.kept_chunk(pos) else {
+                    return true;
+                };
+                closed |= send
+                    .send((*pos, RecvChunk::IO(Chunk::Level(chunk))))
+                    .is_err();
+                false
+            });
+            if closed {
+                break;
+            }
+            if batch.is_empty() {
+                continue;
             }
         }
 
