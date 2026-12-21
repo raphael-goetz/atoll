@@ -111,7 +111,9 @@ fn read_game_profile(read: impl Read) -> Result<GameProfile, VelocityError> {
     })
 }
 
-pub fn receive_velocity_plugin_response(
+// Preserve the two-value interface used by upstream forwarding tests.
+#[cfg(test)]
+fn receive_velocity_plugin_response(
     port: u16,
     config: &VelocityConfig,
     response: SLoginPluginResponse,

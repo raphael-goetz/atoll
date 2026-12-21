@@ -38911,6 +38911,687 @@
         "title": "Report",
         "type": "object"
       },
+      "queue.inspect.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Inspect outstanding admissions, grace tickets and frozen rosters.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/queue.inspect.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "InspectQueues",
+        "type": "object"
+      },
+      "queue.inspect.Output": {
+        "$defs": {
+          "Countdown": {
+            "description": "Frozen tickets are the handoff to the match allocator.",
+            "properties": {
+              "deadline": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.inspect.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exclusive deadline on the authority clock."
+              },
+              "locked": {
+                "description": "Ordered, immutable roster. Empty while the room accepts tickets.",
+                "items": {
+                  "$ref": "#/components/schemas/queue.inspect.Output/$defs/ReservationId"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "deadline",
+              "locked"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReservationId": {
+            "pattern": "^seat_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TicketView": {
+            "description": "Redacted operator view of one outstanding ticket.",
+            "properties": {
+              "age_seconds": {
+                "description": "Time since the original arrival.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "connecting": {
+                "description": "Destination preparation in progress with a valid seat.",
+                "type": "boolean"
+              },
+              "detached": {
+                "description": "The order is retained without a connected client.",
+                "type": "boolean"
+              },
+              "rank": {
+                "description": "Position on the last ranking tick.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ready": {
+                "description": "Whether the client answered its limbo keepalive.",
+                "type": "boolean"
+              },
+              "room": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.inspect.Output/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Admission when absent."
+              },
+              "sequence": {
+                "description": "Stable network arrival sequence.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ticket": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/ReservationId",
+                "description": "Correlation identifier. Cannot authorize release."
+              }
+            },
+            "required": [
+              "ticket",
+              "room",
+              "sequence",
+              "rank",
+              "age_seconds",
+              "ready",
+              "detached",
+              "connecting"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Network-wide queue state with no account, session or permission data.",
+        "properties": {
+          "connecting": {
+            "description": "Holding a seat during placement.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "oldest_seconds": {
+            "description": "Seconds since the oldest live ticket entered.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "queued": {
+            "description": "Eligible or waiting for readiness.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rankings": {
+            "description": "Ranking passes since the first arrival.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retained": {
+            "description": "Tickets awaiting a reconnect.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rooms": {
+            "additionalProperties": false,
+            "description": "Room deadlines and closed rosters.",
+            "patternProperties": {
+              "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/Countdown"
+              }
+            },
+            "type": "object"
+          },
+          "tickets": {
+            "description": "Outstanding tickets in arrival order.",
+            "items": {
+              "$ref": "#/components/schemas/queue.inspect.Output/$defs/TicketView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queued",
+          "connecting",
+          "retained",
+          "oldest_seconds",
+          "rankings",
+          "rooms",
+          "tickets"
+        ],
+        "title": "QueueView",
+        "type": "object"
+      },
+      "queue.settings.get.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read the active queue policy and its revision.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/queue.settings.get.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "GetQueueSettings",
+        "type": "object"
+      },
+      "queue.settings.get.Output": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "QueuePolicy": {
+            "additionalProperties": false,
+            "description": "Admission policy for a single network.",
+            "properties": {
+              "aging_seconds": {
+                "default": 30,
+                "description": "Add one priority point per interval up to 255. Zero disables aging.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "capacity": {
+                "default": 4096,
+                "description": "Maximum number of outstanding admission tickets, including grace.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "grace_seconds": {
+                "default": 30,
+                "description": "Keep a disconnected ticket this long. Zero disables restoration.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lobby": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.get.Output/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "priorities": {
+                "additionalProperties": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Apply the highest matching trusted permission boost.",
+                "type": "object"
+              },
+              "rooms": {
+                "default": [],
+                "description": "Exact Java virtual hosts mapped to independent rooms.",
+                "items": {
+                  "$ref": "#/components/schemas/queue.settings.get.Output/$defs/RoomPolicy"
+                },
+                "type": "array"
+              },
+              "update_seconds": {
+                "default": 1,
+                "description": "Compute one ranking per interval, irrespective of waiter count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "capacity",
+              "aging_seconds",
+              "grace_seconds",
+              "update_seconds",
+              "priorities",
+              "lobby",
+              "rooms"
+            ],
+            "type": "object"
+          },
+          "RoomPolicy": {
+            "additionalProperties": false,
+            "description": "One mode. A locked roster stays closed until released or cancelled.",
+            "properties": {
+              "capacity": {
+                "description": "Maximum admitted roster.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "countdown_seconds": {
+                "description": "Initial countdown in seconds.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group": {
+                "$ref": "#/components/schemas/queue.settings.get.Output/$defs/GroupId",
+                "description": "Destination and demand owner."
+              },
+              "host": {
+                "description": "Lowercase virtual host used to request the mode.",
+                "type": "string"
+              },
+              "minimum": {
+                "description": "Minimum ready population that starts the clock.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "short_seconds": {
+                "description": "Remaining countdown at the higher threshold.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "shorten_at": {
+                "description": "Population that shortens an already running countdown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "host",
+              "group",
+              "minimum",
+              "shorten_at",
+              "capacity",
+              "countdown_seconds",
+              "short_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Active policy revision. Edges apply changes to newly issued tickets.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/queue.settings.get.Output/$defs/QueuePolicy",
+            "description": "Admission settings and waiting rooms."
+          },
+          "revision": {
+            "description": "Compare before publishing a new policy.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "policy"
+        ],
+        "title": "QueueSettings",
+        "type": "object"
+      },
+      "queue.settings.set.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "QueuePolicy": {
+            "additionalProperties": false,
+            "description": "Admission policy for a single network.",
+            "properties": {
+              "aging_seconds": {
+                "default": 30,
+                "description": "Add one priority point per interval up to 255. Zero disables aging.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "capacity": {
+                "default": 4096,
+                "description": "Maximum number of outstanding admission tickets, including grace.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "grace_seconds": {
+                "default": 30,
+                "description": "Keep a disconnected ticket this long. Zero disables restoration.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lobby": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.set.Input/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "priorities": {
+                "additionalProperties": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Apply the highest matching trusted permission boost.",
+                "type": "object"
+              },
+              "rooms": {
+                "default": [],
+                "description": "Exact Java virtual hosts mapped to independent rooms.",
+                "items": {
+                  "$ref": "#/components/schemas/queue.settings.set.Input/$defs/RoomPolicy"
+                },
+                "type": "array"
+              },
+              "update_seconds": {
+                "default": 1,
+                "description": "Compute one ranking per interval, irrespective of waiter count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "RoomPolicy": {
+            "additionalProperties": false,
+            "description": "One mode. A locked roster stays closed until released or cancelled.",
+            "properties": {
+              "capacity": {
+                "description": "Maximum admitted roster.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "countdown_seconds": {
+                "description": "Initial countdown in seconds.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group": {
+                "$ref": "#/components/schemas/queue.settings.set.Input/$defs/GroupId",
+                "description": "Destination and demand owner."
+              },
+              "host": {
+                "description": "Lowercase virtual host used to request the mode.",
+                "type": "string"
+              },
+              "minimum": {
+                "description": "Minimum ready population that starts the clock.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "short_seconds": {
+                "description": "Remaining countdown at the higher threshold.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "shorten_at": {
+                "description": "Population that shortens an already running countdown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "host",
+              "group",
+              "minimum",
+              "shorten_at",
+              "capacity",
+              "countdown_seconds",
+              "short_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Publish a complete queue policy after reviewing the current revision.",
+        "properties": {
+          "expected_revision": {
+            "description": "Revision from queue.settings.get.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/queue.settings.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/queue.settings.set.Input/$defs/QueuePolicy",
+            "description": "Admission limits, priority grants and room clocks."
+          }
+        },
+        "required": [
+          "network_id",
+          "expected_revision",
+          "policy"
+        ],
+        "title": "SetQueueSettings",
+        "type": "object"
+      },
+      "queue.settings.set.Output": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "QueuePolicy": {
+            "additionalProperties": false,
+            "description": "Admission policy for a single network.",
+            "properties": {
+              "aging_seconds": {
+                "default": 30,
+                "description": "Add one priority point per interval up to 255. Zero disables aging.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "capacity": {
+                "default": 4096,
+                "description": "Maximum number of outstanding admission tickets, including grace.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "grace_seconds": {
+                "default": 30,
+                "description": "Keep a disconnected ticket this long. Zero disables restoration.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lobby": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.set.Output/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "priorities": {
+                "additionalProperties": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Apply the highest matching trusted permission boost.",
+                "type": "object"
+              },
+              "rooms": {
+                "default": [],
+                "description": "Exact Java virtual hosts mapped to independent rooms.",
+                "items": {
+                  "$ref": "#/components/schemas/queue.settings.set.Output/$defs/RoomPolicy"
+                },
+                "type": "array"
+              },
+              "update_seconds": {
+                "default": 1,
+                "description": "Compute one ranking per interval, irrespective of waiter count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "capacity",
+              "aging_seconds",
+              "grace_seconds",
+              "update_seconds",
+              "priorities",
+              "lobby",
+              "rooms"
+            ],
+            "type": "object"
+          },
+          "RoomPolicy": {
+            "additionalProperties": false,
+            "description": "One mode. A locked roster stays closed until released or cancelled.",
+            "properties": {
+              "capacity": {
+                "description": "Maximum admitted roster.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "countdown_seconds": {
+                "description": "Initial countdown in seconds.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group": {
+                "$ref": "#/components/schemas/queue.settings.set.Output/$defs/GroupId",
+                "description": "Destination and demand owner."
+              },
+              "host": {
+                "description": "Lowercase virtual host used to request the mode.",
+                "type": "string"
+              },
+              "minimum": {
+                "description": "Minimum ready population that starts the clock.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "short_seconds": {
+                "description": "Remaining countdown at the higher threshold.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "shorten_at": {
+                "description": "Population that shortens an already running countdown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "host",
+              "group",
+              "minimum",
+              "shorten_at",
+              "capacity",
+              "countdown_seconds",
+              "short_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Active policy revision. Edges apply changes to newly issued tickets.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/queue.settings.set.Output/$defs/QueuePolicy",
+            "description": "Admission settings and waiting rooms."
+          },
+          "revision": {
+            "description": "Compare before publishing a new policy.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "policy"
+        ],
+        "title": "QueueSettings",
+        "type": "object"
+      },
       "reservation.inspect.Input": {
         "$defs": {
           "NetworkId": {
@@ -65317,6 +65998,308 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/queue.inspect": {
+      "post": {
+        "description": "Inspect redacted tickets, queue positions, countdowns and locked rosters",
+        "operationId": "queue.inspect",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/queue.inspect.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/queue.inspect.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect redacted tickets, queue positions, countdowns and locked rosters",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/queue.settings.get": {
+      "post": {
+        "description": "Read admission priority rules, grace periods and waiting room settings",
+        "operationId": "queue.settings.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/queue.settings.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/queue.settings.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read admission priority rules, grace periods and waiting room settings",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/queue.settings.set": {
+      "post": {
+        "description": "Publish admission priority rules and waiting rooms at the reviewed revision",
+        "operationId": "queue.settings.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/queue.settings.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/queue.settings.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Publish admission priority rules and waiting rooms at the reviewed revision",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

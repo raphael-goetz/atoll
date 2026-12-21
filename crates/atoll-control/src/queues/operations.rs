@@ -1,0 +1,186 @@
+use atoll_store::{ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, GroupId, Impact, NetworkId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Book, QueuePolicy, QueueSettings, QueueView};
+use crate::{
+    Boundary, Change, GroupKind, Prepared, Query, conflict, invalid, repository::Snapshot,
+    routing::authorize,
+};
+
+const SETTINGS: Table<NetworkId, QueueSettings> = Table::new("control.queue_settings", 1);
+const BOOK: Table<NetworkId, Book> = Table::new("control.queues", 1);
+
+pub(crate) fn load(tx: &impl ReadTransaction, network: NetworkId) -> atoll_store::Result<Book> {
+    Ok(tx
+        .get(BOOK, &network)?
+        .map(|row| row.value)
+        .unwrap_or_default())
+}
+
+pub(crate) fn settings(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> atoll_store::Result<QueueSettings> {
+    Ok(tx
+        .get(SETTINGS, &network)?
+        .map(|row| row.value)
+        .unwrap_or_default())
+}
+
+pub(crate) fn save(tx: &mut WriteTx, network: NetworkId, book: &Book) -> atoll_store::Result<()> {
+    tx.put(BOOK, &network, book, None)?;
+    Ok(())
+}
+
+// The queue table is the authoritative player-demand snapshot. Reading it in
+// the forecast transaction keeps unrelated match-allocator tickets intact.
+pub(crate) fn demand(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    group: GroupId,
+    now: Timestamp,
+) -> Result<u64, ApiError> {
+    let rules = settings(tx, network)?.policy;
+    if rules.lobby != Some(group) && !rules.rooms.iter().any(|room| room.group == group) {
+        return Ok(0);
+    }
+    Ok(load(tx, network)?.demand(group, rules.lobby, now))
+}
+
+/// Inspect outstanding admissions, grace tickets and frozen rosters.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectQueues {
+    /// Owning network.
+    pub network_id: NetworkId,
+}
+
+impl Query for InspectQueues {
+    type Output = QueueView;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<QueueView, ApiError> {
+        authorize(tx, scope, self.network_id)?;
+        Ok(load(tx, self.network_id)?.inspect(Timestamp::now()))
+    }
+}
+
+/// Read the active queue policy and its revision.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetQueueSettings {
+    /// Owning network.
+    pub network_id: NetworkId,
+}
+
+impl Query for GetQueueSettings {
+    type Output = QueueSettings;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<QueueSettings, ApiError> {
+        authorize(tx, scope, self.network_id)?;
+        Ok(settings(tx, self.network_id)?)
+    }
+}
+
+/// Publish a complete queue policy after reviewing the current revision.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetQueueSettings {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Revision from queue.settings.get.
+    pub expected_revision: u64,
+    /// Admission limits, priority grants and room clocks.
+    pub policy: QueuePolicy,
+}
+
+pub(crate) struct PendingSettings {
+    version: u64,
+    next: QueueSettings,
+}
+
+impl PendingSettings {
+    pub(crate) fn commit(&self, tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+        tx.put(SETTINGS, &network, &self.next, Some(self.version))?;
+        Ok(())
+    }
+}
+
+impl Change for SetQueueSettings {
+    type Output = QueueSettings;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Self::Output>, ApiError> {
+        scope.network(self.network_id)?;
+        self.policy.validate()?;
+        let state = Snapshot::load(tx, self.network_id)?;
+        let (version, current) = tx
+            .get(SETTINGS, &self.network_id)?
+            .map(|r| (r.version, r.value))
+            .unwrap_or_default();
+        if self.expected_revision != current.revision {
+            return Err(conflict("Queue policy changed. Refresh its revision"));
+        }
+        if (current.policy.rooms != self.policy.rooms || current.policy.lobby != self.policy.lobby)
+            && load(tx, self.network_id)?.active(now)
+        {
+            return Err(conflict(
+                "Drain outstanding queue tickets before changing destinations",
+            ));
+        }
+        let targets = self
+            .policy
+            .lobby
+            .into_iter()
+            .map(|id| (id, true))
+            .chain(self.policy.rooms.iter().map(|room| (room.group, false)));
+        for (id, lobby) in targets {
+            let group = state.desired.group(id)?;
+            if (lobby && group.kind != GroupKind::Lobby)
+                || (!lobby && !matches!(group.kind, GroupKind::Game | GroupKind::Arena))
+                || group
+                    .counter
+                    .as_ref()
+                    .is_some_and(|counter| counter.unit != "players")
+                || group.capacity.players == 0
+            {
+                return Err(invalid(
+                    "policy",
+                    "Choose a player-counted lobby for admission and game or arena groups for modes",
+                ));
+            }
+        }
+        let next = QueueSettings {
+            revision: current
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| conflict("Queue revisions exhausted"))?,
+            policy: self.policy.clone(),
+        };
+        let mut impact = Impact {
+            resources: vec![self.network_id.to_string()],
+            changes: json!({"previous": current, "next": next}),
+            recovery: vec!["Publish the preceding policy against the new revision.".into()],
+            ..Default::default()
+        };
+        if state
+            .desired
+            .environments
+            .values()
+            .any(|env| env.production)
+        {
+            impact.approvals.push("ops.production".into());
+        }
+        let mut prepared = state.prepare(next.clone(), impact);
+        prepared.observed = json!({"queue_revision":current.revision});
+        prepared.queues = Some(Box::new(PendingSettings { version, next }));
+        Ok(prepared)
+    }
+}

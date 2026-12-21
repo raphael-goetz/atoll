@@ -27,7 +27,7 @@ use std::{
     net::IpAddr,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU32, Ordering::Relaxed},
     },
     time::Duration,
@@ -149,7 +149,8 @@ pub struct Proxy {
     metrics: Metrics,
     online: AtomicU32,
     switches: SwitchHandle,
-    waiting: Mutex<waiting::Occupants>,
+    waiting: AtomicU32,
+    waiters: waiting::Waiters,
     seats: Seats,
     chunks: atoll_wire::ChunkCache,
 }
@@ -193,7 +194,8 @@ impl Proxy {
             metrics,
             online: AtomicU32::new(0),
             switches: SwitchHandle::default(),
-            waiting: Mutex::default(),
+            waiting: AtomicU32::default(),
+            waiters: waiting::Waiters::default(),
             seats,
             chunks: atoll_wire::ChunkCache::default(),
         })
@@ -234,6 +236,7 @@ impl Proxy {
         let refresh = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                proxy.waiters.refresh(&proxy).await;
                 if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
                     tracing::debug!(?reason, "Seat authority refresh or recovery deferred");
                 }

@@ -110,6 +110,7 @@ pub struct Prepared<T> {
     pub(crate) arena_activity: Option<InstanceId>,
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
     pub(crate) limits: Option<Box<crate::limits::PendingLimits>>,
+    pub(crate) queues: Option<Box<crate::queues::PendingSettings>>,
     pub(crate) scaling: Option<crate::scaling::PendingEvents>,
     pub(crate) console: Option<Box<crate::access::PendingCommand>>,
     output: T,
@@ -163,6 +164,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(limits) = &self.limits {
             limits.commit(tx, network.id)?;
+        }
+        if let Some(queues) = &self.queues {
+            queues.commit(tx, network.id)?;
         }
         if let Some(scaling) = &self.scaling {
             scaling.commit(tx, network.id)?;
@@ -265,6 +269,7 @@ impl Snapshot {
             arena_activity: None,
             routing: None,
             limits: None,
+            queues: None,
             scaling: None,
             console: None,
             impact,

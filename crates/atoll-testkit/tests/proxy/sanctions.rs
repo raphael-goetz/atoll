@@ -232,6 +232,7 @@ fn route(name: &str, engine: &RunningEngine) -> Backend {
 }
 
 struct Gateway {
+    seats: atoll_control::admission::Authority,
     addr: SocketAddr,
     progress: EdgeStatus,
     switches: SwitchHandle,
@@ -255,6 +256,7 @@ impl Gateway {
         let listener = TcpListener::bind(settings.listen).await?;
         let addr = listener.local_addr()?;
         let directory = StaticDirectory::new(routes)?;
+        let seats = atoll_control::admission::Authority::standalone();
         let proxy = Proxy::new(
             settings,
             key.into(),
@@ -262,6 +264,7 @@ impl Gateway {
             Arc::new(Sessions::default()),
         )
         .await?
+        .with_authority(seats.clone())
         .with_sanctions(config)
         .await?;
         let proxy = match packs {
@@ -273,6 +276,7 @@ impl Gateway {
         let metrics = proxy.metrics();
         let task = tokio::spawn(proxy.serve(listener));
         let edge = Self {
+            seats,
             addr,
             progress,
             switches,
@@ -746,6 +750,7 @@ async fn proxy_restarts_at_its_disk_cursor_and_replays_a_ban_before_login() -> R
             .transfer_rejected("Traveler", "Review your case")
             .await?;
         assert!(server.online_players().is_empty());
+        assert!(restarted.seats.inspect_queues()?.tickets.is_empty());
         let metrics = restarted.metrics.render_prometheus();
         assert!(metrics.contains("atoll_routing_decisions_total 0\n"));
         sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;

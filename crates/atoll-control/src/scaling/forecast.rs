@@ -106,6 +106,11 @@ fn loads(
     let mut loads = BTreeMap::<InstanceId, Load>::new();
     let mut seat_ids = BTreeSet::new();
     let players = matches!(f.unit.as_str(), "players" | "participants" | "spectators");
+    // A seat and its originating ticket are mutually exclusive in the
+    // queue table, updated under this same network admission writer.
+    if f.unit == "players" {
+        f.queued += crate::queues::demand(tx, network, id, now)?;
+    }
     for seat in admission::inspect(tx, network, now)?.reservations {
         let Ok(instance) = seat.target.replica.parse::<InstanceId>() else {
             continue;

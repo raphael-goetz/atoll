@@ -1,0 +1,220 @@
+//! One admission line and independent, host-selected waiting rooms. The
+//! worker clock drives ranking, lease expiry and roster closure. Inspection
+//! never advances a countdown or turns a ticket into a seat.
+
+mod operations;
+mod state;
+
+use std::collections::BTreeMap;
+
+use atoll_routing::seats::ReservationId;
+use atoll_types::{ApiError, GroupId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::invalid;
+
+pub use operations::{GetQueueSettings, InspectQueues, SetQueueSettings};
+pub(crate) use operations::{PendingSettings, demand, load, save, settings};
+pub(crate) use state::Book;
+
+/// Active policy revision. Edges apply changes to newly issued tickets.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueSettings {
+    /// Compare before publishing a new policy.
+    pub revision: u64,
+    /// Admission settings and waiting rooms.
+    pub policy: QueuePolicy,
+}
+
+/// Admission policy for a single network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct QueuePolicy {
+    /// Maximum number of outstanding admission tickets, including grace.
+    pub capacity: u32,
+    /// Add one priority point per interval up to 255. Zero disables aging.
+    pub aging_seconds: u32,
+    /// Keep a disconnected ticket this long. Zero disables restoration.
+    pub grace_seconds: u32,
+    /// Compute one ranking per interval, irrespective of waiter count.
+    pub update_seconds: u32,
+    /// Apply the highest matching trusted permission boost.
+    pub priorities: BTreeMap<String, u8>,
+    /// Optional lobby that receives admission demand even at zero replicas.
+    pub lobby: Option<GroupId>,
+    /// Exact Java virtual hosts mapped to independent rooms.
+    pub rooms: Vec<RoomPolicy>,
+}
+
+impl Default for QueuePolicy {
+    fn default() -> Self {
+        Self {
+            capacity: 4096,
+            aging_seconds: 30,
+            grace_seconds: 30,
+            update_seconds: 1,
+            priorities: BTreeMap::new(),
+            lobby: None,
+            rooms: Vec::new(),
+        }
+    }
+}
+
+/// One mode. A locked roster stays closed until released or cancelled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoomPolicy {
+    /// Lowercase virtual host used to request the mode.
+    pub host: String,
+    /// Destination and demand owner.
+    pub group: GroupId,
+    /// Minimum ready population that starts the clock.
+    pub minimum: u32,
+    /// Population that shortens an already running countdown.
+    pub shorten_at: u32,
+    /// Maximum admitted roster.
+    pub capacity: u32,
+    /// Initial countdown in seconds.
+    pub countdown_seconds: u32,
+    /// Remaining countdown at the higher threshold.
+    pub short_seconds: u32,
+}
+
+impl QueuePolicy {
+    /// Validate independent of any deployment or group directory.
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if !(1..=65536).contains(&self.capacity)
+            || self.grace_seconds > 3600
+            || self.aging_seconds > 86400
+            || !(1..=10).contains(&self.update_seconds)
+            || self.priorities.len() > 64
+            || self
+                .priorities
+                .keys()
+                .any(|key| key.is_empty() || key.len() > 128 || key.trim() != key)
+            || self.rooms.len() > 128
+        {
+            return Err(invalid(
+                "policy",
+                "Invalid capacity, clock interval, grace or priority map",
+            ));
+        }
+        let mut hosts = std::collections::BTreeSet::new();
+        let mut groups = std::collections::BTreeSet::new();
+        for room in &self.rooms {
+            if room.host.is_empty()
+                || room.host.len() > 253
+                || !room
+                    .host
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'.' || c == b'-')
+                || !hosts.insert(&room.host)
+                || !groups.insert(room.group)
+                || Some(room.group) == self.lobby
+                || room.minimum == 0
+                || room.minimum > room.shorten_at
+                || room.shorten_at > room.capacity
+                || room.capacity > 4096
+                || room.short_seconds > room.countdown_seconds
+                || room.countdown_seconds > 3600
+            {
+                return Err(invalid(
+                    "policy.rooms",
+                    "Check unique room hosts and groups, population thresholds and countdowns",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn room(&self, host: &str) -> Option<&RoomPolicy> {
+        self.rooms
+            .iter()
+            .find(|r| r.host.eq_ignore_ascii_case(host.trim_end_matches('.')))
+    }
+}
+
+/// Opaque handle bound to a single connection, separate from the durable ticket.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Attachment {
+    pub(crate) player: atoll_types::PlayerId,
+    pub(crate) owner: atoll_types::players::SessionEpoch,
+}
+
+/// A position comes from the last shared ranking. None means a new ticket
+/// has not yet been included in a ranking pass.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Position {
+    /// Current place within admission or the selected room.
+    pub rank: Option<u32>,
+    /// Target group for the next placement attempt.
+    pub group: Option<GroupId>,
+    /// True for a mode waiting room.
+    pub room: bool,
+    /// Seconds until a roster closes, when running.
+    pub remaining: Option<u64>,
+    /// Whether this connection may attempt one named seat reservation.
+    pub may_try: bool,
+}
+
+/// A listener's batch of positions and network-wide metrics at the same instant.
+pub struct QueuePulse {
+    /// Replies in the same order as the connection handles.
+    pub positions: Vec<Result<Position, atoll_routing::seats::SeatError>>,
+    /// Live waiting tickets, excluding reconnect grace and in-flight moves.
+    pub queued: u32,
+    /// Waiting players with an active reservation.
+    pub connecting: u32,
+    /// Age of the oldest waiting ticket.
+    pub oldest_seconds: u64,
+}
+
+/// Redacted operator view of one outstanding ticket.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct TicketView {
+    /// Correlation identifier. Cannot authorize release.
+    pub ticket: ReservationId,
+    /// Admission when absent.
+    pub room: Option<GroupId>,
+    /// Stable network arrival sequence.
+    pub sequence: u64,
+    /// Position on the last ranking tick.
+    pub rank: Option<u32>,
+    /// Time since the original arrival.
+    pub age_seconds: u64,
+    /// Whether the client answered its limbo keepalive.
+    pub ready: bool,
+    /// The order is retained without a connected client.
+    pub detached: bool,
+    /// Destination preparation in progress with a valid seat.
+    pub connecting: bool,
+}
+
+/// Frozen tickets are the handoff to the match allocator.
+#[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, Eq, PartialEq)]
+pub struct Countdown {
+    /// Exclusive deadline on the authority clock.
+    pub deadline: Option<Timestamp>,
+    /// Ordered, immutable roster. Empty while the room accepts tickets.
+    pub locked: Vec<ReservationId>,
+}
+
+/// Network-wide queue state with no account, session or permission data.
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
+pub struct QueueView {
+    /// Eligible or waiting for readiness.
+    pub queued: u32,
+    /// Holding a seat during placement.
+    pub connecting: u32,
+    /// Tickets awaiting a reconnect.
+    pub retained: u32,
+    /// Seconds since the oldest live ticket entered.
+    pub oldest_seconds: u64,
+    /// Ranking passes since the first arrival.
+    pub rankings: u64,
+    /// Room deadlines and closed rosters.
+    pub rooms: BTreeMap<GroupId, Countdown>,
+    /// Outstanding tickets in arrival order.
+    pub tickets: Vec<TicketView>,
+}

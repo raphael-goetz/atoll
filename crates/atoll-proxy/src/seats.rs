@@ -39,6 +39,20 @@ impl Seats {
         }
     }
 
+    pub(super) fn detach(&self, key: atoll_control::queues::Attachment, retain: bool) {
+        let authority = self.authority.clone();
+        let detach = move || {
+            if let Err(reason) = authority.leave_queue(key, retain) {
+                tracing::warn!(?reason, "Queue cleanup deferred until lease expiry");
+            }
+        };
+        if self.managed() {
+            spawn_blocking(detach);
+        } else {
+            detach();
+        }
+    }
+
     pub(super) fn managed(&self) -> bool {
         self.authority.is_managed()
     }
