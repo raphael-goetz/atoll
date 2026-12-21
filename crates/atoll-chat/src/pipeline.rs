@@ -97,6 +97,11 @@ impl Pipeline {
         })
     }
 
+    /// The last successfully installed configuration revision.
+    pub fn revision(&self) -> u64 {
+        self.policy.revision
+    }
+
     /// Install a strictly newer, committed policy. A revision gap discards old
     /// captures because an intervening revision could have disabled collection.
     pub fn install(&mut self, config: Configuration) -> Result<(), ApiError> {

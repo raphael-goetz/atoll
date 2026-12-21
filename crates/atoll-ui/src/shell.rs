@@ -31,13 +31,17 @@ pub struct NavGroup {
     pub links: Vec<Destination>,
 }
 
+/// Display name of the optional Studio assistant. This is the only place the
+/// product name is defined; code identifiers use the role name `Assistant`.
+pub const ASSISTANT_NAME: &str = "Tern";
+
 /// Shell operations handled by the view owner.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ShellAction {
     /// Open the network picker.
     SwitchNetwork,
     /// Open the scoped assistant.
-    Copilot,
+    Assistant,
     /// Inspect recent events.
     Activity,
 }

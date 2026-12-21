@@ -43,8 +43,18 @@ private. No external database, container daemon or model provider is needed.
 
 See the [end-to-end test and idle memory measurement](docs/development/ci.md#one-command-network).
 
+## Install a release
+
+Release archives for Linux (x86_64 and aarch64) and macOS (Apple silicon and
+Intel) contain the self-contained `atoll` executable, optional systemd units,
+license texts and a manifest. Follow the [quickstart](docs/guide/quickstart.md)
+from download to a running lobby, or the [installation guide](docs/guide/installation.md)
+for services and containers. From source, `cargo xtask dist` builds the
+archive for the host in `target/dist`.
+
 ## Start here
 
+- [The Atoll book](docs/README.md) collects the guides and the documents below. Build it with `cargo xtask docs`.
 - [Roadmap](docs/ROADMAP.md) lists the steps, dependencies and acceptance checks.
 - [Status](docs/STATUS.md) records what is done, what is under construction and what comes next.
 - [Vision](docs/vision.md) explains who Atoll serves and how we will measure cost.

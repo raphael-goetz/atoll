@@ -17,8 +17,8 @@ pub fn StudioBrand() -> Element {
 #[component]
 fn Actions(on_action: EventHandler<ShellAction>, connected: bool) -> Element {
     rsx! {
-        Button { label: "Copilot", variant: ButtonVariant::Quiet, icon: Glyph::Copilot, disabled: !connected,
-            on_press: move |_| on_action.call(ShellAction::Copilot) }
+        Button { label: ASSISTANT_NAME, variant: ButtonVariant::Quiet, icon: Glyph::Assistant, disabled: !connected,
+            on_press: move |_| on_action.call(ShellAction::Assistant) }
         Button { label: "Activity", variant: ButtonVariant::Quiet, icon: Glyph::Activity, icon_only: true, size: ControlSize::Small,
             on_press: move |_| on_action.call(ShellAction::Activity) }
     }

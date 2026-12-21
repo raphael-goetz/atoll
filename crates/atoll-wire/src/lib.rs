@@ -12,6 +12,7 @@ use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 
 pub mod blocks;
+pub mod chat;
 pub mod edge;
 pub mod exchange;
 mod frame;

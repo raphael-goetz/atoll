@@ -1,0 +1,37 @@
+# Troubleshooting
+
+Atoll prints one line per problem with a hint, and a trace ID for errors
+from an operation. `--json` turns both into machine-readable output. Set
+`RUST_LOG`, for example `RUST_LOG=info`, for more detail from `atoll up`.
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `Cannot bind Studio and API. Check --listen-api` | Another program uses port 8080. | Start with `--listen-api 127.0.0.1:8081` or another free loopback port. |
+| `Cannot bind Java proxy. Check --listen-public` | Another server uses port 25565. | Start with `--listen-public 127.0.0.1:25566` or stop the other server. |
+| `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through an SSH tunnel, or run `atoll api serve` with TLS for remote access. |
+| `--offline-dev requires a loopback Java listener` | Offline mode skips account checks. | Use it only for local tests, without `--listen-public` on another address. |
+| `Press Ctrl-C to set up the first owner` | The data directory has no owner account yet. | Stop Atoll, run `atoll auth bootstrap` with the same `--data-dir`, then start it again. |
+| `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, or it uses another data directory. | Pass the same `--data-dir` as `atoll up`. |
+| `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
+| Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
+| The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
+| macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
+| A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
+
+## Services
+
+- `journalctl -u atoll.service` shows the log of a unit. Replace the name
+  for the split roles.
+- `status=217/USER` means the `atoll` account is missing. Run
+  `sudo systemd-sysusers /etc/sysusers.d/atoll.conf`.
+- `Permission denied` under `/var/lib/atoll` usually means the bootstrap ran
+  as another user. Run `sudo chown -R atoll:atoll /var/lib/atoll`.
+- The node agent reads `ATOLL_NODE_TOKEN` and, until activation,
+  `ATOLL_ENROLLMENT_TOKEN` from `/etc/atoll/node.env`. Remove the enrollment
+  token after the node has been activated.
+
+## Reporting a problem
+
+Include the output of `atoll --version`, the failing command, its message
+and trace ID, and the relevant log lines. Remove tokens, passwords and
+player names first.

@@ -1,0 +1,56 @@
+# All-in-one host: control, Studio, MCP, the local node, the Java proxy and the
+# lobby in one process tree. Run either this unit or the split role units.
+[Unit]
+Description=Atoll network (all-in-one)
+Documentation=file:/usr/local/share/doc/atoll/README.md
+After=network-online.target
+Wants=network-online.target
+Conflicts=atoll-control.service atoll-node.service
+
+[Service]
+Type=exec
+User=atoll
+Group=atoll
+# Optional. Set ATOLL_UP_ARGS, for example --listen-public 0.0.0.0:25565.
+EnvironmentFile=-/etc/atoll/atoll.env
+ExecStart=/usr/local/bin/atoll up --data-dir /var/lib/atoll/control $ATOLL_UP_ARGS
+# The main process drains the lobby and reaps its monitors. Only processes left
+# after it exits receive SIGKILL.
+KillMode=mixed
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=5
+StateDirectory=atoll atoll/control
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/atoll
+UMask=0077
+LimitNOFILE=65536
+
+# Hardening. The data directory is the only writable path.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# MemoryDenyWriteExecute stays off: supervised game servers inherit this
+# unit's restrictions, and the planned WebAssembly game host compiles code.
+
+[Install]
+WantedBy=multi-user.target

@@ -6,6 +6,7 @@ mod arrival;
 mod blocks;
 mod build;
 mod capabilities;
+mod chat;
 mod checkpoint;
 mod config;
 mod console;
@@ -50,6 +51,7 @@ pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
+pub use chat::ChatConfig;
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
@@ -142,6 +144,7 @@ impl Engine {
     ) -> Result<RunningEngine, EngineError> {
         config.normalize_legacy();
         config.validate()?;
+        let chat = chat::Chat::prepare(&config)?;
         let applied = settings::Applied::new(config.clone());
         let (mut basic, mut advanced) = config.settings()?;
         if build.is_some() {
@@ -214,6 +217,9 @@ impl Engine {
         let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
             .await
             .map_err(setup_error)?;
+        if let Some(chat) = &chat {
+            chat.install(&server);
+        }
         let managed = if let (Some(gate), Some(peers)) = (gate, trusted_proxies.as_ref()) {
             Some((listener, peers.clone(), gate, arena.clone()))
         } else {
@@ -269,6 +275,7 @@ impl Engine {
         });
         let mut engine = RunningEngine {
             applied,
+            chat,
             address,
             server,
             next_local_client,
@@ -312,6 +319,7 @@ pub struct OnlinePlayer {
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
     applied: Arc<std::sync::Mutex<settings::Applied>>,
+    chat: Option<Arc<chat::Chat>>,
     address: SocketAddr,
     server: Arc<Server>,
     next_local_client: Arc<AtomicU64>,

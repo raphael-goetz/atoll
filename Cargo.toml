@@ -148,6 +148,9 @@ rsa = { version = "0.10.0", default-features = false, features = ["std", "encodi
 sha2 = { version = "0.11.3", default-features = false }
 x25519-dalek = { version = "3.0.0", default-features = false }
 
+# Development automation (xtask).
+yaml-rust2 = "0.13.2"
+
 # Only atoll-wire and atoll-pumpkin may import Pumpkin directly.
 pumpkin = { path = "vendor/pumpkin/crates/pumpkin" }
 pumpkin-auth = { path = "vendor/pumpkin/crates/pumpkin-auth" }
@@ -171,3 +174,4 @@ opt-level = 1
 
 [profile.release]
 lto = "thin"
+strip = "debuginfo"

@@ -43,6 +43,33 @@ A server list ping needs no account or internet access.
 See [crates/atoll-server/src/lib.rs](src/lib.rs) and
 [crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
+## Standalone public chat
+
+Direct Java logins use one [public chat pipeline](../atoll-pumpkin/src/chat.rs)
+per running engine. Pumpkin validates each message first. The engine respects
+cancelled events, restricted recipients, hidden players, disabled chat and
+isolated match worlds. It sends approved text as unsigned chat and masks it
+for players who request text filtering. The [standard defaults](../../docs/architecture/chat.md)
+include duplicate detection, sender and channel quotas, and a 15-minute,
+64 MiB rolling public buffer. A trusted host can obtain the network and
+history with `RunningEngine::chat_history`.
+
+The optional table below replaces the empty rule list and retains the
+standard quotas. The first matching rule wins. Restart to apply changes.
+
+```toml
+[server.chat]
+rules = [{ matcher = { pattern = "spoiler" }, action = "mask" }]
+```
+
+The same table accepts `limits` and `public_window` using the
+[chat settings](../atoll-types/src/chat/mod.rs). The engine revision
+identifies the loaded rules. Player references, quotas and evidence last
+for the engine lifetime. Standalone dispatch covers public chat only.
+Commands remain with Pumpkin, and there is no network sanctions or social
+authority for direct logins. Forwarded servers reject a local chat table
+and leave dispatch to the proxy.
+
 ## Managed launch
 
 `atoll up` launches a fresh copy of the running executable for each lobby.
@@ -182,12 +209,13 @@ logins has no network policy replica. The runtime can require the
 [`velocity` capability](src/runtime.rs) to reject a template that omits
 forwarding.
 
-The proxy checks player chat and commands before forwarding them, including
-signed commands and the [pinned aliases](../atoll-proxy/src/commands.rs).
+The managed proxy dispatches player chat itself and checks commands before
+forwarding them, including signed commands and the
+[pinned aliases](../atoll-proxy/src/commands.rs).
 Register custom chat commands and their aliases with the proxy before
 enabling them. The [engine adapter](../atoll-pumpkin/src/config.rs) disables
-plugins. This server starts [the engine](../atoll-pumpkin/src/lib.rs) without
-mutable plugin handlers and has no separate player chat dispatcher.
+external plugins. Forwarded sessions skip the
+[standalone chat handler](../atoll-pumpkin/src/chat.rs).
 [`TickContext::broadcast`](../atoll-pumpkin/src/tick.rs) is a trusted system
 announcement. Never use it to relay player text.
 
