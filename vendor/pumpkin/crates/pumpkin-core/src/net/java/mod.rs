@@ -183,12 +183,19 @@ fn finish_outgoing_event(
         .collect();
     let packet = if event.cancelled {
         None
-    } else if current_version {
+    } else if current_version && !rewritten(&data, &event.payload) {
         Some(data)
     } else {
         frame_packet(event.packet_id, &event.payload)
     };
     Transformed { packet, extras }
+}
+
+/// A handler replaced the current-version payload instead of observing it.
+/// An untouched payload is still the tail of the queued packet's buffer.
+fn rewritten(data: &Bytes, payload: &Bytes) -> bool {
+    let end = data.as_ptr() as usize + data.len();
+    payload.len() > data.len() || payload.as_ptr() as usize + payload.len() != end
 }
 
 #[repr(C)]

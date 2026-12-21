@@ -424,6 +424,15 @@ pub struct World {
     pub(crate) static_chunks: crate::net::chunk_sender::StaticChunks,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
+    /// Optional host veto over individual cells, installed before players join.
+    pub block_guard: std::sync::OnceLock<Arc<dyn BlockWriteGuard>>,
+}
+
+/// Host ownership of individual block cells. [`Self::permit`] runs under the
+/// chunk write for every state change through [`World`], before callbacks,
+/// neighbour updates and client sync. Returning `false` leaves the cell unchanged.
+pub trait BlockWriteGuard: Send + Sync {
+    fn permit(&self, position: &BlockPos, old: BlockStateId, new: BlockStateId) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -660,6 +669,7 @@ impl World {
             encoded_chunk_cache: DashMap::new(),
             static_chunks: Default::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
+            block_guard: std::sync::OnceLock::new(),
         }
     }
 
@@ -7426,12 +7436,17 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
-        let replaced_block_state_id = self
-            .write_block_state_if(position, block_state_id, |_| true)
-            .unwrap_or(BlockChange {
-                previous: Block::AIR.default_state.id,
-                outgoing_entity: None,
-            });
+        let refused = std::cell::Cell::new(false);
+        let replaced_block_state_id =
+            self.write_block_state_checked(position, block_state_id, |_| true, |_| true, &refused);
+        if refused.get() {
+            // Like a static world: a vetoed write has no callbacks or drops.
+            return self.get_block_state_id(position);
+        }
+        let replaced_block_state_id = replaced_block_state_id.unwrap_or(BlockChange {
+            previous: Block::AIR.default_state.id,
+            outgoing_entity: None,
+        });
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
     }
 
@@ -7494,7 +7509,8 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
-        self.write_block_state_checked(position, block_state_id, condition, |_| true)
+        let refused = std::cell::Cell::new(false);
+        self.write_block_state_checked(position, block_state_id, condition, |_| true, &refused)
     }
 
     fn write_block_state_checked(
@@ -7503,6 +7519,7 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl Fn(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
+        refused: &std::cell::Cell<bool>,
     ) -> Option<BlockChange> {
         if self.level.static_world.is_some() {
             return None;
@@ -7518,6 +7535,13 @@ impl World {
                     block_state_id,
                     |old| {
                         if !condition(old) {
+                            return false;
+                        }
+                        if old != block_state_id
+                            && let Some(guard) = self.block_guard.get()
+                            && !guard.permit(position, old, block_state_id)
+                        {
+                            refused.set(true);
                             return false;
                         }
                         // A later placement can win before the removal callback runs.
@@ -8017,6 +8041,7 @@ impl World {
                 (None, None) => true,
                 _ => false,
             },
+            &std::cell::Cell::new(false),
         )?;
         // A death or drop listener can place a new heart, even with the same state.
         if let Some(entity) = change.outgoing_entity.as_deref() {

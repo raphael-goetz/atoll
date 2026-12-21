@@ -180,4 +180,29 @@ outputs. Never substitute an encoded value again.
 
 The [chunk tests](../../crates/atoll-content/tests/chunk.rs) compare fresh
 views with clients receiving only committed single and section deltas.
-Part B must also decode real packets and test simulation and effects in game.
+
+## Engine
+
+Part B binds this model to Pumpkin. The [block runtime](../architecture/block-runtime.md)
+describes the write guard (patch P052), the gameplay hooks, the per-viewer
+packet rewrite (patch P053) and the world sidecar. Install a release with:
+
+```rust
+engine.install_blocks(BlockContent {
+    registry: Arc::new(blocks),     // BlockRegistry of the release and world
+    items: Arc::new(items),         // ItemRegistry of the same release
+    states: atoll_pack::compiler::carrier_state,
+    release: Some(release),         // viewers need this base pack applied
+    direct_pack: false,             // true only without a pack-aware proxy
+    locale: "en".into(),
+})?;
+```
+
+Give the block an `item` so players can place it. Managed servers do this
+automatically from the release's `registry` artifact. Inspect assignments with
+the `block.allocations` operation. It lists every active appearance with its
+carrier slot, the Java state that servers send and, for custom note, mushroom,
+tripwire and slab slots, the reserved state that genuine vanilla blocks are
+shown as. The [bot tests](../../crates/atoll-testkit/tests/blocks.rs) place
+blocks through real Java packets, restart the world, swap releases and compare
+chunk, single and section forms at section boundaries.

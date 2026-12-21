@@ -170,6 +170,7 @@ async fn serve(
     )
     .await?;
     report.release = active.as_ref().map(|(_, release)| *release);
+    let blocks = active.clone();
     let mut actors = actors::Commands::new(active);
     let map = if let Some(revision) = required.map {
         ensure!(
@@ -232,6 +233,7 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
+    crate::blocks::install(&engine, blocks.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

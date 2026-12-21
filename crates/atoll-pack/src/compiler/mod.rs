@@ -59,7 +59,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use allocation::Allocations;
-pub use archive::{Artifact, CompiledPack, LayerManifest, PackLayer, PackManifest};
+pub use archive::{
+    Artifact, CompiledPack, LayerManifest, PackLayer, PackManifest, release_registries,
+};
 pub use carriers::carrier_state;
 pub use layers::{LayerAssets, OptionalLayer, ShaderProfile, VanillaFallback};
 pub use overlay::{ConflictPolicy, Overlay};
