@@ -155,7 +155,12 @@ fn up(data: &Path, offline: bool, json: bool) -> Result<(Command, Option<tempfil
 
 impl Network {
     async fn start(data: &Path, offline: bool) -> Result<(Self, Ready)> {
+        Self::start_with_args(data, offline, &[]).await
+    }
+
+    async fn start_with_args(data: &Path, offline: bool, args: &[&str]) -> Result<(Self, Ready)> {
         let (mut command, _fixture) = up(data, offline, true)?;
+        command.args(args);
         let mut network = Self(command.spawn()?);
         let mut out = BufReader::new(network.0.stdout.as_mut().unwrap()).lines();
         let line = timeout(Duration::from_secs(110), out.next_line())
@@ -992,5 +997,133 @@ async fn a_console_command_runs_on_the_lobby_and_its_output_is_followed() -> Res
     .await
     .context("waiting for the console answer in the followed log")??;
     assert!(answer.contains("There are 0 of a max of"), "{answer}");
+    network.shutdown().await
+}
+
+async fn publish_lobby_pack(staff: &Client) -> Result<Value> {
+    change(staff, "kraken.schema.install_packs", json!({})).await?;
+    let created = change(
+        staff,
+        "kraken.draft.create",
+        json!({"environment":"dev", "name":"Welcome"}),
+    )
+    .await?;
+    let draft = &created["draft_id"];
+    change(
+        staff,
+        "kraken.draft.add",
+        json!({
+            "draft_id":draft,"expected":0,"key":"hub:panel","schema":"atoll.font","version":1,
+            "payload":{"glyphs":{"spacer":{"kind":"space","advance":4}}}
+        }),
+    )
+    .await?;
+    let request = change(
+        staff,
+        "kraken.review.request",
+        json!({"draft_id":draft,"expected":1}),
+    )
+    .await?;
+    let candidate = json!({"draft_id":draft,"candidate":request["candidate"]});
+    change(staff, "kraken.review.approve", candidate.clone()).await?;
+    let published = change(staff, "kraken.release.publish", candidate).await?;
+    let selection = json!({"release":published["release_id"]});
+    let staged = change(staff, "pack.build", selection.clone()).await?;
+    ensure!(staged["release"] == published["release_id"]);
+    ensure!(staged == change(staff, "pack.publish", selection.clone()).await?);
+    Ok(selection)
+}
+
+#[tokio::test]
+async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -> Result<()> {
+    use atoll_wire::packs::Status;
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let origin = "https://assets.example.org/store";
+    let (network, ready) =
+        Network::start_with_args(data.path(), true, &["--pack-base-url", origin]).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope.clone());
+    let selection = publish_lobby_pack(&staff).await?;
+    let delivery = staff
+        .read::<Value>("pack.delivery", &selection)
+        .await?
+        .output;
+    ensure!(
+        delivery["packs"][0]["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with(&format!("{origin}/packs/")))
+    );
+    // Publishing alone must leave the bundled lobby vanilla.
+    let mut vanilla = Bot::connect(ready.public, BotOptions::named("Vanilla")).await?;
+    lobby_echo(&mut vanilla, "unmodified lobby").await?;
+    vanilla.disconnect().await?;
+    let reports = staff
+        .read::<Value>("pack.sessions", &selection)
+        .await?
+        .output;
+    ensure!(reports == json!({"attached":true,"rows":[]}));
+    network.shutdown().await?;
+
+    let (mut absent, _fixture) = up(data.path(), true, true)?;
+    absent
+        .arg("--lobby-pack")
+        .arg(atoll_types::ReleaseId::generate().to_string());
+    ensure!(!timeout(WAIT, absent.output()).await??.status.success());
+
+    let release = selection["release"]
+        .as_str()
+        .context("missing Kraken release")?;
+    let (network, ready) =
+        Network::start_with_args(data.path(), true, &["--lobby-pack", release]).await?;
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    let delivery = staff
+        .read::<Value>("pack.delivery", &selection)
+        .await?
+        .output;
+    ensure!(delivery["release"] == release);
+    let layer = &delivery["packs"][0];
+    let mut loaded = BotOptions::named("Loaded");
+    loaded.pack_responses = vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]];
+    let mut bot = Bot::connect(ready.public, loaded).await?;
+    let BotEvent::PackPush { pack, in_play } = bot
+        .wait_for(|event| matches!(event, BotEvent::PackPush { .. }), WAIT)
+        .await?
+    else {
+        anyhow::bail!("missing configuration push");
+    };
+    ensure!(!in_play && pack.required);
+    ensure!(layer["url"] == pack.url && layer["sha1"] == pack.sha1);
+    ensure!(pack.url.starts_with(&format!("{}/packs/", ready.origin())));
+    let zip = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()?
+        .get(&pack.url)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    ensure!(zip.starts_with(b"PK") && layer["digest"] == blake3::hash(&zip).to_string());
+    lobby_echo(&mut bot, "applied pack").await?;
+    bot.disconnect().await?;
+    let mut declined = BotOptions::named("Declined");
+    declined.pack_responses = vec![vec![Status::Declined]];
+    ensure!(matches!(
+        Bot::connect(ready.public, declined).await,
+        Err(BotError::Disconnected(_))
+    ));
+    let reports = staff
+        .read::<Value>("pack.sessions", &selection)
+        .await?
+        .output;
+    ensure!(reports["attached"] == true);
+    let rows = reports["rows"]
+        .as_array()
+        .context("missing client reports")?;
+    ensure!(rows.len() == 2 && rows[0]["session"] != rows[1]["session"]);
+    ensure!(rows[0]["outcome"] == "Declined" && rows[1]["outcome"] == "Loaded");
+    ensure!(rows[1]["push"] == pack.uuid.to_string());
     network.shutdown().await
 }

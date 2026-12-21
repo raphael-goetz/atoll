@@ -321,6 +321,7 @@ dependencies = [
  "atoll-node",
  "atoll-observe",
  "atoll-ops",
+ "atoll-pack",
  "atoll-proxy",
  "atoll-server",
  "atoll-store",
