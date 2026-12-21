@@ -161,3 +161,16 @@ resolved case passes the evidence period, deletes the case after the longer
 case period and handles export and erasure for the privacy registry. The
 caller supplies the clock and both cutoffs. See
 [retention and erasure](../../docs/architecture/cases.md#retention-and-erasure).
+
+## Appeals
+
+[`appeals`](src/appeals.rs) lets the sanctioned player appeal their own
+sanction. `appeals::file` checks ownership and the limits (one pending appeal
+per sanction, three in total, fourteen days after a decision) and reopens
+the sanction's case with an `appeal_filed` event. Staff claim that case with
+`cases::edit`, which refuses an issuer of the sanction. `appeals::decide`
+needs the claim and excludes both issuance parties as requester and
+reviewer. A reduction or lift runs `decisions::commit`, so edges apply it
+from the journal. [`appeals::privacy`](src/appeals/privacy.rs) handles
+export, erasure and retention for the privacy registry. See
+[appeals](../../docs/architecture/appeals.md).

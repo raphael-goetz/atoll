@@ -1,6 +1,12 @@
 //! Rust development automation invoked through `cargo xtask`.
 
+mod dist;
+mod docs;
+mod inventory;
+#[cfg(test)]
+mod packaging;
 mod studio;
+mod tarball;
 mod tokens;
 
 use std::{path::Path, process::Command};
@@ -42,10 +48,12 @@ fn main() -> Result<()> {
             ensure!(status.success(), "gallery renderer exited with {status}");
         }
         ["bench", rest @ ..] => bench(root, rest)?,
+        ["dist", rest @ ..] => dist::run(root, dist::parse(rest)?)?,
+        ["docs"] => docs::build(root)?,
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
         _ => bail!(
-            "usage: cargo xtask <tokens [--check] | ui-gallery | studio | bench [options] | --version>"
+            "usage: cargo xtask <tokens [--check] | ui-gallery | studio | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | bench [options] | --version>"
         ),
     }
     Ok(())

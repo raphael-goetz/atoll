@@ -545,6 +545,24 @@ impl PackManifest {
     }
 }
 
+/// Load the gameplay registries from a release's private registry artifact
+/// whose digest the caller already verified, such as a Kraken view artifact.
+/// Checks the target and recompiles items and world blocks with the same
+/// fallbacks and pool restrictions as [`PackManifest::registries`], without
+/// the pack archive. Returns the target profile with both registries.
+pub fn release_registries(
+    registry: &[u8],
+) -> Result<(TargetProfile, ItemRegistry, BlockRegistry), Diagnostic> {
+    let data: Registry = serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let items = compile_items(&data.content, &data.allocations, &data.fallbacks)?;
+    let blocks = data.allocations.block_registry(&data.content)?;
+    Ok((data.target, items, blocks))
+}
+
 fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {
     let invalid = |_| integrity("/files");
     let mut archive = ZipArchive::new(Cursor::new(zip)).map_err(invalid)?;

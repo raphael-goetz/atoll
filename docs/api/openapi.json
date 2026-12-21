@@ -2107,6 +2107,37 @@
                   "close"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -2298,6 +2329,37 @@
                   "close"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -2321,6 +2383,241 @@
           },
           "instance_id": {
             "$ref": "#/components/schemas/arena.match.create.Output/$defs/InstanceId",
+            "description": "Target process."
+          },
+          "sequence": {
+            "description": "One-based and increasing within this lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "action"
+        ],
+        "title": "ArenaCommand",
+        "type": "object"
+      },
+      "arena.match.game.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Run a staged game build in one match of a particular generation.",
+        "properties": {
+          "build": {
+            "description": "BLAKE3 digest of a game component staged in the blob store.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/arena.match.game.Input/$defs/GroupId",
+            "description": "Parent group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/arena.match.game.Input/$defs/InstanceId",
+            "description": "Assigned arena."
+          },
+          "match_id": {
+            "description": "Current match number from instance.list.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/arena.match.game.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "match_id",
+          "build"
+        ],
+        "title": "AssignMatchGame",
+        "type": "object"
+      },
+      "arena.match.game.Output": {
+        "$defs": {
+          "ArenaAction": {
+            "description": "An arena operation on one assigned process. Creation uses the empty template.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Allocate an empty, disposable match at the assigned template revision.",
+                "properties": {
+                  "create": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "revision": {
+                        "description": "Instance template revision.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "revision"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Start after the complete roster has arrived.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Generation-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Discard this round and reopen the same template.",
+                "properties": {
+                  "reset": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reset"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retire the match and release the slot.",
+                "properties": {
+                  "close": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A bounded instruction delivered only to the assigned process lifetime.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/arena.match.game.Output/$defs/ArenaAction",
+            "description": "Validated operation."
+          },
+          "generation": {
+            "description": "Expected process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/arena.match.game.Output/$defs/InstanceId",
             "description": "Target process."
           },
           "sequence": {
@@ -2494,6 +2791,37 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
                 ],
                 "type": "object"
               }
@@ -3845,6 +4173,226 @@
         "title": "Batch",
         "type": "object"
       },
+      "block.allocations.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/block.allocations.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "AllocationsInput",
+        "type": "object"
+      },
+      "block.allocations.Output": {
+        "$defs": {
+          "Allocation": {
+            "properties": {
+              "carrier": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/CarrierState"
+              },
+              "id": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/ContentId",
+                "description": "Permanent block ID."
+              },
+              "key": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/Key"
+              },
+              "state": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.allocations.Output/$defs/JavaState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "State that clients with the release's pack render as the custom model."
+              },
+              "vanilla_shown_as": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.allocations.Output/$defs/JavaState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Reserved state that genuine vanilla blocks in `state` are sent as to\nclients with the pack, so they keep their look. Absent when the slot\ndisplaces no vanilla visual."
+              },
+              "when": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Empty for the default appearance, otherwise the override's selector.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "when",
+              "carrier",
+              "state",
+              "vanilla_shown_as"
+            ],
+            "type": "object"
+          },
+          "CarrierFamily": {
+            "description": "Visual representation requested by a custom block.",
+            "oneOf": [
+              {
+                "const": "note_block",
+                "description": "Instrument, note and power combinations.",
+                "type": "string"
+              },
+              {
+                "const": "mushroom",
+                "description": "Mushroom cap or stem face combinations.",
+                "type": "string"
+              },
+              {
+                "const": "tripwire",
+                "description": "Thin, non-solid decorations.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+                "type": "string"
+              },
+              {
+                "const": "display_entity",
+                "description": "A separately rendered display with a profile-defined backing.",
+                "type": "string"
+              }
+            ]
+          },
+          "CarrierState": {
+            "additionalProperties": false,
+            "description": "Family-local state in the Java carrier catalog. Never a protocol state ID.",
+            "properties": {
+              "family": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/CarrierFamily",
+                "description": "Determines collision and how to interpret the slot."
+              },
+              "slot": {
+                "description": "Stable index, including genuine vanilla states outside the custom pool.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "family",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "JavaState": {
+            "description": "The Java block state a carrier slot stands for. Display carriers have none.",
+            "properties": {
+              "block": {
+                "description": "Vanilla block resource location, such as `minecraft:note_block`.",
+                "type": "string"
+              },
+              "properties": {
+                "description": "Complete property selector of the state, in the order clients use.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "block",
+              "properties"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "PoolStatus": {
+            "description": "Usage of one configured family, excluding vanilla-only slots.",
+            "properties": {
+              "active": {
+                "description": "Slots occupied by active appearances.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "capacity": {
+                "description": "Configured number of eligible slots.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "family": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/CarrierFamily",
+                "description": "Family in the world's selected profile."
+              },
+              "free": {
+                "description": "Slots available for new appearances.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "retired": {
+                "description": "Inactive reservations retained for rollback or restoration.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "family",
+              "capacity",
+              "active",
+              "retired",
+              "free"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "allocations": {
+            "description": "Active appearances in permanent ID order, default first.",
+            "items": {
+              "$ref": "#/components/schemas/block.allocations.Output/$defs/Allocation"
+            },
+            "type": "array"
+          },
+          "pools": {
+            "description": "Capacity, including slots retained for retired blocks.",
+            "items": {
+              "$ref": "#/components/schemas/block.allocations.Output/$defs/PoolStatus"
+            },
+            "type": "array"
+          },
+          "world": {
+            "$ref": "#/components/schemas/block.allocations.Output/$defs/Key"
+          }
+        },
+        "required": [
+          "world",
+          "allocations",
+          "pools"
+        ],
+        "title": "BlockAllocations",
+        "type": "object"
+      },
       "block.get.Input": {
         "$defs": {
           "ContentId": {
@@ -3935,6 +4483,17 @@
                 "minimum": 0,
                 "type": "number"
               },
+              "item": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom item that places this block. An item places at most one block."
+              },
               "light": {
                 "default": 0,
                 "description": "Emitted light level.",
@@ -4021,6 +4580,7 @@
               "tool",
               "fallback",
               "hardness",
+              "item",
               "drops",
               "sounds",
               "light",
@@ -44687,6 +45247,1066 @@
         "title": "ResolvedMap",
         "type": "object"
       },
+      "moderation.appeal.decide.Input": {
+        "$defs": {
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A reviewer's decision on one appeal.",
+        "properties": {
+          "expected_revision": {
+            "description": "Case revision you last observed. A stale value returns a conflict.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/AppealId",
+            "description": "Appeal to decide."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/AppealOutcome",
+            "description": "Outcome for the sanction."
+          },
+          "reason": {
+            "description": "Staff rationale recorded with any sanction change.",
+            "type": "string"
+          },
+          "response": {
+            "description": "Reasoned outcome shown to the player.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision",
+          "outcome",
+          "reason",
+          "response"
+        ],
+        "title": "Decide",
+        "type": "object"
+      },
+      "moderation.appeal.decide.Output": {
+        "$defs": {
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.appeal.decide.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
+          "Receipt": {
+            "description": "Small, non-sensitive receipt suitable for idempotent retry.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/moderation.appeal.decide.Output/$defs/SanctionId",
+                "description": "Changed sanction."
+              },
+              "revision": {
+                "description": "Subject revision after the operation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Decision receipt. The case revision lets the reviewer continue editing.",
+        "properties": {
+          "appeal": {
+            "$ref": "#/components/schemas/moderation.appeal.decide.Output/$defs/AppealId"
+          },
+          "case_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/moderation.appeal.decide.Output/$defs/AppealOutcome"
+          },
+          "sanction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.decide.Output/$defs/Receipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sanction change, absent for an uphold."
+          }
+        },
+        "required": [
+          "appeal",
+          "outcome",
+          "case_revision",
+          "sanction"
+        ],
+        "title": "Decision",
+        "type": "object"
+      },
+      "moderation.appeal.file.Input": {
+        "$defs": {
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "sanction": {
+            "$ref": "#/components/schemas/moderation.appeal.file.Input/$defs/SanctionId",
+            "description": "One of your own sanctions, as listed by moderation.appeal.mine."
+          },
+          "statement": {
+            "description": "Why the decision should change. Plain text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sanction",
+          "statement"
+        ],
+        "title": "File",
+        "type": "object"
+      },
+      "moderation.appeal.file.Output": {
+        "$defs": {
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Appeal state as the player sees it, without staff identities.",
+        "properties": {
+          "decided_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Decision time, absent while pending."
+          },
+          "filed_at": {
+            "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/Timestamp",
+            "description": "Filing time."
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/AppealId",
+            "description": "Appeal reference."
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/AppealOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent while pending."
+          },
+          "response": {
+            "description": "Reasoned outcome, absent while pending.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sanction": {
+            "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/SanctionId",
+            "description": "Appealed sanction."
+          },
+          "statement": {
+            "description": "The player's own statement.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "sanction",
+          "statement",
+          "filed_at",
+          "outcome",
+          "response",
+          "decided_at"
+        ],
+        "title": "PlayerAppeal",
+        "type": "object"
+      },
+      "moderation.appeal.get.Input": {
+        "$defs": {
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Input/$defs/AppealId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "moderation.appeal.get.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Verdict": {
+            "description": "A recorded decision.",
+            "properties": {
+              "confirmed_by": {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AccountId",
+                "description": "Staff member who confirmed the decision."
+              },
+              "decided_at": {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Timestamp",
+                "description": "Transaction time."
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AppealOutcome",
+                "description": "Outcome applied to the sanction."
+              },
+              "requested_by": {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AccountId",
+                "description": "Staff member, or the account that delegated the proposal."
+              },
+              "response": {
+                "description": "Reasoned outcome shown to the player. Render as plain text.",
+                "type": "string"
+              },
+              "sanction_revision": {
+                "description": "Subject revision of the sanction change, absent for an uphold.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "requested_by",
+              "confirmed_by",
+              "decided_at",
+              "response",
+              "sanction_revision"
+            ],
+            "type": "object"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "One appeal. Statements and responses are personal data owned by\n[privacy].",
+        "properties": {
+          "case_id": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/CaseId",
+            "description": "Case holding the appeal timeline."
+          },
+          "excluded": {
+            "description": "Staff accounts that may never claim or decide this appeal.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AccountId"
+            },
+            "type": "array"
+          },
+          "filed_at": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Timestamp",
+            "description": "Filing time."
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AppealId",
+            "description": "Stable reference returned to the player."
+          },
+          "sanction": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/SanctionId",
+            "description": "Appealed sanction."
+          },
+          "statement": {
+            "description": "Literal statement. Render as plain text.",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/PlayerRef",
+            "description": "Sanctioned player."
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Verdict"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent while pending."
+          },
+          "via": {
+            "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Via",
+            "description": "Filing channel."
+          }
+        },
+        "required": [
+          "id",
+          "sanction",
+          "case_id",
+          "subject",
+          "statement",
+          "via",
+          "filed_at",
+          "excluded",
+          "verdict"
+        ],
+        "title": "Appeal",
+        "type": "object"
+      },
+      "moderation.appeal.list.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pending": {
+            "default": false,
+            "description": "Only undecided appeals.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "ListAppeals",
+        "type": "object"
+      },
+      "moderation.appeal.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Appeal": {
+            "description": "One appeal. Statements and responses are personal data owned by\n[privacy].",
+            "properties": {
+              "case_id": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/CaseId",
+                "description": "Case holding the appeal timeline."
+              },
+              "excluded": {
+                "description": "Staff accounts that may never claim or decide this appeal.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AccountId"
+                },
+                "type": "array"
+              },
+              "filed_at": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Timestamp",
+                "description": "Filing time."
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AppealId",
+                "description": "Stable reference returned to the player."
+              },
+              "sanction": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/SanctionId",
+                "description": "Appealed sanction."
+              },
+              "statement": {
+                "description": "Literal statement. Render as plain text.",
+                "type": "string"
+              },
+              "subject": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/PlayerRef",
+                "description": "Sanctioned player."
+              },
+              "verdict": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Verdict"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent while pending."
+              },
+              "via": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Via",
+                "description": "Filing channel."
+              }
+            },
+            "required": [
+              "id",
+              "sanction",
+              "case_id",
+              "subject",
+              "statement",
+              "via",
+              "filed_at",
+              "excluded",
+              "verdict"
+            ],
+            "type": "object"
+          },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Verdict": {
+            "description": "A recorded decision.",
+            "properties": {
+              "confirmed_by": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AccountId",
+                "description": "Staff member who confirmed the decision."
+              },
+              "decided_at": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Timestamp",
+                "description": "Transaction time."
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AppealOutcome",
+                "description": "Outcome applied to the sanction."
+              },
+              "requested_by": {
+                "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AccountId",
+                "description": "Staff member, or the account that delegated the proposal."
+              },
+              "response": {
+                "description": "Reasoned outcome shown to the player. Render as plain text.",
+                "type": "string"
+              },
+              "sanction_revision": {
+                "description": "Subject revision of the sanction change, absent for an uphold.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "requested_by",
+              "confirmed_by",
+              "decided_at",
+              "response",
+              "sanction_revision"
+            ],
+            "type": "object"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Appeal"
+        },
+        "title": "Array_of_Appeal",
+        "type": "array"
+      },
+      "moderation.appeal.mine.Input": {
+        "additionalProperties": false,
+        "title": "Mine",
+        "type": "object"
+      },
+      "moderation.appeal.mine.Output": {
+        "$defs": {
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
+          "Explanation": {
+            "additionalProperties": false,
+            "description": "A snapshot of Kraken message markup, with placeholders already resolved.\nThe packaged variant must remain available without a CMS connection.",
+            "properties": {
+              "network_default": {
+                "description": "Locale used when neither the requested locale nor its language matches.",
+                "type": "string"
+              },
+              "packaged": {
+                "description": "Last resort, even when no translation exists for the network default.",
+                "type": "string"
+              },
+              "translations": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Canonical locale tags mapped to their reviewed markup.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "network_default",
+              "translations",
+              "packaged"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerAppeal": {
+            "description": "Appeal state as the player sees it, without staff identities.",
+            "properties": {
+              "decided_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Decision time, absent while pending."
+              },
+              "filed_at": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp",
+                "description": "Filing time."
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/AppealId",
+                "description": "Appeal reference."
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/AppealOutcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent while pending."
+              },
+              "response": {
+                "description": "Reasoned outcome, absent while pending.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sanction": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/SanctionId",
+                "description": "Appealed sanction."
+              },
+              "statement": {
+                "description": "The player's own statement.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "sanction",
+              "statement",
+              "filed_at",
+              "outcome",
+              "response",
+              "decided_at"
+            ],
+            "type": "object"
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SanctionKind": {
+            "description": "The action as authorized, including all parameters needed at the edge.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "One notification without a denial.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One disconnect of an exact session generation.",
+                "properties": {
+                  "kick": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/SessionEpoch",
+                        "description": "Target generation, never a wildcard."
+                      }
+                    },
+                    "required": [
+                      "epoch"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "kick"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "ban",
+                "description": "Refuse access in scope.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Refuse dispatch on each of the named channels.",
+                "properties": {
+                  "mute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "channels": {
+                        "description": "Canonical channel names, including registered custom channels.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "channels"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "mute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Limit play to a designated destination and retain access to help.",
+                "properties": {
+                  "confine": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/InstanceId",
+                        "description": "The only permitted backend."
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "confine"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Standing": {
+            "description": "One of the player's own sanctions with its appeals.",
+            "properties": {
+              "active": {
+                "description": "False once lifted or expired.",
+                "type": "boolean"
+              },
+              "appealable": {
+                "description": "Whether a new appeal is accepted now.",
+                "type": "boolean"
+              },
+              "appeals": {
+                "description": "Appeals in filing order.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/PlayerAppeal"
+                },
+                "type": "array"
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current end, absent when open-ended."
+              },
+              "explanation": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Explanation",
+                "description": "Player-facing explanation recorded with the sanction."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/SanctionKind",
+                "description": "Restriction type."
+              },
+              "sanction": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/SanctionId",
+                "description": "Sanction reference to appeal."
+              },
+              "starts_at": {
+                "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp",
+                "description": "Start of the restriction."
+              }
+            },
+            "required": [
+              "sanction",
+              "kind",
+              "starts_at",
+              "expires_at",
+              "active",
+              "explanation",
+              "appealable",
+              "appeals"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Standing"
+        },
+        "title": "Array_of_Standing",
+        "type": "array"
+      },
       "moderation.case.claim.Input": {
         "$defs": {
           "CaseId": {
@@ -44797,6 +46417,48 @@
           "AccountId": {
             "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
           },
           "Case": {
             "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
@@ -45196,6 +46858,65 @@
                 },
                 "required": [
                   "resolved"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The sanctioned player appealed a sanction of this case. The case\nreopens. The statement stays in the appeal record, not the timeline.",
+                "properties": {
+                  "appeal_filed": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "sanction": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/SanctionId",
+                        "description": "Appealed sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "sanction"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An independent reviewer decided the appeal and closed the case.",
+                "properties": {
+                  "appeal_decided": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId",
+                        "description": "Confirming reviewer."
+                      },
+                      "outcome": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AppealOutcome",
+                        "description": "Outcome applied to the sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "by",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_decided"
                 ],
                 "type": "object"
               }
@@ -45647,6 +47368,48 @@
             "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
           "Case": {
             "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
             "properties": {
@@ -46047,6 +47810,65 @@
                   "resolved"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The sanctioned player appealed a sanction of this case. The case\nreopens. The statement stays in the appeal record, not the timeline.",
+                "properties": {
+                  "appeal_filed": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "sanction": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/SanctionId",
+                        "description": "Appealed sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "sanction"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An independent reviewer decided the appeal and closed the case.",
+                "properties": {
+                  "appeal_decided": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId",
+                        "description": "Confirming reviewer."
+                      },
+                      "outcome": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AppealOutcome",
+                        "description": "Outcome applied to the sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "by",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_decided"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -46409,6 +48231,48 @@
           "AccountId": {
             "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
           },
           "Case": {
             "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
@@ -46810,6 +48674,65 @@
                   "resolved"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The sanctioned player appealed a sanction of this case. The case\nreopens. The statement stays in the appeal record, not the timeline.",
+                "properties": {
+                  "appeal_filed": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "sanction": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/SanctionId",
+                        "description": "Appealed sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "sanction"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An independent reviewer decided the appeal and closed the case.",
+                "properties": {
+                  "appeal_decided": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId",
+                        "description": "Confirming reviewer."
+                      },
+                      "outcome": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AppealOutcome",
+                        "description": "Outcome applied to the sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "by",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_decided"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -47202,6 +49125,48 @@
           "AccountId": {
             "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
           },
           "Case": {
             "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
@@ -47626,6 +49591,65 @@
                 },
                 "required": [
                   "resolved"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The sanctioned player appealed a sanction of this case. The case\nreopens. The statement stays in the appeal record, not the timeline.",
+                "properties": {
+                  "appeal_filed": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "sanction": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/SanctionId",
+                        "description": "Appealed sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "sanction"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An independent reviewer decided the appeal and closed the case.",
+                "properties": {
+                  "appeal_decided": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId",
+                        "description": "Confirming reviewer."
+                      },
+                      "outcome": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AppealOutcome",
+                        "description": "Outcome applied to the sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "by",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_decided"
                 ],
                 "type": "object"
               }
@@ -48138,6 +50162,48 @@
             "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "AppealOutcome": {
+            "description": "What the reviewer decided for the sanction.",
+            "oneOf": [
+              {
+                "const": "uphold",
+                "description": "The sanction stays unchanged.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The restriction ends earlier, at this exclusive instant.",
+                "properties": {
+                  "reduce": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expires_at": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Timestamp",
+                        "description": "New end, earlier than the current end."
+                      }
+                    },
+                    "required": [
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reduce"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "lift",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
+          },
           "Case": {
             "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
             "properties": {
@@ -48536,6 +50602,65 @@
                 },
                 "required": [
                   "resolved"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The sanctioned player appealed a sanction of this case. The case\nreopens. The statement stays in the appeal record, not the timeline.",
+                "properties": {
+                  "appeal_filed": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "sanction": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/SanctionId",
+                        "description": "Appealed sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "sanction"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An independent reviewer decided the appeal and closed the case.",
+                "properties": {
+                  "appeal_decided": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      },
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId",
+                        "description": "Confirming reviewer."
+                      },
+                      "outcome": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AppealOutcome",
+                        "description": "Outcome applied to the sanction."
+                      }
+                    },
+                    "required": [
+                      "appeal",
+                      "by",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_decided"
                 ],
                 "type": "object"
               }
@@ -50033,6 +52158,37 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
                 ],
                 "type": "object"
               }
@@ -68194,6 +70350,136 @@
         "x-version": 1
       }
     },
+    "/v1/operations/arena.match.game": {
+      "post": {
+        "description": "Run a staged game build in one arena match from its next safe point",
+        "operationId": "arena.match.game",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/arena.match.game.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/arena.match.game.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Run a staged game build in one arena match from its next safe point",
+        "x-capability": "network.scale",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/arena.match.reset": {
       "post": {
         "description": "Disconnect the round and reset a match to its template",
@@ -68825,6 +71111,92 @@
         ],
         "summary": "Inspect batch receipts and recovery instructions",
         "x-capability": "plans.batch",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/block.allocations": {
+      "post": {
+        "description": "Return every active custom block appearance with its carrier slot, the Java block state servers substitute and pool capacity.",
+        "operationId": "block.allocations",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/block.allocations.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/block.allocations.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect block allocations of a published release",
+        "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -82400,6 +84772,521 @@
         ],
         "summary": "Preview the compatible release that a new allocation would pin",
         "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.appeal.decide": {
+      "post": {
+        "description": "Claim the appeal's case first and supply its revision. Apply requires a staff-confirmed plan. Neither the requester nor the reviewer may have issued the sanction. A reduction or lift reaches every proxy through the sanction journal and closes the case.",
+        "operationId": "moderation.appeal.decide",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.appeal.decide.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.appeal.decide.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Uphold, reduce or lift an appealed sanction",
+        "x-capability": "moderation.sanction",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.appeal.file": {
+      "post": {
+        "description": "Linked players only, including while banned. One pending appeal per sanction, at most three per sanction, and a new one only fourteen days after the previous decision.",
+        "operationId": "moderation.appeal.file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.appeal.file.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.appeal.file.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Appeal one of your own sanctions",
+        "x-capability": "social.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.appeal.get": {
+      "post": {
+        "description": "Returns the statement, the excluded issuers and any verdict. The case timeline holds the history.",
+        "operationId": "moderation.appeal.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.appeal.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.appeal.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect one appeal",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.appeal.list": {
+      "post": {
+        "description": "Optionally only pending ones. Claim an appeal's case with moderation.case.claim before deciding it.",
+        "operationId": "moderation.appeal.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.appeal.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.appeal.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the newest appeals",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.appeal.mine": {
+      "post": {
+        "description": "Linked players only, including while banned. Shows the player-facing explanation, current terms, whether an appeal is accepted now and each appeal's reasoned outcome. Never shows staff identities or notes.",
+        "operationId": "moderation.appeal.mine",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.appeal.mine.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.appeal.mine.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List your sanctions with appeal status and outcomes",
+        "x-capability": "social.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

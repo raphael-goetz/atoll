@@ -41,6 +41,31 @@ fn default_output_is_for_people() {
     assert!(text.contains("Unknown operation") && text.contains("Trace"));
 }
 
+#[test]
+fn version_reports_build_metadata() {
+    let output = command().arg("--version").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(format!("atoll {}", env!("CARGO_PKG_VERSION")).as_str())
+    );
+    let fields: Vec<_> = lines
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .collect();
+    let names: Vec<_> = fields.iter().map(|f| f[0]).collect();
+    assert_eq!(names, ["revision", "date", "target", "studio", "license"]);
+    assert!(fields.iter().all(|f| f.len() == 2), "{text}");
+    assert_eq!(fields[4][1], "GPL-3.0-only");
+    // `-V` stays a single line for scripts.
+    let short = command().arg("-V").output().unwrap();
+    assert_eq!(
+        String::from_utf8(short.stdout).unwrap().trim(),
+        format!("atoll {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
 fn check_info(output: Output) {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty());

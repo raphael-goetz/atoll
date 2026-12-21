@@ -265,6 +265,8 @@ impl<'de> Deserialize<'de> for Block {
             fallback: Option<BlockFallback>,
             hardness: f32,
             #[serde(default)]
+            item: Option<crate::ContentId>,
+            #[serde(default)]
             drops: Vec<DropEntry>,
             #[serde(default)]
             sounds: BlockSounds,
@@ -286,6 +288,7 @@ impl<'de> Deserialize<'de> for Block {
             tool: input.tool,
             fallback: input.fallback,
             hardness: input.hardness,
+            item: input.item,
             drops: input.drops,
             sounds: input.sounds,
             light: input.light,

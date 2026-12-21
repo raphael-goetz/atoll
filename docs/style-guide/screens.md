@@ -25,7 +25,7 @@ Use this screen to spot a capacity or performance change and open the affected g
 
 ```text
 +--------------------------------------------------------------------------+
-| Atoll Studio  | [Driftwood v]     Network             [Search] [Copilot] |
+| Atoll Studio  | [Driftwood v]     Network             [Search] [Tern]    |
 +---------------+----------------------------------------------------------+
 | > Overview    | Network overview        [Last 24 hours v] [+ Add server] |
 |   Servers     |                                                          |
@@ -244,11 +244,11 @@ Save records a draft. Build pack validates a saved revision, then shows progress
 
 **Fallbacks.** Failed messages stay in the thread with Retry and a delivery label. Keep drafts when reconnecting and prevent duplicate sends. For an empty inbox offer Start chat. Below 1056 px of available width, move context behind a Details button. Below 720 px, use separate inbox and conversation views. Keep the active composer above the on-screen keyboard.
 
-## 9. AI copilot panel
+## 9. Tern assistant panel
 
 ```text
 +--------------------------------------------------------------------------+
-| Network / Survival                       | Copilot                 [X]   |
+| Network / Survival                       | Tern                    [X]   |
 +------------------------------------------+-------------------------------+
 | 5 running / 5 desired                    | Scope   Survival    [Change]  |
 |                                          | You                           |

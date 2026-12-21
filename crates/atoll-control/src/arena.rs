@@ -1,7 +1,7 @@
 //! One outstanding command per generation. Polling repeats a command until
 //! its acknowledgement arrives. No operator input is interpreted as a path.
 
-use atoll_store::{ReadTransaction, Store};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store};
 use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,15 @@ pub enum ArenaAction {
     Close {
         /// Instance-local match number.
         match_id: u32,
+    },
+    /// Run a game build in the match from its next safe point: at once
+    /// between rounds, otherwise when the current round ends.
+    Game {
+        /// Instance-local match number.
+        match_id: u32,
+        /// BLAKE3 digest of the game component.
+        #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+        build: BlobId,
     },
 }
 
@@ -92,6 +101,33 @@ pub struct UpdateMatch<const CLOSE: bool> {
     pub match_id: u32,
 }
 
+/// Run a staged game build in one match of a particular generation.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignMatchGame {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Parent group.
+    pub group_id: GroupId,
+    /// Assigned arena.
+    pub instance_id: InstanceId,
+    /// Current process generation.
+    pub generation: u64,
+    /// Current match number from instance.list.
+    pub match_id: u32,
+    /// BLAKE3 digest of a game component staged in the blob store.
+    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub build: BlobId,
+}
+
+/// A change to an existing match.
+#[derive(Clone, Copy)]
+enum Update {
+    Reset,
+    Close,
+    Game(BlobId),
+}
+
 impl Desired {
     pub(crate) fn arena_command(&self, assignment: &Assignment) -> Option<ArenaCommand> {
         self.arena_commands
@@ -109,7 +145,7 @@ impl CreateMatch {
         tx: &impl ReadTransaction,
         scope: Boundary,
         now: Timestamp,
-        update: Option<(u32, bool)>,
+        update: Option<(u32, Update)>,
     ) -> Result<Prepared<ArenaCommand>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
@@ -155,7 +191,7 @@ impl CreateMatch {
                 "Wait for the previous command to appear in instance.list",
             ));
         }
-        let action = if let Some((match_id, close)) = update {
+        let action = if let Some((match_id, update)) = update {
             let current = arena
                 .matches
                 .iter()
@@ -164,10 +200,10 @@ impl CreateMatch {
             if current.state == "resetting" {
                 return Err(conflict("Wait for the current reset to finish"));
             }
-            if close {
-                ArenaAction::Close { match_id }
-            } else {
-                ArenaAction::Reset { match_id }
+            match update {
+                Update::Reset => ArenaAction::Reset { match_id },
+                Update::Close => ArenaAction::Close { match_id },
+                Update::Game(build) => ArenaAction::Game { match_id, build },
             }
         } else {
             if instance.retiring {
@@ -244,6 +280,44 @@ impl<const CLOSE: bool> Change for UpdateMatch<CLOSE> {
             instance_id: self.instance_id,
             generation: self.generation,
         }
-        .prepare(tx, scope, now, Some((self.match_id, CLOSE)))
+        .prepare(
+            tx,
+            scope,
+            now,
+            Some((
+                self.match_id,
+                if CLOSE { Update::Close } else { Update::Reset },
+            )),
+        )
+    }
+}
+
+impl Change for AssignMatchGame {
+    type Output = ArenaCommand;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Self::Output>, ApiError> {
+        // The arena validates the component itself when it loads the build.
+        store
+            .blobs()
+            .verify(self.build)
+            .map_err(|_| missing("Stage the game build in the blob store first"))?;
+        CreateMatch {
+            network_id: self.network_id,
+            group_id: self.group_id,
+            instance_id: self.instance_id,
+            generation: self.generation,
+        }
+        .prepare(
+            tx,
+            scope,
+            now,
+            Some((self.match_id, Update::Game(self.build))),
+        )
     }
 }

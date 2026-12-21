@@ -1,4 +1,5 @@
-//! Generate a table of static byte slices only for self-contained releases.
+//! Record build metadata for `--version` and generate a table of static byte
+//! slices only for self-contained releases.
 
 use std::{env, fs::File, io::Write, path::Path};
 
@@ -8,6 +9,33 @@ mod assets;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/assets.rs");
+    // `cargo xtask dist` supplies the source revision and commit date. Other
+    // builds report them as unknown instead of reading Git state here.
+    for (name, fallback) in [
+        ("ATOLL_BUILD_REVISION", "unknown"),
+        ("ATOLL_BUILD_DATE", "unknown"),
+    ] {
+        println!("cargo::rerun-if-env-changed={name}");
+        let value = env::var(name)
+            .ok()
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 64
+                    && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .unwrap_or_else(|| fallback.to_owned());
+        println!("cargo::rustc-env={name}={value}");
+    }
+    println!(
+        "cargo::rustc-env=ATOLL_BUILD_TARGET={}",
+        env::var("TARGET")?
+    );
+    let studio = if cfg!(feature = "embed-studio") {
+        "embedded"
+    } else {
+        "directory"
+    };
+    println!("cargo::rustc-env=ATOLL_BUILD_STUDIO={studio}");
     if cfg!(feature = "embed-studio") {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
         println!("cargo::rerun-if-changed={}", dir.display());

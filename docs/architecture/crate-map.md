@@ -35,8 +35,8 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-game-host` | lib | Wasmtime component host: matches as the unit of execution, capabilities, budgets, hot reload | GPL | no | no |
 | `atoll-testkit` | lib | Headless bot clients, virtual clock, scenario runner, load tests | GPL | via `atoll-wire` | no |
 | `atoll-mcp` | lib | MCP server (rmcp) generated from `atoll-ops`: tools, resources, prompts | GPL | no | no |
-| `atoll-ai` | lib | Optional model providers (bring your own key, local models), copilot context, AI content pipelines | GPL | no | no |
-| `atoll-ui` | lib | Dioxus component library implementing the style guide and design tokens | GPL | no | yes |
+| `atoll-ai` | lib | Optional model providers (bring your own key, local models), context for Tern, the Studio assistant, AI content pipelines | GPL | no | no |
+| `atoll-ui` | lib | Dioxus component library implementing the style guide and design tokens; defines `ASSISTANT_NAME`, the display name of Tern, the Studio assistant | GPL | no | yes |
 | `atoll-studio` | bin | Studio web app (Dioxus, client-side WASM), served as static assets by `atoll` | GPL | no | yes |
 | `atoll` | bin | The single executable: CLI, `atoll up` all-in-one mode, control plane, node agent, proxy, API, MCP, Kraken, Studio assets | GPL | via proxy | no |
 | `atoll-server` | bin | Game server runtime: Pumpkin plus content runtime, game host and distro features | GPL | yes | no |
@@ -46,5 +46,6 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 
 - `vendor/pumpkin` is a squashed git subtree of upstream Pumpkin at a pinned revision. It is excluded from the workspace; crates use it through path dependencies. Only `atoll-wire` and `atoll-pumpkin` may depend on Pumpkin crates directly (plus the Pumpkin plugin SDK crates, which are permissive). Every change inside `vendor/pumpkin` is one concern per commit and is logged in `vendor/PATCHES.md`.
 - Everything is Rust. The only non-Rust files allowed are Markdown, TOML/JSON/YAML config, CSS generated from design tokens, WIT interface files, and static assets.
+- `packaging/` holds release configuration and assets only: systemd units, sysusers and environment templates, container build files (Dockerfiles, compose), archive documentation and license texts. No scripts; install steps are documented in `docs/guide/installation.md`, and archives are built by `cargo xtask dist`. `run:` steps inside `.github/workflows` YAML are the only shell allowed.
 - Domain crates are transport-agnostic: they expose Rust APIs; `atoll-ops` registers operations; `atoll-api`, `atoll-mcp` and the CLI only translate.
 - The default deployment needs no external database, broker, container runtime or paid service.

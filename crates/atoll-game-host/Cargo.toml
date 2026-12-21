@@ -7,5 +7,23 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Builds the SDK's fixture guests for tests in this and other crates.
+testing = []
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+
+[dev-dependencies]
+# Enables the fixture builder for this crate's own integration tests.
+atoll-game-host = { path = ".", features = ["testing"] }
+serde_json.workspace = true
+
 [lints]
 workspace = true

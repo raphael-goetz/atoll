@@ -58,10 +58,13 @@ impl Case {
         if self.status != Status::Resolved {
             return None;
         }
-        self.timeline
-            .iter()
-            .rev()
-            .find_map(|event| matches!(event.kind, EventKind::Resolved { .. }).then_some(event.at))
+        self.timeline.iter().rev().find_map(|event| {
+            matches!(
+                event.kind,
+                EventKind::Resolved { .. } | EventKind::AppealDecided { .. }
+            )
+            .then_some(event.at)
+        })
     }
 }
 
@@ -98,7 +101,8 @@ fn staff(case: &Case, who: Subject) -> bool {
         || case.timeline.iter().any(|event| match &event.kind {
             EventKind::Claimed { by }
             | EventKind::Commented { by, .. }
-            | EventKind::Resolved { by, .. } => *by == account,
+            | EventKind::Resolved { by, .. }
+            | EventKind::AppealDecided { by, .. } => *by == account,
             _ => false,
         })
 }
@@ -149,6 +153,7 @@ pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, Api
                 EventKind::Claimed { by }
                 | EventKind::Commented { by, .. }
                 | EventKind::Resolved { by, .. }
+                | EventKind::AppealDecided { by, .. }
                     if who.account == Some(*by) =>
                 {
                     rows.push(json!({"role":"staff","at":event.at}));
@@ -186,7 +191,9 @@ fn redact(case: &mut Case, who: Subject, now: Timestamp) -> Result<(), ApiError>
                 };
                 reason.clear();
             }
-            EventKind::Claimed { by } | EventKind::Resolved { by, .. }
+            EventKind::Claimed { by }
+            | EventKind::Resolved { by, .. }
+            | EventKind::AppealDecided { by, .. }
                 if who.account == Some(*by) =>
             {
                 *by = account;

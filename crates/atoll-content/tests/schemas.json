@@ -282,6 +282,17 @@
             "format": "float",
             "minimum": 0
           },
+          "item": {
+            "description": "Custom item that places this block. An item places at most one block.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "light": {
             "description": "Emitted light level.",
             "type": "integer",

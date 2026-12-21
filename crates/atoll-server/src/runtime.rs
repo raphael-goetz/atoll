@@ -8,15 +8,16 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
     RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
 };
+use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
 use atoll_pumpkin::{
-    ArenaError, Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate,
-    MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
+    Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate, MissingChunkPolicy,
+    RunningEngine, SaveOutcome, StorageMode,
 };
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::{Args, Config, actors, console::Console, content, items, log_auth};
+use crate::{Args, Config, actors, console::Console, content, games::MatchGames, items, log_auth};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -176,11 +177,10 @@ async fn serve(
     )
     .await?;
     report.release = active.as_ref().map(|active| active.release);
-    let mut actors = actors::Commands::new(
-        active
-            .as_ref()
-            .map(|active| (active.view.clone(), active.release)),
-    );
+    let pinned = active
+        .as_ref()
+        .map(|active| (active.view.clone(), active.release));
+    let actors = actors::Commands::new(pinned.clone());
     let revision = required.map;
     let writable = required.writable;
     let prepared = preparing(
@@ -216,7 +216,20 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
-    let mut console = Console::new(server.data_dir.clone());
+    // Game builds staged next to the instance data. Delivery of a template's
+    // pinned component by the node agent is not wired yet. Only an arena with
+    // at least one valid staged build starts the game host and its driver:
+    // without one no assignment can resolve, and other servers pay nothing.
+    let staged = server.data_dir.join("games");
+    let games = if server.arena.is_some() && staged.is_dir() {
+        let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+        let activated = games.load_dir(&staged)?;
+        info!(activated, "game builds loaded");
+        (activated > 0).then_some(games)
+    } else {
+        None
+    };
+    let console = Console::new(server.data_dir.clone());
     let engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
         Engine::start_managed(
@@ -243,18 +256,27 @@ async fn serve(
     }
     .context("starting server")?;
     let mut engine = items::install(engine, prepared, Some(report)).await?;
+    crate::blocks::install(&engine, pinned.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
+    let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
+    let mut services = Services {
+        console,
+        actors,
+        games,
+    };
     let serving = supervise(
         &mut engine,
         link,
         report,
         signal,
         map.as_ref(),
-        &mut console,
-        &mut actors,
+        &mut services,
     )
     .await;
+    if let Some(driver) = driver {
+        driver.abort();
+    }
     engine.close_admission();
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
@@ -269,9 +291,15 @@ async fn serve(
     // Include the acknowledgement round trip in the grace budget. Even an
     // empty server must acknowledge the closed gate before it starts saving.
     let started = time::Instant::now();
-    let mut connected = sample(&engine, link, report, &mut console, &mut actors)
-        .await
-        .is_ok();
+    let mut connected = sample(
+        &engine,
+        link,
+        report,
+        &mut services.console,
+        &mut services.actors,
+    )
+    .await
+    .is_ok();
     if connected {
         let leave = engine.wait_for_departures(grace.saturating_sub(started.elapsed()));
         tokio::pin!(leave);
@@ -279,7 +307,7 @@ async fn serve(
             tokio::select! {
                 () = &mut leave => break,
                 () = time::sleep(REPORT_INTERVAL) => {
-                    connected = sample(&engine, link, report, &mut console, &mut actors).await.is_ok();
+                    connected = sample(&engine, link, report, &mut services.console, &mut services.actors).await.is_ok();
                 }
             }
         }
@@ -310,15 +338,30 @@ async fn serve(
     Ok(())
 }
 
+/// Per-server runtime parts the supervisor drives beside the engine.
+struct Services {
+    /// Console lines, including reserved item grants.
+    console: Console,
+    /// Generation-local actor commands on the pinned release.
+    actors: actors::Commands,
+    /// The game host, when this arena has staged game builds.
+    games: Option<Arc<MatchGames>>,
+}
+
 async fn supervise(
     engine: &mut RunningEngine,
     link: &mut RuntimeLink,
     report: &mut RuntimeReport,
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
-    console: &mut Console,
-    actors: &mut actors::Commands,
+    services: &mut Services,
 ) -> Result<()> {
+    let Services {
+        console,
+        actors,
+        games,
+    } = services;
+    let games = games.as_ref();
     if let Some(map) = map {
         let template = match_template(Some(map), 0);
         preparing(link, report, async {
@@ -348,7 +391,7 @@ async fn supervise(
                     && report.phase.accepting()
                     && arena.last_command.map_or(0, |ack| ack.sequence).checked_add(1) == Some(command.sequence)
                 {
-                    let operation = apply_match(engine, command, map);
+                    let operation = apply_match(engine, command, map, games);
                     tokio::pin!(operation);
                     // Opening a world may take longer than the monitor lease.
                     // Keep the link alive without starting another operation.
@@ -386,19 +429,40 @@ async fn apply_match(
     engine: &RunningEngine,
     command: ArenaCommand,
     map: Option<&ArenaMap>,
-) -> Result<MatchId, ArenaError> {
+    games: Option<&Arc<MatchGames>>,
+) -> Result<MatchId> {
     match command.action {
         ArenaAction::Create { revision } => {
             Ok(engine.create_match(match_template(map, revision)).await?.id)
         }
-        ArenaAction::Start { match_id } => Ok(engine.start_match(MatchId(match_id))?.id),
+        ArenaAction::Start { match_id } => {
+            let id = engine.start_match(MatchId(match_id))?.id;
+            if let Some(games) = games {
+                games.start_round(id);
+            }
+            Ok(id)
+        }
         ArenaAction::Reset { match_id } => {
+            // The round end before the reset is the game's safe point.
+            if let Some(games) = games {
+                games.end_round(MatchId(match_id), RoundOutcome::Aborted);
+            }
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
             Ok(info.id)
         }
         ArenaAction::Close { match_id } => {
             engine.close_match(MatchId(match_id)).await?;
+            if let Some(games) = games {
+                games.detach(MatchId(match_id));
+            }
             Ok(MatchId(match_id))
+        }
+        ArenaAction::Game { match_id, build } => {
+            let games = games.context("no game builds are staged on this server")?;
+            let id = engine.match_info(MatchId(match_id))?.id;
+            let seed = (command.generation << 32) | u64::from(match_id);
+            games.assign(id, seed, &build.to_string())?;
+            Ok(id)
         }
     }
 }

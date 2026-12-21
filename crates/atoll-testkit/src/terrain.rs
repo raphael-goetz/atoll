@@ -10,7 +10,10 @@ use crate::{Bot, BotError, BotEvent, PROTOCOL_VERSION, session::Change};
 
 const _: () = assert!(PROTOCOL_VERSION == 779);
 const BLOCK_CHANGED_ACK: i32 = 5;
-const LEVEL_CHUNK_WITH_LIGHT: i32 = 47;
+const LEVEL_CHUNK_WITH_LIGHT: i32 = atoll_wire::blocks::LEVEL_CHUNK_WITH_LIGHT;
+const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
+const SECTION_BLOCKS_UPDATE: i32 = atoll_wire::blocks::SECTION_BLOCKS_UPDATE;
+const SOUND: i32 = 120;
 const PLAYER_ACTION: u8 = 41;
 const USE_ITEM_ON: u8 = 66;
 
@@ -28,8 +31,46 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
                 packet: bytes.into(),
             })
         }
+        BLOCK_UPDATE if chunks => {
+            let (position, state) = atoll_wire::blocks::decode_block_update(body)?;
+            Some(BotEvent::BlocksChanged {
+                section: false,
+                states: vec![(position, state)],
+            })
+        }
+        SECTION_BLOCKS_UPDATE if chunks => Some(BotEvent::BlocksChanged {
+            section: true,
+            states: atoll_wire::blocks::decode_section_update(body)?,
+        }),
+        SOUND if chunks => Some(sound(body)?),
         _ => return super::items::observe(bytes),
     })
+}
+
+fn sound(mut body: &[u8]) -> Result<BotEvent, WireError> {
+    let name = match read_varint(&mut body)? {
+        0 => {
+            let len = usize::try_from(read_varint(&mut body)?)
+                .map_err(|_| WireError::Invalid("negative sound name"))?;
+            let mut text = vec![0; len];
+            body.read_exact(&mut text)?;
+            let mut flag = [0];
+            body.read_exact(&mut flag)?;
+            if flag[0] != 0 {
+                body.read_exact(&mut [0; 4])?;
+            }
+            String::from_utf8(text).map_err(|_| WireError::Invalid("sound name"))?
+        }
+        id => format!("#{}", id - 1),
+    };
+    read_varint(&mut body)?;
+    let mut position = [0.0; 3];
+    for axis in &mut position {
+        let mut word = [0; 4];
+        body.read_exact(&mut word)?;
+        *axis = f64::from(i32::from_be_bytes(word)) / 8.0;
+    }
+    Ok(BotEvent::Sound { name, position })
 }
 
 fn target([x, y, z]: [i32; 3]) -> Result<[u8; 8], WireError> {
@@ -49,7 +90,7 @@ impl Bot {
         let finish = sequence
             .checked_add(1)
             .ok_or(WireError::Invalid("sequence overflow"))?;
-        for (status, id) in [(0, sequence), (3, finish)] {
+        for (status, id) in [(0, sequence), (2, finish)] {
             let mut packet = vec![PLAYER_ACTION, status];
             packet.extend(target(position)?);
             packet.push(1);
