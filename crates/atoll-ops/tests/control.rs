@@ -3,6 +3,8 @@
 
 #[path = "control/matchmaking.rs"]
 mod matchmaking;
+#[path = "control/placement.rs"]
+mod placement;
 #[path = "control/scaling.rs"]
 mod scaling;
 
@@ -1175,6 +1177,7 @@ async fn moving_out_and_back_preserves_identity_and_fences_old_processes() {
         let mut uncordon = destination.reference();
         uncordon["cordoned"] = json!(false);
         op.change("node.cordon", uncordon).await;
+        destination.inventory(&host, json!({})).await;
         op.change("group.reconcile", f.group.clone()).await;
         let moved = &destination.poll(&host).await["assignments"][0];
         assert_eq!(moved["node_id"], json!(destination.id));

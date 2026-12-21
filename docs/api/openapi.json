@@ -7206,6 +7206,58 @@
             "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "type": "object"
+          },
           "Policy": {
             "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
             "oneOf": [
@@ -7302,6 +7354,17 @@
           "network_id": {
             "$ref": "#/components/schemas/group.create.Input/$defs/NetworkId",
             "description": "Owning network."
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.create.Input/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Require current node inventory and enforce these placement constraints."
           },
           "policy": {
             "anyOf": [
@@ -7500,6 +7563,65 @@
             ],
             "type": "object"
           },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
+            ],
+            "type": "object"
+          },
           "Policy": {
             "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
             "oneOf": [
@@ -7641,6 +7763,17 @@
           "name": {
             "description": "Network-local name.",
             "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.create.Output/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional host requirements for every replica."
           },
           "policy": {
             "$ref": "#/components/schemas/group.create.Output/$defs/Policy",
@@ -7864,6 +7997,65 @@
             ],
             "type": "object"
           },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
+            ],
+            "type": "object"
+          },
           "Policy": {
             "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
             "oneOf": [
@@ -8005,6 +8197,17 @@
           "name": {
             "description": "Network-local name.",
             "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.get.Output/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional host requirements for every replica."
           },
           "policy": {
             "$ref": "#/components/schemas/group.get.Output/$defs/Policy",
@@ -8243,6 +8446,17 @@
                 "description": "Network-local name.",
                 "type": "string"
               },
+              "placement": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/PlacementPolicy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional host requirements for every replica."
+              },
               "policy": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/Policy",
                 "description": "Sole source of steady-state demand."
@@ -8296,6 +8510,65 @@
             "required": [
               "replicas",
               "expires_at"
+            ],
+            "type": "object"
+          },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
             ],
             "type": "object"
           },
@@ -8596,6 +8869,65 @@
             ],
             "type": "object"
           },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
+            ],
+            "type": "object"
+          },
           "Policy": {
             "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
             "oneOf": [
@@ -8737,6 +9069,17 @@
           "name": {
             "description": "Network-local name.",
             "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional host requirements for every replica."
           },
           "policy": {
             "$ref": "#/components/schemas/group.reconcile.Output/$defs/Policy",
@@ -8983,6 +9326,65 @@
             ],
             "type": "object"
           },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
+            ],
+            "type": "object"
+          },
           "Policy": {
             "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
             "oneOf": [
@@ -9124,6 +9526,17 @@
           "name": {
             "description": "Network-local name.",
             "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional host requirements for every replica."
           },
           "policy": {
             "$ref": "#/components/schemas/group.scale.Output/$defs/Policy",
@@ -9593,6 +10006,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "placement": {
+                "description": "Bounded explanation of the first placement and its alternatives.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "target": {
                 "description": "Policy target, including any unexpired override.",
@@ -10116,6 +10536,65 @@
             ],
             "type": "object"
           },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
+            ],
+            "type": "object"
+          },
           "Policy": {
             "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
             "oneOf": [
@@ -10257,6 +10736,17 @@
           "name": {
             "description": "Network-local name.",
             "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional host requirements for every replica."
           },
           "policy": {
             "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Policy",

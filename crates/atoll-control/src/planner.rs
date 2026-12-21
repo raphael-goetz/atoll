@@ -8,9 +8,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Assignment, Desired, Group, Intent, Node, Observed, Phase, Policy, Resources, child_id,
-    conflict, invalid, missing,
+    Assignment, Desired, Group, HealthSample, Intent, Observed, Phase, Policy, child_id, conflict,
+    invalid, missing,
 };
+
+mod placement;
+pub use placement::PlacementPolicy;
+use placement::Reservations;
+pub(crate) use placement::can_restart;
 
 /// Bound the work and output of a single group operation.
 pub const MAX_REPLICAS: u32 = 4096;
@@ -85,6 +90,9 @@ pub struct Reconciliation {
     pub after: Totals,
     /// Ordered, generation-specific instructions.
     pub actions: Vec<Action>,
+    /// Bounded explanation of the first placement and its alternatives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement: Vec<String>,
     /// Limiting resources for an infeasible placement.
     pub blocked: Vec<String>,
     /// No host purchases in v0. Unknown when a required host price is missing.
@@ -127,181 +135,9 @@ impl Group {
     }
 }
 
-#[derive(Default)]
-struct Used {
-    cpu: u64,
-    memory: u64,
-}
-
-impl Used {
-    fn reserve(&mut self, resources: Resources) {
-        self.cpu += u64::from(resources.cpu_millis);
-        self.memory += u64::from(resources.memory_mib);
-    }
-
-    fn limit(&self, ceiling: Resources, extra: Resources) -> Option<&'static str> {
-        if self.cpu + u64::from(extra.cpu_millis) > u64::from(ceiling.cpu_millis) {
-            Some("CPU")
-        } else if self.memory + u64::from(extra.memory_mib) > u64::from(ceiling.memory_mib) {
-            Some("memory")
-        } else {
-            None
-        }
-    }
-}
-
-struct Host<'a> {
-    node: &'a Node,
-    ambiguous_environment: bool,
-    used: Used,
-    ports: BTreeSet<u16>,
-    last: u16,
-}
-
-impl Host<'_> {
-    fn reserve(&mut self, peak: Resources, environment: &str) -> Result<u16, &'static str> {
-        if self.node.enrollment_id.is_some() {
-            return Err("pending enrollment");
-        }
-        if self.ambiguous_environment
-            || self
-                .node
-                .environment
-                .as_deref()
-                .is_some_and(|e| e != environment)
-        {
-            return Err("environment");
-        }
-        if self.node.cordoned {
-            return Err("cordoned");
-        }
-        if let Some(limit) = self.used.limit(self.node.capacity, peak) {
-            return Err(limit);
-        }
-        let next = self.last.checked_add(1).ok_or("ports")?;
-        let port = self
-            .node
-            .ports
-            .iter()
-            .flat_map(|r| r.first.max(next)..=r.last)
-            .find(|port| !self.ports.contains(port))
-            .ok_or("ports")?;
-        self.last = port;
-        self.used.reserve(peak);
-        Ok(port)
-    }
-}
-
-struct Reservations<'a> {
-    network: Used,
-    nodes: BTreeMap<NodeId, Host<'a>>,
-}
-
-impl<'a> Reservations<'a> {
-    fn load(desired: &'a Desired, observed: &Observed) -> Result<Self, ApiError> {
-        let mut network = Used::default();
-        network.reserve(desired.network.headroom);
-        let mut nodes: BTreeMap<_, _> = desired
-            .nodes
-            .iter()
-            .map(|(&id, node)| {
-                let mut used = Used::default();
-                used.reserve(node.headroom);
-                (
-                    id,
-                    Host {
-                        node,
-                        ambiguous_environment: node.environment.is_none()
-                            && desired.environments.len() > 1,
-                        used,
-                        ports: BTreeSet::new(),
-                        last: 0,
-                    },
-                )
-            })
-            .collect();
-
-        for a in desired.assignments.values() {
-            let phase = a.phase(observed);
-            if phase.terminal() {
-                continue;
-            }
-            let host = nodes
-                .get_mut(&a.node_id)
-                .ok_or_else(|| missing("Unknown assigned node"))?;
-            let profile = desired.manifest(a.template_id, a.revision)?.resources;
-            let reserved = match phase {
-                Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting => {
-                    profile.startup
-                }
-                _ => profile.steady,
-            };
-            network.reserve(reserved);
-            host.used.reserve(reserved);
-            host.ports.insert(a.port);
-        }
-        Ok(Self { network, nodes })
-    }
-
-    fn place(
-        &mut self,
-        ceiling: Resources,
-        peak: Resources,
-        environment: &str,
-    ) -> Result<(NodeId, u16), Vec<String>> {
-        if let Some(limit) = self.network.limit(ceiling, peak) {
-            return Err(vec![format!(
-                "Network {limit} budget exceeded during startup"
-            )]);
-        }
-        if self.nodes.is_empty() {
-            return Err(vec!["No registered nodes".into()]);
-        }
-        let mut reasons = Vec::new();
-        for (&id, node) in &mut self.nodes {
-            match node.reserve(peak, environment) {
-                Ok(port) => {
-                    self.network.reserve(peak);
-                    return Ok((id, port));
-                }
-                Err(reason) => reasons.push(format!("{id} limited by {reason}")),
-            }
-        }
-        Err(reasons)
-    }
-}
-
-/// A retry keeps its existing port but must reacquire the startup peak, even
-/// when other groups have used the capacity freed at the last ready report.
-pub(crate) fn can_restart(
-    desired: &Desired,
-    observed: &Observed,
-    a: &Assignment,
-) -> Result<bool, ApiError> {
-    let reservations = Reservations::load(desired, observed)?;
-    let host = reservations
-        .nodes
-        .get(&a.node_id)
-        .ok_or_else(|| missing("Unknown node"))?;
-    let profile = desired.manifest(a.template_id, a.revision)?.resources;
-    let extra = if matches!(a.phase(observed), Phase::Ready | Phase::Allocated) {
-        Resources {
-            cpu_millis: profile.startup.cpu_millis - profile.steady.cpu_millis,
-            memory_mib: profile.startup.memory_mib - profile.steady.memory_mib,
-        }
-    } else {
-        Resources::default()
-    };
-    Ok(!host.node.cordoned
-        && host.used.limit(host.node.capacity, extra).is_none()
-        && reservations
-            .network
-            .limit(desired.network.budget, extra)
-            .is_none())
-}
-
 /// Simulate basic placement with lifecycle observations only. Stale generations
-/// cannot free reservations or satisfy ready-buffer demand. For live scaling,
+/// cannot free reservations or satisfy ready-buffer demand. Without node
+/// inventory, starts require one unconstrained bootstrap node. For live scaling,
 /// use [crate::scaling::ScalingPlan], which also reads the seat ledger, runtime
 /// leases, idle evidence, counters, queue tickets and schedule.
 pub fn reconcile(
@@ -310,7 +146,7 @@ pub fn reconcile(
     group_id: GroupId,
     now: Timestamp,
 ) -> Result<Reconciliation, ApiError> {
-    simulate(desired, observed, group_id, now, None, None)
+    simulate(desired, observed, group_id, now, None, None, |_| Ok(None))
 }
 
 #[derive(Default)]
@@ -328,10 +164,15 @@ pub(crate) fn simulate(
     now: Timestamp,
     command: Option<(InstanceId, u64, Intent)>,
     guard: Option<&Constraints>,
+    sample: impl Fn(NodeId) -> Result<Option<HealthSample>, ApiError>,
 ) -> Result<Reconciliation, ApiError> {
     let group = desired.group(group_id)?;
     let manifest = desired.manifest(group.template_id, group.revision)?;
     manifest.validate_group(group.kind, &group.capacity)?;
+    if let Some(policy) = &group.placement {
+        policy.validate()?;
+    }
+    let mut placement = Vec::new();
     let mut serving = Vec::new();
     let mut exited = Vec::new();
     let mut exiting = 0;
@@ -426,7 +267,7 @@ pub(crate) fn simulate(
             retire(a, phase, intent);
         }
     } else if count + exiting < target {
-        let mut reservations = Reservations::load(desired, observed)?;
+        let mut reservations = Reservations::load(desired, observed, group, now, None, sample)?;
         // Prefer the lifetime that just exited over slots retired by an
         // earlier scale-down, so an intentional move retains its identity.
         exited.sort_by_key(|a| observed.get(&a.id).map(|status| status.at));
@@ -435,7 +276,8 @@ pub(crate) fn simulate(
             let (node_id, port) = match reservations.place(
                 desired.network.budget,
                 manifest.resources.startup,
-                &group.environment,
+                exited.last().map(|a| a.node_id),
+                &mut placement,
             ) {
                 Ok(placement) => placement,
                 Err(reasons) => {
@@ -491,6 +333,7 @@ pub(crate) fn simulate(
         before,
         after: Totals::new(group, after, ready),
         actions,
+        placement,
         blocked,
         incremental_monthly_cents: priced.then_some(0),
     })
