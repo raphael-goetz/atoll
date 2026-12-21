@@ -1,0 +1,17 @@
+# The Atoll book. Build it with `cargo xtask docs`, which installs mdBook if
+# needed, renders to target/book and fails on broken links. The book uses the
+# Markdown files in this directory in place; SUMMARY.md lists them.
+[book]
+title = "Atoll"
+authors = ["Atoll contributors"]
+language = "en"
+src = "."
+
+[build]
+# A missing summary entry is an error instead of a new empty file.
+create-missing = false
+# Without the index preprocessor README.md pages keep their name, so links
+# between the existing documents work unchanged.
+use-default-preprocessors = false
+
+[output.html]
