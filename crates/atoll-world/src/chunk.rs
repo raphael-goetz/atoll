@@ -92,7 +92,9 @@ pub fn level_version(nbt: &[u8]) -> Result<(i32, Option<String>)> {
 }
 
 /// Independent Anvil indexes at the same chunk coordinates.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ChunkKind {
     /// Terrain, light and embedded block entities.

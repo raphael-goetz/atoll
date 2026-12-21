@@ -115,6 +115,8 @@ pub(super) fn Viewer(
         terrain: use_signal(|| true),
     };
     let mut labels = use_signal(|| true);
+    let changes = use_signal(|| Rc::new(Vec::<comparison::Mark>::new()));
+    let mut discuss = use_signal(|| false);
     // Sharing the immutable document keeps camera updates independent of its size.
     let mut preview = use_signal(|| None::<Rc<Value>>);
     let dim = (view.dimension)();
@@ -132,6 +134,13 @@ pub(super) fn Viewer(
                 view.notice.set("This dimension is unavailable.".into());
             }
         }
+    });
+    let locate = use_callback(move |(dimension, position): (String, [i32; 3])| {
+        let mut camera = (view.camera)();
+        camera.target = position.map(|c| f64::from(c) + 0.5);
+        camera.distance = 24.;
+        camera.clip = None;
+        restore.call((camera, dimension));
     });
     let fit_page = page.clone();
     let switch_page = page.clone();
@@ -171,8 +180,8 @@ pub(super) fn Viewer(
                             for data in [report.clone()] {
                                 Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
                                     view, on_fit, on_restore:restore,
-                                    if labels() || view.block.read().is_some() {
-                                        markers::Overlay { metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
+                                    if labels() || view.block.read().is_some() || !changes.read().is_empty() {
+                                        markers::Overlay { changes:changes(),metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
                                             selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
                                     }
                                 }
@@ -220,6 +229,17 @@ pub(super) fn Viewer(
                         if let Some([x,y,z]) = (view.block)() { code { "X {x} · Y {y} · Z {z}" } }
                         else { p { class:"ui-pane-meta", "No exact block selected" } }
                         if !view.notice.read().is_empty() { p { "{(view.notice)()}" } }
+                    }
+                    if allowed(session, "map.compare") {
+                        Divider {decorative:true}
+                        comparison::ComparePanel {selection:selection.clone(),branches:page.record.branches.clone(),marks:changes,on_locate:locate}
+                    }
+                    if allowed(session,"map.comments") {
+                        Divider {decorative:true}
+                        Toggle {label:"Review comments",pressed:discuss(),on_toggle:move |enabled|discuss.set(enabled)}
+                        if discuss() {
+                            discussion::Threads {selection:selection.clone(),dimension:dim.clone(),picked:(view.block)(),on_locate:locate}
+                        }
                     }
                     if let Some(metadata) = &page.metadata {
                         Divider { decorative:true }

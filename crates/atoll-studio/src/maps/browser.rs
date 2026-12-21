@@ -49,12 +49,18 @@ async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Res
     Ok(response)
 }
 
-pub(super) async fn thumbnail(map: &str, revision: &str, session: Session) -> Result<(), JsValue> {
+pub(super) async fn thumbnail(
+    map: &str,
+    revision: &str,
+    isometric: bool,
+    session: Session,
+) -> Result<(), JsValue> {
     let win = web_sys::window().ok_or(JsValue::NULL)?;
     let canvas = canvas(&win, &format!("map-thumb-{map}")).ok_or(JsValue::NULL)?;
     let abort = Abort(AbortController::new()?);
+    let preset = if isometric { "isometric" } else { "overhead" };
     let response = get(
-        &format!("/v1/maps/{map}/{revision}/thumbnail"),
+        &format!("/v1/maps/{map}/{revision}/thumbnail?preset={preset}"),
         session,
         &abort.0,
     )

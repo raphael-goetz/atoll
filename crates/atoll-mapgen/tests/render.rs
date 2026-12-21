@@ -10,7 +10,8 @@ use std::{
 };
 
 use atoll_mapgen::{
-    Error, RenderConfig, RenderReport, TileRef, VanillaSource, render, render_step,
+    Error, RenderConfig, RenderReport, ThumbnailPreset, TileRef, VanillaSource, render,
+    render_step,
     wire::{ABSENT, CORRUPT, Detail, EMPTY, OCCUPIED, Surface, TERRAIN, UNSUPPORTED},
 };
 use atoll_pack::compiler::{CompileOptions, CompiledPack, Overlay, Target, compile};
@@ -325,9 +326,16 @@ fn shared_faces_and_samples_survive_chunk_tile_and_level_boundaries() -> Result 
     }
     let image = image::load_from_memory(&store.blobs().get(report.thumbnail)?)?.into_rgba8();
     assert!(image.pixels().any(|p| p[3] > 0));
-    assert_eq!(
-        render(&store, revision, &config)?.thumbnail,
-        report.thumbnail
+    let repeated = render(&store, revision, &config)?;
+    assert_eq!(repeated.thumbnail, report.thumbnail);
+    assert_eq!(repeated.isometric, report.isometric);
+    let angled = report.isometric.ok_or("missing isometric preview")?;
+    assert_ne!(angled, report.thumbnail);
+    let image = image::load_from_memory(&store.blobs().get(angled)?)?.into_rgba8();
+    assert!(image.pixels().any(|p| p[3] > 0));
+    assert_ne!(
+        report.thumbnail_key(ThumbnailPreset::Overhead)?,
+        report.thumbnail_key(ThumbnailPreset::Isometric)?
     );
     Ok(())
 }
@@ -521,6 +529,7 @@ fn edits_invalidate_only_the_sampled_seam_and_ancestors() -> Result {
     let clean_after = render(&clean, clean_base, &config)?;
     assert!(changed(&after, &clean_after).is_empty());
     assert_eq!(after.thumbnail, clean_after.thumbnail);
+    assert_eq!(after.isometric, clean_after.isometric);
 
     let recolored = pack(&store, [200, 45, 38, 255])?;
     let replacement = maps
@@ -530,6 +539,11 @@ fn edits_invalidate_only_the_sampled_seam_and_ancestors() -> Result {
     assert!(refreshed.changed_chunks.is_empty());
     assert_eq!(changed(&before, &refreshed), expected);
     assert_ne!(before.thumbnail, refreshed.thumbnail);
+    assert_ne!(before.isometric, refreshed.isometric);
+    assert_ne!(
+        before.thumbnail_key(ThumbnailPreset::Isometric)?,
+        refreshed.thumbnail_key(ThumbnailPreset::Isometric)?
+    );
 
     let mut metadata = maps.metadata(base)?;
     metadata.markers.insert(
@@ -548,6 +562,11 @@ fn edits_invalidate_only_the_sampled_seam_and_ancestors() -> Result {
     assert!(unchanged.changed_chunks.is_empty());
     assert!(changed(&before, &unchanged).is_empty());
     assert_eq!(unchanged.thumbnail, before.thumbnail);
+    assert_eq!(unchanged.isometric, before.isometric);
+    assert_ne!(
+        unchanged.thumbnail_key(ThumbnailPreset::Overhead)?,
+        before.thumbnail_key(ThumbnailPreset::Overhead)?
+    );
     Ok(())
 }
 
@@ -712,5 +731,68 @@ fn render_local_corpus() -> Result {
         worlds += 1;
     }
     assert!(worlds > 0);
+    Ok(())
+}
+
+#[test]
+fn comparison_normalizes_palette_indices_and_pages_real_block_changes() -> Result {
+    use atoll_world::{Compare, ReviewTarget};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let maps = MapStore::new(store.clone());
+    let assets = pack(&store, COLOR)?;
+    let base = stage(
+        &store,
+        &[(-1, &[(0, SOLID), (1, GLASS)]), (0, &[(1, SOLID)])],
+        &assets,
+        None,
+    )?;
+    let reordered = stage(
+        &store,
+        &[(-1, &[(1, GLASS), (0, SOLID)]), (0, &[(1, SOLID)])],
+        &assets,
+        Some(base),
+    )?;
+    let mut rows: Vec<Row<'_>> = vec![(-1, &[(0, GLASS), (2, SOLID)]), (0, &[(1, SOLID)])];
+    rows.extend((1..=16).map(|x| (x, &[(1, SOLID)][..])));
+    let changed = stage(&store, &rows, &assets, Some(reordered))?;
+    let pack_only =
+        maps.stage_dependencies(changed, pins(&store, &pack(&store, [5, 60, 98, 255])?)?)?;
+    let map = store.write(|tx| Ok(maps.create(tx, "local", "Audit", None, &pack_only)?))?;
+    let compare = |revision, cursor| {
+        maps.compare(
+            "local",
+            "reviewer",
+            Compare {
+                target: ReviewTarget {
+                    map: map.id,
+                    branch: "main".into(),
+                    revision,
+                },
+                base: None,
+                cursor,
+            },
+        )
+    };
+    let reordered = compare(reordered, None)?;
+    assert!(reordered.chunks.is_empty());
+    assert!(!reordered.pack && !reordered.metadata);
+    let first = compare(changed, None)?;
+    assert_eq!(first.chunks.len(), 16);
+    let diff = &first.chunks[0];
+    assert_eq!(diff.added.positions, [[-14, 5, 6]]);
+    assert_eq!(diff.removed.positions, [[-15, 5, 6]]);
+    assert_eq!(diff.modified.positions, [[-16, 5, 6]]);
+    assert_eq!(
+        (diff.added.count, diff.removed.count, diff.modified.count),
+        (1, 1, 1)
+    );
+    assert!(first.next.is_some());
+    let last = compare(changed, first.next)?;
+    assert_eq!(last.chunks.len(), 1);
+    assert_eq!(last.chunks[0].chunk, [16, 0]);
+    assert!(last.next.is_none());
+    let recolored = compare(pack_only.id(), None)?;
+    assert!(recolored.pack && !recolored.metadata && recolored.chunks.is_empty());
     Ok(())
 }

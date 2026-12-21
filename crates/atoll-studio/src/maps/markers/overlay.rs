@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::model::{Bounds, Layers, Shape};
+use crate::maps::comparison::Mark;
 
 // Clip individual edges in homogeneous coordinates. Large boxes still show
 // their boundary when neither endpoint is on screen or the camera is inside.
@@ -101,6 +102,7 @@ pub(in crate::maps) fn Overlay(
     aspect: f64,
     dimension: String,
     selected: Option<[i32; 3]>,
+    changes: Option<Rc<Vec<Mark>>>,
 ) -> Element {
     let source = use_memo(use_reactive((&metadata,), |(data,)| {
         Layers::deserialize(data.as_ref()).unwrap_or_default()
@@ -117,6 +119,23 @@ pub(in crate::maps) fn Overlay(
             .project(xyz, aspect)
             .map(|[x, y]| [x * width, y * 600.])
     };
+    // Group marks by category to keep the number of SVG nodes constant.
+    // Symbols remain distinct when colors are hard to distinguish.
+    let mut symbols = [String::new(), String::new(), String::new()];
+    for mark in changes
+        .iter()
+        .flat_map(|v| v.iter())
+        .filter(|m| m.dimension == dimension)
+    {
+        let p = mark.position.map(|v| f64::from(v) + 0.5);
+        if camera.clip.is_some_and(|clip| p[1] > clip) {
+            continue;
+        }
+        if let Some([x, y]) = project(p) {
+            let shape = ["m-4 0h8m-4 -4v8", "m-4 0h8", "m0 -4l4 4 -4 4 -4 -4z"][mark.kind];
+            symbols[mark.kind].push_str(&format!("M{x:.2} {y:.2}{shape}"));
+        }
+    }
     let mut edges = String::new();
     let outline = selected.map(|block| {
         view.cuboid(
@@ -165,6 +184,12 @@ pub(in crate::maps) fn Overlay(
             for (id, x, y, angle, ink) in spawns {
                 path { key: "spawn-{id}", d: "M13 0 L-8 -8 L-4 0 L-8 8 Z", fill: ink,
                     stroke: "var(--canvas)", stroke_width: "2", transform: "translate({x} {y}) rotate({angle})" }
+            }
+            for (marks,ink) in symbols.into_iter().zip(["var(--success)","var(--danger)","var(--warning)"]) {
+                if !marks.is_empty() {
+                    path { d:marks.clone(),stroke:"var(--canvas)",stroke_width:"4" }
+                    path { d:marks,stroke:ink,stroke_width:"2" }
+                }
             }
             if let Some(path) = outline.filter(|path| !path.is_empty()) {
                 path { d: path.clone(), stroke: "var(--on-action)", stroke_width: "5" }

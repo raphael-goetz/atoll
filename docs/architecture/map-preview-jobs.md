@@ -17,9 +17,9 @@ The [preview handlers](../../crates/atoll-ops/src/previews.rs) register with
 | `map.render` | `maps.write` | `map`, `branch`, `revision` | A durable `job_id` on apply |
 | `job.get` | `jobs.read`, `maps.write` | `job_id` | Owner-visible progress, state, diagnostic and result reference |
 | `job.cancel` | `jobs.cancel`, `jobs.read`, `maps.write` | `job_id` | Owner-visible cancellation outcome on apply |
-| `tiles.status` | `maps.read` | `map`, `revision`, optional `report` | Published report digest, renderer version, tiles, coverage, diagnostics, changed chunks and thumbnail digest |
+| `tiles.status` | `maps.read` | `map`, `revision`, optional `report` | Published report digest, renderer version, tiles, coverage, diagnostics, changed chunks and thumbnail digests |
 | `tiles.get` | `maps.read` | `map`, `revision`, `key`, optional `report` | One immutable binary tile |
-| `tiles.thumbnail` | `maps.read` | `map`, `revision`, optional `report` | The deterministic overhead PNG |
+| `tiles.thumbnail` | `maps.read` | `map`, `revision`, optional `report` and `preset` | The selected deterministic PNG and its dependency key |
 
 [Map permissions](map-metadata.md#project-world-and-region-access) also apply
 to the entire source revision. Rendering requires edit rights on the world
@@ -112,7 +112,7 @@ non-world roots in the callback to
 [`MapStore::collect`](../../crates/atoll-world/src/snapshot.rs). Retry later
 on conflict while a render is running. This prevents a sweep from deleting
 an older object reused by a pending build. The callback retains every
-published report, its tiles and its thumbnail, including earlier builds of
+published report, its tiles and both thumbnails, including earlier builds of
 the same revision. There is currently no automatic expiry for published
 builds. Abandoned checkpoints and unreferenced artifacts can be reclaimed
 after the store's grace period.
