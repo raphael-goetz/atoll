@@ -941,3 +941,56 @@ async fn the_controller_expires_a_lobby_override_and_returns_to_policy() -> Resu
     assert_eq!(view["events"]["drains"], 1);
     network.shutdown().await
 }
+
+// CL-045: a console line sent through control reaches the bundled lobby's
+// command dispatcher over the runtime link, and the server's answer appears
+// in the instance log that Studio follows.
+#[tokio::test]
+async fn a_console_command_runs_on_the_lobby_and_its_output_is_followed() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let lobby = ready.instance(&owner, "ready").await?;
+    let target = json!({
+        "network_id":ready.network_id, "group_id":ready.group_id, "instance_id":lobby["id"]
+    });
+    let logs = |after: &Value| {
+        let mut input = target.clone();
+        input["filter"] = json!({ "after": after });
+        input
+    };
+    let tail = owner
+        .read::<Value>("instance.logs", &logs(&Value::Null))
+        .await?
+        .output;
+    assert_eq!(tail["generation"], lobby["generation"]);
+    let mut cursor = tail["next"].clone();
+    let mut command = target.clone();
+    command["generation"] = lobby["generation"].clone();
+    command["command"] = json!("/list");
+    let receipt = change(&owner, "instance.console.send", command).await?;
+    assert_eq!(receipt["sequence"], 1);
+    let answer = timeout(WAIT, async {
+        loop {
+            let page = owner
+                .read::<Value>("instance.logs", &logs(&cursor))
+                .await?
+                .output;
+            cursor = page["next"].clone();
+            let lines = page["lines"].as_array().cloned().unwrap_or_default();
+            if let Some(text) = lines
+                .iter()
+                .filter_map(|line| line["text"].as_str())
+                .find(|text| text.contains("players online"))
+            {
+                return anyhow::Ok(text.to_owned());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the console answer in the followed log")??;
+    assert!(answer.contains("There are 0 of a max of"), "{answer}");
+    network.shutdown().await
+}

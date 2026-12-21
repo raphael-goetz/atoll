@@ -94,6 +94,7 @@ pub(super) async fn server() -> io::Result<()> {
         participant_limit: link.requirements().participant_limit,
         connections: Some(0),
         participants: Some(0),
+        capabilities: [atoll_node::CONSOLE_CAPABILITY.to_owned()].into(),
         ..Default::default()
     };
     report.metrics.tick_count = 2;
@@ -150,6 +151,10 @@ pub(super) async fn server() -> io::Result<()> {
                     report.outcome = Some(RuntimeOutcome::Discarded);
                     link.report(&report).await?;
                     return Ok(());
+                }
+                // Answer console lines from the link in order, like a server console.
+                for command in link.take_commands() {
+                    writeln!(io::stdout().lock(), "INFO console: {command}")?;
                 }
                 if !flooded && Path::new("flood").try_exists()? {
                     let bytes = [b'x'; 16 * 1024];

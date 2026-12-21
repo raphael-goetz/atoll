@@ -76,6 +76,17 @@ fn destinations(
             count: None,
         },
     ];
+    if network.is_some() && catalog.iter().any(|op| op.name == "group.list") {
+        links.insert(
+            1,
+            Destination {
+                name: "Server groups".into(),
+                href: Route::groups(network).to_string(),
+                icon: Glyph::Servers,
+                count: None,
+            },
+        );
+    }
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
             name: "Kraken CMS".into(),
@@ -201,6 +212,9 @@ pub(super) fn Workspace(
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
+        Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
+            ("Server groups", Route::groups(network))
+        }
         _ => (
             "Operations console",
             Route::operations(network, String::new()),
@@ -221,7 +235,10 @@ pub(super) fn Workspace(
     let throttled = live.read().throttled;
     let (groups, commands) = destinations(network, &catalog.read());
     let items = notifications(live.read().visible(), &read.read());
-    let editor = !matches!(route, Route::Overview { .. } | Route::Maps { .. });
+    let editor = !matches!(
+        route,
+        Route::Overview { .. } | Route::Maps { .. } | Route::Groups { .. } | Route::Group { .. }
+    );
     let ancestors = vec![Destination {
         name: "Studio".into(),
         href: Route::overview(network).to_string(),

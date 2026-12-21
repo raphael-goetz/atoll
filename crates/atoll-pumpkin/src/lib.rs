@@ -4,6 +4,7 @@ mod arrival;
 mod capabilities;
 mod checkpoint;
 mod config;
+mod console;
 mod distro;
 mod instance;
 mod lighting;

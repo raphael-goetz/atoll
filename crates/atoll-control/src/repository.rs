@@ -110,6 +110,7 @@ pub struct Prepared<T> {
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
     pub(crate) limits: Option<Box<crate::limits::PendingLimits>>,
     pub(crate) scaling: Option<crate::scaling::PendingEvents>,
+    pub(crate) console: Option<Box<crate::access::PendingCommand>>,
     output: T,
     snapshot: Snapshot,
 }
@@ -161,6 +162,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(scaling) = &self.scaling {
             scaling.commit(tx, network.id)?;
+        }
+        if let Some(console) = &self.console {
+            console.commit(tx)?;
         }
         s.maps.commit(tx)?;
         Ok(self.output.clone())
@@ -257,6 +261,7 @@ impl Snapshot {
             routing: None,
             limits: None,
             scaling: None,
+            console: None,
             impact,
             output,
             snapshot: self,
