@@ -8,8 +8,8 @@ use atoll_types::{
     ApiError, ErrorCode, NetworkId, Timestamp,
     chat::{
         AudienceRule, Configuration, Delivery, DeliveryRecord, Dispatch, Displayed, Evidence,
-        Message, MessageId, Origin, Outcome, Presentation, Rejection, Representation, Route,
-        filter::Action,
+        Message, MessageId, Origin, Outcome, Presentation, Rejection, Relayed, Representation,
+        Route, filter::Action,
     },
     moderation::{Check, CheckContext, Restriction},
     players::PlayerRef,
@@ -40,6 +40,11 @@ pub trait Audience {
     fn visible(&self, viewer: PlayerRef, other: PlayerRef) -> bool;
     /// Recipient's effective settings, including any sender-specific preferences.
     fn preference(&self, player: PlayerRef, route: &Route) -> Preference;
+    /// True for a recipient on another proxy. The relay delivers to it, so
+    /// the local send skips it. Defaults to false for single-host audiences.
+    fn remote(&self, _player: PlayerRef) -> bool {
+        false
+    }
 }
 
 /// Recipient-specific display policy applied after the network filter.
@@ -134,6 +139,33 @@ impl Pipeline {
         audience: &impl Audience,
         now: Timestamp,
         deliver: impl FnMut(&Delivery) -> bool,
+    ) -> Dispatch {
+        self.dispatch_relaying(
+            message,
+            context,
+            enforcement,
+            audience,
+            now,
+            deliver,
+            |_| None,
+        )
+    }
+
+    /// [`Self::dispatch`] that also offers each approved message to a relay.
+    /// The relay runs only after every restriction, filter and rate limit
+    /// approved the body, and never for a held or rejected attempt. It returns
+    /// `None` when the route has no remote audience, otherwise whether it
+    /// accepted the message. Acceptance counts as a successful send.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_relaying(
+        &mut self,
+        message: &Message,
+        context: &CheckContext,
+        enforcement: Enforcement<'_>,
+        audience: &impl Audience,
+        now: Timestamp,
+        deliver: impl FnMut(&Delivery) -> bool,
+        relay: impl FnOnce(&Relayed) -> Option<bool>,
     ) -> Dispatch {
         let channel = self
             .policy
@@ -231,7 +263,23 @@ impl Pipeline {
                             presentation,
                         }
                     };
-                    send(&mut result, &route, display, audience, deliver)?;
+                    let local = send(&mut result, &route, display.clone(), audience, deliver);
+                    let relayed = relay(&Relayed {
+                        id: result.record.id,
+                        sender: message.sender,
+                        name: String::new(),
+                        route: route.clone(),
+                        display,
+                    });
+                    match relayed {
+                        Some(true) => result.record.outcomes.push(Outcome::Relayed),
+                        Some(false) => result.record.outcomes.push(Outcome::RelayUnavailable),
+                        None => {}
+                    }
+                    match local {
+                        Err(_) if relayed == Some(true) => {}
+                        other => other?,
+                    }
                     Ok(None)
                 }
             }
@@ -332,6 +380,9 @@ fn send(
             Preference::Mask => masked(),
             Preference::Receive => display.clone(),
         };
+        if audience.remote(recipient) {
+            continue;
+        }
         let delivery = Delivery {
             id: result.record.id,
             recipient,
@@ -368,4 +419,67 @@ fn send(
         return Err(Rejection::Unavailable);
     }
     Ok(())
+}
+
+impl Pipeline {
+    /// Deliver a message another proxy of this network already approved.
+    /// Restrictions, filters and rate limits ran once at the origin and are
+    /// not repeated. The audience is selected here with the same rules as a
+    /// local send, and the result is captured as local evidence under the
+    /// original message ID.
+    pub fn receive(
+        &mut self,
+        relayed: &Relayed,
+        audience: &impl Audience,
+        now: Timestamp,
+        deliver: impl FnMut(&Delivery) -> bool,
+    ) -> Dispatch {
+        let channel = self.policy.channels.get(relayed.route.channel());
+        let filter = channel.and_then(|c| self.policy.filters.get(&c.filter));
+        let mut result = Dispatch {
+            record: DeliveryRecord {
+                id: relayed.id,
+                at: now,
+                sender: relayed.sender,
+                channel: channel.map(|c| c.name.clone()).unwrap_or_default(),
+                configuration_revision: self.policy.revision,
+                filter: channel.map(|c| c.filter.clone()).unwrap_or_default(),
+                filter_revision: filter.map_or(0, |(revision, _)| *revision),
+                outcomes: vec![Outcome::Received],
+                delivered: 0,
+            },
+            displayed: vec![],
+        };
+        let Some(channel) = channel else {
+            result
+                .record
+                .outcomes
+                .push(Outcome::Rejected(Rejection::Unavailable));
+            return result;
+        };
+        let retention = channel.retention;
+        if matches!(relayed.route, Route::Reply)
+            || send(
+                &mut result,
+                &relayed.route,
+                relayed.display.clone(),
+                audience,
+                deliver,
+            )
+            .is_err()
+        {
+            result
+                .record
+                .outcomes
+                .push(Outcome::Rejected(Rejection::Unavailable));
+        }
+        let evidence = Evidence {
+            dispatch: result,
+            held_text: None,
+        };
+        if self.history.capture(retention, &evidence).is_err() {
+            tracing::error!("Chat capture unavailable");
+        }
+        evidence.dispatch
+    }
 }

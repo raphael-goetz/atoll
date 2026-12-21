@@ -5896,6 +5896,21 @@
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
                 "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
+                "type": "string"
               }
             ]
           },
@@ -6177,6 +6192,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -6604,6 +6634,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -44068,6 +44113,21 @@
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
                 "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
+                "type": "string"
               }
             ]
           },
@@ -44917,6 +44977,21 @@
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
                 "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
+                "type": "string"
               }
             ]
           },
@@ -45679,6 +45754,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -46497,6 +46587,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -47407,6 +47512,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
