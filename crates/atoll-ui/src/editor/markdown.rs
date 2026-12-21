@@ -215,7 +215,7 @@ pub(super) const CSS: &str = r#"
 .ui-md-editor .ui-md-panes > * { margin:0 }
 .ui-md-write textarea { font:var(--type-code); letter-spacing:var(--tracking-code); tab-size:4 }
 .ui-pane:fullscreen .ui-md-write textarea { min-block-size:60dvh }
-.ui-md-preview { display:grid; gap:var(--space-3); max-block-size:60dvh; overflow:auto; padding:var(--space-1) }
+.ui-md-preview { display:grid; gap:var(--space-3); max-block-size:60dvh; overflow:auto; position:relative; padding:var(--space-1) }
 .ui-md-preview > .ui-field-label { color:var(--muted) }
 .ui-md-footer .ui-caption { margin-inline-start:auto }
 @container ui-pane (width < 768px) {

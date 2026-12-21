@@ -325,7 +325,7 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-pane-body {
   background:var(--canvas); min-block-size:200px; max-block-size:max(200px,45dvh);
-  overflow:auto; padding:var(--space-3); overscroll-behavior:contain;
+  overflow:auto; position:relative; padding:var(--space-3); overscroll-behavior:contain;
 }
 .ui-pane pre { margin:0 }
 .ui-pane [data-wrap=false] :is(.ui-plain,.ui-line,.ui-log-message),
