@@ -67,6 +67,12 @@ pub(super) fn build(root: &Path) -> Result<()> {
     fs::create_dir(&site)?;
     package(&bindings, &site, std::str::from_utf8(&stylesheet.stdout)?)?;
     let destination = target.join("studio");
+    // An identical bundle keeps its file times, so release builds that embed
+    // it (`cargo xtask dist`) do not recompile the executable.
+    if same_files(&site, &destination)? {
+        println!("target/studio/index.html is up to date");
+        return Ok(());
+    }
     // Publish only after every asset has built. Never embed abandoned hashes
     // from a previous build in the release executable.
     let old = staging.path().join("previous");
@@ -81,6 +87,22 @@ pub(super) fn build(root: &Path) -> Result<()> {
     }
     println!("Built target/studio/index.html");
     Ok(())
+}
+
+/// Whether two flat directories hold the same file names and bytes.
+fn same_files(new: &Path, old: &Path) -> Result<bool> {
+    if !old.is_dir() {
+        return Ok(false);
+    }
+    let read = |dir: &Path| -> Result<std::collections::BTreeMap<_, _>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            files.insert(entry.file_name(), fs::read(entry.path())?);
+        }
+        Ok(files)
+    };
+    Ok(read(new)? == read(old)?)
 }
 
 fn locked_version(lock: &str) -> Result<String> {
@@ -313,6 +335,21 @@ mod tests {
         assert_eq!(locked_version(lock)?, "0.2.1");
         assert!(locked_version(&lock.repeat(2)).is_err());
         assert!(locked_version("version = 4").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_bundles_are_detected_by_name_and_content() -> Result<()> {
+        let (new, old) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        assert!(!same_files(new.path(), &old.path().join("missing"))?);
+        fs::write(new.path().join("index.html"), "a")?;
+        fs::write(old.path().join("index.html"), "a")?;
+        assert!(same_files(new.path(), old.path())?);
+        fs::write(old.path().join("index.html"), "b")?;
+        assert!(!same_files(new.path(), old.path())?);
+        fs::write(old.path().join("index.html"), "a")?;
+        fs::write(old.path().join("studio-x.js"), "")?;
+        assert!(!same_files(new.path(), old.path())?);
         Ok(())
     }
 

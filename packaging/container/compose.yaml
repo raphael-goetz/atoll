@@ -1,0 +1,104 @@
+# Example deployment built from a release archive. From this directory:
+#
+#   ATOLL_ARCHIVE=atoll-<version>-x86_64-unknown-linux-gnu.tar.gz docker compose up --build
+#
+# starts the all-in-one host. `docker compose --profile split up --build`
+# starts the split control plane, node agent and proxy instead. Run the owner
+# bootstrap once before the first start, for example:
+#
+#   docker compose run --rm -it atoll auth bootstrap --data-dir /var/lib/atoll/control
+#
+# ATOLL_DIST is the directory holding the archive and its .sha256 file. The
+# split profile also reads node.toml, proxy.toml and tls/ next to this file.
+name: atoll
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+
+x-build: &build
+  context: .
+  additional_contexts:
+    dist: ${ATOLL_DIST:-../../target/dist}
+  args:
+    ARCHIVE: ${ATOLL_ARCHIVE:?set ATOLL_ARCHIVE to the release archive name}
+
+services:
+  atoll:
+    <<: *hardening
+    build:
+      <<: *build
+      dockerfile: up.Dockerfile
+    image: atoll-up:local
+    # Studio, the API and MCP stay on the host's loopback port 8080. Only the
+    # Java listener on port 25565 accepts remote players.
+    network_mode: host
+    stop_grace_period: 90s
+    volumes:
+      - atoll-data:/var/lib/atoll
+
+  control:
+    <<: *hardening
+    profiles: [split]
+    build:
+      <<: *build
+      dockerfile: control.Dockerfile
+    image: atoll-control:local
+    command: >-
+      api serve --data-dir /var/lib/atoll/control --mcp --listen 0.0.0.0:8443
+      --origin https://localhost:8443
+      --tls-cert /run/secrets/tls-cert --tls-key /run/secrets/tls-key
+    ports:
+      - "127.0.0.1:8443:8443"
+    secrets:
+      - tls-cert
+      - tls-key
+    volumes:
+      - control-data:/var/lib/atoll
+
+  node:
+    <<: *hardening
+    profiles: [split]
+    build:
+      <<: *build
+      dockerfile: node.Dockerfile
+    image: atoll-node:local
+    depends_on:
+      - control
+    environment:
+      ATOLL_NODE_TOKEN: ${ATOLL_NODE_TOKEN:-}
+      ATOLL_ENROLLMENT_TOKEN: ${ATOLL_ENROLLMENT_TOKEN:-}
+    volumes:
+      - node-data:/var/lib/atoll
+      - ./node.toml:/var/lib/atoll/node/node.toml:ro
+
+  proxy:
+    <<: *hardening
+    profiles: [split]
+    build:
+      <<: *build
+      dockerfile: proxy.Dockerfile
+    image: atoll-proxy:local
+    ports:
+      - "25565:25565"
+    volumes:
+      - proxy-data:/var/lib/atoll
+      - ./proxy.toml:/etc/atoll/proxy.toml:ro
+
+secrets:
+  tls-cert:
+    file: ./tls/fullchain.pem
+  tls-key:
+    file: ./tls/privkey.pem
+
+volumes:
+  atoll-data: {}
+  control-data: {}
+  node-data: {}
+  proxy-data: {}

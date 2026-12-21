@@ -1,0 +1,45 @@
+# Atoll
+
+Atoll is a Rust game maker for Minecraft Java Edition servers and networks.
+This archive holds one release for one platform. `manifest.json` names the
+version, target and source revision.
+
+| File | Purpose |
+|---|---|
+| `atoll` | The single executable: CLI, `atoll up`, control plane, node agent, proxy, API, MCP and the embedded Studio. It also runs the game servers it supervises. |
+| `atoll-proxy` | Optional standalone Java proxy for split deployments. |
+| `install.sh`, `systemd/` | Optional systemd units for the all-in-one host and the split control, node and proxy roles. |
+| `examples/proxy.toml` | Configuration template for `atoll-proxy`. |
+| `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 license, corresponding source and build instructions, and the patch history of the vendored Pumpkin engine. |
+| `licenses/` | License texts of every bundled dependency, font and data notice. |
+| `manifest.json` | Checksums of every file, the dependency list and the build inputs. |
+
+## Start a network
+
+```sh
+./atoll auth bootstrap
+./atoll up
+```
+
+Enter an owner password at the hidden prompt. Open the printed Studio URL,
+sign in as `owner` and connect a Java client to `localhost:25565`. Press
+Ctrl-C to stop. Data lives in `~/.atoll/control`. Pass the same
+`--data-dir DIR` to every command to use another directory.
+
+The default installation needs no database, container runtime or paid
+service. It contacts only Mojang's session service during online login and
+sends no telemetry or update checks.
+
+## Install as a service
+
+On Linux with systemd, read `install.sh`, then run it as root. It copies the
+binaries to `/usr/local/bin`, creates the unprivileged `atoll` account and
+installs the units without starting them.
+
+```sh
+sh install.sh --dry-run
+sudo sh install.sh
+```
+
+The Atoll book (`cargo xtask docs` in the source tree) covers installation,
+the quickstart, upgrades, backups, troubleshooting and container images.

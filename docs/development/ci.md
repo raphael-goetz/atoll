@@ -114,3 +114,18 @@ can count shared pages twice.
 - [.github/dependabot.yml](../../.github/dependabot.yml)
   groups weekly version updates by ecosystem, one group for Actions and one
   for Cargo. Both exclude the pinned `vendor/pumpkin/` subtree.
+
+## Release and docs workflows
+
+- [Release](../../.github/workflows/release.yml) runs only when a version tag
+  such as `v0.1.0` is pushed. It checks that the tag matches the workspace
+  version, runs `cargo xtask dist` natively on Linux x86_64 and aarch64
+  (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64, and
+  attaches the archives, the source archive and `SHA256SUMS` to a draft
+  release. Only the publish job can write to the repository.
+- [Docs](../../.github/workflows/docs.yml) runs `cargo xtask docs` on changes
+  to Markdown, `docs/`, `xtask/` or `packaging/` and uploads the rendered book
+  as an artifact.
+- Neither workflow changes the jobs above. `cargo test -p xtask` parses both
+  files, the systemd units, the Dockerfiles and the compose example, so a
+  syntax error fails the fast checks.

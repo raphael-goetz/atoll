@@ -1,0 +1,108 @@
+# Summary
+
+[Introduction](README.md)
+
+# Run Atoll
+
+- [Installation](guide/installation.md)
+- [Quickstart](guide/quickstart.md)
+- [Upgrades and backups](guide/upgrades.md)
+- [Troubleshooting](guide/troubleshooting.md)
+
+# Project
+
+- [Vision](vision.md)
+- [Roadmap](ROADMAP.md)
+- [Status](STATUS.md)
+- [Glossary](glossary.md)
+
+# Architecture
+
+- [Overview](architecture/overview.md)
+- [Crate map](architecture/crate-map.md)
+- [Add an operation](architecture/operations.md)
+- [Connect an agent](architecture/ai.md)
+- [Server distros](architecture/distros.md)
+- [Replica scaling](architecture/autoscaling.md)
+- [Performance](architecture/performance.md)
+- [Chat dispatch and evidence](architecture/chat.md)
+- [Player privacy and audit retention](architecture/privacy.md)
+- [Webhook delivery](architecture/webhooks.md)
+- [Pack hosting](architecture/pack-hosting.md)
+- [Pack Studio](architecture/pack-studio.md)
+- [Map metadata](architecture/map-metadata.md)
+- [Map tiles](architecture/map-tiles.md)
+- [Map preview jobs](architecture/map-preview-jobs.md)
+- [Map review](architecture/map-review.md)
+- [Map releases](architecture/map-releases.md)
+- [Decision records](adr/README.md)
+  - [Rust workspace](adr/0001-rust-workspace.md)
+  - [Pumpkin integration](adr/0002-pumpkin-integration.md)
+  - [Minecraft versions](adr/0003-minecraft-versions.md)
+  - [Storage](adr/0004-storage.md)
+  - [Operation registry](adr/0005-operation-registry.md)
+  - [Process topology](adr/0006-process-topology.md)
+  - [Studio](adr/0007-studio.md)
+  - [Content releases](adr/0008-content-releases.md)
+  - [Game authoring](adr/0009-game-authoring.md)
+  - [Proxy and admission](adr/0010-proxy-and-admission.md)
+  - [AI clients](adr/0011-ai-clients.md)
+  - [Licensing](adr/0012-licensing.md)
+  - [Security and privacy](adr/0013-security-and-privacy.md)
+  - [Observability](adr/0014-observability.md)
+
+# Requirements
+
+- [Requirements index](requirements/README.md)
+  - [Platform and Studio](requirements/platform.md)
+  - [Runtime and server profiles](requirements/runtime.md)
+  - [Network and player movement](requirements/network.md)
+  - [Control plane and nodes](requirements/cloud.md)
+  - [Content and resource packs](requirements/content.md)
+  - [Kraken CMS](requirements/cms.md)
+  - [Maps and building](requirements/maps.md)
+  - [Moderation and support](requirements/moderation.md)
+  - [Game host and SDK](requirements/gameplay.md)
+  - [Operations and AI](requirements/ai.md)
+
+# API and development
+
+- [Management API](api/README.md)
+- [Continuous integration](development/ci.md)
+- [Custom items](development/custom-items.md)
+- [Custom blocks](development/custom-blocks.md)
+- [Fonts and HUD](development/fonts-and-hud.md)
+- [Rich text](development/rich-text.md)
+- [Rig playback](development/rig-runtime.md)
+- [Animation playback](development/animation-runtime.md)
+- [Kraken in Studio](development/kraken-studio.md)
+- [Kraken operations and MCP](development/kraken-operations.md)
+- [Kraken history](development/kraken-history.md)
+- [Kraken network settings](development/kraken-network.md)
+- [Kraken gameplay](development/kraken-gameplay.md)
+- [Kraken games](development/kraken-games.md)
+- [Kraken equipment](development/kraken-equipment.md)
+- [Kraken interactions](development/kraken-interactions.md)
+- [Kraken presentations](development/kraken-presentations.md)
+- [Octopus import](development/octopus-import.md)
+
+# Studio style guide
+
+- [Style guide](style-guide/README.md)
+  - [Design sources](style-guide/design-sources.md)
+  - [Screen patterns](style-guide/screens.md)
+  - [Component index](style-guide/components.md)
+    - [Foundation](style-guide/components/foundation.md)
+    - [Controls](style-guide/components/controls.md)
+    - [Advanced forms](style-guide/components/forms.md)
+    - [Display and feedback](style-guide/components/display.md)
+    - [Tables and charts](style-guide/components/data.md)
+    - [Network operations](style-guide/components/network.md)
+    - [Navigation](style-guide/components/navigation.md)
+    - [Overlays](style-guide/components/overlays.md)
+    - [Work panes](style-guide/components/panes.md)
+    - [Content editors](style-guide/components/editor.md)
+    - [Game maker](style-guide/components/game.md)
+    - [Support and moderation](style-guide/components/comms.md)
+    - [Motion and media](style-guide/components/motion-and-media.md)
+    - [Page sections](style-guide/components/sections.md)
