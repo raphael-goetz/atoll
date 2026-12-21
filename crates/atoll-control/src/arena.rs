@@ -21,6 +21,11 @@ pub enum ArenaAction {
         /// Instance template revision.
         revision: u64,
     },
+    /// Start after the complete roster has arrived.
+    Start {
+        /// Generation-local match number.
+        match_id: u32,
+    },
     /// Discard this round and reopen the same template.
     Reset {
         /// Instance-local match number.
@@ -108,6 +113,15 @@ impl CreateMatch {
     ) -> Result<Prepared<ArenaCommand>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
+        if crate::queues::load(tx, self.network_id)?.protected(
+            self.instance_id,
+            self.generation,
+            update.map(|(slot, _)| slot),
+        ) {
+            return Err(conflict(
+                "Match allocator owns the slot or pending arena command",
+            ));
+        }
         let instance = ListInstances {
             network_id: self.network_id,
             group_id: Some(self.group_id),

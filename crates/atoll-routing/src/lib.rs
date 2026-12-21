@@ -5,6 +5,7 @@
 //! Selection never grants or reserves a seat.
 
 mod decision;
+pub mod matchmaking;
 mod metrics;
 mod model;
 mod policy;

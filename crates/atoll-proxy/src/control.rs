@@ -538,6 +538,7 @@ mod tests {
         };
         let backend = Backend::ready("lobby", 1, (std::net::Ipv4Addr::LOCALHOST, 25566).into(), 5);
         let claim = Claim {
+            placement: None,
             reservation: atoll_routing::seats::ReservationId::generate(),
             target: backend.candidate().target(),
             member: leader.member()?,

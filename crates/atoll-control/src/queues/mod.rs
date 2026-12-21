@@ -17,6 +17,7 @@ use crate::invalid;
 pub use operations::{GetQueueSettings, InspectQueues, SetQueueSettings};
 pub(crate) use operations::{PendingSettings, demand, load, save, settings};
 pub(crate) use state::Book;
+pub use state::matching::run_once;
 
 /// Active policy revision. Edges apply changes to newly issued tickets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -65,6 +66,9 @@ impl Default for QueuePolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoomPolicy {
+    /// Enable managed matchmaking at a fixed team shape and rules revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matchmaking: Option<atoll_routing::matchmaking::Rules>,
     /// Lowercase virtual host used to request the mode.
     pub host: String,
     /// Destination and demand owner.
@@ -112,6 +116,10 @@ impl QueuePolicy {
                 || !hosts.insert(&room.host)
                 || !groups.insert(room.group)
                 || Some(room.group) == self.lobby
+                || room
+                    .matchmaking
+                    .as_ref()
+                    .is_some_and(|r| !r.valid() || room.minimum < r.seats())
                 || room.minimum == 0
                 || room.minimum > room.shorten_at
                 || room.shorten_at > room.capacity
@@ -146,6 +154,10 @@ pub struct Attachment {
 /// has not yet been included in a ranking pass.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Position {
+    /// Last server-verified reason to keep waiting.
+    pub deferred: Option<atoll_routing::matchmaking::Deferred>,
+    /// One-use claim handoff to an exact generation, only after readiness.
+    pub offer: Option<(atoll_routing::seats::RequestId, atoll_routing::Target)>,
     /// Current place within admission or the selected room.
     pub rank: Option<u32>,
     /// Target group for the next placement attempt.
@@ -173,6 +185,8 @@ pub struct QueuePulse {
 /// Redacted operator view of one outstanding ticket.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct TicketView {
+    /// Last match deferral, without ratings or peer details.
+    pub deferred: Option<atoll_routing::matchmaking::Deferred>,
     /// Correlation identifier. Cannot authorize release.
     pub ticket: ReservationId,
     /// Admission when absent.
@@ -203,6 +217,8 @@ pub struct Countdown {
 /// Network-wide queue state with no account, session or permission data.
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct QueueView {
+    /// Generation-pinned match leases with no player identifiers.
+    pub matches: Vec<MatchView>,
     /// Eligible or waiting for readiness.
     pub queued: u32,
     /// Holding a seat during placement.
@@ -217,4 +233,41 @@ pub struct QueueView {
     pub rooms: BTreeMap<GroupId, Countdown>,
     /// Outstanding tickets in arrival order.
     pub tickets: Vec<TicketView>,
+}
+
+/// Match state is advanced only under the queue writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchPhase {
+    /// The roster owns an exclusive process or a pending arena slot.
+    Preparing,
+    /// All party seats are held. Runtime arrivals are pending.
+    Transferring,
+    /// Every member arrived and the runtime is starting its round.
+    Starting,
+    /// The serving generation acknowledged the round.
+    Running,
+    /// Pending transfers are cancelled. Wait for slot retirement.
+    Closing,
+}
+
+/// Redacted allocation lifecycle for operators.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MatchView {
+    /// Stable allocation key.
+    pub id: ReservationId,
+    /// Mode owner.
+    pub group: GroupId,
+    /// Selected process.
+    pub instance: atoll_types::InstanceId,
+    /// Required generation.
+    pub generation: u64,
+    /// Selected arena slot after creation.
+    pub slot: Option<u32>,
+    /// Current lease state.
+    pub phase: MatchPhase,
+    /// Timeout on the authority clock.
+    pub deadline: Timestamp,
+    /// Number of players in the frozen roster.
+    pub players: u32,
 }

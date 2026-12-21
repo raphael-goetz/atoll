@@ -172,6 +172,9 @@ pub enum ArenaError {
     /// Another reset of this match is still in progress.
     #[error("match is resetting")]
     Busy,
+    /// A signed admission owns this player's placement until the socket closes.
+    #[error("player has a managed placement")]
+    Managed,
     /// The snapshot is not a complete native map.
     #[error("invalid match template: {0}")]
     Template(&'static str),
@@ -204,17 +207,86 @@ struct Entry {
     _lease: Option<File>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Destination {
+    slot: MatchId,
+    // Local placement follows resets. A managed socket names one incarnation.
+    resets: Option<u64>,
+}
+
 pub(crate) struct Arena {
     config: ArenaConfig,
     root: PathBuf,
     staging: Option<Uuid>,
     next: Mutex<u32>,
     matches: Mutex<BTreeMap<MatchId, Entry>>,
-    placements: Mutex<HashMap<Uuid, MatchId>>,
+    placements: Mutex<HashMap<Uuid, Destination>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Held through the complete managed connection. A stale socket cannot
+/// remove a placement on another match, or join staging after a reset.
+pub(crate) struct Placement {
+    owner: Arc<Arena>,
+    player: Uuid,
+    destination: Destination,
+    world: Uuid,
+}
+
+impl Placement {
+    pub(crate) fn current(&self) -> bool {
+        lock(&self.owner.matches)
+            .get(&self.destination.slot)
+            .is_some_and(|entry| {
+                entry.world.uuid == self.world
+                    && Some(entry.resets) == self.destination.resets
+                    && entry.state != MatchState::Resetting
+                    && entry.world.get_online_player_by_uuid(self.player).is_some()
+                    && lock(&self.owner.placements).get(&self.player) == Some(&self.destination)
+            })
+    }
+}
+
+impl Drop for Placement {
+    fn drop(&mut self) {
+        let mut entries = lock(&self.owner.placements);
+        if entries.get(&self.player) == Some(&self.destination) {
+            entries.remove(&self.player);
+        }
+    }
+}
+
+impl Arena {
+    pub(crate) fn place_managed(
+        self: &Arc<Self>,
+        player: Uuid,
+        slot: MatchId,
+        resets: u64,
+    ) -> Option<Placement> {
+        let matches = lock(&self.matches);
+        let entry = matches.get(&slot)?;
+        if entry.state == MatchState::Resetting || entry.resets != resets {
+            return None;
+        }
+        let mut placements = lock(&self.placements);
+        if placements.contains_key(&player) {
+            return None;
+        }
+        let destination = Destination {
+            slot,
+            resets: Some(resets),
+        };
+        placements.insert(player, destination);
+        Some(Placement {
+            owner: self.clone(),
+            player,
+            destination,
+            world: entry.world.uuid,
+        })
+    }
 }
 
 impl Arena {
@@ -231,13 +303,16 @@ impl Arena {
         let weak: Weak<Self> = Arc::downgrade(&arena);
         server.isolate_worlds(Box::new(move |player| {
             let arena = weak.upgrade()?;
-            let Some(id) = lock(&arena.placements).get(&player).copied() else {
+            let Some(destination) = lock(&arena.placements).get(&player).copied() else {
                 return arena.staging;
             };
             // A placed player waits for a reset instead of entering staging.
             lock(&arena.matches)
-                .get(&id)
-                .filter(|entry| entry.state != MatchState::Resetting)
+                .get(&destination.slot)
+                .filter(|entry| {
+                    entry.state != MatchState::Resetting
+                        && destination.resets.is_none_or(|r| r == entry.resets)
+                })
                 .map(|entry| entry.world.uuid)
         }));
         arena
@@ -253,7 +328,7 @@ impl Arena {
     fn info(&self, id: MatchId, entry: &Entry) -> MatchInfo {
         let placed = lock(&self.placements)
             .values()
-            .filter(|placed| **placed == id)
+            .filter(|placed| placed.slot == id && placed.resets.is_none_or(|r| r == entry.resets))
             .count();
         MatchInfo {
             id,
@@ -617,7 +692,9 @@ impl RunningEngine {
         let entry = lock(&arena.matches)
             .remove(&id)
             .ok_or(ArenaError::UnknownMatch)?;
-        lock(&arena.placements).retain(|_, placed| *placed != id);
+        // Preserve the managed guard through teardown. A concurrent login
+        // must never fall back to staging after losing the promised world.
+        lock(&arena.placements).retain(|_, placed| placed.slot != id || placed.resets.is_some());
         discard(&self.server, &entry.world).await;
         remove_root(&entry.root);
         tracing::info!(match_id = id.0, "match closed");
@@ -634,13 +711,27 @@ impl RunningEngine {
         if !matches.contains_key(&id) {
             return Err(ArenaError::UnknownMatch);
         }
-        lock(&arena.placements).insert(player, id);
+        let mut placements = lock(&arena.placements);
+        if placements.get(&player).is_some_and(|p| p.resets.is_some()) {
+            return Err(ArenaError::Managed);
+        }
+        placements.insert(
+            player,
+            Destination {
+                slot: id,
+                resets: None,
+            },
+        );
         Ok(())
     }
 
     /// Forget a placement. Returns the match the player was placed in.
     pub fn unplace_player(&self, player: Uuid) -> Result<Option<MatchId>, ArenaError> {
-        Ok(lock(&self.arena()?.placements).remove(&player))
+        let mut placements = lock(&self.arena()?.placements);
+        if placements.get(&player).is_some_and(|p| p.resets.is_some()) {
+            return Err(ArenaError::Managed);
+        }
+        Ok(placements.remove(&player).map(|p| p.slot))
     }
 
     /// Set a block in one match at a tick boundary, loading its chunk if

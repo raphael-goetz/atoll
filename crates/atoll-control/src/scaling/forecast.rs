@@ -108,8 +108,19 @@ fn loads(
     let players = matches!(f.unit.as_str(), "players" | "participants" | "spectators");
     // A seat and its originating ticket are mutually exclusive in the
     // queue table, updated under this same network admission writer.
-    if f.unit == "players" {
-        f.queued += crate::queues::demand(tx, network, id, now)?;
+    if matches!(f.unit.as_str(), "players" | "matches" | "exclusive_rounds") {
+        f.queued += crate::queues::demand(tx, network, id, now, &f.unit)?;
+    }
+    if f.unit == "exclusive_rounds" {
+        for (instance, generation) in crate::queues::load(tx, network)?.dedicated(id) {
+            if s.desired.assignments.get(&instance).is_some_and(|a| {
+                a.generation == generation && a.group_id == id && !a.phase(&s.observed).terminal()
+            }) {
+                let load = loads.entry(instance).or_default();
+                load.occupied = 1;
+                load.active = true;
+            }
+        }
     }
     for seat in admission::inspect(tx, network, now)?.reservations {
         let Ok(instance) = seat.target.replica.parse::<InstanceId>() else {

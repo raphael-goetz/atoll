@@ -233,6 +233,7 @@ mod tests {
 
     fn claim(instance: InstanceId) -> io::Result<Claim> {
         Ok(Claim {
+            placement: None,
             reservation: ReservationId::generate(),
             target: Target {
                 replica: instance.to_string(),

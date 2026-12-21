@@ -428,6 +428,17 @@ An explicit cancellation removes it immediately. On unexpected disconnect,
 the same player can reconnect within the configured grace period. A mode
 room displays its population countdown and then closes its roster.
 
+For [managed matchmaking](../atoll-control/README.md#managed-matchmaking),
+a host may install `Proxy::with_match_context` before serving. The callback
+receives the authenticated UUID and returns trusted team preference, rating
+and measured latency at enrollment. Use a fast local snapshot. A required
+measurement that is absent defers the ticket. An ordinary unranked mode
+needs no callback. The virtual host selects only a published room.
+Every second the proxy refreshes waiting tickets, then asks the managed
+authority to advance leases. An offer is bound to the exact player, epoch,
+replica generation, match and team. Normal access checks, moderation, load
+proof and pack deadlines still apply to every handoff.
+
 The proxy exports `atoll_proxy_queue_players`, `atoll_proxy_queue_oldest_seconds`,
 `atoll_proxy_queue_connecting` and `atoll_proxy_queue_releases_total` without
 player labels.

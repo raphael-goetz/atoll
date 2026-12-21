@@ -326,7 +326,11 @@ impl<'a> Session<'a> {
             &[]
         };
         let attempt = Attempt {
-            id: request.as_ref().map_or_else(RequestId::generate, |r| r.id),
+            id: request
+                .as_ref()
+                .map(|r| r.id)
+                .or_else(|| self.play.waiting.as_ref().and_then(Waiting::offer))
+                .unwrap_or_else(RequestId::generate),
             registration: &self.registration,
             action,
             source,

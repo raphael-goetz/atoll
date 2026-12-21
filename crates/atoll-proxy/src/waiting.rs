@@ -108,11 +108,16 @@ impl<'a> Waiting<'a> {
         } else {
             let route = proxy.route_request(id, host, Purpose::Join);
             let host = host.to_owned();
+            let facts = proxy
+                .match_context
+                .as_ref()
+                .map(|read| read(id))
+                .unwrap_or_default();
             Some(
                 proxy
                     .seats
                     .run(move |authority| {
-                        authority.enqueue_with_position(member, &host, &route.permissions)
+                        authority.enqueue_for_match(member, &host, &route.permissions, facts)
                     })
                     .await
                     .map_err(|error| match error {
@@ -166,10 +171,20 @@ impl<'a> Waiting<'a> {
         Ok(())
     }
 
+    pub(super) fn offer(&self) -> Option<atoll_routing::seats::RequestId> {
+        self.position.as_ref()?.offer.as_ref().map(|(id, _)| *id)
+    }
+
     pub(super) fn apply(&self, route: &mut RouteRequest) -> Check {
         *route = route.fallback();
         if let Some(position) = &self.position {
             route.group = position.group.map(|g| g.to_string());
+            if let Some((_, target)) = &position.offer {
+                route.purpose = Purpose::PartyMove;
+                route.party_size = 1;
+                route.instance = Some(target.replica.clone());
+                return Check::PartyMove;
+            }
             if position.room {
                 route.purpose = Purpose::QuickJoin;
                 return Check::QuickJoin;
@@ -262,11 +277,26 @@ impl<'a> Waiting<'a> {
 }
 
 fn message(rank: u32, position: &Position, german: bool) -> String {
-    let title = match (position.room, german) {
-        (false, false) => "Waiting for a lobby.",
-        (false, true) => "Warte auf eine Lobby.",
-        (true, false) => "Waiting for players.",
-        (true, true) => "Warte auf Spieler.",
+    use atoll_routing::matchmaking::Deferred;
+    let title = match (position.deferred, german) {
+        (Some(Deferred::Party), false) => "Waiting for your party.",
+        (Some(Deferred::Party), true) => "Warte auf deine Gruppe.",
+        (Some(Deferred::Team), false) => "Waiting for compatible teams.",
+        (Some(Deferred::Team), true) => "Warte auf passende Teams.",
+        (Some(Deferred::Rating), false) => "Waiting for a similar rating.",
+        (Some(Deferred::Rating), true) => "Warte auf eine ähnliche Wertung.",
+        (Some(Deferred::Latency), false) => "Waiting for a suitable connection.",
+        (Some(Deferred::Latency), true) => "Warte auf eine passende Verbindung.",
+        (Some(Deferred::Capacity), false) => "Waiting for a free game.",
+        (Some(Deferred::Capacity), true) => "Warte auf ein freies Spiel.",
+        (Some(Deferred::Preparation), false) => "Game unavailable. Retrying.",
+        (Some(Deferred::Preparation), true) => "Spiel nicht verfügbar. Neuer Versuch.",
+        _ => match (position.room, german) {
+            (false, false) => "Waiting for a lobby.",
+            (false, true) => "Warte auf eine Lobby.",
+            (true, false) => "Waiting for players.",
+            (true, true) => "Warte auf Spieler.",
+        },
     };
     let clock = match (position.remaining, german) {
         (Some(0), false) => " Roster locked.".to_string(),

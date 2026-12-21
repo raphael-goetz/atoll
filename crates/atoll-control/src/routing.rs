@@ -317,7 +317,11 @@ impl Instance {
             ready: self.serving_runtime(now).is_some_and(|report| {
                 report.capabilities.contains("java")
                     && report.capabilities.contains("velocity")
-                    && (!game || report.game_phase.is_some())
+                    && (!game
+                        || report.game_phase.is_some()
+                        || (self.group_kind == Some(GroupKind::Arena)
+                            && report.arena.is_some()
+                            && report.capabilities.contains(crate::ARENA_CAPABILITY)))
             }),
             draining: self.assignment.intent != Intent::Run
                 || matches!(self.phase, Phase::Draining | Phase::Saving)

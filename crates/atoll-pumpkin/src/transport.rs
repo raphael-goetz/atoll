@@ -30,6 +30,8 @@ use crate::{EngineError, RunningEngine};
 /// Authenticated offer on one socket. The callback runs only after a matching
 /// Velocity login and a world-load acknowledgement on this connection.
 pub struct ManagedArrival {
+    /// Verified arena slot and its reset counter, if this offer names a match.
+    pub slot: Option<(crate::MatchId, u64)>,
     /// Expected Java identity.
     pub player: PlayerId,
     /// Whether this admission can consume only a spectator seat.
@@ -54,6 +56,7 @@ pub(super) async fn listen(
     listener: TcpListener,
     peers: Vec<IpAddr>,
     gate: Arc<AdmissionGate>,
+    arena: Option<Arc<crate::arena::Arena>>,
     ids: Arc<AtomicU64>,
 ) {
     // Bound unauthenticated prefaces independently of established play.
@@ -80,6 +83,7 @@ pub(super) async fn listen(
         };
         let engine = server.clone();
         let gate = gate.clone();
+        let arena = arena.clone();
         let ids = ids.clone();
         drop(server.spawn_task(async move {
             let network = &engine.advanced_config.networking;
@@ -90,6 +94,17 @@ pub(super) async fn listen(
             drop(permit);
             let Some(limit) = seat.expires_at.duration_since(Timestamp::now()) else {
                 return;
+            };
+            let placement = if let Some((slot, resets)) = seat.slot {
+                let Some(guard) = arena
+                    .as_ref()
+                    .and_then(|arena| arena.place_managed(seat.player.0, slot, resets))
+                else {
+                    return;
+                };
+                Some(guard)
+            } else {
+                None
             };
             let id = ids.fetch_sub(1, Ordering::Release);
             let pending = PendingConnection::new(
@@ -104,7 +119,7 @@ pub(super) async fn listen(
             tokio::pin!(connection);
             tokio::select! {
                 () = &mut connection => return,
-                result = timeout(limit, confirm(&engine, seat, id)) => {
+                result = timeout(limit, confirm(&engine, seat, id, placement.as_ref())) => {
                     if !matches!(result, Ok(Ok(()))) {
                         close.cancel();
                     }
@@ -143,7 +158,12 @@ async fn serve_named(server: Arc<Server>, mut pending: PendingConnection, player
     }
 }
 
-async fn confirm(server: &Server, seat: ManagedArrival, id: u64) -> io::Result<()> {
+async fn confirm(
+    server: &Server,
+    seat: ManagedArrival,
+    id: u64,
+    placement: Option<&crate::arena::Placement>,
+) -> io::Result<()> {
     loop {
         if let Some(player) = server.get_player_by_uuid(seat.player.0)
             && player.client.java().is_some_and(|java| java.id == id)
@@ -161,6 +181,9 @@ async fn confirm(server: &Server, seat: ManagedArrival, id: u64) -> io::Result<(
                 }
             }
             if crate::arrival::loaded(server, seat.player, Some(id)) {
+                if placement.is_some_and(|p| !p.current()) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
                 return seat.confirm.await;
             }
         }
