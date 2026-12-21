@@ -179,6 +179,7 @@ pub(super) fn Workspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let mut switcher = use_signal(|| false);
+    let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
@@ -306,6 +307,7 @@ pub(super) fn Workspace(
             },
             on_action: move |action| {
                 if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }
+                if action == ShellAction::Assistant { assistant.toggle(); }
             },
             actions: rsx! { Palette {} },
             tools: rsx! {
@@ -329,6 +331,9 @@ pub(super) fn Workspace(
                     body: "Close unused Studio tabs. Updates will retry automatically." }
             }
             Outlet::<Route> {}
+        }
+        if assistant() && network.is_some() {
+            crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
         }
         if switcher() {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {

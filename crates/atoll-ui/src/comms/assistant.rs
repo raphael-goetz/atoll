@@ -1,0 +1,355 @@
+//! The assistant panel: chat, plan review, apply and draft preview.
+//!
+//! The owner runs each turn through the registry and passes the results in.
+//! Nothing here applies a change on its own: [`AssistantPanel`] only emits
+//! `on_apply` after the user presses the button under a visible plan.
+
+use dioxus::prelude::*;
+
+use crate::{
+    AlertTone, Badge, Banner, Button, ButtonVariant, Card, Choice, CodeBlock, Composer, KeyValue,
+    Meter, SegmentedControl, Select, TextField, shell::ASSISTANT_NAME,
+};
+
+/// What the assistant may do in the next turn.
+pub const ASSISTANT_MODES: [(&str, &str); 3] =
+    [("ask", "Ask"), ("draft", "Draft"), ("operate", "Operate")];
+
+/// Content families the assistant can draft.
+pub const ASSISTANT_KINDS: [(&str, &str); 3] = [("item", "Item"), ("mob", "Mob"), ("menu", "Menu")];
+
+/// A validated content proposal, shown before it is staged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantDraft {
+    /// `item`, `mob` or `menu`.
+    pub kind: String,
+    /// Namespaced content key.
+    pub key: String,
+    /// Draft title.
+    pub name: String,
+    /// Pretty-printed payload.
+    pub payload: String,
+    /// Choices the model made where the brief was silent.
+    pub assumptions: Vec<String>,
+    /// Open points for the author.
+    pub questions: Vec<String>,
+}
+
+/// The assistant's side of one exchange.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssistantReply {
+    /// The turn is running.
+    Pending,
+    /// A text answer. Untrusted model output, rendered as plain text.
+    Answer(String),
+    /// A content proposal.
+    Draft(AssistantDraft),
+    /// A proposed operation, planned for review.
+    Operation {
+        /// Dotted operation name.
+        operation: String,
+        /// The model's one-line reason.
+        summary: String,
+    },
+    /// The turn ended without a result.
+    Failed {
+        /// Safe explanation.
+        message: String,
+        /// Rejected field and reason, when the model answer was invalid.
+        reason: Option<String>,
+    },
+}
+
+/// One prompt and its reply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantExchange {
+    /// The user's prompt.
+    pub prompt: String,
+    /// Mode of the turn.
+    pub mode: String,
+    /// Result.
+    pub reply: AssistantReply,
+}
+
+/// A plan the assistant prepared. Applying it is the user's decision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantPlan {
+    /// Operation that will run on apply.
+    pub operation: String,
+    /// Step label, such as `Open draft` or `Stage entry`.
+    pub step: String,
+    /// Field and value pairs from the plan impact.
+    pub effects: Vec<(String, String)>,
+    /// Plan warnings.
+    pub warnings: Vec<String>,
+    /// Grants a human reviewer must confirm first, if any.
+    pub approvals: Vec<String>,
+    /// Plan expiry, formatted by the owner.
+    pub expires: String,
+}
+
+/// Provider and budget readout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantUsage {
+    /// `remote` or `local`.
+    pub provider: String,
+    /// Model name.
+    pub model: String,
+    /// Tokens used so far.
+    pub tokens_used: u64,
+    /// Token budget of the network.
+    pub token_budget: u64,
+    /// Remaining cost, formatted by the owner.
+    pub remaining_cost: String,
+    /// Charges that may have been billed without a usage report.
+    pub uncertain: bool,
+}
+
+fn choices(list: &[(&str, &str)]) -> Vec<Choice> {
+    list.iter()
+        .map(|(id, label)| Choice::new(*id, *label))
+        .collect()
+}
+
+/// Chat with Tern, review its plans and preview its drafts.
+///
+/// Context (mode, kind and environment) stays visible above the composer.
+/// The Apply button appears only under a plan and is disabled while one
+/// is applying or when a human approval is still required.
+#[component]
+pub fn AssistantPanel(
+    id: String,
+    /// `None` until a provider is configured for this network.
+    usage: Option<AssistantUsage>,
+    mode: String,
+    on_mode: EventHandler<String>,
+    kind: String,
+    on_kind: EventHandler<String>,
+    environment: String,
+    on_environment: EventHandler<String>,
+    prompt: String,
+    on_edit: EventHandler<String>,
+    on_send: EventHandler<String>,
+    #[props(default)] exchanges: Vec<AssistantExchange>,
+    plan: Option<AssistantPlan>,
+    on_apply: EventHandler<()>,
+    on_discard: EventHandler<()>,
+    #[props(default)] applying: bool,
+    #[props(default)] pending: bool,
+    error: Option<String>,
+) -> Element {
+    let drafting = mode == "draft";
+    let disabled_reason = usage.is_none().then(|| {
+        format!("{ASSISTANT_NAME} is off for this network. An operator can configure a provider with assistant.configure.")
+    });
+    let blocked = plan.as_ref().is_some_and(|p| !p.approvals.is_empty());
+    let approvals = plan.as_ref().map(|p| p.approvals.join(", ")).unwrap_or_default();
+    rsx! {
+        div { id: "{id}", class: "ui-assistant-panel ui-stack",
+            if let Some(usage) = &usage {
+                div { class: "ui-assistant-usage", role: "group", aria_label: "Provider and budget",
+                    div { class: "ui-row",
+                        Badge { label: "{usage.provider}" }
+                        span { class: "ui-caption", "{usage.model}" }
+                    }
+                    Meter { label: "Tokens", value: Some(usage.tokens_used as f64), max: usage.token_budget.max(1) as f64,
+                        unit: Some("tokens".to_string()) }
+                    span { class: "ui-caption", "Remaining cost {usage.remaining_cost}" }
+                    if usage.uncertain {
+                        span { class: "ui-caption", role: "note", "Some requests may have been charged without a usage report." }
+                    }
+                }
+            }
+            SegmentedControl { id: "{id}-mode", label: "Mode", options: choices(&ASSISTANT_MODES),
+                selected: mode.clone(), on_select: move |m| on_mode.call(m) }
+            if drafting {
+                div { class: "ui-assistant-context ui-row",
+                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: choices(&ASSISTANT_KINDS),
+                        on_select: move |k| on_kind.call(k) }
+                    TextField { id: "{id}-environment", label: "Environment", value: environment.clone(),
+                        on_edit: move |e| on_environment.call(e), required: true }
+                }
+            }
+            ol { class: "ui-assistant-log", aria_label: "Conversation", aria_live: "polite",
+                for (index, exchange) in exchanges.iter().enumerate() {
+                    li { key: "{index}", class: "ui-assistant-exchange",
+                        p { class: "ui-assistant-prompt", span { class: "ui-caption", "You · {exchange.mode}" } "{exchange.prompt}" }
+                        Reply { reply: exchange.reply.clone() }
+                    }
+                }
+            }
+            if let Some(plan) = plan {
+                Card { title: "Review plan · {plan.step}",
+                    tag: rsx! { Badge { label: "{plan.operation}" } },
+                    footer: rsx! {
+                        div { class: "ui-row",
+                            Button { label: "Apply", variant: ButtonVariant::Primary, on_press: move |_| on_apply.call(()),
+                                disabled: blocked, pending: applying.then(|| "Applying".to_string()),
+                                described_by: format!("{id}-plan-note") }
+                            Button { label: "Discard", variant: ButtonVariant::Ghost, on_press: move |_| on_discard.call(()),
+                                disabled: applying }
+                        }
+                    },
+                    KeyValue { items: plan.effects.clone(), compact_terms: true }
+                    for warning in plan.warnings.iter() {
+                        p { class: "ui-caption", role: "note", "{warning}" }
+                    }
+                    p { id: "{id}-plan-note", class: "ui-caption",
+                        if blocked {
+                            "A reviewer with {approvals} must approve this plan before it can be applied."
+                        } else {
+                            "Nothing changes until you apply. Expires {plan.expires}. Content stays in a draft for review."
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                Banner { tone: AlertTone::Danger, title: "{ASSISTANT_NAME} could not finish", body: error }
+            }
+            Composer { id: "{id}-prompt", value: prompt, on_edit, on_send, limit: 4000, pending,
+                disabled_reason }
+        }
+    }
+}
+
+#[component]
+fn Reply(reply: AssistantReply) -> Element {
+    match reply {
+        AssistantReply::Pending => {
+            rsx! { p { class: "ui-caption", role: "status", "{ASSISTANT_NAME} is working" } }
+        }
+        AssistantReply::Answer(text) => rsx! { p { class: "ui-assistant-answer", "{text}" } },
+        AssistantReply::Operation { operation, summary } => rsx! {
+            p { class: "ui-assistant-answer", "Proposed {operation}. {summary}" }
+        },
+        AssistantReply::Failed { message, reason } => rsx! {
+            div { class: "ui-assistant-answer", role: "alert",
+                p { "{message}" }
+                if let Some(reason) = reason { p { class: "ui-caption", "{reason}" } }
+            }
+        },
+        AssistantReply::Draft(draft) => rsx! {
+            Card { title: "{draft.name}", compact: true, tag: rsx! { Badge { label: "{draft.kind}" } },
+                p { class: "ui-caption", "{draft.key}" }
+                if !draft.assumptions.is_empty() {
+                    h3 { class: "ui-caption", "Assumptions" }
+                    ul { for a in draft.assumptions.iter() { li { "{a}" } } }
+                }
+                if !draft.questions.is_empty() {
+                    h3 { class: "ui-caption", "Open questions" }
+                    ul { for q in draft.questions.iter() { li { "{q}" } } }
+                }
+                CodeBlock { code: draft.payload.clone(), language: "json" }
+            }
+        },
+    }
+}
+
+pub(super) const CSS: &str = r#"
+.ui-assistant-panel { gap:var(--space-3) }
+.ui-assistant-usage { display:grid; gap:var(--space-1); padding:var(--space-3); background:var(--card); border:var(--stroke-hairline) solid var(--card-edge) }
+.ui-assistant-context { gap:var(--space-3); align-items:end; flex-wrap:wrap }
+.ui-assistant-log { display:grid; gap:var(--space-3); margin:0; padding:0; list-style:none }
+.ui-assistant-exchange { display:grid; gap:var(--space-2) }
+.ui-assistant-prompt { display:grid; gap:var(--space-1); margin:0; padding:var(--space-2) var(--space-3); background:var(--surface); border-inline-start:var(--stroke-strong) solid var(--accent) }
+.ui-assistant-answer { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
+"#;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn panel(plan: Option<AssistantPlan>, usage: Option<AssistantUsage>, mode: &str) -> String {
+        let mode = mode.to_owned();
+        let mut dom = VirtualDom::new_with_props(
+            move |(plan, usage, mode): (Option<AssistantPlan>, Option<AssistantUsage>, String)| {
+                rsx! {
+                    AssistantPanel { id: "tern", usage, mode, on_mode: |_| {}, kind: "mob", on_kind: |_| {},
+                        environment: "dev", on_environment: |_| {}, prompt: "", on_edit: |_| {}, on_send: |_| {},
+                        exchanges: vec![
+                            AssistantExchange { prompt: "An ash wolf".into(), mode: "draft".into(),
+                                reply: AssistantReply::Draft(AssistantDraft {
+                                    kind: "mob".into(), key: "demo:ash_wolf".into(), name: "Ash wolf".into(),
+                                    payload: "{\n  \"stats\": {}\n}".into(),
+                                    assumptions: vec!["Hostile at night".into()],
+                                    questions: vec!["Which biome?".into()],
+                                }) },
+                            AssistantExchange { prompt: "A <b>blade</b>".into(), mode: "draft".into(),
+                                reply: AssistantReply::Failed { message: "The model answer was rejected".into(),
+                                    reason: Some("/payload/material: invalid type".into()) } },
+                        ],
+                        plan, on_apply: |_| {}, on_discard: |_| {} }
+                }
+            },
+            (plan, usage, mode),
+        );
+        dom.rebuild_in_place();
+        dioxus::ssr::render(&dom)
+    }
+
+    fn usage() -> AssistantUsage {
+        AssistantUsage {
+            provider: "local".into(),
+            model: "fake-local".into(),
+            tokens_used: 120,
+            token_budget: 1000,
+            remaining_cost: "0".into(),
+            uncertain: false,
+        }
+    }
+
+    fn plan(approvals: Vec<String>) -> AssistantPlan {
+        AssistantPlan {
+            operation: "kraken.draft.create".into(),
+            step: "Open draft".into(),
+            effects: vec![("environment".into(), "dev".into())],
+            warnings: vec![],
+            approvals,
+            expires: "in 5 minutes".into(),
+        }
+    }
+
+    #[test]
+    fn shows_context_draft_preview_and_plan_with_apply() {
+        let html = panel(Some(plan(vec![])), Some(usage()), "draft");
+        for text in [
+            "Mode",
+            "Kind",
+            "Environment",
+            "fake-local",
+            "Tokens",
+            "Ash wolf",
+            "demo:ash_wolf",
+            "Hostile at night",
+            "Which biome?",
+            "Review plan · Open draft",
+            "kraken.draft.create",
+            "Apply",
+            "Nothing changes until you apply",
+            "/payload/material",
+        ] {
+            assert!(html.contains(text), "{text} missing in {html}");
+        }
+        // Prompts and model output are text, never markup.
+        assert!(!html.contains("<b>blade</b>"));
+    }
+
+    #[test]
+    fn a_plan_that_needs_a_reviewer_cannot_be_applied_here() {
+        let html = panel(
+            Some(plan(vec!["plans.approve".into()])),
+            Some(usage()),
+            "operate",
+        );
+        assert!(html.contains("must approve this plan"));
+        assert!(html.contains("disabled"));
+        assert!(!html.contains("Environment"));
+    }
+
+    #[test]
+    fn without_a_provider_the_composer_explains_why_it_is_off() {
+        let html = panel(None, None, "ask");
+        assert!(html.contains(&format!("{ASSISTANT_NAME} is off for this network")));
+        assert!(!html.contains("Review plan"));
+    }
+}

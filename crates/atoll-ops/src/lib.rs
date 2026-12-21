@@ -6,6 +6,7 @@
 #![doc = include_str!("../../../docs/architecture/operations.md")]
 
 pub mod actors;
+pub mod assistant;
 pub mod audit;
 pub mod auth;
 mod blocks;
@@ -27,6 +28,7 @@ pub(crate) mod plans;
 mod previews;
 pub mod privacy;
 mod sanctions;
+mod sealing;
 pub mod social;
 mod system;
 
@@ -197,6 +199,7 @@ impl Registry {
         sanctions::register(&mut registry)?;
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
+        assistant::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -206,6 +209,17 @@ impl Registry {
         operation: O,
     ) -> Result<(), RegistrationError> {
         self.insert(operation, false, true, |op, ctx, _, input| {
+            Box::pin(async move { encode(op.execute(&ctx, input).await?) })
+        })
+    }
+
+    /// Add a typed query that model-facing surfaces never list or call,
+    /// such as the assistant's own turns.
+    pub(crate) fn register_read_hidden<O: ReadOperation>(
+        &mut self,
+        operation: O,
+    ) -> Result<(), RegistrationError> {
+        self.insert(operation, false, false, |op, ctx, _, input| {
             Box::pin(async move { encode(op.execute(&ctx, input).await?) })
         })
     }

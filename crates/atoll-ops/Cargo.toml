@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+atoll-ai.workspace = true
 atoll-chat.workspace = true
 atoll-content.workspace = true
 atoll-control.workspace = true
@@ -37,6 +38,7 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+atoll-ai = { workspace = true, features = ["fake"] }
 atoll-kraken.workspace = true
 atoll-auth.workspace = true
 atoll-routing.workspace = true
