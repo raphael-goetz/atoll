@@ -13,7 +13,7 @@ use atoll_pack::{
     host::{Delivery, HostedRelease, PackHost, PublicBaseUrl},
     offer::{Action, Gate, Offer, PackSession, Phase, Response},
 };
-use atoll_types::ReleaseId;
+use atoll_types::{GroupId, ReleaseId};
 use atoll_wire::{
     pack_gate::{Layer, Snapshot},
     packs::{self, Status},
@@ -38,6 +38,9 @@ pub struct PackConfig {
     scope: String,
     base: PublicBaseUrl,
     recent: Mutex<VecDeque<CatalogEntry>>,
+    /// Optional pack for one trusted, otherwise vanilla lobby group. Never
+    /// override a different release advertised by a managed server.
+    pub lobby_pack: Option<(GroupId, ReleaseId)>,
     /// Plain text shown by the vanilla client with each offer.
     pub prompt: Option<String>,
     /// Exclusive deadline shared by all layers. Defaults to twenty seconds.
@@ -62,14 +65,33 @@ impl PackConfig {
             scope: scope.into(),
             base,
             recent: Mutex::default(),
+            lobby_pack: None,
             prompt: None,
             timeout: Duration::from_secs(20),
             observe: None,
         }
     }
 
-    async fn lookup(self: &Arc<Self>, pin: &str) -> Result<Delivery, ProxyError> {
-        let release = pin.parse().map_err(|_| ProxyError::PackUnavailable)?;
+    fn pin(&self, backend: &crate::Backend) -> Result<Option<ReleaseId>, ProxyError> {
+        let advertised = backend
+            .release
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| ProxyError::PackUnavailable)?;
+        if let Some((group, release)) = self.lobby_pack
+            && backend.group == Some(group)
+            && backend.lobby
+        {
+            if advertised.is_some_and(|id| id != release) {
+                return Err(ProxyError::PackUnavailable);
+            }
+            return Ok(Some(release));
+        }
+        Ok(advertised)
+    }
+
+    async fn lookup(self: &Arc<Self>, release: ReleaseId) -> Result<Delivery, ProxyError> {
         let entry = {
             let mut recent = self
                 .recent
@@ -312,6 +334,7 @@ impl Viewer {
             if let Some(backend) = &mut server {
                 self.sync(backend, false).await?;
             }
+            let retired = self.session.offer();
             let actions = self
                 .session
                 .register(
@@ -326,6 +349,14 @@ impl Viewer {
             for action in actions {
                 if let Action::Pop(id) = action {
                     client.send(packs::pop(id, client.playing())?).await?;
+                    if let (Some(observe), Some(offer)) = (&self.config.observe, retired) {
+                        observe(PackEvent {
+                            player: self.player,
+                            offer,
+                            phase,
+                            change: Change::Action(action),
+                        });
+                    }
                 }
             }
             return Ok(());
@@ -462,7 +493,11 @@ impl Client {
         let Some(viewer) = &mut self.packs else {
             return Ok(());
         };
-        let delivery = match server.and_then(|s| s.assignment.backend.release.as_deref()) {
+        let pin = server
+            .map(|s| viewer.config.pin(&s.assignment.backend))
+            .transpose()?
+            .flatten();
+        let delivery = match pin {
             Some(pin) => {
                 let delivery = viewer.config.lookup(pin).await?;
                 if server.is_none_or(|s| !s.current()) {
@@ -552,11 +587,10 @@ impl Client {
         }) else {
             return Ok(());
         };
-        let pin = next.release.as_deref();
-        if pin == old.release.as_deref() {
+        if next.release == old.release {
             return Ok(());
         }
-        let delivery = match pin {
+        let delivery = match viewer.config.pin(next).map_err(|_| ProxyError::PackHeld)? {
             Some(pin) => viewer.config.lookup(pin).await.map(Some),
             None => Ok(None),
         };
@@ -607,5 +641,40 @@ pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> bo
             }
             pending().await
         } => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_store::Store;
+
+    #[test]
+    fn lobby_pack_is_scoped_and_never_replaces_managed_content() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let host = PackHost::new(Store::open(data.path())?);
+        let mut settings = PackConfig::new(host, "test", PublicBaseUrl::default());
+        let mut backend = crate::Backend::ready("lobby", 1, "127.0.0.1:25566".parse()?, 5);
+        let group = GroupId::generate();
+        backend.group = Some(group);
+        assert_eq!(settings.pin(&backend)?, None);
+        let lobby = ReleaseId::generate();
+        settings.lobby_pack = Some((group, lobby));
+        assert_eq!(settings.pin(&backend)?, Some(lobby));
+        assert!(backend.release.is_none());
+        let managed = ReleaseId::generate();
+        backend.release = Some(managed.to_string());
+        assert!(matches!(
+            settings.pin(&backend),
+            Err(ProxyError::PackUnavailable)
+        ));
+        backend.lobby = false;
+        assert_eq!(settings.pin(&backend)?, Some(managed));
+        backend.lobby = true;
+        backend.group = Some(GroupId::generate());
+        assert_eq!(settings.pin(&backend)?, Some(managed));
+        backend.release = None;
+        assert_eq!(settings.pin(&backend)?, None);
+        Ok(())
     }
 }

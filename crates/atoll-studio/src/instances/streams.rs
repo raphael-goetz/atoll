@@ -86,6 +86,48 @@ fn stamp() -> (i64, String) {
     (seconds, live::now())
 }
 
+// Tracing can emit ANSI colors even on a captured pipe. Strip only complete
+// SGR sequences. The shared transcript still exposes all other control bytes.
+// This happens after filtering and redaction, without changing file offsets.
+fn plain_line(text: &str) -> Transcript {
+    let mut plain = String::new();
+    let mut copied = 0;
+    for (index, marker) in text.match_indices(['\x1b', '\u{9b}']) {
+        let start = &text[index + marker.len()..];
+        let parameters = if marker == "\x1b" {
+            let Some(rest) = start.strip_prefix('[') else {
+                continue;
+            };
+            rest
+        } else {
+            start
+        };
+        let suffix =
+            parameters.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'));
+        if let Some(after) = suffix.strip_prefix('m') {
+            plain.push_str(&text[copied..index]);
+            copied = text.len() - after.len();
+        }
+    }
+    if copied == 0 {
+        return Transcript::redacted([Fragment::Visible(text)]);
+    }
+    plain.push_str(&text[copied..]);
+    Transcript::redacted([Fragment::Visible(&plain)])
+}
+
+#[test]
+fn live_logs_hide_ansi_styles_and_preserve_untrusted_control_markers() {
+    assert_eq!(
+        plain_line(
+            "\x1b[2m09:41\x1b[0m \x1b[32mINFO\x1b[m \u{9b}38;5;64mÎle [2m] [redacted]\x1b[0m"
+        )
+        .as_str(),
+        "09:41 INFO Île [2m] [redacted]"
+    );
+    assert_eq!(plain_line("raw\x1b[2J\r\x1b[31").as_str(), "raw␛[2J␍␛[31");
+}
+
 /// Append one page to the receive window and advance the cursor.
 pub(crate) fn absorb(position: &mut Position, window: &mut LogWindow, page: &LogPage) {
     let (seconds, time) = stamp();
@@ -120,7 +162,7 @@ pub(crate) fn absorb(position: &mut Position, window: &mut LogWindow, page: &Log
             body: LogBody::Line {
                 level: level(line.level),
                 source: Transcript::redacted([Fragment::Visible(&source)]),
-                message: Transcript::redacted([Fragment::Visible(&line.text)]),
+                message: plain_line(&line.text),
             },
         });
     }
@@ -518,7 +560,6 @@ pub(crate) fn attach(session: &mut ConsoleSession, page: &LogPage) {
         if last.output.len() >= OUTPUT_LINES {
             break;
         }
-        last.output
-            .push(Transcript::redacted([Fragment::Visible(&line.text)]));
+        last.output.push(plain_line(&line.text));
     }
 }

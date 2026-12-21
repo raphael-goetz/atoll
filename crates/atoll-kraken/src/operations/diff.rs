@@ -195,7 +195,63 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
     })
 }
 
+/// Immutable authoring inputs for a pack build. Resolve these in the
+/// authenticated network, never from a caller-supplied digest or payload.
+pub struct PackSnapshot {
+    /// Complete revision graph, including pending edits for a draft.
+    pub entries: BTreeMap<ContentId, RevisionMetadata>,
+    /// Exact artifact bindings from the selected snapshot.
+    pub artifacts: BTreeMap<String, BlobId>,
+    /// Immediate predecessor used for allocation continuity and comparison.
+    pub base: Option<ReleaseId>,
+    /// Version to display beside draft diagnostics.
+    pub edit_version: Option<u64>,
+    /// Digest for immutable deployments.
+    pub digest: Option<BlobId>,
+}
+
 impl<S: Storage> Kraken<S> {
+    /// Resolve a release or the same saved draft used by semantic comparison.
+    /// Requires full authoring visibility. Callers must never accept projected
+    /// credentials when exposing this data or its compiler diagnostics.
+    pub fn pack_snapshot(
+        &self,
+        tx: &impl ReadTransaction,
+        source: DiffTarget,
+    ) -> Result<PackSnapshot> {
+        let n = self.network;
+        let (snapshot, base, edit_version, digest) = match source {
+            DiffTarget::Release(id) => {
+                let release = release::release(tx, n, id)?;
+                let (parent, digest) = (release.parent, release.digest);
+                (Snapshot::from(release), parent, None, Some(digest))
+            }
+            DiffTarget::Draft(id) => {
+                let item = draft::draft(tx, n, id)?;
+                (
+                    draft_snapshot(tx, n, &item)?,
+                    item.base,
+                    Some(item.edit_version),
+                    None,
+                )
+            }
+        };
+        let artifacts = match snapshot.build {
+            Some(build) => build.artifacts,
+            None => base
+                .map(|id| release::release(tx, n, id).map(|m| m.artifacts))
+                .transpose()?
+                .unwrap_or_default(),
+        };
+        Ok(PackSnapshot {
+            entries: snapshot.entries,
+            artifacts,
+            base,
+            edit_version,
+            digest,
+        })
+    }
+
     /// Read a semantic comparison in one network snapshot. As with other direct
     /// authoring APIs, the caller must authorize full access to the contents.
     pub fn semantic_diff(&self, query: &SemanticDiff) -> Result<DiffReport> {

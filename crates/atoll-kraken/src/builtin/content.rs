@@ -133,7 +133,14 @@ impl<S: Storage> Kraken<S> {
             .find(|d| d.severity == Severity::Error)
         {
             let mut error = ApiError::new(ErrorCode::InvalidInput, problem.message);
-            error.details = json!({"path": problem.path, "code": problem.code});
+            let id = problem
+                .path
+                .strip_prefix("/entries/")
+                .and_then(|path| path.split('/').next())
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| content.entries.get(index))
+                .map(|entry| entry.id);
+            error.details = json!({"path": problem.path, "code": problem.code,"id":id});
             return Err(error);
         }
         Ok(content)

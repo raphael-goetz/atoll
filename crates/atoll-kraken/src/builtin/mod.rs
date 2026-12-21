@@ -262,6 +262,10 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
     schema
 }
 
+pub(crate) fn pack_schemas() -> [Schema; 4] {
+    [item_schema(), block_schema(), font_schema(), hud_schema()]
+}
+
 fn item_schema() -> Schema {
     definition::<atoll_content::Item>(ITEM, "Custom item")
 }

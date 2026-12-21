@@ -1,6 +1,7 @@
 //! Release-scoped pack publication, discovery and delivery. The build service
 //! supplies immutable candidates. No caller-supplied blob ID can become public.
 
+mod build;
 use atoll_kraken::distribution::Grant;
 use atoll_pack::{
     compiler::Target,
@@ -18,8 +19,10 @@ use crate::{
 };
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    build::register(registry)?;
     registry.register_mutation(Publish)?;
     registry.register_read(List)?;
+    registry.register_read(Sessions)?;
     registry.register_read(Deliver)
 }
 
@@ -180,6 +183,53 @@ impl ReadOperation for Deliver {
             Ok(host
                 .get(&scope, input.release, input.target)?
                 .delivery(&base))
+        })
+        .await
+        .map_err(worker_error)?
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Recent {
+    attached: bool,
+    rows: Vec<atoll_pack::host::Application>,
+}
+struct Sessions;
+impl Operation for Sessions {
+    type Input = Selection;
+    type Output = Recent;
+    const NAME: &'static str = "pack.sessions";
+    const SUMMARY: &'static str =
+        "Inspect recent application reports for one published network pack";
+    const DESCRIPTION: &'static str = "Client responses and local deadlines from the attached proxy. The in-memory window contains up to 512 pushes across releases and resets on restart.";
+    const CAPABILITY: &'static str = "content.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+impl ReadOperation for Sessions {
+    async fn execute(&self, ctx: &Context, input: Selection) -> Result<Recent, ApiError> {
+        let network = crate::kraken::network(ctx)?;
+        if ctx.service::<Grant>().is_ok() {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Restricted content view",
+            ));
+        }
+        let host = host(ctx)?;
+        let scope = ctx.principal.scope.clone();
+        let observer = ctx
+            .service::<atoll_pack::host::PackObservations>()
+            .ok()
+            .cloned();
+        tokio::task::spawn_blocking(move || {
+            host.get(&scope, input.release, input.target)?;
+            let rows = observer
+                .filter(|_| input.target == pinned())
+                .and_then(|o| o.for_release(network, input.release));
+            Ok(Recent {
+                attached: rows.is_some(),
+                rows: rows.unwrap_or_default(),
+            })
         })
         .await
         .map_err(worker_error)?

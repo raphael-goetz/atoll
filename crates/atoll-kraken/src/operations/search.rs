@@ -369,31 +369,64 @@ impl Change for InstallBuiltins {
         cms: &Kraken,
         actor: Actor,
     ) -> Result<Prepared<Installed>> {
-        actor.require_staff()?;
-        let n = cms.network;
-        let schemas = builtin::BindingCatalog::default().presentation_schemas();
-        let mut added = Vec::new();
-        for def in &schemas {
-            def.check()?;
-            match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
-                Some(saved) if saved.value != *def => {
-                    return Err(release::conflict(
-                        "built-in schema or binding catalog differs",
-                    ));
-                }
-                Some(_) => (),
-                None => added.push(def.id.clone()),
-            }
-        }
-        let mut impact = impact(n, json!({"add":added, "version":builtin::VERSION}));
-        impact.recovery =
-            vec!["Installed versions are immutable. Use a new version for corrections.".into()];
-        Ok(Prepared::new(json!(schemas), impact, move |tx| {
-            crate::install(tx, n, &schemas, true)?;
-            Ok(Installed {
-                added: added.clone(),
-            })
-        })
-        .tracking(history::Resource::Catalog))
+        install_catalog(
+            tx,
+            cms,
+            actor,
+            builtin::BindingCatalog::default()
+                .presentation_schemas()
+                .into(),
+        )
     }
+}
+
+/// Install the pack compiler's built-in schema families as one staff action.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallPackSchemas {}
+
+impl Change for InstallPackSchemas {
+    type Output = Installed;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Installed>> {
+        install_catalog(tx, cms, actor, builtin::pack_schemas().into())
+    }
+}
+
+fn install_catalog(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    actor: Actor,
+    schemas: Vec<Schema>,
+) -> Result<Prepared<Installed>> {
+    actor.require_staff()?;
+    let n = cms.network;
+    let mut added = Vec::new();
+    for def in &schemas {
+        def.check()?;
+        match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
+            Some(saved) if saved.value != *def => {
+                return Err(release::conflict(
+                    "built-in schema or binding catalog differs",
+                ));
+            }
+            Some(_) => (),
+            None => added.push(def.id.clone()),
+        }
+    }
+    let mut impact = impact(n, json!({"add":added, "version":builtin::VERSION}));
+    impact.recovery =
+        vec!["Installed versions are immutable. Use a new version for corrections.".into()];
+    Ok(Prepared::new(json!(schemas), impact, move |tx| {
+        crate::install(tx, n, &schemas, true)?;
+        Ok(Installed {
+            added: added.clone(),
+        })
+    })
+    .tracking(history::Resource::Catalog))
 }

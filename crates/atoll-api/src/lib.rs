@@ -9,7 +9,7 @@ pub mod packs;
 mod pages;
 mod tiles;
 
-pub use atoll_pack::host::PublicBaseUrl;
+pub use atoll_pack::host::{PackObservations, PublicBaseUrl};
 pub use openapi::document;
 
 use std::{sync::Arc, time::Duration};
@@ -79,6 +79,7 @@ pub struct Api {
     store: Store,
     origin: Option<String>,
     pack_base: Option<PublicBaseUrl>,
+    pack_observations: Option<PackObservations>,
     pack_limits: packs::PackLimits,
     mcp: Option<mcp::Listener>,
     limits: Limits,
@@ -95,6 +96,7 @@ impl Api {
             store,
             origin: None,
             pack_base: None,
+            pack_observations: None,
             pack_limits: packs::PackLimits::default(),
             mcp: None,
             limits: Limits::default(),
@@ -123,7 +125,16 @@ impl Api {
         self
     }
 
-    fn pack_context(&self, ctx: Context) -> Context {
+    /// Attach live, bounded application results from a trusted local proxy.
+    pub fn with_pack_observations(mut self, observations: PackObservations) -> Self {
+        self.pack_observations = Some(observations);
+        self
+    }
+
+    fn pack_context(&self, mut ctx: Context) -> Context {
+        if let Some(observations) = &self.pack_observations {
+            ctx = ctx.with_service(observations.clone());
+        }
         match &self.pack_base {
             Some(base) => ctx.with_service(base.clone()),
             None => ctx,
