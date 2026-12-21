@@ -1,16 +1,32 @@
 # Project status
 
-_Last updated: 20 December 2026._
+_Last updated 21 December 2026._
 
-Atoll follows the 100-step plan in [ROADMAP.md](ROADMAP.md). This page records what is done, what is
-under construction on branches, and what comes next, so work can resume at any time.
+The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
+[crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
-## Summary
+## Landed on 21 December
 
-- `main`: 46 of 100 steps done, 10 partly done (first parts landed), 44 not started.
-- CI: green. The last full run (fast checks and engine) passed on `4310087`; the later UI-only
-  merge `4daeb45` passed the fast checks.
-- Paused on 20 December 2026 at the weekly agent budget reserve; work resumes after the weekly reset.
+- **Servers and Studio (71)**. Choose a network and open Server groups. Select
+  an instance to inspect its health and files, run a console command or pause
+  and resume live logs.
+- **Arena worlds (25, 29)**. The [arena profile](architecture/distros.md#hosting-arena-matches)
+  hosts multiple matches on isolated worlds. Private changes survive a chunk
+  unload. Reset discards them and restores the immutable template. The control
+  plane supports creating, resetting and closing a match on a running instance.
+- **Resource packs (34)**. The proxy handles required and optional offers,
+  client replies, timeouts and live replacement. A required offer gates entry
+  to gameplay. Protocol bots cover the pack lifecycle. Manual verification with
+  an unmodified Java client remains open.
+- **Network capacity (52, 53, 58)**. Seat holds fence concurrent admissions
+  and reconnects. Players can wait in limbo, see their position and cancel.
+  Mode rooms close their rosters after a population-based countdown.
+  [Scaling policies](architecture/autoscaling.md) account for players, seats,
+  queues and warm capacity. Studio shows the planned effect of an override.
+- **Map review (80)**. [Compare two revisions](architecture/map-review.md),
+  jump to changed blocks, discuss a location and share a camera link. Recipients
+  need their own read access. Preview jobs can render overhead and isometric
+  thumbnails.
 
 ## Landed on main on 20 December
 
@@ -36,31 +52,23 @@ under construction on branches, and what comes next, so work can resume at any t
   toolbar, phone layouts down to 320 px, one number formatter and a gallery family index.
 - **CI:** test binaries are built without debug info; full debug info had filled the runner's disk.
 
-## Under construction
+## Work in progress
 
-Each branch below is pushed and needs its remaining work and the merge gate before it lands.
-
-| Branch | Work | State | What is left |
-|---|---|---|---|
-| `step/34b-pack-push` | Step 34B: push the network's resource packs to players during configuration and live during play, with a backend gate, an optional vanilla item fallback and live replacement | Implementation complete and merged with main; 169 tests and all 26 proxy scenarios pass, including routing and sanctions | Repeat the 50-bot lobby join comparison with main on a quiet machine (the first run was taken under heavy load and showed the branch slower), wire pack offers into `atoll up`, check with an unmodified Java client, then squash and gate |
-
-## Ready to start
-
-- **Studio restyle on UI v2:** rebuild Overview, Maps, Operations and the Kraken pages with the new
-  families (network views for the overview, panes for the console).
-- **71** instances and logs UI.
-- **Test binary consolidation:** one integration-test binary per crate, to cut disk use and link
-  time locally and in CI.
+- **54**. Match parties to teams and reserve an arena slot or dedicated game.
+- **74**. Compile and compare resource packs in Studio, publish a reviewed
+  release and see client outcomes. Connect pack offers to the bundled proxy.
+- **Arena follow-up**. Deliver a verified, generation-specific native map
+  snapshot to a managed arena process.
 
 ## Open roadmap work by area
 
 | Area | Steps |
 |---|---|
-| Network manager | 52 reservations, 53 queues, 54 matchmaking, 55 part B (proxy commands, invitations, following), 56 multi-proxy, 57 transfer and cookies, 58 autoscaling, 59 multi-node scheduling, 60 rolling deploys |
-| Server distros | 25 arena, 26 build, 27 survival, 28 dev, 29 world instancing, 30 benchmarks |
-| Content creation | 34 part B (pack push, in progress), 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
-| CMS and Studio | 71 instances and logs UI, 72 content editor UI, 73 model and mob editor, 74 pack UI |
-| Maps and building | 76 build tooling, 80 map diffs |
+| Network manager | 54 matchmaking, 55 part B (proxy commands, invitations, following), 56 multi-proxy, 57 transfer and cookies, 59 multi-node scheduling, 60 rolling deploys |
+| Server distros | 26 build, 27 survival, 28 dev, 30 benchmarks |
+| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| CMS and Studio | 72 content editor UI, 73 model and mob editor, 74 pack UI |
+| Maps and building | 76 build tooling |
 | Moderation and support | 83 part B (proxy and server chat dispatch, signed chat, switching), 84 reports and cases, 85 appeals, 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
 | Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
 | AI workflow | 95 final milestone (full tool catalog and end-to-end model workflows), 96 Studio copilot |
@@ -70,8 +78,6 @@ Each branch below is pushed and needs its remaining work and the merge gate befo
 
 - Studio: the content security policy blocks video playback; the Kraken pages still need a visual
   review in a browser.
-- Docs: the crate map still lacks `atoll-import`, `atoll-chat`, `atoll-social`, `atoll-mapview` and
-  `atoll-routing`.
 - Moderation: staff-to-player hierarchy bindings are not modelled in the built-in roles yet.
 - Network: runtime-requested moves (NW-021) are shared by steps 51, 55 and 56 and not implemented yet.
 - Privacy: MD-051 and MD-052 are deferred; physical backup deletion belongs to step 97.
