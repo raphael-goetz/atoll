@@ -21,6 +21,7 @@ block-ticks = ["pumpkin-core/block-ticks"]
 fluids = ["pumpkin-core/fluids"]
 
 [dependencies]
+atoll-content.workspace = true
 atoll-observe.workspace = true
 atoll-types.workspace = true
 atoll-wire.workspace = true
@@ -29,9 +30,12 @@ pumpkin-config.workspace = true
 pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "dimension", "entity_type"] }
 # The workspace paths enable upstream defaults, including native plugins.
 pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
+pumpkin-inventory.workspace = true
+pumpkin-nbt.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world = { path = "../../vendor/pumpkin/crates/pumpkin-world", default-features = false }
 serde.workspace = true
+serde_json.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true

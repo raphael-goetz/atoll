@@ -14,6 +14,7 @@ use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 pub mod edge;
 pub mod exchange;
 mod frame;
+pub mod items;
 mod join;
 pub mod limbo;
 pub mod migration;

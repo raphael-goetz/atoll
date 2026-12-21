@@ -9,6 +9,7 @@ mod config;
 mod console;
 mod distro;
 mod instance;
+pub mod items;
 mod lighting;
 mod lobby;
 mod packs;
@@ -198,6 +199,7 @@ impl Engine {
             prepared = prepared.with_static_world(policy.for_level());
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
+        let items = items::install(&server);
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -269,6 +271,7 @@ impl Engine {
             ticks,
             storage: active_storage,
             arena,
+            items,
             outcome: None,
             task: Some(task),
         };
@@ -311,6 +314,7 @@ pub struct RunningEngine {
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     arena: Option<Arc<arena::Arena>>,
+    items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }

@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod items;
 mod session;
 mod terrain;
 
@@ -212,6 +213,8 @@ pub enum BotEvent {
         /// Position after applying the movement.
         position: [f64; 3],
     },
+    /// An inventory slot, window or item cooldown update.
+    Item(atoll_wire::items::ItemPacket),
     /// The server disconnected the bot or the transport failed.
     Disconnect {
         /// Server-supplied plain text or a transport diagnostic.

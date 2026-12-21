@@ -28,7 +28,7 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
                 packet: bytes.into(),
             })
         }
-        _ => None,
+        _ => return super::items::observe(bytes),
     })
 }
 
