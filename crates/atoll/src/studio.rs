@@ -160,6 +160,10 @@ pub(super) fn router(
             for path in [
                 "/",
                 "/overview",
+                "/queues",
+                "/groups",
+                "/groups/{group}",
+                "/groups/{group}/instances/{instance}",
                 "/operations",
                 "/operations/{name}",
                 "/maps",

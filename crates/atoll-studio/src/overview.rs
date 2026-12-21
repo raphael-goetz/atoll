@@ -51,7 +51,7 @@ pub(super) fn OverviewScreen() -> Element {
     }
 }
 
-fn duration(seconds: u64) -> String {
+pub(super) fn duration(seconds: u64) -> String {
     if seconds >= 86_400 {
         format!(
             "{}d {}h",

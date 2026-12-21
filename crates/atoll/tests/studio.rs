@@ -173,6 +173,10 @@ async fn check_assets(http: &Client, base: &str) {
         "/",
         "/index.html",
         "/overview",
+        "/queues",
+        "/groups",
+        "/groups/example",
+        "/groups/example/instances/replica",
         "/maps",
         "/maps/example/main/revision",
         "/operations",
@@ -249,7 +253,16 @@ async fn check_assets(http: &Client, base: &str) {
     for extension in ["js", "css", "wasm"] {
         assert!(types.contains(&extension));
     }
-    for route in ["/other.js", "/v1/operations", "/v1/unknown"] {
+    for route in [
+        "/other.js",
+        "/v1/operations",
+        "/v1/unknown",
+        "/v1/queues",
+        "/queues/other",
+        "/groups/example/other",
+        "/groups/example/instances",
+        "/groups/example/instances/replica/other",
+    ] {
         let response = http.get(format!("{base}{route}")).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(response.headers()["cache-control"], "no-store");

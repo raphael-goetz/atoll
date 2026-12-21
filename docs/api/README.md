@@ -114,7 +114,17 @@ preference cookie leaves the choice active for the current page.
    server-link phase, player count, tick rate and sample time. A dash in
    the player total means the count is incomplete. A full but healthy
    server still contributes its players. Stale reports expire after 30 seconds.
-6. Check keyboard navigation, the command palette, all three theme choices,
+6. Select a network and open **Queues and matches** (`/queues?network=<id>`).
+   With `network.read`, the page refreshes `queue.inspect` and
+   `reservation.inspect` every five seconds until you pause or leave. The
+   readings can overlap. A player moving to a server can also hold a seat.
+   Join the default lobby to see occupied seats. A fresh network has no
+   [mode queues](../architecture/autoscaling.md#scaling-from-an-admission-queue)
+   or allocated matches. In a configured room, check the UTC roster deadline,
+   waiting and ready counts, and the last reason for each deferred placement.
+   Open a room to inspect its group or a match to inspect the serving instance.
+   Compare the generation on both pages in case the server has restarted.
+7. Check keyboard navigation, the command palette, all three theme choices,
    reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
    session on the host. Reload to verify that the cookie no longer grants
    access.
