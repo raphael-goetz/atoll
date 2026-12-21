@@ -314,6 +314,26 @@ async fn publication(registry: &Registry, seed: &Seed) -> Result<RoutingPublicat
     .await
 }
 
+async fn local_inventory(
+    registry: &Registry,
+    seed: &Seed,
+    started: Timestamp,
+) -> Result<bool, ApiError> {
+    let history: Vec<atoll_control::HealthSample> = seed::read(
+        registry,
+        &seed.context,
+        "node.health",
+        json!({"network_id": seed.network_id, "node_id": seed.node_id}),
+    )
+    .await?;
+    Ok(history.last().is_some_and(|sample| {
+        sample.at >= started
+            && Timestamp::now()
+                .duration_since(sample.at)
+                .is_some_and(|age| age < atoll_control::RUNTIME_LEASE)
+    }))
+}
+
 async fn supervise(
     registry: &Registry,
     seed: &Seed,
@@ -381,20 +401,25 @@ async fn supervise(
                 .iter()
                 .find(|i| i.phase == Phase::Failed && i.assignment.intent == Intent::Run)
             {
-                // A host killed repeatedly can exhaust the retries without
-                // any crash of the server itself. Start afresh once.
+                // A new invocation retries an earlier failure once, after
+                // enrollment. In this run only a lost monitor can trigger a
+                // fresh attempt after the agent exhausts its retry budget.
                 if reconciled
                     || failed
                         .transitions
                         .last()
-                        .is_none_or(|t| t.reason != atoll_node::MONITOR_LOST)
+                        .is_none_or(|t| t.at >= started && t.reason != atoll_node::MONITOR_LOST)
                 {
                     return Err(unavailable(
                         "Lobby startup failed. Inspect instance history and node logs",
                     ));
                 }
-                reconcile(registry, seed).await?;
-                reconciled = true;
+                if local_inventory(registry, seed, started).await? {
+                    reconcile(registry, seed).await?;
+                    reconciled = true;
+                } else if startup.elapsed() > Duration::from_secs(90) {
+                    return Err(unavailable("No local node heartbeat after restart"));
+                }
             } else if startup.elapsed() > Duration::from_secs(90) {
                 return Err(unavailable(
                     "No ready lobby. Check node status and instance logs",
@@ -403,6 +428,7 @@ async fn supervise(
                 && list
                     .iter()
                     .all(|i| matches!(i.phase, Phase::Stopped | Phase::Failed))
+                && local_inventory(registry, seed, started).await?
             {
                 // A previous host may have stopped mid-drain. Wait for the
                 // acknowledgement before asking for the next generation.

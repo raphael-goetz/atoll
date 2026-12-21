@@ -448,6 +448,9 @@ pub struct CreateGroup {
     /// One policy for this group.
     #[serde(default)]
     pub policy: Option<Policy>,
+    /// Require current node inventory and enforce these placement constraints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::PlacementPolicy>,
     /// Optional assertion, required to equal the template's limits.
     pub capacity: Option<Capacity>,
 }
@@ -482,6 +485,7 @@ impl Change for CreateGroup {
                 .unwrap_or_else(|| manifest.capacity.clone()),
             policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
             counter: None,
+            placement: self.placement.clone(),
             manual: None,
         };
         if s.desired.groups.insert(id, group).is_some() {
@@ -649,6 +653,7 @@ impl<const STOP: bool> Change for Shutdown<STOP> {
             now,
             Some((self.instance_id, self.generation, intent)),
             None,
+            |_| Ok(None),
         )?;
         let mut effects = stage(&mut s, plan, now)?;
         effects.recovery.push(
@@ -814,7 +819,7 @@ impl Change for Report {
         }
         let mut replacement = if self.restart
             && a.restarts < MAX_RESTARTS
-            && crate::planner::can_restart(&s.desired, &s.observed, a)?
+            && crate::planner::can_restart(tx, now, &s.desired, &s.observed, a)?
         {
             Some(Assignment {
                 generation: a

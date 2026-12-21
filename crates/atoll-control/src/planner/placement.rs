@@ -1,0 +1,503 @@
+//! One inventory read per candidate. Observed pressure affects preference,
+//! never the configured hard CPU, memory, or port reservations.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use atoll_store::ReadTransaction;
+use atoll_types::{ApiError, InstanceId, NodeId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Assignment, Desired, Group, GroupKind, HealthSample, Heartbeat, Node, NodeHealth, Observed,
+    Phase, RUNTIME_LEASE, Resources, WorldPolicy, health::label, invalid, missing,
+};
+
+/// Hard requirements for every replica. An explicit policy requires fresh
+/// node inventory, even when every field uses its default.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlacementPolicy {
+    /// Up to 32 exact host labels, including any needed storage or network access.
+    pub required_labels: BTreeSet<String>,
+    /// Exact host architecture, for example aarch64.
+    pub architecture: Option<String>,
+    /// Minimum free bytes on the agent data volume at placement time.
+    pub min_disk_bytes: Option<u64>,
+    /// Minimum declared link capacity in megabits per second.
+    pub min_network_mbps: Option<u64>,
+    /// Require one distinct key=value label value per replica, for example rack.
+    pub distinct_domain: Option<String>,
+}
+
+impl PlacementPolicy {
+    pub(super) fn validate(&self) -> Result<(), ApiError> {
+        if self.required_labels.len() > 32 || self.required_labels.iter().any(|s| !label(s)) {
+            return Err(invalid(
+                "placement.required_labels",
+                "Use up to 32 short node labels",
+            ));
+        }
+        if self.architecture.as_ref().is_some_and(|s| !label(s)) {
+            return Err(invalid(
+                "placement.architecture",
+                "Use a short node architecture code",
+            ));
+        }
+        if self
+            .distinct_domain
+            .as_ref()
+            .is_some_and(|s| !label(s) || s.contains('=') || s.len() > 62)
+        {
+            return Err(invalid(
+                "placement.distinct_domain",
+                "Use a label key without its value",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check(&self, h: &Heartbeat) -> Result<Option<String>, &'static str> {
+        if self.required_labels.iter().any(|s| !h.labels.contains(s)) {
+            return Err("required node labels");
+        }
+        if self
+            .architecture
+            .as_ref()
+            .is_some_and(|s| s != &h.architecture)
+        {
+            return Err("architecture");
+        }
+        if h.available_disk_bytes < self.min_disk_bytes {
+            return Err("disk availability");
+        }
+        if h.network_mbps < self.min_network_mbps {
+            return Err("link capacity");
+        }
+        let Some(key) = &self.distinct_domain else {
+            return Ok(None);
+        };
+        let mut domains = h.labels.iter().filter_map(|s| {
+            let (k, v) = s.split_once('=')?;
+            (k == key).then_some(v)
+        });
+        let Some(domain) = domains.next().filter(|v| !v.is_empty()) else {
+            return Err("missing failure domain");
+        };
+        if domains.any(|v| v != domain) {
+            return Err("ambiguous failure domain");
+        }
+        Ok(Some(domain.to_owned()))
+    }
+}
+
+#[derive(Default)]
+struct Used {
+    cpu: u64,
+    memory: u64,
+}
+
+impl Used {
+    fn reserve(&mut self, resources: Resources) {
+        self.cpu += u64::from(resources.cpu_millis);
+        self.memory += u64::from(resources.memory_mib);
+    }
+
+    fn limit(&self, ceiling: Resources, extra: Resources) -> Option<&'static str> {
+        if self.cpu + u64::from(extra.cpu_millis) > u64::from(ceiling.cpu_millis) {
+            Some("CPU")
+        } else if self.memory + u64::from(extra.memory_mib) > u64::from(ceiling.memory_mib) {
+            Some("memory")
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inventory {
+    domain: Option<String>,
+    cached: usize,
+    busy: bool,
+}
+
+impl Inventory {
+    fn assess(
+        sample: Option<HealthSample>,
+        single: bool,
+        policy: Option<&PlacementPolicy>,
+        pins: &BTreeSet<String>,
+        now: Timestamp,
+    ) -> Result<Self, &'static str> {
+        let Some(sample) = sample else {
+            // Bootstrap the default installation before its first poll.
+            return if single && policy.is_none() {
+                Ok(Self::default())
+            } else {
+                Err("missing inventory")
+            };
+        };
+        if !now
+            .duration_since(sample.at)
+            .is_some_and(|age| age < RUNTIME_LEASE)
+        {
+            return Err("expired inventory");
+        }
+        let h = &sample.heartbeat;
+        let domain = policy.map(|p| p.check(h)).transpose()?.flatten();
+        let cached = h
+            .cached_digests
+            .iter()
+            .filter(|digest| pins.contains(*digest))
+            .count();
+        // Deliberately coarse to avoid repricing a plan on every CPU sample.
+        let busy = h.cpu_millis >= h.logical_cpus.saturating_mul(900)
+            || h.io_pressure_millis.is_some_and(|n| n >= 200)
+            || h.available_memory_bytes < h.total_memory_bytes / 10;
+        Ok(Self {
+            domain,
+            cached,
+            busy,
+        })
+    }
+}
+
+struct Host<'a> {
+    node: &'a Node,
+    inventory: Result<Inventory, &'static str>,
+    used: Used,
+    ports: BTreeSet<u16>,
+    last: u16,
+    peers: usize,
+}
+
+impl Host<'_> {
+    fn next_port(&self) -> Result<u16, &'static str> {
+        let next = self.last.checked_add(1).ok_or("ports")?;
+        self.node
+            .ports
+            .iter()
+            .flat_map(|r| r.first.max(next)..=r.last)
+            .find(|port| !self.ports.contains(port))
+            .ok_or("ports")
+    }
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct Rank {
+    peers: usize,
+    busy: bool,
+    cached: Reverse<usize>,
+    empty: bool,
+    remaining_cpu: u64,
+    remaining_memory: u64,
+    price: u64,
+    node: NodeId,
+}
+
+impl Rank {
+    fn disadvantage(&self, winner: &Self) -> &'static str {
+        if self.peers != winner.peers {
+            "more same-kind replicas"
+        } else if self.busy != winner.busy {
+            "higher pressure"
+        } else if self.cached != winner.cached {
+            "fewer matching artifact pins"
+        } else if self.empty != winner.empty {
+            "prefer an occupied host"
+        } else if self.remaining_cpu != winner.remaining_cpu
+            || self.remaining_memory != winner.remaining_memory
+        {
+            "looser resource fit"
+        } else if self.price != winner.price {
+            "higher or unknown host price"
+        } else {
+            "node ID tiebreak"
+        }
+    }
+}
+
+pub(super) struct Reservations<'a> {
+    network: Used,
+    nodes: BTreeMap<NodeId, Host<'a>>,
+    spread: bool,
+    writable: bool,
+    domains: BTreeSet<String>,
+    unknown_domain: bool,
+}
+
+impl<'a> Reservations<'a> {
+    pub(super) fn load(
+        desired: &'a Desired,
+        observed: &Observed,
+        group: &Group,
+        now: Timestamp,
+        restart: Option<InstanceId>,
+        sample: impl Fn(NodeId) -> Result<Option<HealthSample>, ApiError>,
+    ) -> Result<Self, ApiError> {
+        let manifest = desired.manifest(group.template_id, group.revision)?;
+        let pins = manifest
+            .retained_blobs()
+            .map(|digest| digest.to_string())
+            .collect();
+        let mut network = Used::default();
+        network.reserve(desired.network.headroom);
+        let mut nodes = BTreeMap::new();
+        for (&id, node) in &desired.nodes {
+            let mut used = Used::default();
+            used.reserve(node.headroom);
+            let inventory = Inventory::assess(
+                sample(id)?,
+                desired.nodes.len() == 1,
+                group.placement.as_ref(),
+                &pins,
+                now,
+            );
+            nodes.insert(
+                id,
+                Host {
+                    node,
+                    inventory,
+                    used,
+                    ports: BTreeSet::new(),
+                    last: 0,
+                    peers: 0,
+                },
+            );
+        }
+        let mut domains = BTreeSet::new();
+        let mut unknown_domain = false;
+        for a in desired.assignments.values() {
+            let phase = a.phase(observed);
+            if phase.terminal() {
+                continue;
+            }
+            let host = nodes
+                .get_mut(&a.node_id)
+                .ok_or_else(|| missing("Unknown assigned node"))?;
+            let profile = desired.manifest(a.template_id, a.revision)?.resources;
+            let reserved = match phase {
+                Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting => {
+                    profile.startup
+                }
+                _ => profile.steady,
+            };
+            network.reserve(reserved);
+            host.used.reserve(reserved);
+            host.ports.insert(a.port);
+            if desired.group(a.group_id)?.kind == group.kind {
+                host.peers += 1;
+            }
+            if a.group_id == group.id
+                && Some(a.id) != restart
+                && group
+                    .placement
+                    .as_ref()
+                    .is_some_and(|p| p.distinct_domain.is_some())
+            {
+                // A missing owner may still be running in any domain.
+                match host.inventory.as_ref().ok().and_then(|i| i.domain.as_ref()) {
+                    Some(domain) => {
+                        domains.insert(domain.clone());
+                    }
+                    None => unknown_domain = true,
+                }
+            }
+        }
+        for host in nodes.values_mut() {
+            if host.node.enrollment_id.is_some() {
+                host.inventory = Err("pending enrollment");
+            } else if host
+                .node
+                .environment
+                .as_ref()
+                .map_or(desired.environments.len() > 1, |env| {
+                    env != &group.environment
+                })
+            {
+                host.inventory = Err("environment");
+            } else if host.node.cordoned {
+                host.inventory = Err("cordoned");
+            }
+        }
+        Ok(Self {
+            network,
+            nodes,
+            domains,
+            unknown_domain,
+            writable: manifest.world == WorldPolicy::Writable,
+            spread: matches!(
+                group.kind,
+                GroupKind::Proxy | GroupKind::Survival | GroupKind::Build
+            ),
+        })
+    }
+
+    fn eligible<'b>(
+        &self,
+        host: &'b Host<'_>,
+        peak: Resources,
+        owner: Option<NodeId>,
+    ) -> Result<&'b Inventory, &'static str> {
+        if self.writable && owner.is_some_and(|prior| prior != host.node.id) {
+            return Err("writable world ownership");
+        }
+        let inventory = host.inventory.as_ref().map_err(|error| *error)?;
+        if self.unknown_domain {
+            return Err("unconfirmed peer failure domain");
+        }
+        if inventory
+            .domain
+            .as_ref()
+            .is_some_and(|domain| self.domains.contains(domain))
+        {
+            return Err("occupied failure domain");
+        }
+        if let Some(reason) = host.used.limit(host.node.capacity, peak) {
+            return Err(reason);
+        }
+        Ok(inventory)
+    }
+
+    fn rank(
+        &self,
+        host: &Host<'_>,
+        peak: Resources,
+        owner: Option<NodeId>,
+    ) -> Result<(Rank, u16), &'static str> {
+        let inventory = self.eligible(host, peak, owner)?;
+        let port = host.next_port()?;
+        let capacity = host.node.capacity;
+        Ok((
+            Rank {
+                peers: if self.spread { host.peers } else { 0 },
+                busy: inventory.busy,
+                cached: Reverse(inventory.cached),
+                empty: !self.spread && host.ports.is_empty(),
+                remaining_cpu: u64::from(capacity.cpu_millis) - host.used.cpu,
+                remaining_memory: u64::from(capacity.memory_mib) - host.used.memory,
+                price: host.node.monthly_cost_cents.unwrap_or(u64::MAX),
+                node: host.node.id,
+            },
+            port,
+        ))
+    }
+
+    pub(super) fn place(
+        &mut self,
+        ceiling: Resources,
+        peak: Resources,
+        owner: Option<NodeId>,
+        explanation: &mut Vec<String>,
+    ) -> Result<(NodeId, u16), Vec<String>> {
+        if let Some(limit) = self.network.limit(ceiling, peak) {
+            return Err(vec![format!(
+                "Network {limit} budget exceeded during startup"
+            )]);
+        }
+        if self.nodes.is_empty() {
+            return Err(vec!["No registered nodes".into()]);
+        }
+        let explain = explanation.is_empty();
+        let mut reasons = Vec::new();
+        let mut alternatives = Vec::new();
+        let mut best = None;
+        for (&id, host) in &self.nodes {
+            match self.rank(host, peak, owner) {
+                Ok((rank, port)) => {
+                    let alternative = if best.as_ref().is_none_or(|(prior, _)| rank < *prior) {
+                        best.replace((rank, port))
+                    } else {
+                        Some((rank, port))
+                    };
+                    if explain
+                        && alternatives.len() < 32
+                        && let Some((other, _)) = alternative
+                    {
+                        alternatives.push(other);
+                    }
+                }
+                Err(reason) => {
+                    if reasons.len() < 32 {
+                        reasons.push(format!("{id} limited by {reason}"));
+                    }
+                }
+            }
+        }
+        let Some((rank, port)) = best else {
+            return Err(reasons);
+        };
+        let id = rank.node;
+        if explain {
+            let strategy = if self.spread { "spread" } else { "consolidate" };
+            explanation.push(format!(
+                "{id} selected to {strategy} with {} cached pins",
+                rank.cached.0
+            ));
+            explanation.extend(reasons);
+            for other in alternatives {
+                explanation.push(format!(
+                    "{} ranked lower due to {}",
+                    other.node,
+                    other.disadvantage(&rank)
+                ));
+            }
+        }
+        let Some(host) = self.nodes.get_mut(&id) else {
+            return Err(vec!["Selected node unavailable".into()]);
+        };
+        if let Ok(Inventory {
+            domain: Some(domain),
+            ..
+        }) = &host.inventory
+        {
+            self.domains.insert(domain.clone());
+        }
+        host.last = port;
+        host.ports.insert(port);
+        host.peers += 1;
+        host.used.reserve(peak);
+        self.network.reserve(peak);
+        Ok((id, port))
+    }
+}
+
+/// A retry keeps its existing port but reacquires the startup peak and
+/// rechecks placement restrictions against the same writer snapshot.
+pub(crate) fn can_restart(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+    desired: &Desired,
+    observed: &Observed,
+    a: &Assignment,
+) -> Result<bool, ApiError> {
+    let group = desired.group(a.group_id)?;
+    let reservations = Reservations::load(desired, observed, group, now, Some(a.id), |node_id| {
+        NodeHealth {
+            network_id: desired.network.id,
+            node_id,
+        }
+        .latest_sample(tx)
+    })?;
+    let host = reservations
+        .nodes
+        .get(&a.node_id)
+        .ok_or_else(|| missing("Unknown node"))?;
+    let profile = desired.manifest(a.template_id, a.revision)?.resources;
+    let extra = if matches!(a.phase(observed), Phase::Ready | Phase::Allocated) {
+        Resources {
+            cpu_millis: profile.startup.cpu_millis - profile.steady.cpu_millis,
+            memory_mib: profile.startup.memory_mib - profile.steady.memory_mib,
+        }
+    } else {
+        Resources::default()
+    };
+    Ok(reservations.eligible(host, extra, Some(a.node_id)).is_ok()
+        && reservations
+            .network
+            .limit(desired.network.budget, extra)
+            .is_none())
+}

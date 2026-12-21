@@ -254,7 +254,7 @@ impl RuntimeReport {
 /// Maximum lifetime of an authenticated observation for routing or live counts.
 pub const RUNTIME_LEASE: Duration = Duration::from_secs(30);
 
-fn label(value: &str) -> bool {
+pub(crate) fn label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -403,6 +403,25 @@ impl NodeHealth {
         &self,
         tx: &impl ReadTransaction,
     ) -> Result<Option<LatestSample>, ApiError> {
+        let Some(sample) = self.latest_sample(tx)? else {
+            return Ok(None);
+        };
+        Ok(Some(LatestSample {
+            at: sample.at,
+            node_id: sample.heartbeat.node_id,
+            inventory: sample
+                .heartbeat
+                .instances
+                .into_iter()
+                .map(|h| (h.instance_id, h))
+                .collect(),
+        }))
+    }
+
+    pub(crate) fn latest_sample(
+        &self,
+        tx: &impl ReadTransaction,
+    ) -> Result<Option<HealthSample>, ApiError> {
         let key = (self.network_id, self.node_id);
         let sample = if let Some(head) = tx.get(LATEST, &key)? {
             tx.get(SAMPLES, &(self.network_id, self.node_id, slot(head.value)))?
@@ -418,16 +437,7 @@ impl NodeHealth {
         } else {
             return Ok(None);
         };
-        Ok(Some(LatestSample {
-            at: sample.at,
-            node_id: sample.heartbeat.node_id,
-            inventory: sample
-                .heartbeat
-                .instances
-                .into_iter()
-                .map(|h| (h.instance_id, h))
-                .collect(),
-        }))
+        Ok(Some(sample))
     }
 
     // Callers inside control have already authorized the network or group.
@@ -698,6 +708,7 @@ mod tests {
                     replicas: u32::from(count),
                 },
                 counter: None,
+                placement: None,
                 manual: None,
             },
         );

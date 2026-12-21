@@ -369,6 +369,13 @@ pub(crate) fn evaluate(
         now,
         None,
         guarded.then_some(&limits),
+        |node_id| {
+            crate::NodeHealth {
+                network_id: s.desired.network.id,
+                node_id,
+            }
+            .latest_sample(tx)
+        },
     )?;
     if guarded && plan.after.replicas > plan.target {
         f.reasons.push(

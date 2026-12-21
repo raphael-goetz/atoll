@@ -141,3 +141,58 @@ The forecast reads the queue in its own transaction with seat state.
 A player moving from a ticket to a reservation consumes one unit of
 player demand. A warming process can satisfy the replica target while
 the proxy continues to wait for readiness.
+
+## Placement across existing hosts
+
+Set the optional `placement` object on `group.create` to require compatible
+nodes. For example, a two-replica group can require SSD-backed storage and
+access to a private relay, then keep the two processes on distinct racks.
+
+```json
+{
+  "placement": {
+    "required_labels": ["ssd", "relay=private"],
+    "architecture": "aarch64",
+    "min_disk_bytes": 10737418240,
+    "min_network_mbps": 1000,
+    "distinct_domain": "rack"
+  }
+}
+```
+
+All fields are optional. Operators set the labels and link speed in the
+node configuration. Each eligible agent in this example must report both
+required labels and a single rack value such as `rack=east`. No two members
+of the group may start in the same rack. A missing or ambiguous rack value
+on an existing live replica blocks further placements until it is resolved.
+Storage and connectivity labels are operator assertions. The free-space and
+link checks compare the last reported measurements to thresholds. They do
+not reserve disk or bandwidth.
+
+Multi-node networks and groups with an explicit placement policy require
+a heartbeat less than 30 seconds old. A single enrolled host can accept its
+initial unconstrained assignments before its first heartbeat. Once a sample
+exists, lease expiry prevents new starts and automatic retries. On restart
+`atoll up` waits for local inventory before requesting a replacement lobby.
+The controller rechecks inventory and reservations during apply. Re-plan if
+the selected node or placement conditions change.
+
+The planner rejects pending enrollment, cross-environment and cordoned
+hosts. It checks per-host and network CPU and memory ceilings after headroom
+and reserves a unique port and the startup peak for each new assignment.
+Live, draining and saving processes retain their reservations until the
+agent confirms exit. Service on a disconnected node becomes ineligible for
+new admissions as its runtime lease expires. Neither a disconnect nor a
+timeout transfers ownership of a writable world. After confirmed exit,
+a writable replica still needs its previous host and local data. Restoring
+onto a different machine requires a separate fenced recovery procedure.
+
+For eligible hosts the planner spreads proxies, Survival and Build replicas
+by the number of same-kind processes. High CPU, I/O stalls or low free
+memory lower preference. Cached direct template pins break ties before
+disposable replicas consolidate on already-used hosts. The planner then
+prefers a tighter CPU and memory fit, lower known host price and finally the
+lowest node ID. Host purchases are outside the scheduler. Inspect
+`group.scaling.plan` for the first placement decision, blocked candidates
+and generation-specific actions. An infeasible multi-replica change commits
+no starts.

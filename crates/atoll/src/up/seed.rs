@@ -11,8 +11,8 @@ use std::{
 use atoll_auth::Authenticator;
 use atoll_control::{
     Capacity, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, Environment, Group,
-    GroupKind, GroupRef, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange,
-    PublishTemplate, RegisterNode, ResourceProfile, Resources, Revision, Template, WorldPolicy,
+    GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, PublishTemplate,
+    RegisterNode, ResourceProfile, Resources, Revision, Template, WorldPolicy,
 };
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configuration, configure};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
@@ -316,7 +316,10 @@ pub(super) async fn provision(
         address_key: *blake3::keyed_hash(&key, b"atoll local moderation addresses v1").as_bytes(),
         owner_exists: owner.is_some(),
         context: auth.context(principal),
-        desired: group.manual.map_or(replicas, |m| m.replicas),
+        desired: group
+            .manual
+            .filter(|m| m.expires_at > atoll_types::Timestamp::now())
+            .map_or(replicas, |m| m.replicas),
         capacity: group.capacity.players,
     })
 }
@@ -421,16 +424,9 @@ async fn lobby(
                 && g.environment == ENVIRONMENT
                 && g.template_id == template.id =>
         {
-            apply(
-                registry,
-                setup,
-                "group.reconcile",
-                GroupRef {
-                    network_id,
-                    group_id: g.id,
-                },
-            )
-            .await
+            // The local agent has not started yet. After downtime its last
+            // heartbeat can be stale. Supervision reconciles after reconnect.
+            Ok(g)
         }
         Some(_) => Err(conflicting_installation()),
         None => {
@@ -446,6 +442,7 @@ async fn lobby(
                     template_id: template.id,
                     revision: 1,
                     policy: Some(Policy::Fixed { replicas: 1 }),
+                    placement: None,
                     capacity: None,
                 },
             )
@@ -458,6 +455,107 @@ async fn lobby(
 mod tests {
     use super::*;
     use atoll_control::{Instance, Phase, ScaleGroup};
+
+    #[tokio::test]
+    async fn existing_lobby_waits_for_current_inventory_before_retry() -> anyhow::Result<()> {
+        use super::super::{instances, local_inventory, reconcile};
+        use atoll_control::{Boundary, Change, Heartbeat, RUNTIME_LEASE, Report};
+        use atoll_types::Timestamp;
+
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let registry = atoll_auth::registry()?;
+        let auth = Authenticator::new(store.clone());
+        let first = provision(data.path(), &store, &auth, &registry).await?;
+        let prior = &instances(&registry, &first, None).await?[0].assignment;
+        let nodes: Vec<Node> = read(
+            &registry,
+            &first.context,
+            "node.list",
+            json!({"network_id":first.network_id}),
+        )
+        .await?;
+        let boundary = Boundary::Node(first.network_id, nodes[0].credential_id);
+        let sample: Heartbeat = serde_json::from_value(json!({
+            "network_id":first.network_id, "node_id":first.node_id, "generation":1,
+            "labels":[], "architecture":"test", "logical_cpus":4,
+            "total_memory_bytes":4096, "available_memory_bytes":2048, "cpu_millis":0,
+            "cached_digests":[], "instances":[]
+        }))?;
+        let heartbeat = |at| {
+            store.write(|tx| {
+                sample.preview(tx, &store, boundary, at)?.commit(tx)?;
+                Ok(())
+            })
+        };
+        let stale = Timestamp::now().checked_sub(RUNTIME_LEASE).unwrap();
+        heartbeat(stale)?;
+        // Another enrolled host can stay offline throughout this restart.
+        // Its stale sample must neither accept nor block the local lobby.
+        let remote = RegisterNode {
+            network_id: first.network_id,
+            name: "remote".into(),
+            credential_id: TokenId::generate(),
+            enrollment_id: None,
+            environment: Some(ENVIRONMENT.into()),
+            capacity: BUDGET,
+            headroom: HEADROOM,
+            ports: nodes[0].ports.clone(),
+            monthly_cost_cents: None,
+        };
+        store.write(|tx| {
+            let node = remote
+                .preview(tx, &store, Boundary::Installation, stale)?
+                .commit(tx)?;
+            let other = Heartbeat {
+                node_id: node.id,
+                ..sample.clone()
+            };
+            other
+                .preview(
+                    tx,
+                    &store,
+                    Boundary::Node(first.network_id, node.credential_id),
+                    stale,
+                )?
+                .commit(tx)?;
+            Ok(())
+        })?;
+        let failed = Report {
+            network_id: first.network_id,
+            node_id: first.node_id,
+            instance_id: prior.id,
+            generation: prior.generation,
+            phase: Phase::Failed,
+            reason: "startup_failed".into(),
+            capacity: None,
+            map: None,
+            outcome: None,
+            restart: false,
+        };
+        store.write(|tx| {
+            failed
+                .preview(tx, &store, boundary, Timestamp::now())?
+                .commit(tx)?;
+            Ok(())
+        })?;
+        let next = provision(data.path(), &store, &auth, &registry).await?;
+        let started = Timestamp::now();
+        assert!(!local_inventory(&registry, &next, started).await?);
+        assert!(reconcile(&registry, &next).await.is_err());
+        assert_eq!(
+            instances(&registry, &next, None).await?[0].phase,
+            Phase::Failed
+        );
+        heartbeat(Timestamp::now())?;
+        assert!(local_inventory(&registry, &next, started).await?);
+        reconcile(&registry, &next).await?;
+        let after = instances(&registry, &next, None).await?;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].phase, Phase::Assigned);
+        assert_eq!(after[0].assignment.generation, prior.generation + 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn repeated_setup_keeps_the_node_pins_and_operator_policy() -> anyhow::Result<()> {
