@@ -10,7 +10,10 @@ use std::{
 
 use atoll_auth::{
     Authenticator, Scope,
-    players::{PlayerSession, Subject},
+    players::{
+        PlayerSession, Subject,
+        game::{Command, Follow},
+    },
 };
 use atoll_moderation::{
     decisions,
@@ -36,6 +39,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
+use super::social::Query;
+
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
@@ -57,7 +62,22 @@ pub(super) enum Request {
         epoch: SessionEpoch,
         after: u64,
     },
+    Command {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        command: Command,
+    },
+    Inbox {
+        queries: Vec<Query>,
+    },
+    Follow {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        follow: Follow,
+    },
     Transfer {
+        #[serde(default)]
+        follow: Option<atoll_types::social::FollowRequest>,
         player: PlayerId,
         epoch: SessionEpoch,
         server: InstanceId,
@@ -275,16 +295,73 @@ impl Host {
                         .map_err(status)
                 });
             }
+            Request::Command {
+                player,
+                epoch,
+                command,
+            } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                let message = self
+                    .auth
+                    .game_command(&session, command)
+                    .map_err(|_| StatusCode::FORBIDDEN)?;
+                encode(message)?
+            }
+            Request::Follow {
+                player,
+                epoch,
+                follow,
+            } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                self.auth
+                    .game_follow(&session, follow)
+                    .map_err(|_| StatusCode::FORBIDDEN)?;
+                encode(())?
+            }
+            Request::Inbox { queries } => {
+                if queries.len() > super::social::BATCH {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                let mut result = Vec::new();
+                for Query {
+                    player,
+                    epoch,
+                    activity,
+                    after,
+                } in queries
+                {
+                    let Ok(session) = self.session(&principal, proxy, player, epoch) else {
+                        continue;
+                    };
+                    if let Some((sequence, activity, group)) = activity
+                        && self
+                            .auth
+                            .player_activity(&session, sequence, activity, group)
+                            .is_err()
+                    {
+                        continue;
+                    }
+                    if let Ok((revision, inbox)) = self.auth.game_inbox(&session, after) {
+                        result.push((player, epoch, revision, inbox));
+                    }
+                }
+                encode(result)?
+            }
             Request::Transfer {
+                follow,
                 player,
                 epoch,
                 server,
                 addresses,
             } => {
                 return self.attach(&principal, proxy, player, addresses, |session| {
-                    self.auth
-                        .player_transfer(owner(session, proxy, epoch)?, destination(proxy, server))
-                        .map_err(status)
+                    let session = owner(session, proxy, epoch)?;
+                    let route = destination(proxy, server);
+                    match follow {
+                        Some(request) => self.auth.player_follow(session, route, request),
+                        None => self.auth.player_transfer(session, route),
+                    }
+                    .map_err(status)
                 });
             }
             Request::Disconnect { player, epoch } => {
@@ -305,6 +382,20 @@ impl Host {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(response)
+    }
+
+    fn session(
+        &self,
+        principal: &Principal,
+        proxy: InstanceId,
+        player: PlayerId,
+        epoch: SessionEpoch,
+    ) -> Result<PlayerSession, StatusCode> {
+        let sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+        if !principal.allows(READ) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(owner(sessions.get(&player), proxy, epoch)?.clone())
     }
 
     /// Fetch only issuance times, never issuer identity, rationale or case
@@ -531,6 +622,7 @@ mod tests {
         report(proxy, login).unwrap();
         let initial = current();
         let transfer = |epoch| Request::Transfer {
+            follow: None,
             player,
             epoch,
             server: InstanceId::generate(),
@@ -540,7 +632,15 @@ mod tests {
         let moved = current();
         assert_ne!(initial, moved);
         for (edge, epoch) in [(InstanceId::generate(), moved), (proxy, initial)] {
-            for request in [transfer(epoch), Request::Disconnect { player, epoch }] {
+            for request in [
+                transfer(epoch),
+                Request::Disconnect { player, epoch },
+                Request::Command {
+                    player,
+                    epoch,
+                    command: Command::Create,
+                },
+            ] {
                 assert!(matches!(report(edge, request), Err(StatusCode::CONFLICT)));
                 assert_eq!(current(), moved);
             }

@@ -34,6 +34,16 @@ input. A conflicting request requires a new plan. Propagate every transaction
 error. Domain changes, receipt, audit and one `social.changed` event commit
 together. A retry or unchanged state produces no extra social event.
 
+### In-game commands
+
+The [proxy](../atoll-proxy/README.md#player-social-commands) uses a separate
+[game-session adapter](../atoll-auth/src/players/game.rs). Only the owning
+trusted edge can present the host's session handle. Each transaction checks
+the current epoch and derives the player and network from that proof.
+Player input selects a narrow action and a local name or invitation ID.
+Mutations use the same domain rules, social event and redacted proxy audit.
+Game sessions receive no registry grants or staff concealment controls.
+
 ## Limits and consistency
 
 * Each player can have 200 friends, 64 incoming and 64 outgoing requests,

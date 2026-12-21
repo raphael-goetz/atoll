@@ -258,10 +258,13 @@ impl Proxy {
             }
         };
         tokio::pin!(refresh);
+        let social = sanctions::social::serve(&proxy);
+        tokio::pin!(social);
         loop {
             tokio::select! {
                 biased;
                 () = &mut refresh => return Err(ProxyError::Backend),
+                () = &mut social => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }

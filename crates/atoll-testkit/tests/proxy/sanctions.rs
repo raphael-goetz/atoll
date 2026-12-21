@@ -872,3 +872,90 @@ async fn live_ban_p99_across_two_proxies() -> Result {
     lobby.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_proxy_commands_deliver_an_exact_offer_and_follow_a_confirmed_move() -> Result {
+    async fn apply(bot: &mut Bot, command: &str) -> Result {
+        bot.command(command).await?;
+        notice(bot, "Social request completed.").await
+    }
+    async fn offer(bot: &mut Bot) -> Result<String> {
+        let event=bot.wait_for(
+            |event| matches!(event,BotEvent::SystemMessage(text) if text.starts_with("Visitor invited you to a party.")), WAIT,
+        ).await?;
+        let BotEvent::SystemMessage(text) = event else {
+            return Err("no party offer".into());
+        };
+        Ok(text
+            .split("/party accept ")
+            .nth(1)
+            .and_then(|s| s.split_ascii_whitespace().next())
+            .ok_or("missing offer")?
+            .to_owned())
+    }
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let first = forwarded_engine(&dir.path().join("first"), &key, trusted).await?;
+    let second = forwarded_engine(&dir.path().join("second"), &key, trusted).await?;
+    let (control, [a, b]) = Control::start::<2>(dir.path()).await?;
+    let routes = vec![route("first", &first), route("second", &second)];
+    let edge_a = Gateway::start(a, &key, routes.clone()).await?;
+    let edge_b = Gateway::start(b, &key, routes).await?;
+    let mut leader = edge_a.connect("Visitor").await?;
+    let mut member = edge_b.connect("Member").await?;
+    assert_eq!(first.online_players().len(), 2);
+    apply(&mut leader, "/friend request Member").await?;
+    notice(
+        &mut member,
+        "Visitor sent a friend request. Use /friend accept Visitor or /friend refuse Visitor",
+    )
+    .await?;
+    apply(&mut member, "/friend accept Visitor").await?;
+    apply(&mut leader, "/party create").await?;
+    apply(&mut leader, "/party invite Member").await?;
+    let expired = offer(&mut member).await?;
+    apply(&mut member, "/friend block Visitor").await?;
+    member.command(&format!("/party accept {expired}")).await?;
+    notice(&mut member, "Social action unavailable").await?;
+    leader.command("/friend lookup Member").await?;
+    notice(&mut leader, "Social action unavailable").await?;
+    apply(&mut member, "/friend unblock Visitor").await?;
+    apply(&mut member, "/friend request Visitor").await?;
+    apply(&mut leader, "/friend accept Member").await?;
+    apply(&mut leader, "/party invite Member").await?;
+    let current = offer(&mut member).await?;
+    assert_ne!(expired, current);
+    apply(&mut member, &format!("/party accept {current}")).await?;
+    member.command("/party list").await?;
+    notice(
+        &mut member,
+        "Party leader: Visitor. Members: Visitor, Member. Muted: none.",
+    )
+    .await?;
+
+    let old = edge_b
+        .switches
+        .identity(member.uuid())
+        .ok_or("missing member")?;
+    leader.command("/server second").await?;
+    for bot in [&mut leader, &mut member] {
+        bot.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
+            .await?;
+    }
+    let new = edge_b
+        .switches
+        .identity(member.uuid())
+        .ok_or("missing moved member")?;
+    assert_eq!(old.0, new.0);
+    assert_ne!(old.1, new.1);
+    assert_eq!(second.online_players().len(), 2);
+    apply(&mut member, "/party leave").await?;
+    drop((leader, member));
+    edge_a.stop().await;
+    edge_b.stop().await;
+    control.stop().await?;
+    first.shutdown().await?;
+    second.shutdown().await?;
+    Ok(())
+}
