@@ -8931,6 +8931,101 @@
         "title": "HudPreview",
         "type": "object"
       },
+      "instance.console.send.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Send one line to the server console of a running generation.",
+        "properties": {
+          "command": {
+            "description": "One printable line, at most [MAX_COMMAND] bytes, without a leading slash.",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Expected process lifetime. A restarted instance rejects the command.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/instance.console.send.Input/$defs/GroupId",
+            "description": "Parent group, part of the authorization boundary."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/instance.console.send.Input/$defs/InstanceId",
+            "description": "Selected instance."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/instance.console.send.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "command"
+        ],
+        "title": "ConsoleCommand",
+        "type": "object"
+      },
+      "instance.console.send.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Acceptance of a console command for delivery by the owning node.",
+        "properties": {
+          "accepted_at": {
+            "$ref": "#/components/schemas/instance.console.send.Output/$defs/Timestamp",
+            "description": "Time the control host queued the command."
+          },
+          "generation": {
+            "description": "Target process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/instance.console.send.Output/$defs/InstanceId",
+            "description": "Target instance."
+          },
+          "sequence": {
+            "description": "Per-instance delivery order.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "accepted_at"
+        ],
+        "title": "ConsoleReceipt",
+        "type": "object"
+      },
       "instance.drain.Input": {
         "$defs": {
           "GroupId": {
@@ -9077,6 +9172,234 @@
           "revision"
         ],
         "title": "Assignment",
+        "type": "object"
+      },
+      "instance.files.list.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Address one path inside an instance workspace.",
+        "properties": {
+          "group_id": {
+            "$ref": "#/components/schemas/instance.files.list.Input/$defs/GroupId",
+            "description": "Parent group, part of the authorization boundary."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/instance.files.list.Input/$defs/InstanceId",
+            "description": "Selected instance."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/instance.files.list.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "path": {
+            "default": "",
+            "description": "Workspace-relative path with `/` separators. Empty for the root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id"
+        ],
+        "title": "InstanceFile",
+        "type": "object"
+      },
+      "instance.files.list.Output": {
+        "$defs": {
+          "FileEntry": {
+            "description": "One directory entry.",
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/instance.files.list.Output/$defs/FileKind",
+                "description": "Entry type, without following links."
+              },
+              "modified": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.files.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last modification time, where the platform reports it."
+              },
+              "name": {
+                "description": "File name within its directory.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Size in bytes for regular files, otherwise zero.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "size",
+              "modified"
+            ],
+            "type": "object"
+          },
+          "FileKind": {
+            "description": "Kind of a workspace entry. Links are listed but never followed.",
+            "oneOf": [
+              {
+                "const": "file",
+                "description": "Regular file.",
+                "type": "string"
+              },
+              {
+                "const": "directory",
+                "description": "Directory.",
+                "type": "string"
+              },
+              {
+                "const": "link",
+                "description": "Symbolic link, shown without its target.",
+                "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "Socket, device or other special file.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A directory inside the instance workspace.",
+        "properties": {
+          "entries": {
+            "description": "Directories first, then files, each sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/instance.files.list.Output/$defs/FileEntry"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "Workspace-relative path, empty for the root.",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "More than [MAX_LISTING] entries exist.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "entries",
+          "truncated"
+        ],
+        "title": "FileListing",
+        "type": "object"
+      },
+      "instance.files.read.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Address one path inside an instance workspace.",
+        "properties": {
+          "group_id": {
+            "$ref": "#/components/schemas/instance.files.read.Input/$defs/GroupId",
+            "description": "Parent group, part of the authorization boundary."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/instance.files.read.Input/$defs/InstanceId",
+            "description": "Selected instance."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/instance.files.read.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "path": {
+            "default": "",
+            "description": "Workspace-relative path with `/` separators. Empty for the root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id"
+        ],
+        "title": "InstanceFile",
+        "type": "object"
+      },
+      "instance.files.read.Output": {
+        "description": "The start of one workspace file.",
+        "properties": {
+          "binary": {
+            "description": "Binary files carry no text.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Workspace-relative path.",
+            "type": "string"
+          },
+          "redacted": {
+            "description": "Credentials or personal data were masked.",
+            "type": "boolean"
+          },
+          "size": {
+            "description": "Full size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Redacted UTF-8 text, absent for binary files.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "description": "Only the first [MAX_FILE_BYTES] bytes are included.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "size",
+          "binary",
+          "truncated",
+          "text",
+          "redacted"
+        ],
+        "title": "FileContent",
         "type": "object"
       },
       "instance.list.Input": {
@@ -9760,6 +10083,318 @@
         },
         "title": "Array_of_Instance",
         "type": "array"
+      },
+      "instance.logs.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "LogCursor": {
+            "additionalProperties": false,
+            "description": "Absolute byte positions after the last line delivered, per stream. They\nsurvive log rotation, so a paused reader resumes at the same place.",
+            "properties": {
+              "stderr": {
+                "description": "Next unread byte of standard error.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stdout": {
+                "description": "Next unread byte of standard output.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stdout",
+              "stderr"
+            ],
+            "type": "object"
+          },
+          "LogFilter": {
+            "additionalProperties": false,
+            "description": "What a node reads from one generation's log files.",
+            "properties": {
+              "after": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.logs.Input/$defs/LogCursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Continue after this position. Omit for the newest lines (tail)."
+              },
+              "contains": {
+                "default": null,
+                "description": "Keep only lines containing this text, ignoring ASCII case.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "default": null,
+                "description": "Lines per page, at most [MAX_LOG_LINES]. Defaults to [DEFAULT_LOG_LINES].",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_level": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.logs.Input/$defs/LogLevel"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hide lines below this severity."
+              }
+            },
+            "type": "object"
+          },
+          "LogLevel": {
+            "description": "Severity parsed from the start of a log line.",
+            "oneOf": [
+              {
+                "const": "trace",
+                "description": "Most detailed diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "debug",
+                "description": "Developer diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "info",
+                "description": "Routine events. Lines without a recognizable level count as info.",
+                "type": "string"
+              },
+              {
+                "const": "warn",
+                "description": "Degraded but working.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "Failures.",
+                "type": "string"
+              }
+            ]
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read one instance's log lines.",
+        "properties": {
+          "filter": {
+            "$ref": "#/components/schemas/instance.logs.Input/$defs/LogFilter",
+            "default": {
+              "after": null,
+              "contains": null,
+              "limit": null,
+              "min_level": null
+            },
+            "description": "Position, page size and filters."
+          },
+          "generation": {
+            "default": null,
+            "description": "Process lifetime. Omit for the current generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/instance.logs.Input/$defs/GroupId",
+            "description": "Parent group, part of the authorization boundary."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/instance.logs.Input/$defs/InstanceId",
+            "description": "Selected instance."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/instance.logs.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id"
+        ],
+        "title": "InstanceLogs",
+        "type": "object"
+      },
+      "instance.logs.Output": {
+        "$defs": {
+          "LogCursor": {
+            "additionalProperties": false,
+            "description": "Absolute byte positions after the last line delivered, per stream. They\nsurvive log rotation, so a paused reader resumes at the same place.",
+            "properties": {
+              "stderr": {
+                "description": "Next unread byte of standard error.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stdout": {
+                "description": "Next unread byte of standard output.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stdout",
+              "stderr"
+            ],
+            "type": "object"
+          },
+          "LogLevel": {
+            "description": "Severity parsed from the start of a log line.",
+            "oneOf": [
+              {
+                "const": "trace",
+                "description": "Most detailed diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "debug",
+                "description": "Developer diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "info",
+                "description": "Routine events. Lines without a recognizable level count as info.",
+                "type": "string"
+              },
+              {
+                "const": "warn",
+                "description": "Degraded but working.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "Failures.",
+                "type": "string"
+              }
+            ]
+          },
+          "LogLine": {
+            "description": "One complete, redacted line.",
+            "properties": {
+              "level": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.logs.Output/$defs/LogLevel"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Parsed severity, if the line names one."
+              },
+              "offset": {
+                "description": "Absolute byte position of the line start in its stream.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stream": {
+                "$ref": "#/components/schemas/instance.logs.Output/$defs/LogStream",
+                "description": "Source stream."
+              },
+              "text": {
+                "description": "Line text without the trailing newline, cut at [MAX_LOG_LINE] bytes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "stream",
+              "offset",
+              "level",
+              "text"
+            ],
+            "type": "object"
+          },
+          "LogStream": {
+            "description": "Output stream of a supervised process.",
+            "oneOf": [
+              {
+                "const": "stdout",
+                "description": "Standard output, where servers write their console log.",
+                "type": "string"
+              },
+              {
+                "const": "stderr",
+                "description": "Standard error, mostly panics and early failures.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "A bounded slice of one generation's output.",
+        "properties": {
+          "gap": {
+            "description": "Output between the requested position and the oldest retained byte expired.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Process lifetime the lines belong to.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lines": {
+            "description": "Matching lines, standard output before standard error within a page.",
+            "items": {
+              "$ref": "#/components/schemas/instance.logs.Output/$defs/LogLine"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The scan budget ended before the end of the log. Request again at once.",
+            "type": "boolean"
+          },
+          "next": {
+            "$ref": "#/components/schemas/instance.logs.Output/$defs/LogCursor",
+            "description": "Pass back as `after` to follow the log."
+          },
+          "redacted": {
+            "description": "The node redacted credentials or personal data in this page.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "generation",
+          "lines",
+          "next",
+          "gap",
+          "more",
+          "redacted"
+        ],
+        "title": "LogPage",
+        "type": "object"
       },
       "instance.stop.Input": {
         "$defs": {
@@ -30050,6 +30685,788 @@
         "title": "Array_of_Network",
         "type": "array"
       },
+      "node.access.Input": {
+        "$defs": {
+          "ConsoleCursor": {
+            "additionalProperties": false,
+            "description": "The node's last spooled console sequence for one of its generations.",
+            "properties": {
+              "after": {
+                "description": "Highest sequence already handed to the process. Zero for none.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "generation": {
+                "description": "Current process lifetime on this node.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.access.Input/$defs/InstanceId",
+                "description": "Assigned replica."
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "after"
+            ],
+            "type": "object"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FileContent": {
+            "description": "The start of one workspace file.",
+            "properties": {
+              "binary": {
+                "description": "Binary files carry no text.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Workspace-relative path.",
+                "type": "string"
+              },
+              "redacted": {
+                "description": "Credentials or personal data were masked.",
+                "type": "boolean"
+              },
+              "size": {
+                "description": "Full size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "Redacted UTF-8 text, absent for binary files.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "truncated": {
+                "description": "Only the first [MAX_FILE_BYTES] bytes are included.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "size",
+              "binary",
+              "truncated",
+              "redacted"
+            ],
+            "type": "object"
+          },
+          "FileEntry": {
+            "description": "One directory entry.",
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/node.access.Input/$defs/FileKind",
+                "description": "Entry type, without following links."
+              },
+              "modified": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.access.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last modification time, where the platform reports it."
+              },
+              "name": {
+                "description": "File name within its directory.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Size in bytes for regular files, otherwise zero.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "size"
+            ],
+            "type": "object"
+          },
+          "FileKind": {
+            "description": "Kind of a workspace entry. Links are listed but never followed.",
+            "oneOf": [
+              {
+                "const": "file",
+                "description": "Regular file.",
+                "type": "string"
+              },
+              {
+                "const": "directory",
+                "description": "Directory.",
+                "type": "string"
+              },
+              {
+                "const": "link",
+                "description": "Symbolic link, shown without its target.",
+                "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "Socket, device or other special file.",
+                "type": "string"
+              }
+            ]
+          },
+          "FileListing": {
+            "description": "A directory inside the instance workspace.",
+            "properties": {
+              "entries": {
+                "description": "Directories first, then files, each sorted by name.",
+                "items": {
+                  "$ref": "#/components/schemas/node.access.Input/$defs/FileEntry"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "Workspace-relative path, empty for the root.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "More than [MAX_LISTING] entries exist.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "entries",
+              "truncated"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "LogCursor": {
+            "additionalProperties": false,
+            "description": "Absolute byte positions after the last line delivered, per stream. They\nsurvive log rotation, so a paused reader resumes at the same place.",
+            "properties": {
+              "stderr": {
+                "description": "Next unread byte of standard error.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stdout": {
+                "description": "Next unread byte of standard output.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stdout",
+              "stderr"
+            ],
+            "type": "object"
+          },
+          "LogLevel": {
+            "description": "Severity parsed from the start of a log line.",
+            "oneOf": [
+              {
+                "const": "trace",
+                "description": "Most detailed diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "debug",
+                "description": "Developer diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "info",
+                "description": "Routine events. Lines without a recognizable level count as info.",
+                "type": "string"
+              },
+              {
+                "const": "warn",
+                "description": "Degraded but working.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "Failures.",
+                "type": "string"
+              }
+            ]
+          },
+          "LogLine": {
+            "description": "One complete, redacted line.",
+            "properties": {
+              "level": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.access.Input/$defs/LogLevel"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Parsed severity, if the line names one."
+              },
+              "offset": {
+                "description": "Absolute byte position of the line start in its stream.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stream": {
+                "$ref": "#/components/schemas/node.access.Input/$defs/LogStream",
+                "description": "Source stream."
+              },
+              "text": {
+                "description": "Line text without the trailing newline, cut at [MAX_LOG_LINE] bytes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "stream",
+              "offset",
+              "text"
+            ],
+            "type": "object"
+          },
+          "LogPage": {
+            "description": "A bounded slice of one generation's output.",
+            "properties": {
+              "gap": {
+                "description": "Output between the requested position and the oldest retained byte expired.",
+                "type": "boolean"
+              },
+              "generation": {
+                "description": "Process lifetime the lines belong to.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lines": {
+                "description": "Matching lines, standard output before standard error within a page.",
+                "items": {
+                  "$ref": "#/components/schemas/node.access.Input/$defs/LogLine"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "The scan budget ended before the end of the log. Request again at once.",
+                "type": "boolean"
+              },
+              "next": {
+                "$ref": "#/components/schemas/node.access.Input/$defs/LogCursor",
+                "description": "Pass back as `after` to follow the log."
+              },
+              "redacted": {
+                "description": "The node redacted credentials or personal data in this page.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "generation",
+              "lines",
+              "next",
+              "gap",
+              "more",
+              "redacted"
+            ],
+            "type": "object"
+          },
+          "LogStream": {
+            "description": "Output stream of a supervised process.",
+            "oneOf": [
+              {
+                "const": "stdout",
+                "description": "Standard output, where servers write their console log.",
+                "type": "string"
+              },
+              {
+                "const": "stderr",
+                "description": "Standard error, mostly panics and early failures.",
+                "type": "string"
+              }
+            ]
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Result of one task. Text is redacted by the control host, not trusted to the node.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Log lines.",
+                "properties": {
+                  "kind": {
+                    "const": "logs",
+                    "type": "string"
+                  },
+                  "page": {
+                    "$ref": "#/components/schemas/node.access.Input/$defs/LogPage",
+                    "description": "The page read."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "page"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Directory entries.",
+                "properties": {
+                  "kind": {
+                    "const": "listing",
+                    "type": "string"
+                  },
+                  "listing": {
+                    "$ref": "#/components/schemas/node.access.Input/$defs/FileListing",
+                    "description": "The listing read."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "listing"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "File content.",
+                "properties": {
+                  "content": {
+                    "$ref": "#/components/schemas/node.access.Input/$defs/FileContent",
+                    "description": "The content read."
+                  },
+                  "kind": {
+                    "const": "content",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The node refused or could not complete the task.",
+                "properties": {
+                  "code": {
+                    "$ref": "#/components/schemas/node.access.Input/$defs/ErrorCode",
+                    "description": "Stable category: not_found, forbidden, invalid_input or unavailable."
+                  },
+                  "kind": {
+                    "const": "failed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "code"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Response": {
+            "additionalProperties": false,
+            "description": "A node's answer to one request.",
+            "properties": {
+              "id": {
+                "description": "Request ID.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/node.access.Input/$defs/Outcome",
+                "description": "Result."
+              }
+            },
+            "required": [
+              "id",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "One round trip between an enrolled node and the control host.",
+        "properties": {
+          "console": {
+            "default": [],
+            "description": "Console positions of the generations the node supervises.",
+            "items": {
+              "$ref": "#/components/schemas/node.access.Input/$defs/ConsoleCursor"
+            },
+            "type": "array"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.access.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.access.Input/$defs/NodeId",
+            "description": "Must be bound to the calling node credential."
+          },
+          "responses": {
+            "default": [],
+            "description": "Answers to earlier requests, at most [MAX_EXCHANGE].",
+            "items": {
+              "$ref": "#/components/schemas/node.access.Input/$defs/Response"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id"
+        ],
+        "title": "Exchange",
+        "type": "object"
+      },
+      "node.access.Output": {
+        "$defs": {
+          "ConsoleDelivery": {
+            "description": "A command for a node to hand to one of its processes.",
+            "properties": {
+              "accepted_at": {
+                "$ref": "#/components/schemas/node.access.Output/$defs/Timestamp",
+                "description": "Controller acceptance time."
+              },
+              "command": {
+                "description": "Normalized command without a leading slash.",
+                "type": "string"
+              },
+              "generation": {
+                "description": "Process lifetime the command was addressed to.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.access.Output/$defs/InstanceId",
+                "description": "Assigned replica."
+              },
+              "sequence": {
+                "description": "Per-instance delivery order, starting at one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "sequence",
+              "command",
+              "accepted_at"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "LogCursor": {
+            "additionalProperties": false,
+            "description": "Absolute byte positions after the last line delivered, per stream. They\nsurvive log rotation, so a paused reader resumes at the same place.",
+            "properties": {
+              "stderr": {
+                "description": "Next unread byte of standard error.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stdout": {
+                "description": "Next unread byte of standard output.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stdout",
+              "stderr"
+            ],
+            "type": "object"
+          },
+          "LogFilter": {
+            "additionalProperties": false,
+            "description": "What a node reads from one generation's log files.",
+            "properties": {
+              "after": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.access.Output/$defs/LogCursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Continue after this position. Omit for the newest lines (tail)."
+              },
+              "contains": {
+                "default": null,
+                "description": "Keep only lines containing this text, ignoring ASCII case.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "default": null,
+                "description": "Lines per page, at most [MAX_LOG_LINES]. Defaults to [DEFAULT_LOG_LINES].",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_level": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.access.Output/$defs/LogLevel"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hide lines below this severity."
+              }
+            },
+            "required": [
+              "after",
+              "limit",
+              "min_level",
+              "contains"
+            ],
+            "type": "object"
+          },
+          "LogLevel": {
+            "description": "Severity parsed from the start of a log line.",
+            "oneOf": [
+              {
+                "const": "trace",
+                "description": "Most detailed diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "debug",
+                "description": "Developer diagnostics.",
+                "type": "string"
+              },
+              {
+                "const": "info",
+                "description": "Routine events. Lines without a recognizable level count as info.",
+                "type": "string"
+              },
+              {
+                "const": "warn",
+                "description": "Degraded but working.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "Failures.",
+                "type": "string"
+              }
+            ]
+          },
+          "Request": {
+            "additionalProperties": false,
+            "description": "One relayed request.",
+            "properties": {
+              "generation": {
+                "description": "Process lifetime whose directory to read.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Correlates the node's response.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.access.Output/$defs/InstanceId",
+                "description": "Replica assigned to the node."
+              },
+              "task": {
+                "$ref": "#/components/schemas/node.access.Output/$defs/Task",
+                "description": "What to do."
+              }
+            },
+            "required": [
+              "id",
+              "instance_id",
+              "generation",
+              "task"
+            ],
+            "type": "object"
+          },
+          "Task": {
+            "description": "Work a node performs for one generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Read lines from the generation's log files.",
+                "properties": {
+                  "filter": {
+                    "$ref": "#/components/schemas/node.access.Output/$defs/LogFilter",
+                    "description": "Position, size and filters."
+                  },
+                  "kind": {
+                    "const": "logs",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "filter"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "List one workspace directory.",
+                "properties": {
+                  "kind": {
+                    "const": "list_files",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "Workspace-relative directory.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Read the start of one workspace file.",
+                "properties": {
+                  "kind": {
+                    "const": "read_file",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "Workspace-relative file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "New work for the node.",
+        "properties": {
+          "console": {
+            "description": "Console commands to hand to their processes, in sequence order.",
+            "items": {
+              "$ref": "#/components/schemas/node.access.Output/$defs/ConsoleDelivery"
+            },
+            "type": "array"
+          },
+          "requests": {
+            "description": "Relayed reads, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/node.access.Output/$defs/Request"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests",
+          "console"
+        ],
+        "title": "Work",
+        "type": "object"
+      },
       "node.artifact.Input": {
         "$defs": {
           "InstanceId": {
@@ -47593,6 +49010,136 @@
         "x-version": 1
       }
     },
+    "/v1/operations/instance.console.send": {
+      "post": {
+        "description": "Queue one console command for a running generation, at most five per instance in ten seconds",
+        "operationId": "instance.console.send",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/instance.console.send.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/instance.console.send.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue one console command for a running generation, at most five per instance in ten seconds",
+        "x-capability": "instance.console",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/instance.drain": {
       "post": {
         "description": "Withdraw a generation from admission and finish its work",
@@ -47723,6 +49270,178 @@
         "x-version": 1
       }
     },
+    "/v1/operations/instance.files.list": {
+      "post": {
+        "description": "Read-only. Paths are relative to the instance's data directory. Parent components, absolute paths and links are refused and links are never followed.",
+        "operationId": "instance.files.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/instance.files.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/instance.files.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List one directory of an instance workspace",
+        "x-capability": "instance.files",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/instance.files.read": {
+      "post": {
+        "description": "Read-only and audited. Returns at most 64 KiB of redacted UTF-8 text and no content for binary files. Parent components, absolute paths and links are refused.",
+        "operationId": "instance.files.read",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/instance.files.read.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/instance.files.read.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the start of one instance workspace file",
+        "x-capability": "instance.files",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/instance.list": {
       "post": {
         "description": "Inspect placements, lifecycle history and live server reports including player counts",
@@ -47803,6 +49522,92 @@
         ],
         "summary": "Inspect placements, lifecycle history and live server reports including player counts",
         "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/instance.logs": {
+      "post": {
+        "description": "Read up to 1000 lines of a generation's standard output and error. Omit filter.after for the newest lines, then pass back next to follow without losing position. Credentials and personal data are masked.",
+        "operationId": "instance.logs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/instance.logs.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/instance.logs.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Tail or follow one instance's bounded, redacted log",
+        "x-capability": "instance.logs",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -56808,6 +58613,98 @@
         "summary": "List visible network budgets",
         "x-capability": "network.read",
         "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.access": {
+      "post": {
+        "description": "Exchange relayed instance reads and console commands with an enrolled node",
+        "operationId": "node.access",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.access.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.access.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Exchange relayed instance reads and console commands with an enrolled node",
+        "x-capability": "node.assignments",
+        "x-idempotent": false,
         "x-risk": "read",
         "x-supports-plan": false,
         "x-version": 1

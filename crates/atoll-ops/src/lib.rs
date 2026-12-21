@@ -13,6 +13,7 @@ mod context;
 pub mod control;
 mod hooks;
 mod hud;
+pub mod instances;
 mod items;
 pub mod jobs;
 mod kraken;
@@ -331,7 +332,9 @@ impl Registry {
         resolve: impl FnOnce(&Descriptor, &mut Value) -> Result<(), ApiError>,
     ) -> Response {
         let target = sanctions::audit_target(name, &call.input)
-            .or_else(|| chat::audit_target(name, &call.input));
+            .or_else(|| chat::audit_target(name, &call.input))
+            .or_else(|| instances::audit_target(name, &call.input));
+        let idle_exchange = instances::idle_exchange(name, &call.input);
         let result = async {
             let entry = self
                 .entries
@@ -359,6 +362,11 @@ impl Registry {
             )
         });
         if self.write_free_scan(name) && !denied {
+            return result.map_err(|error| ctx.annotate(error));
+        }
+        // A node polls for relayed work every tick. Only exchanges that carry
+        // a response, a request or a console line belong in the audit trail.
+        if idle_exchange && result.as_ref().is_ok_and(instances::idle_work) {
             return result.map_err(|error| ctx.annotate(error));
         }
         // Successful changes are audited inside apply. Denials and privileged

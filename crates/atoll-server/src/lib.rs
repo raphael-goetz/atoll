@@ -1,5 +1,6 @@
 //! Atoll's dedicated Java Edition server process.
 
+mod console;
 mod content;
 mod runtime;
 

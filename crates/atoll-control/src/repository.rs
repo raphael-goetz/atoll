@@ -108,6 +108,7 @@ pub struct Prepared<T> {
     pub observed: Value,
     pub(crate) sample: Option<Box<crate::HealthSample>>,
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
+    pub(crate) console: Option<Box<crate::access::PendingCommand>>,
     output: T,
     snapshot: Snapshot,
 }
@@ -150,6 +151,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(routing) = &self.routing {
             routing.commit(tx, network.id)?;
+        }
+        if let Some(console) = &self.console {
+            console.commit(tx)?;
         }
         s.maps.commit(tx)?;
         Ok(self.output.clone())
@@ -244,6 +248,7 @@ impl Snapshot {
             }),
             sample: None,
             routing: None,
+            console: None,
             impact,
             output,
             snapshot: self,

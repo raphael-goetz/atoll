@@ -130,7 +130,12 @@ pub(super) fn origin(api: &Api, headers: &HeaderMap, required: bool) -> Result<(
 pub(super) fn node_operation(name: &str) -> bool {
     matches!(
         name,
-        NODE_ASSIGNMENTS | NODE_REPORT | NODE_HEARTBEAT | NODE_ENROLL | NODE_ARTIFACT
+        NODE_ASSIGNMENTS
+            | NODE_REPORT
+            | NODE_HEARTBEAT
+            | NODE_ENROLL
+            | NODE_ARTIFACT
+            | atoll_ops::instances::NODE_ACCESS
     )
 }
 

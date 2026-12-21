@@ -135,6 +135,7 @@ async fn serve(
     report.connection_limit = required.connection_limit;
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required)?;
+    crate::console::announce(&mut report.capabilities);
     if content.is_some() {
         check_content_location(&server)?;
     }
@@ -248,7 +249,11 @@ async fn sample(
         _ if report.metrics.players > 0 => RuntimePhase::Serving,
         _ => RuntimePhase::Ready,
     };
-    link.report(report).await.context("reporting runtime state")
+    link.report(report)
+        .await
+        .context("reporting runtime state")?;
+    crate::console::run(engine, link).await;
+    Ok(())
 }
 
 #[cfg(test)]

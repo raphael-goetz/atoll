@@ -1,0 +1,84 @@
+//! The agent spools accepted console lines into the generation directory's
+//! `console/` as `<sequence>.cmd`. The monitor offers them, oldest first, to a
+//! runtime that announces the console capability, then removes each file
+//! that reached it. A line is never offered twice by the same monitor.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use atoll_types::instances::console_command;
+
+use crate::runtime::CONSOLE_BATCH;
+
+/// Up to one batch of valid lines after `after`, oldest first. Files with an
+/// invalid line are removed without delivery.
+pub(super) fn pending(directory: &Path, after: Option<&Path>) -> Vec<(PathBuf, String)> {
+    let Ok(entries) = fs::read_dir(directory.join("console")) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "cmd"))
+        .filter(|path| after.is_none_or(|last| path.as_path() > last))
+        .collect();
+    files.sort();
+    let mut lines = Vec::new();
+    for path in files {
+        if lines.len() == CONSOLE_BATCH {
+            break;
+        }
+        // Spool files appear atomically, so a read error is transient.
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let line = text.trim_end_matches('\n');
+        if console_command(line).is_ok_and(|normalized| normalized == line) {
+            lines.push((path, line.to_owned()));
+        } else if fs::remove_file(&path).is_err() {
+            tracing::warn!("could not remove an invalid console line");
+        }
+    }
+    lines
+}
+
+/// Remove the files whose lines reached the runtime. Returns the newest one,
+/// which the caller keeps so a file that cannot be removed is not resent.
+pub(super) fn delivered(lines: &[(PathBuf, String)]) -> Option<PathBuf> {
+    for (path, _) in lines {
+        if fs::remove_file(path).is_err() {
+            tracing::warn!("could not remove a delivered console line");
+        }
+    }
+    lines.last().map(|(path, _)| path.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spooled_lines_are_offered_in_order_once() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let spool = dir.path().join("console");
+        fs::create_dir(&spool)?;
+        for (sequence, line) in [(2, "list"), (1, "say hi"), (3, "bad\u{7}line")] {
+            fs::write(
+                spool.join(format!("{sequence:020}.cmd")),
+                format!("{line}\n"),
+            )?;
+        }
+        fs::write(spool.join("last"), "3")?;
+        let lines = pending(dir.path(), None);
+        let texts: Vec<_> = lines.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(texts, ["say hi", "list"]);
+        // The invalid line is discarded, the delivered ones are removed.
+        assert!(!spool.join(format!("{:020}.cmd", 3)).exists());
+        let last = delivered(&lines[..1]);
+        assert_eq!(pending(dir.path(), last.as_deref()).len(), 1);
+        assert!(pending(dir.path(), Some(&spool.join(format!("{:020}.cmd", 2)))).is_empty());
+        Ok(())
+    }
+}

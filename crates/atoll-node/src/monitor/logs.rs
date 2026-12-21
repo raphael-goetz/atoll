@@ -18,6 +18,9 @@ struct Log {
     file: File,
     limit: u64,
     used: u64,
+    /// Absolute offset of the current file's first byte, published in
+    /// `<name>.base` at each rotation so readers can resume across it.
+    base: u64,
 }
 
 impl Log {
@@ -27,6 +30,7 @@ impl Log {
             path,
             limit: limit.max(1),
             used: 0,
+            base: 0,
         })
     }
 
@@ -36,7 +40,12 @@ impl Log {
                 fs::rename(&self.path, self.path.with_added_extension("1"))?;
                 self.file = File::create_new(&self.path)?;
                 rotations.fetch_add(1, Relaxed);
+                self.base += self.used;
                 self.used = 0;
+                let marker = self.path.with_added_extension("base");
+                let staged = self.path.with_added_extension("base.tmp");
+                fs::write(&staged, self.base.to_string())?;
+                fs::rename(staged, marker)?;
             }
             let len = (self.limit - self.used).min(bytes.len() as u64) as usize;
             self.file.write_all(&bytes[..len])?;
@@ -119,6 +128,10 @@ mod tests {
         assert_eq!(
             fs::read(directory.path().join("out"))?,
             b"va listener ready"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join("out.base"))?,
+            (8 * 1024).to_string()
         );
         Ok(())
     }
