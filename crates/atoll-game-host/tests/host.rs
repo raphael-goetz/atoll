@@ -1,0 +1,360 @@
+//! The game host with real guest components built from the SDK fixtures.
+
+use std::{collections::BTreeSet, error::Error, fs, path::Path, sync::Arc};
+
+use atoll_game_host::{
+    Budget, BuildError, Capability, Effect, EndReason, GameHost, GameManifest, HostPolicy,
+    MatchStatus, ReloadPolicy, RoundOutcome, testing,
+};
+use uuid::Uuid;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+fn fixtures() -> Result<testing::Fixtures> {
+    Ok(testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?)
+}
+
+fn manifest(game: &str, version: &str) -> GameManifest {
+    GameManifest::new(game, version)
+        .with_capability(Capability::Messages)
+        .with_capability(Capability::Timers)
+        .with_capability(Capability::Scores)
+}
+
+fn host() -> Result<GameHost> {
+    Ok(GameHost::new(HostPolicy::default())?)
+}
+
+#[test]
+fn lifecycle_callbacks_arrive_in_order() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    host.activate(manifest("fixture", "1"), &bytes)?;
+    let mut game = host.create_match(7, 42, "fixture")?;
+    let alpha = Uuid::from_u128(1);
+    let handle = game.player_joined(alpha, "Alpha").ok_or("no handle")?;
+    assert_eq!(game.player_joined(alpha, "Alpha"), None, "joined twice");
+    game.start_round();
+    for _ in 0..3 {
+        game.tick();
+    }
+    game.signal("finish", "");
+    game.player_left(alpha);
+    assert_eq!(game.status(), &MatchStatus::Running);
+    assert_eq!(
+        game.log(),
+        [
+            "created fixture 1 build first mode lifecycle",
+            "joined Alpha",
+            "round 1 started",
+            "tick 1 build first",
+            "tick 2 build first",
+            "timer 1",
+            "tick 3 build first",
+            "signal finish",
+            "finish ok",
+            "round 1 ended finished",
+            &format!("left {handle}"),
+        ]
+    );
+    assert_eq!(
+        game.take_effects(),
+        [
+            Effect::Message {
+                player: alpha,
+                text: "welcome Alpha from build first".into()
+            },
+            Effect::Score {
+                objective: "joins".into(),
+                player: alpha,
+                value: 1
+            },
+            Effect::Broadcast {
+                text: "timer 1 fired".into()
+            },
+            Effect::Broadcast {
+                text: "finish ok".into()
+            },
+        ]
+    );
+    assert!(game.take_effects().is_empty());
+    assert!(!game.round_active());
+    assert!(game.refusals().is_empty());
+    assert_eq!(game.scores().get(&("joins".into(), alpha)), Some(&1));
+    game.close();
+    assert_eq!(game.status(), &MatchStatus::Ended(EndReason::Closed));
+    Ok(())
+}
+
+#[test]
+fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    // Messages only: teleport, blocks, timers and scores are imported but not requested.
+    let only_messages = GameManifest::new("fixture", "1").with_capability(Capability::Messages);
+    host.activate(only_messages, &bytes)?;
+    let mut game = host.create_match(1, 0, "fixture")?;
+    let alpha = Uuid::from_u128(1);
+    game.player_joined(alpha, "Alpha");
+    game.start_round();
+    game.signal("teleport", "");
+    game.signal("block", "");
+    game.signal("stale", "");
+    let log = game.log();
+    for line in [
+        "score refused: denied",
+        "timer refused: denied",
+        "teleport denied",
+        "block denied",
+        "stale invalid-handle",
+    ] {
+        assert!(
+            log.iter().any(|entry| entry == line),
+            "missing {line:?} in {log:?}"
+        );
+    }
+    let refused: BTreeSet<_> = game.refusals().iter().map(|r| r.capability).collect();
+    assert_eq!(
+        refused,
+        BTreeSet::from([
+            Capability::Teleport,
+            Capability::Blocks,
+            Capability::Timers,
+            Capability::Scores
+        ])
+    );
+    let effects = game.take_effects();
+    assert!(
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::Teleport { .. } | Effect::SetBlock { .. } | Effect::Score { .. }
+        )),
+        "a refused call queued an effect: {effects:?}"
+    );
+    assert!(effects.contains(&Effect::Broadcast {
+        text: "teleport denied".into()
+    }));
+    assert!(game.scores().is_empty());
+    assert_eq!(game.status(), &MatchStatus::Running);
+    Ok(())
+}
+
+#[test]
+fn an_infinite_loop_ends_only_its_match() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    host.activate(
+        manifest("spinner", "1").with_setting("mode", "spin"),
+        &bytes,
+    )?;
+    host.activate(manifest("fixture", "1"), &bytes)?;
+    let mut spinning = host.create_match(1, 0, "spinner")?;
+    let mut healthy = host.create_match(2, 0, "fixture")?;
+    healthy.start_round();
+    spinning.start_round();
+    spinning.tick();
+    assert_eq!(
+        spinning.status(),
+        &MatchStatus::Ended(EndReason::FuelExhausted { callback: "tick" })
+    );
+    assert_eq!(spinning.pending_timers(), 0, "timers are released");
+    // The ended match takes no further callbacks. The other keeps ticking.
+    spinning.tick();
+    assert_eq!(spinning.tick_count(), 1);
+    for _ in 0..3 {
+        healthy.tick();
+    }
+    assert_eq!(healthy.status(), &MatchStatus::Running);
+    assert!(healthy.log().contains(&"tick 3 build first".to_owned()));
+    assert!(healthy.log().contains(&"timer 1".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn a_memory_bomb_hits_its_limit() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let limit = 16 << 20;
+    let host = GameHost::new(HostPolicy {
+        budget: Budget {
+            memory_bytes: limit,
+            ..Budget::default()
+        },
+        ..HostPolicy::default()
+    })?;
+    host.activate(manifest("bomb", "1").with_setting("mode", "bomb"), &bytes)?;
+    host.activate(manifest("fixture", "1"), &bytes)?;
+    let mut bomb = host.create_match(1, 0, "bomb")?;
+    let mut other = host.create_match(2, 0, "fixture")?;
+    bomb.tick();
+    assert_eq!(
+        bomb.status(),
+        &MatchStatus::Ended(EndReason::MemoryLimit {
+            callback: "tick",
+            limit
+        })
+    );
+    other.tick();
+    assert_eq!(other.status(), &MatchStatus::Running);
+    Ok(())
+}
+
+#[test]
+fn a_trap_ends_the_match_with_its_reason() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    host.activate(manifest("trap", "1").with_setting("mode", "trap"), &bytes)?;
+    let mut game = host.create_match(1, 0, "trap")?;
+    game.tick();
+    assert!(
+        matches!(
+            game.status(),
+            MatchStatus::Ended(EndReason::Trap {
+                callback: "tick",
+                ..
+            })
+        ),
+        "{:?}",
+        game.status()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hot_reload_takes_effect_at_the_next_safe_point() -> Result {
+    let fixtures = fixtures()?;
+    let (first, next) = (fs::read(&fixtures.first)?, fs::read(&fixtures.next)?);
+    let host = host()?;
+    let (v1, _) = host.activate(manifest("fixture", "1"), &first)?;
+    let mut running = host.create_match(1, 0, "fixture")?;
+    let alpha = Uuid::from_u128(1);
+    running.player_joined(alpha, "Alpha");
+    running.start_round();
+    running.tick();
+
+    // Activation does not touch the running round.
+    let replacement = manifest("fixture", "2").with_reload(ReloadPolicy::BetweenRounds);
+    let (v2, previous) = host.activate(replacement, &next)?;
+    assert_eq!(previous.map(|b| b.digest()), Some(v1.digest()));
+    assert_ne!(v1.digest(), v2.digest());
+    running.tick();
+    assert!(running.log().contains(&"tick 2 build first".to_owned()));
+    assert_eq!(running.build().manifest().version, "1");
+
+    // A new match starts on the replacement at once.
+    let fresh = host.create_match(2, 0, "fixture")?;
+    assert_eq!(fresh.log(), ["created fixture 2 build next mode lifecycle"]);
+
+    // The round end is the safe point. The roster is replayed to the new build.
+    running.take_effects();
+    running.end_round(RoundOutcome::Aborted);
+    assert_eq!(running.build().manifest().version, "2");
+    assert_eq!(running.reloads(), 1);
+    assert_eq!(running.players(), [alpha]);
+    let log = running.log();
+    let tail: Vec<_> = log.iter().rev().take(3).rev().map(String::as_str).collect();
+    assert_eq!(
+        tail,
+        [
+            "round 1 ended aborted",
+            "created fixture 2 build next mode lifecycle",
+            "joined Alpha"
+        ]
+    );
+    assert_eq!(
+        running.take_effects().first(),
+        Some(&Effect::Message {
+            player: alpha,
+            text: "welcome Alpha from build next".into()
+        })
+    );
+    running.start_round();
+    running.tick();
+    assert_eq!(
+        running.log().last().map(String::as_str),
+        Some("tick 3 build next")
+    );
+
+    // A build that only targets new matches leaves running ones pinned.
+    host.activate(manifest("fixture", "3"), &first)?;
+    running.end_round(RoundOutcome::Finished);
+    assert_eq!(running.build().manifest().version, "2");
+    Ok(())
+}
+
+#[test]
+fn invalid_builds_fail_before_play_and_keep_the_previous_build() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    let (good, _) = host.activate(manifest("fixture", "1"), &bytes)?;
+
+    let garbage = host.activate(manifest("fixture", "2"), b"not a component");
+    assert!(
+        matches!(garbage, Err(BuildError::Component(_))),
+        "{garbage:?}"
+    );
+    let rejected = host.activate(
+        manifest("fixture", "3").with_setting("mode", "trap"),
+        b"\0asm",
+    );
+    assert!(rejected.is_err());
+    let bad_name = host.activate(GameManifest::new("Bad Name", "1"), &bytes);
+    assert!(
+        matches!(bad_name, Err(BuildError::Manifest(_))),
+        "{bad_name:?}"
+    );
+    assert_eq!(
+        host.active("fixture").map(|b| b.digest()),
+        Some(good.digest())
+    );
+
+    // A host that does not permit teleport rejects a component importing it,
+    // and a manifest requesting it.
+    let strict = GameHost::new(HostPolicy {
+        permitted: BTreeSet::from([Capability::Messages, Capability::Timers, Capability::Scores]),
+        ..HostPolicy::default()
+    })?;
+    let imported = strict.activate(manifest("fixture", "1"), &bytes);
+    assert!(
+        matches!(
+            imported,
+            Err(BuildError::NotPermitted(
+                Capability::Teleport | Capability::Blocks
+            ))
+        ),
+        "{imported:?}"
+    );
+    let requested = strict.load(
+        GameManifest::new("fixture", "1").with_capability(Capability::Teleport),
+        &bytes,
+    );
+    assert!(matches!(
+        requested,
+        Err(BuildError::NotPermitted(Capability::Teleport))
+    ));
+    assert!(strict.active("fixture").is_none());
+    Ok(())
+}
+
+#[test]
+fn an_assigned_build_replaces_the_pinned_one_at_the_next_safe_point() -> Result {
+    let fixtures = fixtures()?;
+    let (first, next) = (fs::read(&fixtures.first)?, fs::read(&fixtures.next)?);
+    let host = host()?;
+    let (v1, _) = host.activate(manifest("fixture", "1"), &first)?;
+    let mut game = host.create_match(1, 0, "fixture")?;
+    // The default policy keeps running matches pinned to version 1.
+    let (v2, _) = host.activate(manifest("fixture", "2"), &next)?;
+    game.start_round();
+    game.assign(Arc::clone(&v2));
+    assert_eq!(game.build().manifest().version, "1", "applied mid-round");
+    game.end_round(RoundOutcome::Finished);
+    assert_eq!(game.build().manifest().version, "2");
+    // Between rounds an assignment applies at once. A replaced build stays
+    // assignable by digest.
+    let pinned = host.find(&v1.digest()).ok_or("replaced build not found")?;
+    game.assign(pinned);
+    assert_eq!(game.build().manifest().version, "1");
+    assert_eq!(game.reloads(), 2);
+    assert!(host.find(&"0".repeat(64)).is_none());
+    Ok(())
+}

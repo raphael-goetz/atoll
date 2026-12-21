@@ -2107,6 +2107,37 @@
                   "close"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -2298,6 +2329,37 @@
                   "close"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -2321,6 +2383,241 @@
           },
           "instance_id": {
             "$ref": "#/components/schemas/arena.match.create.Output/$defs/InstanceId",
+            "description": "Target process."
+          },
+          "sequence": {
+            "description": "One-based and increasing within this lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "action"
+        ],
+        "title": "ArenaCommand",
+        "type": "object"
+      },
+      "arena.match.game.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Run a staged game build in one match of a particular generation.",
+        "properties": {
+          "build": {
+            "description": "BLAKE3 digest of a game component staged in the blob store.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/arena.match.game.Input/$defs/GroupId",
+            "description": "Parent group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/arena.match.game.Input/$defs/InstanceId",
+            "description": "Assigned arena."
+          },
+          "match_id": {
+            "description": "Current match number from instance.list.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/arena.match.game.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "match_id",
+          "build"
+        ],
+        "title": "AssignMatchGame",
+        "type": "object"
+      },
+      "arena.match.game.Output": {
+        "$defs": {
+          "ArenaAction": {
+            "description": "An arena operation on one assigned process. Creation uses the empty template.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Allocate an empty, disposable match at the assigned template revision.",
+                "properties": {
+                  "create": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "revision": {
+                        "description": "Instance template revision.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "revision"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Start after the complete roster has arrived.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Generation-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Discard this round and reopen the same template.",
+                "properties": {
+                  "reset": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reset"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retire the match and release the slot.",
+                "properties": {
+                  "close": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A bounded instruction delivered only to the assigned process lifetime.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/arena.match.game.Output/$defs/ArenaAction",
+            "description": "Validated operation."
+          },
+          "generation": {
+            "description": "Expected process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/arena.match.game.Output/$defs/InstanceId",
             "description": "Target process."
           },
           "sequence": {
@@ -2494,6 +2791,37 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
                 ],
                 "type": "object"
               }
@@ -48787,6 +49115,37 @@
                   "close"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
+                "properties": {
+                  "game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "BLAKE3 digest of the game component.",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id",
+                      "build"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "game"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -66939,6 +67298,136 @@
           }
         ],
         "summary": "Open an empty match in a managed arena",
+        "x-capability": "network.scale",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/arena.match.game": {
+      "post": {
+        "description": "Run a staged game build in one arena match from its next safe point",
+        "operationId": "arena.match.game",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/arena.match.game.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/arena.match.game.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Run a staged game build in one arena match from its next safe point",
         "x-capability": "network.scale",
         "x-idempotent": false,
         "x-risk": "write",

@@ -1,0 +1,142 @@
+//! What a game build declares and what the host grants it.
+
+use std::{collections::BTreeMap, collections::BTreeSet, fmt};
+
+use serde::{Deserialize, Serialize};
+
+/// A host capability. Each one is a separate interface of `atoll:game@0.1`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Capability {
+    /// `atoll:game/messages`: system messages to players of the match.
+    Messages,
+    /// `atoll:game/teleport`: move players within the match world.
+    Teleport,
+    /// `atoll:game/blocks`: block changes in the match world.
+    Blocks,
+    /// `atoll:game/timers`: callbacks after a number of match ticks.
+    Timers,
+    /// `atoll:game/scores`: per-player scores of the match.
+    Scores,
+}
+
+impl Capability {
+    /// Every capability, in interface order.
+    pub const ALL: [Self; 5] = [
+        Self::Messages,
+        Self::Teleport,
+        Self::Blocks,
+        Self::Timers,
+        Self::Scores,
+    ];
+
+    /// The WIT interface name without package or version.
+    pub fn interface(self) -> &'static str {
+        match self {
+            Self::Messages => "messages",
+            Self::Teleport => "teleport",
+            Self::Blocks => "blocks",
+            Self::Timers => "timers",
+            Self::Scores => "scores",
+        }
+    }
+
+    pub(crate) fn from_interface(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cap| cap.interface() == name)
+    }
+}
+
+impl fmt::Display for Capability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.interface())
+    }
+}
+
+/// When a running match may move to a newer build of its game.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReloadPolicy {
+    /// Only matches created after activation use the new build. Running matches
+    /// finish on their pinned build.
+    #[default]
+    NextMatch,
+    /// Running matches also switch at their next round end.
+    BetweenRounds,
+}
+
+/// The manifest shipped with a game component.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameManifest {
+    /// Stable game identifier: 1 to 64 lowercase letters, digits, `.`, `_` or `-`.
+    pub game: String,
+    /// Build label, 1 to 64 printable ASCII characters.
+    pub version: String,
+    /// Host capabilities the game calls. Calls to any other capability are refused.
+    #[serde(default)]
+    pub capabilities: BTreeSet<Capability>,
+    /// Immutable settings passed to every match.
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+    /// Whether running matches may switch to this build at a round end.
+    #[serde(default)]
+    pub reload: ReloadPolicy,
+}
+
+impl GameManifest {
+    /// A manifest without capabilities or settings.
+    pub fn new(game: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            game: game.into(),
+            version: version.into(),
+            capabilities: BTreeSet::new(),
+            settings: BTreeMap::new(),
+            reload: ReloadPolicy::default(),
+        }
+    }
+
+    /// Request a capability.
+    pub fn with_capability(mut self, capability: Capability) -> Self {
+        self.capabilities.insert(capability);
+        self
+    }
+
+    /// Add an immutable setting.
+    pub fn with_setting(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.settings.insert(key.into(), value.into());
+        self
+    }
+
+    /// Set the reload policy.
+    pub fn with_reload(mut self, reload: ReloadPolicy) -> Self {
+        self.reload = reload;
+        self
+    }
+
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        let game = self.game.as_bytes();
+        if game.is_empty()
+            || game.len() > 64
+            || !game
+                .iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
+        {
+            return Err("game uses 1 to 64 lowercase letters, digits, '.', '_' or '-'");
+        }
+        if self.version.is_empty()
+            || self.version.len() > 64
+            || !self.version.bytes().all(|c| c.is_ascii_graphic())
+        {
+            return Err("version uses 1 to 64 printable ASCII characters");
+        }
+        if self.settings.len() > 64
+            || self
+                .settings
+                .iter()
+                .any(|(key, value)| key.is_empty() || key.len() > 64 || value.len() > 1024)
+        {
+            return Err("at most 64 settings with keys of 1 to 64 bytes and values up to 1 KiB");
+        }
+        Ok(())
+    }
+}
