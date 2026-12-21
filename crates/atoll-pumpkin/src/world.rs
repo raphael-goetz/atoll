@@ -11,7 +11,8 @@ use crate::{EngineError, WorldKind};
 
 const OVERWORLD: &str = "minecraft:overworld";
 
-// Pumpkin otherwise creates a noise world before any host callback can select a preset.
+// Choose a preset only on a fresh world. For normal terrain Pumpkin must
+// run its own spawn search before it writes the initial metadata.
 pub(crate) fn prepare(
     path: &Path,
     config: &BasicConfiguration,
@@ -29,6 +30,11 @@ pub(crate) fn prepare(
         }
     }
 
+    let expected = match kind {
+        WorldKind::Normal => return Ok(()),
+        WorldKind::Void => "minecraft:the_void",
+        WorldKind::Flat => "minecraft:plains",
+    };
     let mut level = LevelData::default_with_preset(config.seed, "minecraft:flat");
     let overworld = level
         .world_gen_settings
@@ -53,10 +59,6 @@ pub(crate) fn prepare(
         .and_then(|dim| dim.generator.settings.as_ref())
         .and_then(GeneratorSettings::as_flat_settings)
         .ok_or(EngineError::Preset)?;
-    let expected = match kind {
-        WorldKind::Void => "minecraft:the_void",
-        WorldKind::Flat => "minecraft:plains",
-    };
     if settings.biome != expected {
         return Err(EngineError::Preset);
     }
@@ -69,6 +71,20 @@ mod tests {
     use pumpkin_world::world_info::WorldInfoReader;
 
     #[test]
+    fn normal_terrain_cannot_replace_world_data_missing_its_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config = BasicConfiguration::default();
+        let dir = tempfile::tempdir()?;
+        fs::create_dir(dir.path().join("region"))?;
+        assert!(matches!(
+            prepare(dir.path(), &config, WorldKind::Normal),
+            Err(EngineError::InvalidConfig(_))
+        ));
+        assert!(!dir.path().join(LEVEL_DAT_FILE_NAME).exists());
+        Ok(())
+    }
+
+    #[test]
     fn new_world_uses_requested_layers_and_reopens_unchanged()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = BasicConfiguration::default();
@@ -78,7 +94,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir()?;
             prepare(dir.path(), &config, kind)?;
-            prepare(dir.path(), &config, WorldKind::Flat)?;
+            prepare(dir.path(), &config, WorldKind::Normal)?;
             let info = AnvilLevelInfo.read_world_info(dir.path())?;
             let generator = &info.world_gen_settings.dimensions[OVERWORLD].generator;
             assert_eq!(generator.generator_type, "minecraft:flat");

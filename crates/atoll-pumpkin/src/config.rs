@@ -20,6 +20,8 @@ pub enum WorldKind {
     Void,
     /// The vanilla superflat preset.
     Flat,
+    /// The pinned engine's normal noise generator and spawn search.
+    Normal,
 }
 
 /// Fixed worker counts shared by all worlds in one instance. The host supplies

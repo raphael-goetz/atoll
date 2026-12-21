@@ -14,6 +14,8 @@ mod lobby;
 mod packs;
 mod settings;
 mod storage;
+#[cfg(all(test, feature = "full"))]
+mod survival_tests;
 mod tick;
 #[cfg(test)]
 mod tracking_tests;
