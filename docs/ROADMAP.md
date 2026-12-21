@@ -94,7 +94,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ⬜ |
 | 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ✅ |
 | 59 | Multi-node scheduling | Bin-packing with resource accounting, affinity, node failure handling | 58 | ⬜ |
-| 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | ⬜ |
+| 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | 🔄 |
 
 ## Phase 7: Kraken CMS (M7 "Kraken")
 
