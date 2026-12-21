@@ -301,6 +301,9 @@ pub struct Work {
     /// Current instruction and generation fence.
     #[serde(flatten)]
     pub assignment: Assignment,
+    /// Most recent operation on this generation. The runtime acknowledges its sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arena_command: Option<crate::ArenaCommand>,
     /// Exact inputs to verify before launch.
     pub manifest: Manifest,
     /// Deployment boundary for local storage isolation.
@@ -342,6 +345,7 @@ impl Query for Poll {
             for a in s.desired.assignments.values() {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
                     assignments.push(Work {
+                        arena_command: s.desired.arena_command(a),
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         assignment: a.clone(),

@@ -312,6 +312,10 @@ impl Fixture {
     }
 
     async fn with_capacity(host: &Host, capacity: Value) -> Self {
+        Self::with_distro(host, capacity, "lobby").await
+    }
+
+    async fn with_distro(host: &Host, capacity: Value, distro: &str) -> Self {
         let op = host.operator();
         let created = op
             .change(
@@ -340,7 +344,7 @@ impl Fixture {
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
                 "configuration":host.store.blobs().put(b"config").unwrap(),
                 "content_release":release(&host.store, network),
-                "protocol":779,"distro":"lobby","capacity":capacity,
+                "protocol":779,"distro":distro,"capacity":capacity,
                 "resources":{
                     "steady":{"cpu_millis":200,"memory_mib":256},
                     "startup":{"cpu_millis":300,"memory_mib":512}
@@ -352,7 +356,7 @@ impl Fixture {
             1
         );
         let group = op.change("group.create", json!({
-            "network_id":network,"name":"hub","environment":"dev","kind":"lobby",
+            "network_id":network,"name":"hub","environment":"dev","kind":distro,
             "template_id":template["template_id"],"revision":1,"policy":{"fixed":{"replicas":1}}
         })).await;
         Self {

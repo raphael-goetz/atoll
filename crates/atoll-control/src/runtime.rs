@@ -127,6 +127,9 @@ pub struct ArenaReport {
     pub capacity: u16,
     /// Current matches in creation order.
     pub matches: Vec<MatchReport>,
+    /// Outcome of the most recently completed managed operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_command: Option<crate::ArenaAck>,
 }
 
 impl ArenaReport {
@@ -211,10 +214,14 @@ impl RuntimeReport {
         }
         if let Some(arena) = &self.arena {
             let mut ids = BTreeSet::new();
-            if !(1..=MAX_ARENA_MATCHES).contains(&arena.capacity)
+            if arena
+                .last_command
+                .is_some_and(|ack| ack.sequence == 0 || ack.match_id == Some(0))
+                || !(1..=MAX_ARENA_MATCHES).contains(&arena.capacity)
                 || arena.matches.len() > usize::from(arena.capacity)
                 || arena.matches.iter().any(|m| {
-                    !ids.insert(m.id)
+                    m.id == 0
+                        || !ids.insert(m.id)
                         || !runtime_tag(&m.map)
                         || !matches!(m.state.as_str(), "ready" | "running" | "resetting")
                 })
@@ -339,6 +346,7 @@ mod tests {
             },
             RuntimeReport {
                 arena: Some(ArenaReport {
+                    last_command: None,
                     capacity: 1,
                     matches: vec![duel(1), duel(2)],
                 }),
@@ -346,6 +354,7 @@ mod tests {
             },
             RuntimeReport {
                 arena: Some(ArenaReport {
+                    last_command: None,
                     capacity: 2,
                     matches: vec![duel(1), duel(1)],
                 }),
@@ -353,6 +362,7 @@ mod tests {
             },
             RuntimeReport {
                 arena: Some(ArenaReport {
+                    last_command: None,
                     capacity: 2,
                     matches: vec![MatchReport {
                         state: "Lost".into(),
@@ -365,6 +375,7 @@ mod tests {
             assert!(invalid.validate(&expected).is_err());
         }
         let arena = ArenaReport {
+            last_command: None,
             capacity: 4,
             matches: vec![duel(1), duel(3)],
         };

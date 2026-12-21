@@ -182,7 +182,7 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
-    last_ready: HashMap<(InstanceId, u64), u32>,
+    last_ready: HashMap<(InstanceId, u64), (u32, Option<u64>)>,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
     /// Answers to relayed reads, sent with the next exchange.
@@ -477,7 +477,15 @@ impl Agent {
             .filter_map(|s| {
                 Some((
                     (s.instance_id, s.generation),
-                    s.runtime.as_ref()?.metrics.players,
+                    (
+                        s.runtime.as_ref()?.metrics.players,
+                        s.runtime
+                            .as_ref()?
+                            .arena
+                            .as_ref()
+                            .and_then(|r| r.last_command)
+                            .map(|ack| ack.sequence),
+                    ),
                 ))
             })
             .collect();
@@ -504,6 +512,11 @@ impl Agent {
         for w in &snapshot.assignments {
             let a = &w.assignment;
             if a.node_id != node.id
+                || w.arena_command.is_some_and(|command| {
+                    command.instance_id != a.id
+                        || command.generation != a.generation
+                        || command.sequence == 0
+                })
                 || a.generation == 0
                 || a.port == 0
                 || w.environment != self.config.environment
@@ -628,6 +641,21 @@ impl Agent {
             }
             let runtime = status.runtime.as_ref().map(|r| r.phase);
             let ready = status.ready && runtime.is_some_and(RuntimePhase::accepting);
+            let ack = status
+                .runtime
+                .as_ref()
+                .and_then(|r| r.arena.as_ref())
+                .and_then(|arena| arena.last_command)
+                .map(|ack| ack.sequence);
+            if ready
+                && let Some(command) = work.arena_command
+                && ack.unwrap_or_default() < command.sequence
+            {
+                let path = self.processes.directory(work).join(runtime::ARENA_FILE);
+                if runtime::arena_command(&path) != Some(command) {
+                    local::publish(&path, &command)?;
+                }
+            }
             return match (work.phase, runtime) {
                 (Phase::Preparing, _) if status.pid.is_some() => {
                     self.report(work, Phase::Starting, "process_started", false, None)
@@ -653,7 +681,8 @@ impl Agent {
                         .as_ref()
                         .filter(|_| ready)
                         .map(|r| r.metrics.players);
-                    Ok(players != self.last_ready.get(&(a.id, a.generation)).copied())
+                    Ok(players.map(|n| (n, ack))
+                        != self.last_ready.get(&(a.id, a.generation)).copied())
                 }
             };
         }

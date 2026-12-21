@@ -6,6 +6,7 @@
 
 mod access;
 pub mod admission;
+mod arena;
 mod commands;
 pub mod handoff;
 mod health;
@@ -21,6 +22,7 @@ mod runtime;
 pub mod scaling;
 
 pub use access::*;
+pub use arena::*;
 pub use commands::*;
 pub use health::*;
 pub use limits::*;

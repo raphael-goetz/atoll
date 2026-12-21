@@ -30,6 +30,10 @@ pub(super) fn idle_runtime(runtime: &RuntimeReport) -> bool {
         && runtime.participants == Some(0)
         && runtime.metrics.tick_count >= 2
         && runtime
+            .arena
+            .as_ref()
+            .is_none_or(|arena| arena.matches.is_empty())
+        && runtime
             .game_phase
             .as_deref()
             .is_none_or(|phase| matches!(phase, "waiting" | "idle" | "empty"))

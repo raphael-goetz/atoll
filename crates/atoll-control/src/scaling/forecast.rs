@@ -255,7 +255,22 @@ fn assess(
             let mut load = loads.remove(&a.id).unwrap_or_default();
             if let Some(runtime) = instance.serving_runtime(now) {
                 f.healthy += 1;
+                let pending = s.desired.arena_command(a).filter(|cmd| {
+                    runtime
+                        .arena
+                        .as_ref()
+                        .and_then(|arena| arena.last_command)
+                        .is_none_or(|ack| ack.sequence < cmd.sequence)
+                });
+                load.active |= pending.is_some();
                 let observed = match f.unit.as_str() {
+                    "matches" | "exclusive_rounds" => runtime.arena.as_ref().map(|arena| {
+                        let starting = pending.is_some_and(|cmd| {
+                            matches!(cmd.action, crate::ArenaAction::Create { .. })
+                        });
+                        (arena.matches.len() as u32 + u32::from(starting))
+                            .min(u32::from(arena.capacity))
+                    }),
                     "players" => runtime.connections,
                     "participants" => runtime.participants,
                     "spectators" => runtime
@@ -323,7 +338,14 @@ pub(crate) fn evaluate(
         quarantine,
         unfinished_save,
     } = assess(tx, s, id, now)?;
-    let guarded = mode != super::Mode::FixedScale;
+    // Explicit fixed scaling may withdraw a live lobby. Even an empty arena
+    // can own a round, so use the same retirement guard as automatic scaling.
+    let group = s.desired.group(id)?;
+    let guarded = mode != super::Mode::FixedScale
+        || s.desired
+            .manifest(group.template_id, group.revision)?
+            .distro
+            == "arena";
     let mut plan = simulate(
         &s.desired,
         &s.observed,

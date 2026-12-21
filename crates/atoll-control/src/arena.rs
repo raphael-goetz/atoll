@@ -1,0 +1,229 @@
+//! One outstanding command per generation. Polling repeats a command until
+//! its acknowledgement arrives. No operator input is interpreted as a path.
+
+use atoll_store::{ReadTransaction, Store};
+use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{
+    Assignment, Boundary, Change, Desired, GroupKind, Intent, ListInstances, Prepared, conflict,
+    missing, repository::Snapshot,
+};
+
+/// An arena operation on one assigned process. Creation uses the empty template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ArenaAction {
+    /// Allocate an empty, disposable match at the assigned template revision.
+    Create {
+        /// Instance template revision.
+        revision: u64,
+    },
+    /// Discard this round and reopen the same template.
+    Reset {
+        /// Instance-local match number.
+        match_id: u32,
+    },
+    /// Retire the match and release the slot.
+    Close {
+        /// Instance-local match number.
+        match_id: u32,
+    },
+}
+
+/// A bounded instruction delivered only to the assigned process lifetime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArenaCommand {
+    /// Target process.
+    pub instance_id: InstanceId,
+    /// Expected process lifetime.
+    pub generation: u64,
+    /// One-based and increasing within this lifetime.
+    pub sequence: u64,
+    /// Validated operation.
+    pub action: ArenaAction,
+}
+
+/// Last completed command. Errors are deliberately coarse so paths stay private.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArenaAck {
+    /// Sequence of the accepted operation.
+    pub sequence: u64,
+    /// Created, reset or closed match number. Absent if the operation failed.
+    pub match_id: Option<u32>,
+}
+
+/// Open an empty match using the assigned arena's template revision.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateMatch {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Parent group.
+    pub group_id: GroupId,
+    /// Assigned arena.
+    pub instance_id: InstanceId,
+    /// Current process generation.
+    pub generation: u64,
+}
+
+/// Reset or close one match of a particular generation.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateMatch<const CLOSE: bool> {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Parent group.
+    pub group_id: GroupId,
+    /// Assigned arena.
+    pub instance_id: InstanceId,
+    /// Current process generation.
+    pub generation: u64,
+    /// Current match number from instance.list.
+    pub match_id: u32,
+}
+
+impl Desired {
+    pub(crate) fn arena_command(&self, assignment: &Assignment) -> Option<ArenaCommand> {
+        self.arena_commands
+            .get(&assignment.id)
+            .copied()
+            .filter(|command| {
+                assignment.intent == Intent::Run && command.generation == assignment.generation
+            })
+    }
+}
+
+impl CreateMatch {
+    fn prepare(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+        now: Timestamp,
+        update: Option<(u32, bool)>,
+    ) -> Result<Prepared<ArenaCommand>, ApiError> {
+        scope.group(self.network_id, self.group_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let instance = ListInstances {
+            network_id: self.network_id,
+            group_id: Some(self.group_id),
+        }
+        .project_snapshot(tx, &s, now, false, std::convert::identity)?
+        .into_iter()
+        .find(|i| i.assignment.id == self.instance_id)
+        .ok_or_else(|| missing("Unknown arena instance"))?;
+        let a = &instance.assignment;
+        if a.generation != self.generation {
+            return Err(conflict("The instance restarted. Reload the match list"));
+        }
+        let manifest = s.desired.manifest(a.template_id, a.revision)?;
+        if manifest.check_profile()? != GroupKind::Arena || manifest.map.is_some() {
+            return Err(conflict("Choose an arena template without a map pin"));
+        }
+        let runtime = instance
+            .serving_runtime(now)
+            .ok_or_else(|| conflict("A current accepting runtime report is required"))?;
+        let arena = runtime
+            .arena
+            .as_ref()
+            .filter(|_| runtime.capabilities.contains(ARENA_CAPABILITY))
+            .ok_or_else(|| conflict("This runtime does not manage matches"))?;
+        let previous = s.desired.arena_command(a).map_or(0, |cmd| cmd.sequence);
+        if arena.last_command.map_or(0, |ack| ack.sequence) != previous {
+            return Err(conflict(
+                "Wait for the previous command to appear in instance.list",
+            ));
+        }
+        let action = if let Some((match_id, close)) = update {
+            let current = arena
+                .matches
+                .iter()
+                .find(|m| m.id == match_id)
+                .ok_or_else(|| missing("Unknown arena match"))?;
+            if current.state == "resetting" {
+                return Err(conflict("Wait for the current reset to finish"));
+            }
+            if close {
+                ArenaAction::Close { match_id }
+            } else {
+                ArenaAction::Reset { match_id }
+            }
+        } else {
+            if arena.free_slots() == 0 || arena.matches.len() >= manifest.capacity.matches as usize
+            {
+                return Err(conflict("The arena has no declared match slots available"));
+            }
+            ArenaAction::Create {
+                revision: a.revision,
+            }
+        };
+        let command = ArenaCommand {
+            instance_id: a.id,
+            generation: a.generation,
+            sequence: previous
+                .checked_add(1)
+                .ok_or_else(|| conflict("Command sequence exhausted"))?,
+            action,
+        };
+        let mut impact = Impact {
+            resources: vec![a.id.to_string()],
+            changes: json!({"arena":command}),
+            recovery: vec!["Follow runtime.arena.last_command in instance.list. A discarded round cannot be recovered.".into()],
+            ..Impact::default()
+        };
+        let group = s.desired.group(self.group_id)?;
+        if s.desired
+            .environments
+            .get(&group.environment)
+            .is_some_and(|env| env.production)
+        {
+            impact.approvals.push("ops.production".into());
+        }
+        s.desired.arena_commands.insert(a.id, command);
+        s.dirty = true;
+        let mut prepared = s.prepare(command, impact);
+        prepared.arena_activity = Some(a.id);
+        Ok(prepared)
+    }
+}
+
+/// Capability negotiated by the managed runtime link for typed arena commands.
+pub const ARENA_CAPABILITY: &str = "arena_commands";
+
+impl Change for CreateMatch {
+    type Output = ArenaCommand;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Self::Output>, ApiError> {
+        self.prepare(tx, scope, now, None)
+    }
+}
+
+impl<const CLOSE: bool> Change for UpdateMatch<CLOSE> {
+    type Output = ArenaCommand;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Self::Output>, ApiError> {
+        CreateMatch {
+            network_id: self.network_id,
+            group_id: self.group_id,
+            instance_id: self.instance_id,
+            generation: self.generation,
+        }
+        .prepare(tx, scope, now, Some((self.match_id, CLOSE)))
+    }
+}

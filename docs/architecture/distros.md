@@ -271,11 +271,33 @@ Each runtime report of an arena instance lists its slot capacity and every
 match with its number, template, state, reset count and player count. Control
 keeps the latest report, so `instance.list` shows the matches over REST, CLI
 and MCP. The free slot count is the capacity minus the listed matches.
-Creating, resetting and closing a match currently require the embedded
-engine API. Managed operations still need a generation check, command
-delivery to a running arena and acknowledgement in its report. Matchmaking
-also needs to bind reservations to match placements. The future game host
-can attach one game component per match, keyed by the match number.
+For a managed arena without a published map, set `capacity.matches` on
+the template and `server.arena.matches` in the server configuration. The
+lower limit applies. Omitting the template limit offers zero managed slots.
+
+Use the same operations through REST, CLI or MCP with `network.scale`.
+Supply the `network_id`, `group_id`, `instance_id` and current `generation`
+from `instance.list`. The generation prevents an operation meant for a
+retired process from reaching its replacement.
+
+| Operation | Additional input | Effect |
+| --- | --- | --- |
+| `arena.match.create` | None | Open an empty match on the assigned template revision. |
+| `arena.match.reset` | `match_id` | Disconnect the round, discard changes and reopen the same template. |
+| `arena.match.close` | `match_id` | Disconnect the round and release its slot. |
+
+Apply returns a sequence number. Wait for the same sequence in
+`runtime.arena.last_command` on `instance.list` before submitting another
+operation. The receipt contains the affected match ID on success or null
+on failure. The assigned node repeats the current instruction over the
+authenticated runtime link until the server acknowledges it. Replaying a
+sequence cannot repeat an operation. Draining disables delivery. A pending
+command or any open match protects an arena from scale-down even if no
+players are present. Closing the last match starts a new idle window.
+
+Matchmaking still needs to bind reservations to match placements. The
+future game host can attach one game component per match, keyed by the
+match number.
 
 Managed published maps need a separate restore step. The [node renderer](../../crates/atoll-node/src/artifacts.rs)
 currently rejects a raw map pin. A trusted host must resolve the assignment's

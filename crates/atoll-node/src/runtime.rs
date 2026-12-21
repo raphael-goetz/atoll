@@ -4,7 +4,8 @@
 //! The monitor answers each report with one instruction byte. A runtime that
 //! announces [CONSOLE_CAPABILITY] in its reports may also receive operator
 //! console lines, each as a `CONSOLE` byte, a big-endian `u16` length and the
-//! UTF-8 line, before that instruction byte.
+//! UTF-8 line, before that instruction byte. Accepting arena runtimes may
+//! receive one bounded ARENA frame containing a generation-fenced operation.
 
 use std::{
     collections::VecDeque,
@@ -14,7 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_control::{RuntimePhase, RuntimeReport, RuntimeRequirements};
+use atoll_control::{
+    ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
+};
 use atoll_types::{
     InstanceId,
     instances::{MAX_COMMAND, console_command},
@@ -33,6 +36,19 @@ const MAX_FRAME: usize = 8192;
 const RUN: u8 = 1;
 const DRAIN: u8 = 2;
 const CONSOLE: u8 = 3;
+const ARENA: u8 = 4;
+pub(crate) const ARENA_FILE: &str = "arena.json";
+const MAX_ARENA_COMMAND: usize = 512;
+
+pub(crate) fn arena_command(path: &std::path::Path) -> Option<ArenaCommand> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_ARENA_COMMAND as u64 {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    serde_json::from_reader(file.take(MAX_ARENA_COMMAND as u64)).ok()
+}
+
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// Most console lines before one instruction byte.
 pub(crate) const CONSOLE_BATCH: usize = 8;
@@ -81,6 +97,7 @@ pub struct RuntimeLink {
     requirements: RuntimeRequirements,
     draining: bool,
     console: VecDeque<String>,
+    arena: Option<ArenaCommand>,
 }
 
 impl RuntimeLink {
@@ -116,6 +133,7 @@ impl RuntimeLink {
             requirements: bootstrap.requirements,
             draining: false,
             console: VecDeque::new(),
+            arena: None,
         };
         link.exchange(&registration).await?;
         Ok(Some(link))
@@ -149,6 +167,11 @@ impl RuntimeLink {
         self.console.drain(..).collect()
     }
 
+    /// Take one pending instruction from the last successful report exchange.
+    pub fn take_arena_command(&mut self) -> Option<ArenaCommand> {
+        self.arena.take()
+    }
+
     async fn exchange(&mut self, value: &impl Serialize) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(value).map_err(|_| refused())?;
         if bytes.len() >= MAX_FRAME {
@@ -158,9 +181,10 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let (command, lines) = timeout(TIMEOUT, async {
+        let (command, lines, arena) = timeout(TIMEOUT, async {
             stream.write_all(&bytes).await?;
             let mut lines = Vec::new();
+            let mut arena = None;
             loop {
                 match stream.read_u8().await? {
                     CONSOLE if lines.len() < CONSOLE_BATCH => {
@@ -176,7 +200,22 @@ impl RuntimeLink {
                         }
                         lines.push(line);
                     }
-                    command => return Ok((command, lines)),
+                    ARENA if arena.is_none() => {
+                        let len = usize::from(stream.read_u16().await?);
+                        if len == 0 || len > MAX_ARENA_COMMAND {
+                            return Err(refused());
+                        }
+                        let mut bytes = vec![0; len];
+                        stream.read_exact(&mut bytes).await?;
+                        let cmd: ArenaCommand =
+                            serde_json::from_slice(&bytes).map_err(|_| refused())?;
+                        if (cmd.instance_id, cmd.generation) != self.assignment || cmd.sequence == 0
+                        {
+                            return Err(refused());
+                        }
+                        arena = Some(cmd);
+                    }
+                    command => return Ok((command, lines, arena)),
                 }
             }
         })
@@ -192,6 +231,7 @@ impl RuntimeLink {
             }
             self.console.push_back(line);
         }
+        self.arena = arena.filter(|_| !self.draining);
         self.stream = Some(stream);
         Ok(())
     }
@@ -218,6 +258,7 @@ impl Pending {
 /// kill deadline live even if a peer never sends the rest of a frame.
 pub(crate) struct MonitorLink {
     pending: Option<Pending>,
+    pub(crate) arena_file: Option<std::path::PathBuf>,
     peer: Option<TcpStream>,
     buffer: [u8; MAX_FRAME],
     used: usize,
@@ -234,6 +275,7 @@ impl MonitorLink {
             .map_err(|_| io::Error::other("cannot issue runtime credential"))?;
         let now = Instant::now();
         Ok(Self {
+            arena_file: None,
             pending: Some(Pending {
                 listener,
                 key,
@@ -346,6 +388,27 @@ impl MonitorLink {
             report
         };
         let mut reply = Vec::new();
+        if !draining
+            && report.phase.accepting()
+            && report.capabilities.contains(ARENA_CAPABILITY)
+            && let Some(arena) = &report.arena
+            && let Some(path) = &self.arena_file
+            && let Some(command) = arena_command(path)
+            && command.instance_id == launch.instance
+            && command.generation == launch.generation
+            && arena
+                .last_command
+                .map_or(0, |ack| ack.sequence)
+                .checked_add(1)
+                == Some(command.sequence)
+        {
+            let frame = serde_json::to_vec(&command).map_err(|_| refused())?;
+            if frame.len() <= MAX_ARENA_COMMAND {
+                reply.push(ARENA);
+                reply.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+                reply.extend(frame);
+            }
+        }
         let mut offered = 0;
         if !draining && report.capabilities.contains(CONSOLE_CAPABILITY) {
             for line in console
@@ -563,8 +626,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn console_lines_reach_only_runtimes_that_announce_them() -> io::Result<()> {
+    fn linked_pair() -> io::Result<(Launch, MonitorLink, RuntimeLink, RuntimeReport)> {
         let mut launch = launch()?;
         launch.startup_ms = 10_000;
         let mut link = MonitorLink::bind(&launch)?;
@@ -579,18 +641,79 @@ mod tests {
         let mut ack = [0];
         peer.read_exact(&mut ack)?;
         peer.set_nonblocking(true)?;
-        let mut runtime = RuntimeLink {
+        let runtime = RuntimeLink {
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
             requirements: launch.requirements.clone().ok_or_else(refused)?,
             draining: false,
             console: VecDeque::new(),
+            arena: None,
         };
         let mut report = RuntimeReport {
             phase: RuntimePhase::Ready,
             ..Default::default()
         };
         report.metrics.tick_count = 2;
+        Ok((launch, link, runtime, report))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn arena_frames_are_fenced_by_generation_and_receipt() -> io::Result<()> {
+        use atoll_control::{ArenaAck, ArenaAction, ArenaReport};
+
+        let (launch, mut link, mut runtime, mut report) = linked_pair()?;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(ARENA_FILE);
+        link.arena_file = Some(path.clone());
+        report.arena = Some(ArenaReport {
+            capacity: 1,
+            ..Default::default()
+        });
+        let cmd = ArenaCommand {
+            instance_id: launch.instance,
+            generation: launch.generation,
+            sequence: 1,
+            action: ArenaAction::Create { revision: 1 },
+        };
+        let mut lines = Vec::new();
+        crate::local::publish(&path, &cmd)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(runtime.take_arena_command(), None);
+        report.capabilities.insert(ARENA_CAPABILITY.into());
+        for command in [
+            ArenaCommand {
+                generation: cmd.generation + 1,
+                ..cmd
+            },
+            ArenaCommand {
+                instance_id: InstanceId::generate(),
+                ..cmd
+            },
+            ArenaCommand { sequence: 2, ..cmd },
+            cmd,
+        ] {
+            crate::local::publish(&path, &command)?;
+            exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+            assert_eq!(
+                runtime.take_arena_command(),
+                (command == cmd).then_some(cmd)
+            );
+        }
+        report.arena.as_mut().unwrap().last_command = Some(ArenaAck {
+            sequence: 1,
+            match_id: Some(1),
+        });
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(runtime.take_arena_command(), None);
+        crate::local::publish(&path, &ArenaCommand { sequence: 2, ..cmd })?;
+        exchange(&mut runtime, &mut link, &launch, &report, true, &mut lines).await?;
+        assert!(runtime.draining() && runtime.take_arena_command().is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn console_lines_reach_only_runtimes_that_announce_them() -> io::Result<()> {
+        let (launch, mut link, mut runtime, mut report) = linked_pair()?;
         // Without the capability nothing is offered.
         let mut outbox = vec!["say hi".to_owned(), "list".to_owned()];
         exchange(

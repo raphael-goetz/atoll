@@ -36,7 +36,7 @@ pub(super) struct Processes {
     cursor: u64,
 }
 
-fn publish(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(super) fn publish(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;

@@ -495,6 +495,7 @@ impl Watch<'_> {
         let mut stopping = None;
         let mut requested = false;
         let mut last_line = None;
+        link.arena_file = Some(self.directory.join(crate::runtime::ARENA_FILE));
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
@@ -535,7 +536,9 @@ impl Watch<'_> {
                         last_line = Some(last);
                     }
                     changed |= self.state.runtime.as_ref().is_none_or(|old| {
-                        old.phase != report.phase || old.metrics.players != report.metrics.players
+                        old.phase != report.phase
+                            || old.metrics.players != report.metrics.players
+                            || old.arena != report.arena
                     });
                     if report.phase == RuntimePhase::Draining {
                         // A direct host signal can also initiate drain. Allow

@@ -458,6 +458,108 @@ async fn acceptance() -> Result<()> {
             .join(format!("players/data/{uuid}.dat"))
             .is_file()
     );
+    #[cfg(feature = "arena")]
+    managed_arena(&mut host, data, &store, network, runtime, budget).await?;
     service.abort();
+    Ok(())
+}
+
+#[cfg(feature = "arena")]
+async fn managed_arena(
+    host: &mut Host,
+    data: &Path,
+    store: &Store,
+    network: NetworkId,
+    runtime: atoll_store::BlobId,
+    budget: Value,
+) -> Result<()> {
+    // Reuse the same enrolled node and port, but launch a fresh arena process.
+    let config = store.blobs().put(
+        br#"
+        [server]
+        distro = "arena"
+        online_mode = false
+        april_fools = false
+        [server.arena]
+        matches = 1
+        pinned_radius = 1
+    "#,
+    )?;
+    let template = apply(
+        &host.owner,
+        "template.create",
+        json!({
+            "network_id":network,"name":"duels"
+        }),
+    )
+    .await?;
+    apply(&host.owner, "template.publish", json!({
+        "network_id":network, "template_id":template["id"],
+        "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":PROTOCOL_VERSION,
+            "distro":"arena", "capacity":{"players":8,"matches":1},
+            "resources":{"steady":budget, "startup":budget}}
+    })).await?;
+    let group = apply(
+        &host.owner,
+        "group.create",
+        json!({
+            "network_id":network, "name":"duels", "environment":"dev", "kind":"arena",
+            "template_id":template["id"], "revision":1, "policy":{"fixed":{"replicas":1}}
+        }),
+    )
+    .await?;
+    host.group = json!({"network_id":network,"group_id":group["id"]});
+    let assignment = host.instance().await?.assignment;
+    let _arena = Attempt(
+        data.join("dev/instances")
+            .join(assignment.id.to_string())
+            .join(assignment.generation.to_string()),
+    );
+    let ready = host.until(Phase::Ready).await?;
+    let initial = host.health(&ready, RuntimePhase::Ready).await?;
+    ensure!(initial.arena.is_some_and(|a| a.free_slots() == 1));
+    let mut input = host.group.clone();
+    input["instance_id"] = json!(assignment.id);
+    input["generation"] = json!(assignment.generation);
+    let mut stale = input.clone();
+    stale["generation"] = json!(assignment.generation + 1);
+    ensure!(host.owner.plan("arena.match.create", &stale).await.is_err());
+    for (sequence, name) in [
+        (1, "arena.match.create"),
+        (2, "arena.match.reset"),
+        (3, "arena.match.close"),
+    ] {
+        let receipt = apply(&host.owner, name, input.clone()).await?;
+        ensure!(receipt["sequence"] == sequence);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let arena = loop {
+            host.agent.tick().await?;
+            let instance = host.instance().await?;
+            if let Some(arena) = instance.runtime.and_then(|r| r.arena)
+                && let Some(ack) = arena.last_command
+                && ack.sequence == sequence
+            {
+                ensure!(ack.match_id == Some(1), "command {name} failed");
+                break arena;
+            }
+            ensure!(Instant::now() < deadline, "timed out waiting for {name}");
+            sleep(Duration::from_millis(80)).await;
+        };
+        if sequence < 3 {
+            ensure!(arena.matches.len() == 1 && arena.free_slots() == 0);
+            let m = &arena.matches[0];
+            ensure!(
+                m.id == 1 && m.map == "empty" && m.state == "ready" && m.resets == sequence - 1
+            );
+            if sequence == 1 {
+                ensure!(host.owner.plan("arena.match.create", &input).await.is_err());
+                input["match_id"] = json!(m.id);
+            }
+        } else {
+            ensure!(arena.matches.is_empty() && arena.free_slots() == 1);
+        }
+    }
+    host.shutdown(&assignment, "instance.drain").await?;
+    host.until(Phase::Stopped).await?;
     Ok(())
 }

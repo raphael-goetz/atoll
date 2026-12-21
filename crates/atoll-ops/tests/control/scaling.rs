@@ -355,3 +355,102 @@ async fn writable_drains_wait_for_a_checkpoint_and_failed_saves_block_replacemen
     assert_eq!(run_once(&host.store, Timestamp::now()).unwrap().len(), 1);
     assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
 }
+
+#[tokio::test]
+async fn empty_and_pending_matches_keep_their_arena_until_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players":20,"matches":1}), "arena").await;
+    f.ready_replica(&host).await;
+    let op = host.operator();
+    let mut scaling = policy(&f, 0);
+    scaling["counter"]["unit"] = json!("matches");
+    let snapshot = f.node.poll(&host).await;
+    let a = &snapshot["assignments"][0];
+    let mut input = f.group.clone();
+    input["instance_id"] = a["id"].clone();
+    input["generation"] = a["generation"].clone();
+    let create = "arena.match.create";
+    let close = "arena.match.close";
+    for operation in [create, close, "arena.match.reset"] {
+        assert!(host.registry.mcp_allowed(operation));
+    }
+    let reader = host.client(Principal::new("reader", ["network.read"]));
+    reader.denied(create, input.clone()).await;
+    let mut outside = Principal::new("operator", ["network.scale"]);
+    outside.scope = format!("network:{}", NetworkId::generate());
+    host.client(outside).denied(create, input.clone()).await;
+    let report = |snapshot: &Value, matches: Value, ack: Option<u64>| {
+        let mut heartbeat = f.node.ready_heartbeat(snapshot);
+        let runtime = &mut heartbeat["instances"][0]["runtime"];
+        runtime["capabilities"] = json!(["java", "velocity", atoll_control::ARENA_CAPABILITY]);
+        runtime["arena"] = json!({
+            "capacity":2, "matches":matches,
+            "last_command":ack.map(|sequence| json!({"sequence":sequence, "match_id":7}))
+        });
+        heartbeat
+    };
+    let node = f.node.client(&host);
+    node.change(control::NODE_HEARTBEAT, report(&snapshot, json!([]), None))
+        .await;
+    let command = op.change(create, input.clone()).await;
+    let pending = f.node.poll(&host).await;
+    assert_eq!(pending["assignments"][0]["arena_command"], command);
+    assert_eq!(command["sequence"], 1);
+    // Even an explicit count reduction cannot evict this pending round.
+    op.change("group.scale", f.scale(0)).await;
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    op.change("group.scaling.set", scaling).await;
+    // One in-flight operation and an old, empty runtime report.
+    assert_eq!(
+        op.preview(create, input.clone()).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let now = Timestamp::now();
+    for state in [None, Some(1)] {
+        if let Some(seq) = state {
+            node.change(
+                control::NODE_HEARTBEAT,
+                report(
+                    &pending,
+                    json!([{
+                        "id":7,"map":"empty","revision":1,"state":"ready","resets":0,"players":0
+                    }]),
+                    Some(seq),
+                ),
+            )
+            .await;
+        }
+        let status = plan(&host, &f).await;
+        assert_eq!(status["forecast"]["busy"], 1);
+        assert_eq!(status["forecast"]["occupied"], 1);
+        tick(&host, later(now, 15));
+        assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    }
+    // Runtime has an extra slot but published capacity is already full.
+    assert_eq!(
+        op.preview(create, input.clone()).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    input["match_id"] = json!(8);
+    assert_eq!(
+        op.preview(close, input.clone()).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    input["match_id"] = json!(7);
+    let command = op.change(close, input.clone()).await;
+    assert_eq!(command["sequence"], 2);
+    let closing = f.node.poll(&host).await;
+    node.change(
+        control::NODE_HEARTBEAT,
+        report(&closing, json!([]), Some(2)),
+    )
+    .await;
+    let now = Timestamp::now();
+    tick(&host, later(now, 5));
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    tick(&host, later(now, 11));
+    let drained = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(drained["intent"], "drain");
+    assert!(drained.get("arena_command").is_none());
+}

@@ -269,6 +269,9 @@ pub struct Desired {
     pub groups: BTreeMap<GroupId, Group>,
     /// Current and last known placements, including generation fences.
     pub assignments: BTreeMap<InstanceId, Assignment>,
+    /// Latest instruction for each managed arena. An old generation is never replayed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) arena_commands: BTreeMap<InstanceId, crate::ArenaCommand>,
 }
 
 impl Desired {
@@ -281,6 +284,7 @@ impl Desired {
             templates: BTreeMap::new(),
             groups: BTreeMap::new(),
             assignments: BTreeMap::new(),
+            arena_commands: BTreeMap::new(),
         }
     }
 

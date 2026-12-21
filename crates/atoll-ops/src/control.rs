@@ -211,6 +211,9 @@ contracts! {
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
+        domain::CreateMatch => "arena.match.create", "network.scale", Write, "Open an empty match in a managed arena";
+        domain::UpdateMatch<false> => "arena.match.reset", "network.scale", Destructive, "Disconnect the round and reset a match to its template";
+        domain::UpdateMatch<true> => "arena.match.close", "network.scale", Destructive, "Disconnect the round and free its arena slot";
         domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
         domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
         atoll_types::instances::ConsoleCommand => crate::instances::CONSOLE, crate::instances::CONSOLE_GRANT, Write, "Queue one console command for a running generation, at most five per instance in ten seconds";

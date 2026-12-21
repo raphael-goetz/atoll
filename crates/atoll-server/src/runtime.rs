@@ -5,13 +5,13 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
-    ArenaReport, MatchReport, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
-    handoff,
+    ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
+    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
 };
 use atoll_node::RuntimeLink;
 use atoll_pumpkin::{
-    Distro, Engine, EngineConfig, ManagedArrival, MissingChunkPolicy, RunningEngine, SaveOutcome,
-    StorageMode,
+    ArenaError, Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate,
+    MissingChunkPolicy, RunningEngine, SaveOutcome, StorageMode,
 };
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
@@ -140,6 +140,9 @@ async fn serve(
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required)?;
     crate::console::announce(&mut report.capabilities);
+    if server.arena.is_some() {
+        report.capabilities.insert(ARENA_CAPABILITY.into());
+    }
     if content.is_some() {
         check_content_location(&server)?;
     }
@@ -253,10 +256,55 @@ async fn supervise(
                 bail!("engine stopped without a drain request");
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
-            _ = interval.tick() => sample(engine, link, report).await?,
+            _ = interval.tick() => {
+                sample(engine, link, report).await?;
+                if let Some(command) = link.take_arena_command()
+                    && let Some(arena) = &report.arena
+                    && report.phase.accepting()
+                    && arena.last_command.map_or(0, |ack| ack.sequence).checked_add(1) == Some(command.sequence)
+                {
+                    let operation = apply_match(engine, command);
+                    tokio::pin!(operation);
+                    // Opening a world may take longer than the monitor lease.
+                    // Keep the link alive without starting another operation.
+                    let result = loop {
+                        tokio::select! {
+                            result = &mut operation => break result,
+                            _ = interval.tick() => sample(engine, link, report).await?,
+                        }
+                    };
+                    if let Some(arena) = &mut report.arena {
+                        arena.last_command = Some(ArenaAck {
+                            sequence: command.sequence,
+                            match_id: result.ok().map(|id| id.0),
+                        });
+                    }
+                }
+            }
         }
     }
     Ok(())
+}
+
+async fn apply_match(engine: &RunningEngine, command: ArenaCommand) -> Result<MatchId, ArenaError> {
+    match command.action {
+        ArenaAction::Create { revision } => Ok(engine
+            .create_match(MatchTemplate {
+                map: "empty".into(),
+                revision,
+                snapshot: None,
+            })
+            .await?
+            .id),
+        ArenaAction::Reset { match_id } => {
+            let (info, _) = engine.reset_match(MatchId(match_id)).await?;
+            Ok(info.id)
+        }
+        ArenaAction::Close { match_id } => {
+            engine.close_match(MatchId(match_id)).await?;
+            Ok(MatchId(match_id))
+        }
+    }
 }
 
 async fn sample(
@@ -265,7 +313,11 @@ async fn sample(
     report: &mut RuntimeReport,
 ) -> Result<()> {
     report.metrics = engine.sample_runtime_metrics().await?;
-    report.arena = arena_report(engine);
+    let completed = report.arena.as_ref().and_then(|a| a.last_command);
+    report.arena = arena_report(engine).map(|mut arena| {
+        arena.last_command = completed;
+        arena
+    });
     report.connections = Some(report.metrics.players);
     report.participants = Some(report.metrics.participants);
     report.phase = match report.phase {
@@ -287,6 +339,7 @@ fn arena_report(engine: &RunningEngine) -> Option<ArenaReport> {
     let slots = engine.match_slots()?;
     let matches = engine.matches().ok()?;
     Some(ArenaReport {
+        last_command: None,
         capacity: slots.capacity,
         matches: matches
             .into_iter()

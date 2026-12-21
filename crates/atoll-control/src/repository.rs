@@ -107,6 +107,7 @@ pub struct Prepared<T> {
     /// Private revision preconditions for the registry digest.
     pub observed: Value,
     pub(crate) sample: Option<Box<crate::HealthSample>>,
+    pub(crate) arena_activity: Option<InstanceId>,
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
     pub(crate) limits: Option<Box<crate::limits::PendingLimits>>,
     pub(crate) scaling: Option<crate::scaling::PendingEvents>,
@@ -150,6 +151,9 @@ impl<T: Clone> Prepared<T> {
                 history.extend_from_slice(entries);
                 tx.put(HISTORY, &key, &history, None)?;
             }
+        }
+        if let Some(instance) = self.arena_activity {
+            crate::scaling::reset_idle(tx, network.id, instance)?;
         }
         if let Some(sample) = &self.sample {
             sample.commit(tx)?;
@@ -258,6 +262,7 @@ impl Snapshot {
                 "networks": self.index_version,
             }),
             sample: None,
+            arena_activity: None,
             routing: None,
             limits: None,
             scaling: None,
