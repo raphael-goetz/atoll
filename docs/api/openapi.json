@@ -2382,6 +2382,17 @@
                 ],
                 "description": "Stable error category for an unsuccessful attempt."
               },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.export.Output/$defs/AuditRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Redacted arguments of a call through an agent surface."
+              },
               "risk": {
                 "anyOf": [
                   {
@@ -2400,6 +2411,33 @@
               "digest",
               "approved_by",
               "reason"
+            ],
+            "type": "object"
+          },
+          "AuditRequest": {
+            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\nopaque Atoll references remain. Free text, credentials, player references\nand keys of free-form maps are replaced before the record is staged.",
+            "properties": {
+              "mode": {
+                "$ref": "#/components/schemas/audit.export.Output/$defs/Mode",
+                "description": "Requested execution phase."
+              },
+              "params": {
+                "description": "Redacted operation arguments. Never contains plan approval tokens."
+              },
+              "surface": {
+                "description": "Trusted management surface that carried the call, such as `mcp`.",
+                "type": "string"
+              },
+              "tool": {
+                "description": "Generated tool name used by the caller.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "surface",
+              "tool",
+              "mode",
+              "params"
             ],
             "type": "object"
           },
@@ -2509,6 +2547,26 @@
               {
                 "const": "internal",
                 "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "Mode": {
+            "description": "Execution phase. Queries simply execute in every mode.",
+            "oneOf": [
+              {
+                "const": "dry_run",
+                "description": "Validate and preview the effects without creating a plan.",
+                "type": "string"
+              },
+              {
+                "const": "plan",
+                "description": "Issue an immutable, expiring plan.",
+                "type": "string"
+              },
+              {
+                "const": "apply",
+                "description": "Attempt to commit a previously issued plan.",
                 "type": "string"
               }
             ]
@@ -2879,6 +2937,17 @@
                 ],
                 "description": "Stable error category for an unsuccessful attempt."
               },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/audit.query.Output/$defs/AuditRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Redacted arguments of a call through an agent surface."
+              },
               "risk": {
                 "anyOf": [
                   {
@@ -2897,6 +2966,33 @@
               "digest",
               "approved_by",
               "reason"
+            ],
+            "type": "object"
+          },
+          "AuditRequest": {
+            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\nopaque Atoll references remain. Free text, credentials, player references\nand keys of free-form maps are replaced before the record is staged.",
+            "properties": {
+              "mode": {
+                "$ref": "#/components/schemas/audit.query.Output/$defs/Mode",
+                "description": "Requested execution phase."
+              },
+              "params": {
+                "description": "Redacted operation arguments. Never contains plan approval tokens."
+              },
+              "surface": {
+                "description": "Trusted management surface that carried the call, such as `mcp`.",
+                "type": "string"
+              },
+              "tool": {
+                "description": "Generated tool name used by the caller.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "surface",
+              "tool",
+              "mode",
+              "params"
             ],
             "type": "object"
           },
@@ -3006,6 +3102,26 @@
               {
                 "const": "internal",
                 "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "Mode": {
+            "description": "Execution phase. Queries simply execute in every mode.",
+            "oneOf": [
+              {
+                "const": "dry_run",
+                "description": "Validate and preview the effects without creating a plan.",
+                "type": "string"
+              },
+              {
+                "const": "plan",
+                "description": "Issue an immutable, expiring plan.",
+                "type": "string"
+              },
+              {
+                "const": "apply",
+                "description": "Attempt to commit a previously issued plan.",
                 "type": "string"
               }
             ]
