@@ -95,7 +95,6 @@ counters, live seat rows then take precedence over a matching ticket.
 Confirmation replaces a hold with occupancy. The runtime sample supplies
 a lower bound on total connections. A non-player `Allocated` ticket names
 one running instance and generation and protects it even with zero players.
-The queue service and match allocator are separate roadmap steps.
 
 ## Safe retirement and recovery
 
@@ -119,3 +118,26 @@ blocks replacement pending recovery.
 The plan reports warm and healthy replicas, starts awaiting readiness and the
 target. Its event counters persist per group. Only committed changes append
 `control.scaled` to the outbox. The scaler stores no player identities.
+
+## Scaling from an admission queue
+
+Use `queue.settings.get` with the network ID. Supply the returned revision
+as `expected_revision` to `queue.settings.set` along with the network ID
+and the entire policy. Set `policy.lobby` to the lobby group that should
+wake for new arrivals. An unset lobby leaves the admission line without
+a scale target. For a mode, assign its own lowercase Java host and game or
+arena group under `policy.rooms`. Drain outstanding tickets before changing
+the destinations. The default installation keeps its fixed lobby.
+
+Players wait in proxy limbo, where they can see their position and use
+`/cancel`. The default policy keeps a disconnected ticket for 30 seconds.
+Every 30 seconds spent waiting adds one priority point up to the cap of
+255. Each room starts a countdown at `minimum`, shortens it at
+`shorten_at` and closes its roster before releasing players.
+
+Read `queue.inspect` for current positions and countdowns. Check
+`group.scaling.plan` for the resulting demand and any blocked starts.
+The forecast reads the queue in its own transaction with seat state.
+A player moving from a ticket to a reservation consumes one unit of
+player demand. A warming process can satisfy the replica target while
+the proxy continues to wait for readiness.
