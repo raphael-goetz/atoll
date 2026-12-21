@@ -342,6 +342,25 @@ impl Peer {
         Ok(())
     }
 
+    /// Only a live disconnect may finish a cancelled frame. A lost
+    /// cipher during encoding remains terminal with no appended traffic.
+    pub(crate) async fn before_disconnect(&mut self) -> Result<(), ProxyError> {
+        if self.interrupted {
+            let count = self
+                .output
+                .stream
+                .finish_pending()
+                .await?
+                .ok_or(ProxyError::Denied)?;
+            self.output
+                .bytes
+                .increment(self.output.stream.last_size() as u64);
+            self.output.frames.increment(count as u64);
+            self.interrupted = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn idle(&mut self) {
         self.output.stream.release_buffers();
     }

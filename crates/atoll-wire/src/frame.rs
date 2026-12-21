@@ -253,6 +253,7 @@ pub struct FrameWriter<W> {
     cipher: Option<Box<cfb8::Encryptor<Aes128>>>,
     encoder: Option<Box<TCPNetworkEncoder<tokio::io::Sink>>>,
     scratch: Vec<u8>,
+    draining: Option<(usize, usize)>,
     threshold: Option<usize>,
     last_size: usize,
 }
@@ -265,6 +266,7 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
             cipher: None,
             encoder: None,
             scratch: Vec::new(),
+            draining: None,
             threshold: None,
             last_size: 0,
         }
@@ -302,6 +304,9 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
         &mut self,
         frames: impl IntoIterator<Item = RelayFrame>,
     ) -> Result<(), WireError> {
+        if self.draining.is_some() {
+            return Err(WireError::Invalid("incomplete frame write"));
+        }
         self.last_size = 0;
         let mut count = 0;
         for packet in frames {
@@ -382,8 +387,30 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
             self.scratch = frame;
             add(&stats::ENCRYPTED_BYTES, self.scratch.len());
         }
-        add(&stats::SOCKET_WRITES, 1);
-        self.stream.write_all(&self.scratch).await?;
+        self.draining = Some((0, count));
+        self.finish_pending().await?;
+        Ok(())
+    }
+
+    /// Complete only the already encrypted part of a cancelled batch before
+    /// a terminal disconnect. Never restart encryption or append to a partial
+    /// frame. A cancellation during encoding leaves no resumable write.
+    pub async fn finish_pending(&mut self) -> Result<Option<usize>, WireError> {
+        let Some((offset, count)) = &mut self.draining else {
+            return Ok(None);
+        };
+        while *offset < self.scratch.len() {
+            // AsyncWriteExt::write is cancellation safe. Commit its byte
+            // count before the next await, even across a short socket write.
+            let written = self.stream.write(&self.scratch[*offset..]).await?;
+            add(&stats::SOCKET_WRITES, 1);
+            if written == 0 {
+                return Err(WireError::Io(std::io::ErrorKind::WriteZero.into()));
+            }
+            *offset += written;
+        }
+        let count = *count;
+        self.draining = None;
         self.last_size += self.scratch.len();
         add(&stats::FRAMES_WRITTEN, count);
         add(&stats::WIRE_BYTES_WRITTEN, self.scratch.len());
@@ -392,14 +419,16 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
         } else {
             self.scratch.clear();
         }
-        Ok(())
+        Ok(Some(count))
     }
 
     /// Release compressor and scratch space before a long idle period. The
     /// negotiated threshold and the continuous stream cipher are unchanged.
     pub fn release_buffers(&mut self) {
-        self.encoder = None;
-        self.scratch = Vec::new();
+        if self.draining.is_none() {
+            self.encoder = None;
+            self.scratch = Vec::new();
+        }
     }
 
     /// Flush outstanding bytes and close the write side.
@@ -411,6 +440,35 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn terminal_disconnect_can_follow_a_partially_written_encrypted_batch()
+    -> Result<(), WireError> {
+        let (socket, client) = tokio::io::duplex(16);
+        let mut writer = FrameWriter::new(socket);
+        writer.set_encryption(&[3; 16], &[5; 16])?;
+        tokio::select! {
+            biased;
+            _ = writer.write_batch([vec![3; 60].into(), vec![4; 120].into()]) => panic!("a blocked socket cannot finish"),
+            () = std::future::ready(()) => {}
+        }
+        let mut reader = FrameReader::new(client);
+        reader.set_encryption(&[3; 16], &[5; 16])?;
+        let reason = crate::limbo::disconnect("Access suspended")?;
+        let (_, _) = tokio::try_join!(
+            async {
+                assert_eq!(writer.finish_pending().await?, Some(2));
+                writer.write(reason.clone()).await
+            },
+            async {
+                assert_eq!(reader.read().await?, [3; 60]);
+                assert_eq!(reader.read().await?, [4; 120]);
+                assert_eq!(reader.read().await?, reason);
+                Ok::<_, WireError>(())
+            }
+        )?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stalled_writer_stops_pulling_frames_at_the_batch_limit() {

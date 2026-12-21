@@ -160,7 +160,11 @@ impl<'a> Session<'a> {
         self.registration.moving();
         self.play.departing();
         self.play.target.server = None;
-        let result = timeout(Duration::from_millis(250), self.play.disconnect(&reason)).await;
+        let result = timeout(Duration::from_millis(250), async {
+            self.play.client.link.before_disconnect().await?;
+            self.play.disconnect(&reason).await
+        })
+        .await;
         if let Some(elapsed) = issued.and_then(|at| Timestamp::now().duration_since(at))
             && self
                 .play
