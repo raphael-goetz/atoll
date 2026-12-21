@@ -206,3 +206,85 @@ async fn survival_generates_simulates_and_restores_player_and_terrain() -> Resul
     assert!(reopened > generation);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn late_region_writes_wait_for_publication_and_resume_even_on_error() -> Result {
+    use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
+    use std::task::{Context, Waker};
+
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        ..EngineConfig::default()
+    })
+    .await?;
+    engine.checkpoint().await?;
+    let root = dir.path().join("world");
+    let current = root.join(".atoll/CURRENT");
+    let checkpoints = root.join(".atoll/checkpoints");
+    let mut regions = Vec::new();
+    for (x, fail) in [(1600, false), (3200, true)] {
+        let before = std::fs::read(&current)?;
+        let world = Arc::clone(&engine.server.worlds.load()[0]);
+        let folder = &world.level.level_folder;
+        let region = folder
+            .region_folder
+            .strip_prefix(&folder.root_folder)?
+            .join(format!("r.{}.0.pump", x / 32));
+        assert!(!root.join(&region).exists());
+        let chunk = ChunkData::empty_sync(x, 0);
+        chunk.mark_dirty(false);
+        let saved = Arc::clone(&chunk);
+        let mut late = Box::pin(async move {
+            world
+                .level
+                .write_chunks(vec![(ChunkPos::new(x, 0), saved)])
+                .await;
+        });
+        let storage = engine.storage.upgrade().ok_or("world storage closed")?;
+        let server = Arc::clone(&engine.server);
+        let (_, (result, late, blocked)) = engine
+            .commands()
+            .try_enqueue(move |_| {
+                let mut blocked = false;
+                let result = server.runtime.block_on(server.checkpoint(|| {
+                    // A clean write would finish in one poll without the guard.
+                    // Dirty it only after checking that it waits at the entrance.
+                    let mut cx = Context::from_waker(Waker::noop());
+                    blocked = late.as_mut().poll(&mut cx).is_pending();
+                    chunk.mark_dirty(true);
+                    if fail {
+                        Err("injected publication failure".into())
+                    } else {
+                        storage.publish().map_err(|error| error.to_string())
+                    }
+                }));
+                (result, late, blocked)
+            })?
+            .wait()
+            .await?;
+        assert!(blocked, "late write crossed the publication boundary");
+        timeout(Duration::from_secs(10), late).await?;
+        assert!(root.join(&region).is_file());
+        if fail {
+            assert_eq!(result, Err("injected publication failure".into()));
+            assert_eq!(std::fs::read(&current)?, before);
+        } else {
+            let SaveOutcome::Saved { digest, .. } = result? else {
+                return Err("checkpoint was discarded".into());
+            };
+            assert!(!checkpoints.join(digest).join(&region).exists());
+        }
+        regions.push(region);
+    }
+
+    let SaveOutcome::Saved { digest, .. } = engine.drain(Duration::ZERO).await? else {
+        return Err("shutdown checkpoint was discarded".into());
+    };
+    for region in regions {
+        assert!(checkpoints.join(&digest).join(region).is_file());
+    }
+    Ok(())
+}
