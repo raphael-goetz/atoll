@@ -15,6 +15,7 @@ mod maps;
 mod model;
 mod planner;
 mod queries;
+pub mod queues;
 mod repository;
 mod routing;
 mod runtime;

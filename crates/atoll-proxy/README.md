@@ -413,13 +413,24 @@ deadline, whichever is shorter.
 
 An empty backend list is valid. [Limbo](src/waiting.rs) shares one vanilla
 registry snapshot across connections. It sends one empty spectator chunk,
-starts no simulation and does not forward chat. Players receive their local
+starts no simulation and does not forward chat. Players receive their network or mode
 waiting position in English or German and can leave with `/cancel`. The proxy
 sends an immediate keepalive, checks its reply every ten seconds and updates
 the displayed position when it changes. Placement retries after one second,
-then after two, four and at most eight seconds. Network-wide priority, tickets
-and admission order belong to step 53. If a host installs an admission policy
-it must also implement `subscribe_limbo` to allow waiting without a backend.
+then after two, four and at most eight seconds. If a host installs an admission
+policy it must also implement `subscribe_limbo` to allow waiting without a backend.
+
+The [admission authority](../atoll-control/README.md#queue-admission-and-mode-selection)
+ranks attached tickets once per configured interval. The proxy batches their
+readiness and lease renewals. Placement requires a valid keepalive reply and
+an authorized reservation. A failed preparation keeps the original ticket.
+An explicit cancellation removes it immediately. On unexpected disconnect,
+the same player can reconnect within the configured grace period. A mode
+room displays its population countdown and then closes its roster.
+
+The proxy exports `atoll_proxy_queue_players`, `atoll_proxy_queue_oldest_seconds`,
+`atoll_proxy_queue_connecting` and `atoll_proxy_queue_releases_total` without
+player labels.
 
 The [idle regression test](../atoll-testkit/tests/limbo.rs) limits resident
 memory growth to 200 MiB with 200 idle bots and the proxy in the same process,

@@ -222,6 +222,20 @@ impl Authority {
                 || !matches!(members, [member] if ledger.grant(member.player, now) == Some(replica.target()))) {
                 return Err(SeatError::Stale);
             }
+            // Check every allocation path under the same writer. Existing
+            // occupants can move between ordinary groups without rejoining
+            // the admission line. A new login cannot bypass a waiting room.
+            if !reclaim && !context.with_queues(|policy, book| {
+                members.iter().all(|member| {
+                    let playing = ledger.claims(now).any(|(c, state)| {
+                        c.member.player == member.player && state == atoll_routing::seats::Status::Occupied
+                    });
+                    (playing && !policy.rooms.iter().any(|r| r.group.to_string() == replica.group))
+                        || book.allows(policy, now, *member, &route.host, &replica.group)
+                })
+            })? {
+                return Err(SeatError::Full);
+            }
             let claims = match &mut context {
                 Context::Managed(tx, network, cache) => {
                     let network = *network;
@@ -320,6 +334,11 @@ impl Authority {
                 let instance = replica.replica.parse().map_err(|_| SeatError::Stale)?;
                 crate::scaling::reset_idle(tx, *network, instance).map_err(|_| SeatError::Unavailable)?;
             }
+            context.with_queues(|_, book| {
+                for claim in &claims {
+                    book.allocated(claim);
+                }
+            })?;
             Ok(claims)
         })
     }

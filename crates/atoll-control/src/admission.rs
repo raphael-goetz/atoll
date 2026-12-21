@@ -4,6 +4,7 @@
 //! a blocking worker. Standalone embeddings may share a cloned authority.
 
 mod directory;
+mod queues;
 mod receipts;
 mod reserve;
 
@@ -76,11 +77,13 @@ struct Inputs {
     pinned: bool,
     parties: BTreeMap<PartyId, (u64, Vec<Member>)>,
     receipts: receipts::Receipts,
+    queue: crate::queues::Book,
+    queue_policy: crate::queues::QueuePolicy,
 }
 
 enum Source {
     Managed(Store, NetworkId),
-    Standalone(Mutex<Local>),
+    Standalone(Box<Mutex<Local>>),
 }
 
 enum Context<'a> {
@@ -127,7 +130,7 @@ impl Authority {
     pub fn local(limits: Limits, clock: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
         let mut state = Local::default();
         state.inputs.limits = limits;
-        let mut authority = Self::new(Source::Standalone(Mutex::new(state)));
+        let mut authority = Self::new(Source::Standalone(Box::new(Mutex::new(state))));
         authority.clock = Arc::new(clock);
         authority
     }
@@ -288,7 +291,8 @@ impl Authority {
     /// installation when this method is used.
     pub fn recover_local_edge(&self) -> ResultSeat<()> {
         let failures = self.failures.load(Ordering::Acquire);
-        self.write(|ledger, context, now| {
+        self.write(|ledger, mut context, now| {
+            context.with_queues(|policy, book| book.restart(policy, now))?;
             let limits = context.limits()?;
             let last_seen = context.last_seen()?.map(|t| t.min(now));
             let active: Vec<_> = ledger
@@ -394,13 +398,17 @@ impl Authority {
                 context.validate(ledger, claim, epoch, now)?;
             }
             ledger.confirm(claim, epoch, now)?;
+            context.queue_settled(claim, true)?;
             context.seen(now)
         })
     }
 
     /// Release a failed hold or a confirmed departure.
     pub fn release(&self, claim: &Claim) -> ResultSeat<()> {
-        self.write(|ledger, _, now| ledger.release(claim, now))
+        self.write(|ledger, mut context, now| {
+            ledger.release(claim, now)?;
+            context.queue_settled(claim, false)
+        })
     }
 
     /// Convert one established attachment into a reconnect grant.
@@ -433,6 +441,7 @@ impl Authority {
                 context.validate(ledger, claim, epoch, now)?;
             }
             let status = ledger.reconcile(claim, arrived, now)?;
+            context.queue_settled(claim, status == Status::Occupied)?;
             if arrived.is_some() {
                 context.seen(now)?;
             }

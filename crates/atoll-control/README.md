@@ -18,8 +18,8 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.read` | `node.health` | Installation or matching network |
 | `network.read` | `routing.policy.get`, `routing.policy.history`, `routing.policy.validate`, `routing.simulate` | Installation or matching network |
 | `network.write` | `routing.policy.publish` | Installation or matching network. A protected environment requires `ops.production` approval. |
-| `network.read` | `reservation.inspect`, `reservation.limits.get` | Installation or matching network |
-| `network.write` | `reservation.limits.set` | Installation or matching network. A protected environment requires `ops.production` approval. |
+| `network.read` | `reservation.inspect`, `reservation.limits.get`, `queue.inspect`, `queue.settings.get` | Installation or matching network |
+| `network.write` | `reservation.limits.set`, `queue.settings.set` | Installation or matching network. A protected environment requires `ops.production` approval. |
 | `node.assignments` | `node.assignments`, `node.artifact` | Enrolled credential and exact network. Artifact reads require a direct pin of a current running assignment. |
 | `node.report` | `node.enroll` | Pre-authorized bootstrap credential for this host and network |
 | `node.report` | `node.report`, `node.heartbeat` | Enrolled credential, exact network and assigned lifetimes |
@@ -113,6 +113,59 @@ earlier outcome, then retry with a new ID. Each committed allocation deletes
 a small batch of expired receipts, so no maintenance job is needed. The
 refusal floor never moves back. Lengthening the window or stepping the clock
 back cannot readmit an ID whose receipt was already deleted.
+
+## Queue admission and mode selection
+
+Read `queue.inspect` with `network_id` for current positions, age, readiness,
+connecting seats, reconnect grace and locked rosters. A ticket ID correlates
+these views without exposing player or session identities. Use
+`queue.settings.get` for the policy and its revision. Plan and apply
+`queue.settings.set` with a complete policy and the reviewed revision.
+
+```json
+{
+  "network_id": "net_01J00000000000000000000000",
+  "expected_revision": 0,
+  "policy": {
+    "capacity": 4096,
+    "aging_seconds": 30,
+    "grace_seconds": 30,
+    "update_seconds": 1,
+    "priorities": {"network.priority": 2},
+    "lobby": "grp_01J00000000000000000000001",
+    "rooms": [{
+      "host": "duels.example",
+      "group": "grp_01J00000000000000000000002",
+      "minimum": 2,
+      "shorten_at": 4,
+      "capacity": 4,
+      "countdown_seconds": 20,
+      "short_seconds": 5
+    }]
+  }
+}
+```
+
+Leave `lobby` unset for ordinary policy-selected fallback. Set it to a
+player-counted lobby to publish ready waiting demand even at zero replicas.
+A mode selects a distinct game or arena group by exact host. Each room has
+its own capacity. Drain tickets before replacing rooms or destinations.
+The forecast transaction counts each ready ticket once, replacing it with
+its actual reservation during a move. A failed hold restores queued demand.
+
+A ticket takes the largest trusted permission boost at attachment. It gains
+one point per aging interval, up to 255 total. Older arrivals win ties.
+Zero aging disables the boost over time. Zero grace disables reconnect
+restoration. A disconnected ticket keeps its order during grace and takes
+no place in the live ranking until it reattaches. The bundled edge batches
+lease renewals every second. An abandoned attachment expires after 30 seconds
+plus grace, subject to outstanding reservation deadlines.
+
+Ready population starts and shortens the countdown. Dropping below the
+minimum cancels it. When time runs out the room closes and publishes the
+ordered ticket roster. A solo room can place its one player. Larger rosters
+await the match allocator. A departure invalidates the roster, and a roster
+still awaiting allocation after 60 seconds expires so new players can join.
 
 ## Bring up a desired group
 

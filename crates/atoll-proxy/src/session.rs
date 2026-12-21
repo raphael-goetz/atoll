@@ -124,7 +124,11 @@ impl<'a> Session<'a> {
             recent: Vec::new(),
             since: Instant::now(),
         };
-        match session.play.enter(&mut session.registration).await {
+        match session
+            .play
+            .enter(&mut session.registration, &session.host)
+            .await
+        {
             Err(ProxyError::Backend) => session.recover(true).await?,
             Ok(()) => session.confirm(),
             Err(error) => return Err(error),
@@ -139,6 +143,9 @@ impl<'a> Session<'a> {
             Err(ProxyError::Wire(WireError::Io(_)) | ProxyError::Io(_) | ProxyError::Timeout)
         ) {
             self.play.departing();
+            if let Some(waiting) = &mut self.play.waiting {
+                waiting.denied();
+            }
         }
         result
     }
@@ -155,6 +162,9 @@ impl<'a> Session<'a> {
             result = monitor => result?,
             result = self.process() => return result,
         };
+        if let Some(waiting) = &mut self.play.waiting {
+            waiting.denied();
+        }
         // The entire relay has stopped. A slow peer cannot stretch a live
         // ban to the normal transport timeout or keep playing on the backend.
         self.registration.moving();
@@ -195,7 +205,17 @@ impl<'a> Session<'a> {
             let result = match request {
                 Err(ProxyError::Backend) => self.recover(false).await,
                 Err(error) => Err(error),
-                Ok(request) => self.move_to(request).await,
+                Ok(request) => {
+                    if request.is_none()
+                        && let Some(waiting) = &mut self.play.waiting
+                        && !waiting
+                            .update(&mut self.play.client.link, self.play.client.state.locale())
+                            .await?
+                    {
+                        continue;
+                    }
+                    self.move_to(request).await
+                }
             };
             match result {
                 Err(ProxyError::PackHeld) => self.hold_for_packs().await?,
@@ -239,7 +259,7 @@ impl<'a> Session<'a> {
             .await?;
         self.play.target = target;
         self.play.configure(&mut self.registration).await?;
-        self.play.wait(true).await?;
+        self.play.wait(true, &self.registration, &self.host).await?;
         self.confirm();
         let message = if self.play.client.state.locale().starts_with("de_") {
             "Das Ressourcenpaket konnte nicht geladen werden. Bitte verbinde dich erneut."
@@ -288,6 +308,8 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
             directed.apply(&mut route)
+        } else if let Some(waiting) = &self.play.waiting {
+            waiting.apply(&mut route)
         } else {
             route = route.fallback();
             Check::Fallback
@@ -387,10 +409,9 @@ impl<'a> Session<'a> {
             () = revoked(&mut self.play.target.admission) => return Err(ProxyError::Denied),
             result = self.play.client.leave_play(self.play.target.server.as_deref_mut(), &self.play.target.gate) => result?,
         }
-        self.play.waiting = None;
         self.play.departing();
         self.play.target = target;
-        match self.play.enter(&mut self.registration).await {
+        match self.play.enter(&mut self.registration, &self.host).await {
             Ok(()) => {
                 self.confirm();
                 self.since = Instant::now();
@@ -493,7 +514,8 @@ impl<'a> Session<'a> {
                 }
             }
             failed_config = false;
-            let target = if attempt < ATTEMPTS
+            let target = if self.play.waiting.is_none()
+                && attempt < ATTEMPTS
                 && self.recent.len() <= ATTEMPTS
                 && let Ok(assignment) = proxy
                     .assign(
@@ -551,7 +573,7 @@ impl<'a> Session<'a> {
                     .await?;
             }
             self.play.target = target;
-            match self.play.enter(&mut self.registration).await {
+            match self.play.enter(&mut self.registration, &self.host).await {
                 Err(ProxyError::Backend) => failed_config = true,
                 Ok(()) => {
                     self.confirm();
@@ -581,16 +603,39 @@ impl Play<'_> {
         self.client.kick(packet, false).await
     }
 
-    async fn enter(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
+    async fn enter(
+        &mut self,
+        registration: &mut Registration,
+        host: &str,
+    ) -> Result<(), ProxyError> {
         self.configure(registration).await?;
         if self.target.server.is_none() {
-            self.wait(false).await?;
+            self.wait(false, registration, host).await?;
+        } else if let Some(mut waiting) = self.waiting.take() {
+            waiting.confirmed();
         }
         Ok(())
     }
 
-    async fn wait(&mut self, pack_hold: bool) -> Result<(), ProxyError> {
-        let mut waiting = Waiting::new(self.proxy, self.id, pack_hold);
+    async fn wait(
+        &mut self,
+        pack_hold: bool,
+        registration: &Registration,
+        host: &str,
+    ) -> Result<(), ProxyError> {
+        let mut waiting = match Waiting::new(
+            self.proxy,
+            self.id,
+            registration.member()?,
+            host,
+            pack_hold,
+        )
+        .await
+        {
+            Ok(waiting) => waiting,
+            Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
+            Err(error) => return Err(error),
+        };
         waiting
             .tick(&mut self.client.link, self.client.state.locale())
             .await?;
@@ -654,7 +699,11 @@ impl Play<'_> {
     ) -> Result<T, ProxyError> {
         tokio::pin!(until);
         loop {
-            let pulse = self.waiting.as_ref().map(|w| w.pulse);
+            let pulse = self
+                .waiting
+                .as_ref()
+                .filter(|_| self.target.server.is_none())
+                .map(|w| w.pulse);
             tokio::select! {
                 Some(message) = async {
                     match &mut self.warnings {
@@ -757,7 +806,10 @@ impl Play<'_> {
                     .await;
             }
             ClientPacket::Command(command) => {
-                if self.waiting.is_some() && command == "cancel" {
+                if command == "cancel"
+                    && let Some(waiting) = &mut self.waiting
+                {
+                    waiting.cancel().await?;
                     return self
                         .client
                         .kick(limbo::disconnect("Cancelled")?, false)
@@ -768,7 +820,10 @@ impl Play<'_> {
                     return self.client.link.send(limbo::status(message)?).await;
                 }
             }
-            ClientPacket::KeepAlive(id) if let Some(waiting) = &mut self.waiting => {
+            ClientPacket::KeepAlive(id)
+                if self.target.server.is_none()
+                    && let Some(waiting) = &mut self.waiting =>
+            {
                 return waiting.reply(id);
             }
             _ => {}

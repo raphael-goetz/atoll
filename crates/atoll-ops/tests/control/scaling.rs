@@ -355,3 +355,78 @@ async fn writable_drains_wait_for_a_checkpoint_and_failed_saves_block_replacemen
     assert_eq!(run_once(&host.store, Timestamp::now()).unwrap().len(), 1);
     assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
 }
+
+#[tokio::test]
+async fn managed_limbo_wakes_an_empty_lobby_and_never_duplicates_a_real_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    cold(&host, &f).await;
+    let op = host.operator();
+    let scope = json!({"network_id": f.network});
+    let settings = op.read("queue.settings.get", scope.clone()).await;
+    let policy = json!({
+        "network_id": f.network, "expected_revision":settings["revision"],
+        "policy":{"lobby":f.group["group_id"],"capacity":8}
+    });
+    let updated = op.change("queue.settings.set", policy.clone()).await;
+    assert_eq!(updated["revision"], 1);
+    assert_eq!(op.read("queue.settings.get", scope.clone()).await, updated);
+    assert!(op.preview("queue.settings.set", policy).await.is_err());
+    f.node
+        .client(&host)
+        .denied("queue.inspect", scope.clone())
+        .await;
+
+    let member = host.login(f.network, "Visitor");
+    let seats = admission::Authority::managed(host.store.clone(), f.network);
+    let stale = Member {
+        epoch: atoll_types::players::SessionEpoch::generate(),
+        ..member
+    };
+    assert!(matches!(
+        seats.enqueue(stale, "", &[]),
+        Err(SeatError::Ineligible)
+    ));
+    let key = seats.enqueue(member, "", &[]).unwrap();
+    assert_eq!(plan(&host, &f).await["plan"]["target"], 0);
+    assert!(seats.queue_position(key, true).unwrap().may_try);
+    let view = op.read("queue.inspect", scope.clone()).await;
+    assert_eq!(view["queued"], 1);
+    assert!(!view.to_string().contains(&member.player.to_string()));
+    assert!(!view.to_string().contains(&member.epoch.to_string()));
+    let before = plan(&host, &f).await;
+    assert_eq!(before["forecast"]["queued"], 1);
+    assert_eq!(before["plan"]["target"], 1);
+    tick(&host, Timestamp::now());
+    let replica = f.ready_replica(&host).await;
+    let hold = seats
+        .reserve(
+            OperationId::generate(),
+            member,
+            &RouteRequest::default(),
+            &replica,
+            true,
+        )
+        .unwrap();
+    let connecting = plan(&host, &f).await;
+    assert_eq!(connecting["forecast"]["queued"], 0);
+    assert_eq!(connecting["forecast"]["reserved"], 1);
+    assert_eq!(
+        op.read("queue.inspect", scope.clone()).await["connecting"],
+        1
+    );
+    seats.release(&hold).unwrap();
+    assert_eq!(plan(&host, &f).await["forecast"]["queued"], 1);
+
+    let restarted = admission::Authority::managed(host.store.clone(), f.network);
+    restarted.recover_local_edge().unwrap();
+    assert_eq!(op.read("queue.inspect", scope.clone()).await["retained"], 1);
+    assert_eq!(plan(&host, &f).await["forecast"]["queued"], 0);
+    let restored = restarted.enqueue(member, "", &[]).unwrap();
+    seats.leave_queue(key, false).unwrap();
+    let after = op.read("queue.inspect", scope.clone()).await;
+    assert_eq!(view["tickets"][0]["ticket"], after["tickets"][0]["ticket"]);
+    restarted.leave_queue(restored, false).unwrap();
+    assert_eq!(op.read("queue.inspect", scope).await["tickets"], json!([]));
+}

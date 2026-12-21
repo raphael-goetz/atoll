@@ -1,0 +1,345 @@
+//! Queue order, leases and roster closure share the seat authority's clock.
+#![cfg(test)]
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use atoll_control::{
+    admission::Authority,
+    queues::{QueuePolicy, RoomPolicy},
+};
+use atoll_routing::{
+    Purpose, Replica, RouteRequest,
+    seats::{Limits, Member, RequestId, SeatError},
+};
+use atoll_types::{GroupId, Timestamp, players::SessionEpoch};
+
+fn player(id: u32) -> Member {
+    Member {
+        player: format!("{id:032x}").parse().unwrap(),
+        epoch: SessionEpoch::generate(),
+        reference: None,
+    }
+}
+
+fn clock(policy: QueuePolicy) -> (Authority, Arc<AtomicU64>) {
+    let now = Arc::new(AtomicU64::default());
+    let offset = now.clone();
+    let start = Timestamp::now();
+    let authority = Authority::local(Limits::default(), move || {
+        start
+            .checked_add(Duration::from_secs(offset.load(SeqCst)))
+            .unwrap()
+    });
+    authority.configure_queues(policy).unwrap();
+    (authority, now)
+}
+
+#[test]
+fn priority_ages_into_an_arrival_tie_with_one_snapshot_per_tick() {
+    let (a, now) = clock(QueuePolicy {
+        update_seconds: 2,
+        aging_seconds: 2,
+        priorities: [("priority".into(), 255)].into(),
+        ..Default::default()
+    });
+    let old = a.enqueue(player(1), "", &[]).unwrap();
+    let first = a.enqueue(player(2), "", &["priority".into()]).unwrap();
+    let second = a.enqueue(player(3), "", &["priority".into()]).unwrap();
+    let batch = [(old, true), (first, true), (second, true)];
+    now.store(2, SeqCst);
+    let ranks = || {
+        a.queue_positions(&batch)
+            .unwrap()
+            .positions
+            .into_iter()
+            .map(|r| r.unwrap().rank.unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranks(), [3, 1, 2]);
+    let revision = a.inspect_queues().unwrap().rankings;
+    now.store(3, SeqCst);
+    for _ in 0..50 {
+        assert_eq!(ranks(), [3, 1, 2]);
+    }
+    assert_eq!(a.inspect_queues().unwrap().rankings, revision);
+    for t in (15..=510).step_by(15) {
+        now.store(t, SeqCst);
+        ranks();
+    }
+    assert_eq!(ranks(), [1, 2, 3]);
+    assert!(a.queue_position(old, true).unwrap().may_try);
+}
+
+#[test]
+fn a_reconnect_preserves_order_until_expiry_and_fences_old_cleanup() {
+    let (a, now) = clock(QueuePolicy {
+        grace_seconds: 5,
+        ..Default::default()
+    });
+    let key = a.enqueue(player(1), "", &[]).unwrap();
+    let next = a.enqueue(player(2), "", &[]).unwrap();
+    let original = a.inspect_queues().unwrap().tickets[0].ticket;
+    a.leave_queue(key, true).unwrap();
+    now.store(1, SeqCst);
+    assert!(a.queue_position(next, true).unwrap().may_try);
+    let restored = a.enqueue(player(1), "", &[]).unwrap();
+    a.leave_queue(key, false).unwrap();
+    assert_eq!(a.queue_position(key, true), Err(SeatError::Stale));
+    now.store(2, SeqCst);
+    assert!(a.queue_position(restored, true).unwrap().may_try);
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].ticket, original);
+    a.recover_local_edge().unwrap();
+    assert_eq!(a.inspect_queues().unwrap().retained, 2);
+    now.store(3, SeqCst);
+    let next = a.enqueue(player(2), "", &[]).unwrap();
+    now.store(7, SeqCst);
+    let late = a.enqueue(player(1), "", &[]).unwrap();
+    now.store(8, SeqCst);
+    assert!(a.queue_position(next, true).unwrap().may_try);
+    assert_eq!(a.queue_position(late, true).unwrap().rank, Some(2));
+    assert_ne!(a.inspect_queues().unwrap().tickets[1].ticket, original);
+    a.leave_queue(late, false).unwrap();
+    assert_eq!(a.inspect_queues().unwrap().tickets.len(), 1);
+}
+
+fn destination() -> Replica {
+    Replica {
+        replica: "hub".into(),
+        ready: true,
+        capacity: 2,
+        connections: Some(0),
+        participants: Some(0),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn readiness_reservation_and_confirmed_arrival_gate_every_release() {
+    let (a, _) = clock(QueuePolicy::default());
+    let owner = player(1);
+    let key = a.enqueue(owner, "", &[]).unwrap();
+    let id = a.inspect_queues().unwrap().tickets[0].ticket;
+    let reserve = |member, purpose| {
+        a.reserve(
+            RequestId::generate(),
+            member,
+            &RouteRequest {
+                purpose,
+                ..Default::default()
+            },
+            &destination(),
+            true,
+        )
+    };
+    assert_eq!(reserve(owner, Purpose::Join), Err(SeatError::Full));
+    assert!(a.queue_position(key, true).unwrap().may_try);
+    for purpose in [
+        Purpose::Join,
+        Purpose::QuickJoin,
+        Purpose::StaffMove,
+        Purpose::Follow,
+        Purpose::Fallback,
+        Purpose::Reconnect,
+    ] {
+        assert_eq!(reserve(player(2), purpose), Err(SeatError::Full));
+    }
+    for _ in 0..3 {
+        let hold = reserve(owner, Purpose::Join).unwrap();
+        let state = a.inspect_queues().unwrap();
+        assert_eq!((state.queued, state.connecting), (0, 1));
+        assert_eq!(state.tickets[0].ticket, id);
+        assert!(!a.queue_position(key, true).unwrap().may_try);
+        a.release(&hold).unwrap();
+        assert!(a.queue_position(key, true).unwrap().may_try);
+    }
+    a.suspend().unwrap();
+    assert!(matches!(
+        a.enqueue(player(2), "", &[]),
+        Err(SeatError::Unavailable)
+    ));
+    assert_eq!(reserve(owner, Purpose::Join), Err(SeatError::Unavailable));
+    a.resume(&[]).unwrap();
+    let hold = reserve(owner, Purpose::Join).unwrap();
+    a.redeem(&hold).unwrap();
+    assert_eq!(a.inspect_queues().unwrap().connecting, 1);
+    a.confirm(&hold, owner.epoch).unwrap();
+    assert_eq!(a.inspect().unwrap().occupied, 1);
+    assert!(a.inspect_queues().unwrap().tickets.is_empty());
+}
+
+fn room() -> RoomPolicy {
+    RoomPolicy {
+        host: "play.example".into(),
+        group: GroupId::generate(),
+        minimum: 2,
+        shorten_at: 3,
+        capacity: 4,
+        countdown_seconds: 10,
+        short_seconds: 3,
+    }
+}
+
+#[test]
+fn countdown_shortens_cancels_then_closes_before_a_late_join_and_times_out() {
+    let rule = room();
+    let (a, now) = clock(QueuePolicy {
+        capacity: 1,
+        rooms: vec![rule.clone()],
+        ..Default::default()
+    });
+    a.enqueue(player(10), "", &[]).unwrap();
+    assert!(matches!(
+        a.enqueue(player(20), "", &[]),
+        Err(SeatError::Full)
+    ));
+    let join = |id| a.enqueue(player(id), "PLAY.example.", &[]);
+    let first = join(1).unwrap();
+    let second = join(2).unwrap();
+    let remaining = |key| a.queue_position(key, true).unwrap().remaining;
+    assert_eq!(remaining(first), None);
+    assert_eq!(remaining(second), Some(10));
+    now.store(1, SeqCst);
+    let third = join(3).unwrap();
+    assert_eq!(remaining(third), Some(3));
+    a.leave_queue(third, false).unwrap();
+    a.leave_queue(second, false).unwrap();
+    assert_eq!(remaining(first), None);
+    let second = join(2).unwrap();
+    assert_eq!(remaining(second), Some(10));
+    now.store(11, SeqCst);
+    assert!(matches!(join(4), Err(SeatError::Full)));
+    assert_eq!(remaining(first), Some(0));
+    assert!(!a.queue_position(first, true).unwrap().may_try);
+    let state = a.inspect_queues().unwrap();
+    assert_eq!(state.rooms[&rule.group].locked.len(), 2);
+    a.leave_queue(second, false).unwrap();
+    assert_eq!(remaining(first), None);
+    let second = join(2).unwrap();
+    assert_eq!(remaining(second), Some(10));
+    // Already attached but not yet ready at lock. This ticket belongs
+    // to the next roster, so expiry must not remove it.
+    let pending = join(5).unwrap();
+    for t in [21, 36, 51, 66] {
+        now.store(t, SeqCst);
+        assert_eq!(a.queue_position(pending, false).unwrap().remaining, None);
+        assert_eq!(remaining(first), Some(0));
+        assert_eq!(remaining(second), Some(0));
+    }
+    now.store(81, SeqCst);
+    assert_eq!(a.queue_position(first, true), Err(SeatError::Expired));
+    assert_eq!(a.queue_position(pending, true).unwrap().rank, Some(1));
+    assert!(join(4).is_ok());
+}
+
+#[test]
+fn solo_room_target_is_bound_to_the_closed_roster_and_network_gate() {
+    let rule = RoomPolicy {
+        minimum: 1,
+        shorten_at: 1,
+        capacity: 1,
+        short_seconds: 0,
+        ..room()
+    };
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        ..Default::default()
+    });
+    let owner = player(1);
+    let mut game = destination();
+    game.group = rule.group.to_string();
+    let reserve = |dest: &Replica| {
+        a.reserve(
+            RequestId::generate(),
+            owner,
+            &RouteRequest {
+                purpose: Purpose::QuickJoin,
+                host: rule.host.clone(),
+                ..Default::default()
+            },
+            dest,
+            true,
+        )
+    };
+    assert_eq!(reserve(&game), Err(SeatError::Full));
+    let other = a.enqueue(player(2), "", &[]).unwrap();
+    let key = a.enqueue(owner, &rule.host, &[]).unwrap();
+    now.store(1, SeqCst);
+    assert!(!a.queue_position(key, true).unwrap().may_try);
+    assert_eq!(reserve(&game), Err(SeatError::Full));
+    a.leave_queue(other, false).unwrap();
+    assert!(a.queue_position(key, true).unwrap().may_try);
+    assert_eq!(reserve(&destination()), Err(SeatError::Full));
+    reserve(&game).unwrap();
+}
+
+#[test]
+fn an_expired_hold_is_retried_but_an_uncertain_arrival_remains_fenced() {
+    let (a, now) = clock(QueuePolicy::default());
+    let owner = player(1);
+    let key = a.enqueue(owner, "", &[]).unwrap();
+    let reserve = || {
+        a.reserve(
+            RequestId::generate(),
+            owner,
+            &RouteRequest::default(),
+            &destination(),
+            true,
+        )
+    };
+    a.queue_position(key, true).unwrap();
+    let original = a.inspect_queues().unwrap().tickets[0].ticket;
+    reserve().unwrap();
+    now.store(15, SeqCst);
+    assert!(!a.queue_position(key, true).unwrap().may_try);
+    now.store(30, SeqCst);
+    assert!(a.queue_position(key, true).unwrap().may_try);
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].ticket, original);
+    let pending = reserve().unwrap();
+    a.redeem(&pending).unwrap();
+    a.uncertain(&pending).unwrap();
+    for t in [45, 60, 75] {
+        now.store(t, SeqCst);
+        assert!(!a.queue_position(key, true).unwrap().may_try);
+    }
+    a.reconcile(&pending, None).unwrap();
+    now.store(76, SeqCst);
+    assert!(a.queue_position(key, true).unwrap().may_try);
+}
+
+#[test]
+fn a_slow_transfer_leaves_spare_seats_available_and_retry_keeps_sequence() {
+    let (a, now) = clock(QueuePolicy::default());
+    let first = player(1);
+    let next = player(2);
+    let one = a.enqueue(first, "", &[]).unwrap();
+    let two = a.enqueue(next, "", &[]).unwrap();
+    let reserve = |member| {
+        a.reserve(
+            RequestId::generate(),
+            member,
+            &RouteRequest::default(),
+            &destination(),
+            true,
+        )
+    };
+    a.queue_position(one, true).unwrap();
+    let held = reserve(first).unwrap();
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].rank, None);
+    now.store(1, SeqCst);
+    assert!(a.queue_position(two, true).unwrap().may_try);
+    let other = reserve(next).unwrap();
+    assert_eq!(a.inspect().unwrap().held, 2);
+    let view = a.inspect_queues().unwrap();
+    assert_eq!((view.queued, view.connecting), (0, 2));
+    a.release(&other).unwrap();
+    a.release(&held).unwrap();
+    now.store(2, SeqCst);
+    assert!(a.queue_position(one, true).unwrap().may_try);
+    assert_eq!(a.queue_position(two, true).unwrap().rank, Some(2));
+}

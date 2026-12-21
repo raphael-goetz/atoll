@@ -70,6 +70,26 @@ pub(super) fn permitted(
     moderation(tx, network, player, check, owner.online.as_ref(), now)
 }
 
+/// Verify limbo ownership and sanctions at enqueue, including a selected
+/// mode's group. An untargeted queue uses the holding proxy's group.
+pub fn waiting_allowed(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+    epoch: SessionEpoch,
+    group: Option<GroupId>,
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    let Some(mut route) = person(tx, network, player)?
+        .online
+        .filter(|s| s.epoch == epoch)
+    else {
+        return Ok(false);
+    };
+    route.group = group.or_else(|| Some(GroupId::from_ulid(route.server.into_ulid())));
+    moderation(tx, network, player, Check::Login, Some(&route), now)
+}
+
 /// Recheck a verified owner's epoch and destination sanctions inside the seat
 /// transaction. The caller supplies the group and instance from the trusted
 /// directory. Only the current session can supply the moving player's peer facts.

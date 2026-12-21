@@ -1,8 +1,18 @@
-//! Waiting-room bookkeeping is listener-local. The later network queue owns
-//! authoritative tickets, priority and reservations across multiple proxies.
+//! Limbo owns no world. A connection attaches to a durable queue ticket only
+//! after policy and configuration, and proves readiness with its first echo.
 
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, atomic::Ordering::Relaxed},
+    time::Duration,
+};
 
+use atoll_control::queues::{Attachment, Position};
+use atoll_routing::{
+    Purpose, RouteRequest,
+    seats::{Member, SeatError},
+};
+use atoll_types::moderation::Check;
 use atoll_wire::{WireError, limbo};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -11,71 +21,169 @@ use crate::{Proxy, ProxyError, transport::Peer};
 
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
-// Pack holds count towards limbo occupancy, but never take a queue position.
 #[derive(Default)]
-pub(super) struct Occupants {
-    line: Vec<Uuid>,
-    held: usize,
+struct Entry {
+    ready: bool,
+    position: Option<Result<Position, SeatError>>,
 }
 
-impl Occupants {
-    fn len(&self) -> usize {
-        self.line.len() + self.held
+/// Only the authority orders tickets. This listener batches lease renewals
+/// and caches the most recent reply for each connection between pulses.
+#[derive(Default)]
+pub(super) struct Waiters(Mutex<BTreeMap<Attachment, Entry>>);
+
+impl Waiters {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<Attachment, Entry>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) async fn refresh(&self, proxy: &Proxy) {
+        let keys: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|(key, entry)| (*key, entry.ready))
+            .collect();
+        if keys.is_empty() {
+            proxy.metrics.queue_length.set(0.0);
+            proxy.metrics.queue_connecting.set(0.0);
+            proxy.metrics.queue_age.set(0.0);
+            return;
+        }
+        let result = proxy
+            .seats
+            .run(move |authority| {
+                let pulse = authority.queue_positions(&keys)?;
+                Ok((keys, pulse))
+            })
+            .await;
+        let mut entries = self.lock();
+        match result {
+            Ok((keys, pulse)) => {
+                proxy.metrics.queue_length.set(f64::from(pulse.queued));
+                proxy
+                    .metrics
+                    .queue_connecting
+                    .set(f64::from(pulse.connecting));
+                proxy.metrics.queue_age.set(pulse.oldest_seconds as f64);
+                for ((key, _), reply) in keys.into_iter().zip(pulse.positions) {
+                    if let Some(entry) = entries.get_mut(&key) {
+                        entry.position = Some(reply);
+                    }
+                }
+            }
+            Err(_) => {
+                for entry in entries.values_mut() {
+                    entry.position = None;
+                }
+            }
+        }
     }
 }
 
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
-    player: Uuid,
-    last_position: usize,
+    ticket: Option<Attachment>,
+    position: Option<Position>,
+    last_message: Option<String>,
     challenge: Option<i64>,
     pub(super) pulse: Instant,
     pub(super) retry: Option<Instant>,
+    next_attempt: Instant,
     delay: Duration,
+    retain: bool,
 }
 
 impl<'a> Waiting<'a> {
-    pub(super) fn new(proxy: &'a Proxy, player: Uuid, pack_hold: bool) -> Self {
-        let mut occupants = proxy
-            .waiting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pack_hold {
-            occupants.held += 1;
+    pub(super) async fn new(
+        proxy: &'a Proxy,
+        id: Uuid,
+        member: Member,
+        host: &str,
+        pack_hold: bool,
+    ) -> Result<Self, ProxyError> {
+        let ticket = if pack_hold {
+            None
         } else {
-            occupants.line.push(player);
-        }
-        proxy.metrics.limbo.set(occupants.len() as f64);
-        tracing::debug!(waiting = occupants.len(), "Entered proxy limbo");
-        Self {
+            let route = proxy.route_request(id, host, Purpose::Join);
+            let host = host.to_owned();
+            Some(
+                proxy
+                    .seats
+                    .run(move |authority| {
+                        authority.enqueue_with_position(member, &host, &route.permissions)
+                    })
+                    .await
+                    .map_err(|error| match error {
+                        SeatError::Full => ProxyError::Full,
+                        SeatError::Ineligible => ProxyError::Denied,
+                        _ => ProxyError::Backend,
+                    })?,
+            )
+        };
+        let ticket = ticket.map(|(key, position)| {
+            proxy.waiters.lock().insert(
+                key,
+                Entry {
+                    position: Some(Ok(position)),
+                    ready: false,
+                },
+            );
+            key
+        });
+        let count = proxy.waiting.fetch_add(1, Relaxed) + 1;
+        proxy.metrics.limbo.set(f64::from(count));
+        let now = Instant::now();
+        Ok(Self {
             proxy,
-            player,
-            last_position: 0,
+            ticket,
+            position: None,
+            last_message: None,
             challenge: None,
-            pulse: Instant::now(),
-            retry: (!pack_hold).then(|| Instant::now() + Duration::from_secs(1)),
+            pulse: now,
+            retry: ticket.map(|_| now + Duration::from_secs(1)),
+            next_attempt: now,
             delay: Duration::from_secs(1),
-        }
+            retain: true,
+        })
     }
 
     pub(super) fn later(&mut self) {
         self.delay = (self.delay * 2).min(Duration::from_secs(8));
-        self.retry = Some(Instant::now() + self.delay);
+        self.next_attempt = Instant::now() + self.delay;
     }
 
     pub(super) fn reply(&mut self, id: i64) -> Result<(), ProxyError> {
         if self.challenge.take() != Some(id) {
             return Err(WireError::Invalid("unexpected limbo keepalive").into());
         }
+        if let Some(key) = self.ticket
+            && let Some(entry) = self.proxy.waiters.lock().get_mut(&key)
+        {
+            entry.ready = true;
+        }
         Ok(())
+    }
+
+    pub(super) fn apply(&self, route: &mut RouteRequest) -> Check {
+        *route = route.fallback();
+        if let Some(position) = &self.position {
+            route.group = position.group.map(|g| g.to_string());
+            if position.room {
+                route.purpose = Purpose::QuickJoin;
+                return Check::QuickJoin;
+            }
+        }
+        Check::Fallback
     }
 
     pub(super) async fn tick(&mut self, client: &mut Peer, locale: &str) -> Result<(), ProxyError> {
         if self.challenge.is_some() {
             return Err(ProxyError::Timeout);
         }
-        if self.retry.is_some() {
-            self.position(client, locale).await?;
+        if self.position.is_none() && self.ticket.is_some() {
+            self.update(client, locale).await?;
         }
         let token = rand::random();
         client.send(limbo::keep_alive(token)?).await?;
@@ -85,43 +193,102 @@ impl<'a> Waiting<'a> {
         Ok(())
     }
 
-    async fn position(&mut self, client: &mut Peer, locale: &str) -> Result<(), ProxyError> {
-        let position = self
+    /// Check rank every second independently of the placement backoff.
+    pub(super) async fn update(
+        &mut self,
+        client: &mut Peer,
+        locale: &str,
+    ) -> Result<bool, ProxyError> {
+        let Some(key) = self.ticket else {
+            return Ok(false);
+        };
+        self.retry = Some(Instant::now() + Duration::from_secs(1));
+        let result = self
             .proxy
-            .waiting
+            .waiters
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .line
-            .iter()
-            .position(|id| *id == self.player)
-            .ok_or(ProxyError::Backend)?
-            + 1;
-        if position != self.last_position {
-            let text = if locale.starts_with("de_") {
-                format!("Warte auf eine Lobby. Platz {position}. Mit /cancel abbrechen.")
-            } else {
-                format!("Waiting for a lobby. Position {position}. Use /cancel to leave.")
-            };
-            client.send(limbo::status(&text)?).await?;
-            self.last_position = position;
+            .get(&key)
+            .and_then(|e| e.position.clone());
+        let position = match result {
+            Some(Ok(value)) => value,
+            None => return Ok(false),
+            Some(Err(_)) => {
+                let reason = if locale.starts_with("de_") {
+                    "Warteschlange abgelaufen"
+                } else {
+                    "Queue ticket expired"
+                };
+                client.send(limbo::disconnect(reason)?).await?;
+                return Err(ProxyError::Denied);
+            }
+        };
+        let release = position.may_try && Instant::now() >= self.next_attempt;
+        if let Some(rank) = position.rank {
+            let text = message(rank, &position, locale.starts_with("de_"));
+            if self.last_message.as_ref() != Some(&text) {
+                client.send(limbo::status(&text)?).await?;
+                self.last_message = Some(text);
+            }
+        }
+        self.position = Some(position);
+        Ok(release)
+    }
+
+    pub(super) fn denied(&mut self) {
+        self.retain = false;
+    }
+
+    pub(super) async fn cancel(&mut self) -> Result<(), ProxyError> {
+        self.retain = false;
+        if let Some(key) = self.ticket {
+            self.proxy
+                .seats
+                .run(move |a| a.leave_queue(key, false))
+                .await
+                .map_err(|_| ProxyError::Denied)?;
+            self.proxy.waiters.lock().remove(&key);
+            self.ticket = None;
         }
         Ok(())
+    }
+
+    pub(super) fn confirmed(&mut self) {
+        // The admission transaction already removed the ticket.
+        if let Some(key) = self.ticket.take() {
+            self.proxy.waiters.lock().remove(&key);
+            self.proxy.metrics.queue_releases.increment(1);
+        }
+    }
+}
+
+fn message(rank: u32, position: &Position, german: bool) -> String {
+    let title = match (position.room, german) {
+        (false, false) => "Waiting for a lobby.",
+        (false, true) => "Warte auf eine Lobby.",
+        (true, false) => "Waiting for players.",
+        (true, true) => "Warte auf Spieler.",
+    };
+    let clock = match (position.remaining, german) {
+        (Some(0), false) => " Roster locked.".to_string(),
+        (Some(0), true) => " Gruppe geschlossen.".to_string(),
+        (Some(n), false) => format!(" Starts in {n} s."),
+        (Some(n), true) => format!(" Start in {n} s."),
+        _ => String::new(),
+    };
+    if german {
+        format!("{title} Platz {rank}.{clock} Mit /cancel abbrechen.")
+    } else {
+        format!("{title} Position {rank}.{clock} Use /cancel to leave.")
     }
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        let mut occupants = self
-            .proxy
-            .waiting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.retry.is_none() {
-            occupants.held -= 1;
-        } else {
-            occupants.line.retain(|id| *id != self.player);
+        let count = self.proxy.waiting.fetch_sub(1, Relaxed) - 1;
+        self.proxy.metrics.limbo.set(f64::from(count));
+        if let Some(key) = self.ticket {
+            self.proxy.waiters.lock().remove(&key);
+            self.proxy.seats.detach(key, self.retain);
         }
-        self.proxy.metrics.limbo.set(occupants.len() as f64);
-        tracing::debug!(waiting = occupants.len(), "Left proxy limbo");
     }
 }

@@ -345,13 +345,15 @@ async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -
         DirectoryPublisher::new(Snapshot::new(1, vec![original.clone(), replica])?);
     let config = offline();
     let listener = TcpListener::bind(config.listen).await?;
+    let authority = atoll_control::admission::Authority::standalone();
     let proxy = Proxy::new(
         config,
         key.clone(),
         Arc::new(directory),
         Arc::new(Sessions::default()),
     )
-    .await?;
+    .await?
+    .with_authority(authority.clone());
     let edge = launch(listener, proxy)?;
     let mut bot = Bot::connect(edge.addr, BotOptions::named("Traveler")).await?;
     timeout(WAIT, edge.switches.switch(bot.uuid(), "game")).await??;
@@ -405,6 +407,8 @@ async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -
             .render_prometheus()
             .contains("atoll_proxy_limbo_players 1\n")
     );
+    assert_eq!(authority.inspect_queues()?.queued, 1);
+    assert_eq!(authority.inspect()?.occupied, 0);
     let next = forwarded_engine(&dir.path().join("replacement"), &key, trusted).await?;
     publisher.replace(Snapshot::new(
         3,
@@ -416,6 +420,13 @@ async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -
         edge.metrics
             .render_prometheus()
             .contains("atoll_proxy_limbo_players 0\n")
+    );
+    assert!(authority.inspect_queues()?.tickets.is_empty());
+    assert_eq!(authority.inspect()?.occupied, 1);
+    assert!(
+        edge.metrics
+            .render_prometheus()
+            .contains("atoll_proxy_queue_releases_total 1\n")
     );
     assert_eq!(ping(edge.addr).await?.online_players, 1);
     bot.disconnect().await?;
@@ -750,13 +761,15 @@ async fn backend_refuses_missing_mismatched_and_forged_forwarding() -> Result {
 async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
     let config = offline();
     let listener = TcpListener::bind(config.listen).await?;
+    let authority = atoll_control::admission::Authority::standalone();
     let proxy = Proxy::new(
         config,
         secret()?,
         Arc::new(StaticDirectory::new(Vec::new())?),
         Arc::new(Sessions::default()),
     )
-    .await?;
+    .await?
+    .with_authority(authority.clone());
     let edge = launch(listener, proxy)?;
     let mut first = Bot::connect(edge.addr, BotOptions::named("First")).await?;
     let mut second = Bot::connect(edge.addr, BotOptions::named("Second")).await?;
@@ -766,6 +779,15 @@ async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
             WAIT,
         )
         .await?;
+    assert_eq!(authority.inspect_queues()?.queued, 2);
+    assert_eq!(authority.inspect()?.held, 0);
+    let repeated = second
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position ")),
+            Duration::from_millis(2200),
+        )
+        .await;
+    assert!(matches!(repeated, Err(BotError::Timeout(_))));
     first.command("/cancel").await?;
     first
         .wait_for(
@@ -779,6 +801,83 @@ async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
             Duration::from_secs(15),
         )
         .await?;
+    let view = authority.inspect_queues()?;
+    assert_eq!(view.tickets.len(), 1);
+    assert_eq!(view.tickets[0].rank, Some(1));
     second.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn priority_reconnect_and_a_failed_dial_preserve_the_same_ticket() -> Result {
+    use atoll_control::{admission::Authority, queues::QueuePolicy};
+    use atoll_proxy::SwitchError;
+
+    let authority = Authority::standalone();
+    authority.configure_queues(QueuePolicy {
+        priorities: [("priority".into(), 5)].into(),
+        ..Default::default()
+    })?;
+    let priority = Profile::offline("Priority").id;
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let target = TcpListener::bind(config.listen).await?;
+    let (mut publisher, directory) = DirectoryPublisher::new(Snapshot::new(1, vec![])?);
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone())
+    .with_routing_context(move |id| atoll_routing::RouteRequest {
+        permissions: if priority == id {
+            vec!["priority".into()]
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
+    });
+    let edge = launch(listener, proxy)?;
+    let mut regular = Bot::connect(edge.addr, BotOptions::named("Regular")).await?;
+    let fast = Bot::connect(edge.addr, BotOptions::named("Priority")).await?;
+    let demoted = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 2."));
+    regular.wait_for(demoted, WAIT).await?;
+    let original = authority.inspect_queues()?.tickets[1].ticket;
+    fast.disconnect().await?;
+    regular
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 1.")),
+            WAIT,
+        )
+        .await?;
+    assert_eq!(authority.inspect_queues()?.retained, 1);
+    let fast = Bot::connect(edge.addr, BotOptions::named("Priority")).await?;
+    regular.wait_for(demoted, WAIT).await?;
+    publisher.replace(Snapshot::new(
+        2,
+        vec![Backend::ready("lobby", 1, target.local_addr()?, 2)],
+    )?)?;
+    assert_eq!(
+        edge.switches.switch(regular.uuid(), "lobby").await,
+        Err(SwitchError::Full)
+    );
+    let (broken, _) = timeout(Duration::from_secs(10), target.accept()).await??;
+    assert_eq!(authority.inspect_queues()?.connecting, 1);
+    assert_eq!(authority.inspect()?.held, 1);
+    drop(broken);
+    timeout(WAIT, async {
+        while authority.inspect()?.held != 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Result::<_>::Ok(())
+    })
+    .await??;
+    let after = authority.inspect_queues()?;
+    assert_eq!(after.queued, 2);
+    assert_eq!(after.tickets[1].ticket, original);
+    fast.disconnect().await?;
+    regular.disconnect().await?;
     Ok(())
 }
