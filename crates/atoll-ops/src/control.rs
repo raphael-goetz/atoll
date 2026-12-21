@@ -9,6 +9,7 @@ use atoll_types::{ApiError, ErrorCode, GroupId, Timestamp};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
+use crate::actors::{self, Request as Actor};
 use crate::{
     Call, Context, Mode, Mutation, Operation, Plan, Preview, PrincipalKind, ReadOperation,
     RegistrationError, Registry, Risk, WriteServices,
@@ -303,6 +304,10 @@ contracts! {
         domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
         domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
         atoll_types::instances::ConsoleCommand => crate::instances::CONSOLE, crate::instances::CONSOLE_GRANT, Write, "Queue one console command for a running generation, at most five per instance in ten seconds";
+        Actor<actors::Spawn> => "actor.spawn", crate::instances::CONSOLE_GRANT, Write, "Queue a released rig at a fixed position under an unused actor number on a running instance";
+        Actor<actors::Play> => "actor.play", crate::instances::CONSOLE_GRANT, Write, "Queue a transition to a named clip on a running actor";
+        Actor<actors::Stop> => "actor.stop", crate::instances::CONSOLE_GRANT, Write, "Queue a transition back to the actor's bind pose";
+        Actor<actors::Remove> => "actor.remove", crate::instances::CONSOLE_GRANT, Write, "Queue removal of the actor and all its displays on this generation";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
     }

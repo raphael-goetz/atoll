@@ -1,10 +1,10 @@
 //! Publish through Kraken and provision a server cache through the real SDK.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use anyhow::Result;
 use atoll_kraken::{
-    DraftEdit, Kraken,
+    BuildOutput, DraftEdit, Kraken,
     builtin::{BindingCatalog, MESSAGE, VERSION},
     client::{Cache, Client, Compiler},
     distribution::{ConsumerKind, Grant, Hub},
@@ -13,10 +13,10 @@ use atoll_store::{BlobId, Store};
 use atoll_types::{AccountId, ContentId, NetworkId, ReleaseId};
 use serde_json::json;
 
-pub(super) struct Pin {
-    pub(super) entry: ContentId,
-    pub(super) projection: BlobId,
-    pub(super) release: ReleaseId,
+pub(crate) struct Pin {
+    pub(crate) entry: ContentId,
+    pub(crate) projection: BlobId,
+    pub(crate) release: ReleaseId,
 }
 
 pub(super) async fn provision(
@@ -24,6 +24,16 @@ pub(super) async fn provision(
     network: NetworkId,
     data: &Path,
     capabilities: &[&str],
+) -> Result<Pin> {
+    provision_with_artifacts(store, network, data, capabilities, BTreeMap::new()).await
+}
+
+pub(crate) async fn provision_with_artifacts(
+    store: Store,
+    network: NetworkId,
+    data: &Path,
+    capabilities: &[&str],
+    artifacts: BTreeMap<String, BlobId>,
 ) -> Result<Pin> {
     let cms = Kraken::new(store, network);
     cms.register_builtins(&BindingCatalog::default())?;
@@ -44,9 +54,17 @@ pub(super) async fn provision(
         draft.edit_version,
         &[DraftEdit::Pin(entry.reference())],
     )?;
-    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
-    let release = cms.publish(draft.id, candidate.digest, author)?.release;
     let mut grant = Grant::new("hub", ConsumerKind::Server, "dev").allow_schema(MESSAGE);
+    for name in artifacts.keys() {
+        grant = grant.allow_artifact(name);
+    }
+    let candidate = cms.submit_with(draft.id, draft.edit_version, |_| {
+        Ok(BuildOutput {
+            artifacts,
+            ..Default::default()
+        })
+    })?;
+    let release = cms.publish(draft.id, candidate.digest, author)?.release;
     for capability in capabilities {
         grant = grant.capability(capability);
     }
@@ -64,9 +82,17 @@ pub(super) async fn provision(
     let mut subscription = Hub::new(cms, "dev", 4)?
         .subscribe(grant, client.hello())
         .await?;
-    for ack in client.receive(subscription.next().await?).await? {
-        subscription.receive(ack).await?;
+    // Each fetch returns the next artifact directly. Continue until the SDK
+    // has staged the entire snapshot for recovery on the server's next boot.
+    let mut pending = Some(subscription.next().await?);
+    while let Some(message) = pending.take() {
+        for reply in client.receive(message).await? {
+            if let Some(frame) = subscription.receive(reply).await? {
+                pending = Some(frame);
+            }
+        }
     }
+    anyhow::ensure!(client.hello().cursor.is_some(), "release was not staged");
     Ok(Pin {
         entry: entry.id,
         projection,

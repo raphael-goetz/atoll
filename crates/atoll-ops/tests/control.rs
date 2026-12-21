@@ -1,6 +1,8 @@
 //! Exercise the same plan, commit, authorization and recovery path as a remote node.
 #![cfg(test)]
 
+#[path = "control/actors.rs"]
+mod actors;
 #[path = "control/deploy.rs"]
 mod deploy;
 #[path = "control/matchmaking.rs"]

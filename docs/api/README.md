@@ -209,15 +209,20 @@ changed result requires a fresh query. A reference grants no read access.
 
 The default request budget is 256 KiB of JSON, 240 requests per minute
 with continuous refill and 16 concurrent requests or streams per subject.
-Discovery and top-level lists default to 100 items per page. Hosts can
+Discovery and top-level lists default to 100 items per page. A discovery
+page also ends before the next descriptor would take it over 512 KiB of
+serialized JSON (`page_bytes`), counting the envelope and cursor. For a
+paginated read the same budget covers the result list and its cursor. A
+page always holds at least one item, so a larger single item arrives alone.
+Clients must follow `next_cursor` and not assume a page size. Hosts can
 override these defaults with `Api::with_limits`.
 
 Each discovery descriptor includes full input and output JSON Schemas.
 The [discovery regression test](../../crates/atoll-api/tests/operations.rs)
 requires every default-size `GET /v1/operations` page for an owner to stay
 under **512 KiB (524,288 bytes)** of uncompressed JSON, including the
-envelope and cursor. This per-page budget leaves room for richer schemas
-as the catalog grows across pages. Only CI enforces this budget.
+envelope and cursor. The server enforces this budget with `page_bytes`,
+and the test keeps the default from drifting.
 Run `cargo test -p atoll-api --test operations discover -- --nocapture`
 to see page sizes and separate totals for input and output schemas.
 
