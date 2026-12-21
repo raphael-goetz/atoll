@@ -1312,6 +1312,40 @@ impl JavaClient {
             (packet.id, &packet.payload[..])
         };
 
+        if let Some(policy) = server.player_access.get() {
+            if packet_id == pumpkin_protocol::java::server::play::SKeepAlive::to_id(version) {
+                if !policy.current(player) {
+                    player.kick(
+                        crate::net::DisconnectReason::Kicked,
+                        &pumpkin_util::text::TextComponent::text("Access changed"),
+                    );
+                    return Ok(());
+                }
+            } else if ![
+                SConfirmTeleport::to_id(version),
+                SClientInformationPlay::to_id(version),
+                SClientTickEnd::to_id(version),
+                SPlayerLoaded::to_id(version),
+                SPlayerPosition::to_id(version),
+                SPlayerPositionRotation::to_id(version),
+                SPlayerRotation::to_id(version),
+                SSetPlayerGround::to_id(version),
+                SPlayerInput::to_id(version),
+                SPlayerAbilities::to_id(version),
+                SChunkBatch::to_id(version),
+                SPlayPong::to_id(version),
+                SPlayPingRequest::to_id(version),
+                SPlayResourcePack::to_id(version),
+            ]
+            .contains(&packet_id)
+                && !policy.may_interact(player)
+            {
+                // Default deny. New packets must be classified before an
+                // observer can send them, including command and item paths.
+                return Ok(());
+            }
+        }
+
         match packet_id {
             id if id == SConfirmTeleport::to_id(version) => {
                 self.handle_confirm_teleport(
