@@ -170,6 +170,7 @@ macro_rules! contracts {
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
+            crate::instances::register(registry)?;
             Ok(())
         }
     };
@@ -210,6 +211,7 @@ contracts! {
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
         domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
         domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
+        atoll_types::instances::ConsoleCommand => crate::instances::CONSOLE, crate::instances::CONSOLE_GRANT, Write, "Queue one console command for a running generation, at most five per instance in ten seconds";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
     }

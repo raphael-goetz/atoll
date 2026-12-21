@@ -4,13 +4,14 @@
 //! child handle and pipes until exit, including while the agent is offline.
 //! See the [operator guide](../README.md) for provisioning and host limits.
 
+mod access;
 mod artifacts;
 mod inventory;
 mod local;
 mod monitor;
 mod runtime;
 
-pub use runtime::RuntimeLink;
+pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,8 +26,9 @@ use atoll_control::{
     Assignments, Enroll, FetchArtifact, Intent, MAX_RESTARTS, Node, Phase, Poll, Report,
     RuntimeOutcome, RuntimePhase, Transition, Work,
 };
-use atoll_ops::control::{
-    NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT,
+use atoll_ops::{
+    control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
+    instances::{Exchange, NODE_ACCESS, Response, Work as Access},
 };
 use atoll_store::{BlobError, BlobId, BlobStore};
 use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, NodeId, Scope, Timestamp};
@@ -183,6 +185,8 @@ pub struct Agent {
     last_ready: HashMap<(InstanceId, u64), u32>,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
+    /// Answers to relayed reads, sent with the next exchange.
+    responses: Vec<Response>,
     _lease: File,
 }
 
@@ -262,6 +266,7 @@ impl Agent {
             last_ready: HashMap::new(),
             orphans: HashMap::new(),
             local_forwarding,
+            responses: Vec::new(),
             client: base.clone().bearer(identity),
             enrollment: enrollment.map(|token| base.bearer(token)),
             config,
@@ -378,6 +383,82 @@ impl Agent {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
         {
             self.heartbeat().await?;
+        }
+        // Operator reads must never stall supervision. A host without the
+        // relay, or a transient failure, only delays them to the next tick.
+        if let Err(error) = self.access().await {
+            warn!(code = %error.code, "instance access exchange failed");
+        }
+        Ok(())
+    }
+
+    /// Hand console commands to running generations and answer relayed log
+    /// and workspace reads. Each response body stays below the API limit.
+    pub async fn access(&mut self) -> Result<(), ApiError> {
+        const BODY: usize = 160 * 1024;
+        let Some(snapshot) = &self.snapshot else {
+            return Ok(());
+        };
+        let running: Vec<_> = snapshot
+            .assignments
+            .iter()
+            .filter(|w| w.assignment.intent == Intent::Run)
+            .map(|w| {
+                (
+                    w.assignment.id,
+                    w.assignment.generation,
+                    self.processes.directory(w),
+                )
+            })
+            .collect();
+        let mut console: Vec<_> = running
+            .iter()
+            .map(
+                |(instance_id, generation, dir)| atoll_control::ConsoleCursor {
+                    instance_id: *instance_id,
+                    generation: *generation,
+                    after: access::console_after(dir),
+                },
+            )
+            .collect();
+        for _ in 0..4 {
+            let mut size = 0;
+            let mut batch = Vec::new();
+            while let Some(response) = self.responses.first() {
+                size += serde_json::to_vec(response).map_or(BODY, |v| v.len());
+                if !batch.is_empty() && size > BODY {
+                    break;
+                }
+                batch.push(self.responses.remove(0));
+            }
+            let exchange = Exchange {
+                network_id: self.config.network_id,
+                node_id: self.config.node_id,
+                responses: batch,
+                console: std::mem::take(&mut console),
+            };
+            let work: Access = self.client.read(NODE_ACCESS, &exchange).await?.output;
+            for delivery in work.console {
+                let Some((_, _, dir)) = running.iter().find(|(id, generation, _)| {
+                    *id == delivery.instance_id && *generation == delivery.queued.generation
+                }) else {
+                    continue;
+                };
+                if let Err(error) =
+                    access::spool(dir, delivery.queued.sequence, &delivery.queued.command)
+                {
+                    warn!(instance = %delivery.instance_id, %error, "could not spool a console command");
+                }
+            }
+            for request in &work.requests {
+                self.responses.push(Response {
+                    id: request.id,
+                    outcome: access::serve(&self.processes.root, request),
+                });
+            }
+            if work.requests.is_empty() && self.responses.is_empty() {
+                break;
+            }
         }
         Ok(())
     }

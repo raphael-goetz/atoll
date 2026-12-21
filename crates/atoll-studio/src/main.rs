@@ -4,6 +4,7 @@
 mod auth;
 mod console;
 mod control;
+mod instances;
 mod kraken;
 mod live;
 mod maps;
@@ -76,6 +77,22 @@ enum Route {
         network: Option<String>,
         camera: Option<String>,
     },
+    #[route("/groups?:network")]
+    Groups { network: Option<String> },
+    #[route("/groups/:group?:network")]
+    Group {
+        group: instances::Ident,
+        network: Option<String>,
+    },
+    #[route("/groups/:group/instances/:instance?:network&:view&:path&:file")]
+    Instance {
+        group: instances::Ident,
+        instance: instances::Ident,
+        network: Option<String>,
+        view: Option<String>,
+        path: Option<String>,
+        file: Option<String>,
+    },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
     // The host serves named operation workspaces directly, including on reload.
@@ -103,6 +120,9 @@ impl Route {
             | Self::Maps { network }
             | Self::MapViewer { network, .. }
             | Self::Operations { network }
+            | Self::Groups { network }
+            | Self::Group { network, .. }
+            | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
             | Self::Operation { network, .. } => network.as_deref().map(str::parse).transpose(),
         }
@@ -119,6 +139,7 @@ impl Route {
             Self::Overview { .. } => Self::overview(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
+            Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
             Self::Operations { .. } => Self::operations(id, String::new()),
             Self::Operation { name, .. } => Self::operations(id, name.0.clone()),
         }
@@ -203,6 +224,32 @@ fn Session(network: Option<NetworkId>) -> Element {
 #[component]
 fn Overview(network: Option<String>) -> Element {
     rsx! { overview::OverviewScreen {} }
+}
+
+#[component]
+fn Groups(network: Option<String>) -> Element {
+    rsx! { instances::GroupsScreen {} }
+}
+
+#[component]
+fn Group(group: instances::Ident, network: Option<String>) -> Element {
+    rsx! { instances::GroupScreen { group: group.to_string() } }
+}
+
+#[component]
+fn Instance(
+    group: instances::Ident,
+    instance: instances::Ident,
+    network: Option<String>,
+    view: Option<String>,
+    path: Option<String>,
+    file: Option<String>,
+) -> Element {
+    rsx! {
+        instances::InstanceScreen {
+            group: group.to_string(), instance: instance.to_string(), view, path, file
+        }
+    }
 }
 
 #[component]

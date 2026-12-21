@@ -7,6 +7,7 @@
 //! after the monitor dies. Records from monitors without that lease fall back
 //! to the recorded PID and process start time.
 
+mod console;
 mod limits;
 mod logs;
 
@@ -26,7 +27,7 @@ use atoll_types::InstanceId;
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
-use crate::runtime::MonitorLink;
+use crate::runtime::{CONSOLE_CAPABILITY, MonitorLink};
 use limits::Limits;
 use logs::Capture;
 
@@ -493,6 +494,7 @@ impl Watch<'_> {
         let mut last_healthy = None;
         let mut stopping = None;
         let mut requested = false;
+        let mut last_line = None;
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
@@ -507,13 +509,31 @@ impl Watch<'_> {
                 stopping.get_or_insert(now);
                 changed = true;
             }
+            // Offer spooled console lines only to a runtime that takes them.
+            let spooled = if stopping.is_none()
+                && self
+                    .state
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.capabilities.contains(CONSOLE_CAPABILITY))
+            {
+                console::pending(self.directory, last_line.as_deref())
+            } else {
+                Vec::new()
+            };
+            let mut outbox: Vec<String> = spooled.iter().map(|(_, line)| line.clone()).collect();
+            let offered = outbox.len();
             match link.poll(
                 self.launch,
                 self.state.runtime.as_ref(),
                 stopping.is_some(),
                 now,
+                &mut outbox,
             ) {
                 Ok(Some(report)) => {
+                    if let Some(last) = console::delivered(&spooled[..offered - outbox.len()]) {
+                        last_line = Some(last);
+                    }
                     changed |= self.state.runtime.as_ref().is_none_or(|old| {
                         old.phase != report.phase || old.metrics.players != report.metrics.players
                     });

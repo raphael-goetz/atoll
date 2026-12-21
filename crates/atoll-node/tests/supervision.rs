@@ -63,6 +63,7 @@ async fn change(client: &Client, name: &str, input: Value) -> Result<Value> {
 
 struct Host {
     owner: Client,
+    owner_origin: String,
     group: Value,
     root: PathBuf,
 }
@@ -279,6 +280,7 @@ async fn acceptance() -> Result {
     )
     .await?;
     let host = Host {
+        owner_origin: origin.clone(),
         owner,
         group: json!({"network_id":network, "group_id":group["id"]}),
         root: root.path().to_owned(),
@@ -325,6 +327,9 @@ async fn acceptance() -> Result {
     assert!(
         matches!(client(token)?.read::<String>("node.artifact",&foreign).await, Err(e) if e.code == ErrorCode::Forbidden)
     );
+
+    let reader = owner_token(&host, network).await?;
+    instance_access(&host, &mut agent, a, &reader).await?;
 
     // The monitors retain their original process handles and log pipes.
     drop(agent);
@@ -634,6 +639,7 @@ async fn local_recovery(
     .await?;
     let host = Host {
         owner: owner.clone(),
+        owner_origin: String::new(),
         group: json!({"network_id":network,"group_id":group["id"]}),
         root: root.path().to_owned(),
     };
@@ -657,4 +663,170 @@ async fn local_recovery(
     assert_eq!(stopped[0].assignment.restarts, 1);
     agent.shutdown().await?;
     Ok(())
+}
+
+// A delegated token for staff automation without the console grant.
+async fn owner_token(host: &Host, network: NetworkId) -> Result<String> {
+    let token = change(
+        &host.owner,
+        "token.create",
+        json!({
+            "kind":"api", "label":"reader", "scope":Scope::Network(network),
+            "capabilities":["network.read", "instance.logs", "instance.files"],
+            "expires_at":Timestamp::now().checked_add(Duration::from_secs(600))
+        }),
+    )
+    .await?;
+    Ok(token["token"].as_str().ok_or("token missing")?.to_owned())
+}
+
+// Run one relayed call while the agent keeps exchanging with control.
+async fn relayed<T>(
+    agent: &mut Agent,
+    call: impl std::future::Future<Output = std::result::Result<T, atoll_types::ApiError>>,
+) -> Result<std::result::Result<T, atoll_types::ApiError>> {
+    tokio::pin!(call);
+    loop {
+        tokio::select! {
+            result = &mut call => return Ok(result),
+            () = sleep(Duration::from_millis(40)) => agent.access().await?,
+        }
+    }
+}
+
+// Step 71: follow a generation's log, send a console command and browse its
+// workspace through the control host, with redaction, limits and escapes.
+async fn instance_access(
+    host: &Host,
+    agent: &mut Agent,
+    instance: &Instance,
+    reader: &str,
+) -> Result {
+    use atoll_types::instances::{FileContent, FileListing, LogPage};
+
+    let mut target = host.group.clone();
+    target["instance_id"] = json!(instance.assignment.id);
+    let logs = |after: Option<Value>| {
+        let mut input = target.clone();
+        input["filter"] = json!({ "after": after });
+        input
+    };
+    let tail: LogPage = relayed(agent, host.owner.read("instance.logs", &logs(None)))
+        .await??
+        .output;
+    assert_eq!(tail.generation, instance.assignment.generation);
+    let mut command = target.clone();
+    command["generation"] = json!(instance.assignment.generation);
+    command["command"] = json!("/say hello from 203.0.113.9");
+    let receipt = change(&host.owner, "instance.console.send", command.clone()).await?;
+    assert_eq!(receipt["sequence"], 1);
+    // The command reaches the process through the node and shows in its log.
+    let mut cursor = serde_json::to_value(tail.next)?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let echoed = loop {
+        agent.tick().await?;
+        let page: LogPage = relayed(
+            agent,
+            host.owner
+                .read("instance.logs", &logs(Some(cursor.clone()))),
+        )
+        .await??
+        .output;
+        cursor = serde_json::to_value(page.next)?;
+        if let Some(line) = page.lines.iter().find(|l| l.text.contains("console:")) {
+            assert!(page.redacted);
+            break line.clone();
+        }
+        assert!(Instant::now() < deadline, "console command never echoed");
+    };
+    assert_eq!(echoed.text, "INFO console: say hello from [ip]");
+    // Five commands per ten seconds and instance.
+    for _ in 0..4 {
+        change(&host.owner, "instance.console.send", command.clone()).await?;
+    }
+    let limited = host.owner.plan("instance.console.send", &command).await;
+    assert!(matches!(limited, Err(e) if e.code == ErrorCode::RateLimited));
+    // A reader without the dedicated grant cannot send commands.
+    let network: NetworkId = serde_json::from_value(target["network_id"].clone())?;
+    let reader = Client::new(&host.owner_origin)?
+        .with_scope(Scope::Network(network))
+        .bearer(reader);
+    let denied = reader.plan("instance.console.send", &command).await;
+    assert!(
+        matches!(&denied, Err(e) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::NotFound)),
+        "{:?}",
+        denied.err()
+    );
+    // The workspace is the instance data directory, read-only and confined.
+    let data = host.dir(instance).with_file_name("data");
+    fs::write(
+        data.join("server.properties"),
+        "motd=hi\nrcon.password=hunter2\n",
+    )?;
+    fs::write(dir_outside(&host.root), "outside")?;
+    let mut file = target.clone();
+    file["path"] = json!("");
+    let listing: FileListing = relayed(agent, reader.read("instance.files.list", &file))
+        .await??
+        .output;
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|e| e.name == "server.properties")
+    );
+    file["path"] = json!("server.properties");
+    let content: FileContent = relayed(agent, reader.read("instance.files.read", &file))
+        .await??
+        .output;
+    assert_eq!(
+        content.text.as_deref(),
+        Some("motd=hi\nrcon.password=[redacted]\n")
+    );
+    assert!(content.redacted && !content.binary);
+    for escape in ["../0/launch.json", "/etc/passwd"] {
+        file["path"] = json!(escape);
+        assert!(matches!(
+            reader.read::<FileContent>("instance.files.read", &file).await,
+            Err(e) if e.code == ErrorCode::InvalidInput
+        ));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir_outside(&host.root), data.join("escape"))?;
+        file["path"] = json!("escape");
+        let linked = relayed(
+            agent,
+            reader.read::<FileContent>("instance.files.read", &file),
+        )
+        .await?;
+        assert!(matches!(linked, Err(e) if e.code == ErrorCode::Forbidden));
+    }
+    // Exchanges that carried pages, reads or console lines are audited.
+    // Idle ticks after them add no audit rows. A row carries its write time,
+    // so let the exchange that delivered the last answer finish first.
+    let audit =
+        |from: Option<Timestamp>| json!({"operation":"node.access", "limit":100, "from":from});
+    let carried: Value = host.owner.read("audit.query", &audit(None)).await?.output;
+    assert!(
+        carried["items"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    sleep(Duration::from_millis(500)).await;
+    let quiet = Timestamp::now();
+    for _ in 0..5 {
+        agent.access().await?;
+    }
+    let idle: Value = host
+        .owner
+        .read("audit.query", &audit(Some(quiet)))
+        .await?
+        .output;
+    assert_eq!(idle["items"].as_array().map(Vec::len), Some(0), "{idle}");
+    Ok(())
+}
+
+fn dir_outside(root: &Path) -> PathBuf {
+    root.join("outside.txt")
 }
