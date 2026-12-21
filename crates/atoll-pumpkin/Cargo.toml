@@ -21,6 +21,7 @@ block-ticks = ["pumpkin-core/block-ticks"]
 fluids = ["pumpkin-core/fluids"]
 
 [dependencies]
+atoll-chat.workspace = true
 atoll-model.workspace = true
 atoll-observe.workspace = true
 atoll-types.workspace = true

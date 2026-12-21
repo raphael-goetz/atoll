@@ -429,8 +429,8 @@ leave commands to the backend. Use verified online accounts in production.
 
 A sender and recipient must be mutually visible. Invitations and automatic
 following default to friends. Refusals give the same answer for a missing,
-blocked or concealed contact. Party chat dispatch remains the responsibility
-of its existing channel handler. See the [social policy](../atoll-social/README.md)
+blocked or concealed contact. With [chat dispatch](#chat-channels-and-reports)
+the listener also routes party chat. See the [social policy](../atoll-social/README.md)
 for invitation expiry, capacity and reconnect grace.
 
 The listener checks inboxes in batches of at most 64 confirmed sessions once
@@ -442,6 +442,34 @@ spectators and active matches are left in place. The proxy attempts one move
 per leader epoch, with ordinary policy and seat reservation checks. A failed
 preparation leaves the original socket in play. A stale party or leader after
 configuration starts fences the final transfer.
+
+## Chat channels and reports
+
+`atoll up` and the proxy binary with `[sanctions]` enabled both dispatch
+chat. The static proxy without an authority keeps its raw relay. For an embedded listener, call
+`Proxy::with_chat(network, configuration)` after `with_sanctions`. The proxy
+checks for newer committed revisions before serving Java and follows
+`chat.config.update` on its authenticated network. A failed refresh suspends
+dispatch until the policy is current. Public chat and the chat commands below
+pass the live moderation check, then the [chat pipeline](../../docs/architecture/chat.md#listener-dispatch)
+with its filters, quotas and delivery records. Backends never receive them.
+
+| Command | Effect |
+| --- | --- |
+| Plain chat | Players on the same backend |
+| `/g <text>`, `/global <text>` | Every player on this listener |
+| `/msg <player> <text>`, `/w`, `/tell`, `/dm`, `/whisper` | One contact who accepts messages |
+| `/r <text>`, `/reply <text>` | Last successful direct partner, after a fresh audience check |
+| `/pc <text>`, `/partychat <text>`, `/party chat <text>` | The sender's party members on this listener |
+| `/sc <text>`, `/staffchat <text>` | Staff listed in `switch_staff` |
+| `/report <player> <reason>` | Open or join a [case](../../docs/architecture/cases.md) with preserved public messages |
+
+The authority checks blocks, visibility, private message preferences and
+party mutes for the current session. Fan-out stays on the local listener.
+The listener drops client signatures and delivers unsigned chat, so chat keeps
+working across switches without forwarding a signature that no longer
+verifies. `Proxy::chat` returns a handle with recent delivery records and the
+evidence buffers for the audited registry.
 
 ## Switching and recovery
 
@@ -497,7 +525,10 @@ The proxy sends Reset Chat in configuration and restores the session key
 announcement before the next play exchange. Protocol 779 has no way to import
 another backend's validator or acknowledge messages on a crashed connection.
 The proxy never re-signs messages or replays old messages or receipt offsets
-into the new validator. Allowed signed commands pass through unchanged.
+into the new validator. With listener dispatch enabled, it sends each
+acknowledgement offset to the old backend and strips command signatures.
+Chat and signed commands in flight at cutover receive a retry notice.
+Without listener dispatch, allowed signed commands pass through unchanged.
 
 Transport loss, interrupted configuration, the vanilla shutdown, full or
 timeout translations and Pumpkin's exact shutdown text `Server stopped`

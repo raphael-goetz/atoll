@@ -1,6 +1,7 @@
 //! One owner serializes all client writes. Destination preparation can run
 //! alongside play, but only this owner commits a change of packet tables.
 
+mod chat;
 mod social;
 
 use std::{
@@ -12,7 +13,7 @@ use std::{
 use atoll_routing::{Purpose, seats::RequestId};
 use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
-    WireError, limbo,
+    WireError, limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
 use tokio::{
@@ -48,6 +49,7 @@ pub(super) struct Session<'a> {
 }
 
 struct Play<'a> {
+    chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
     proxy: &'a Proxy,
@@ -110,10 +112,12 @@ impl<'a> Session<'a> {
             state: ClientState::default(),
             limit: proxy.deadline(),
             online_mode: proxy.config.online_mode,
+            owned_chat: false,
         };
         let mut session = Self {
             migrating: false,
             play: Play {
+                chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
                 proxy,
@@ -130,6 +134,9 @@ impl<'a> Session<'a> {
             recent: Vec::new(),
             since: Instant::now(),
         };
+        session
+            .play
+            .join_chat(&session.registration, &session.profile)?;
         match session
             .play
             .enter(&mut session.registration, &session.host)
@@ -605,6 +612,7 @@ impl<'a> Session<'a> {
             .as_ref()
             .map(|server| &server.assignment.seat.claim);
         self.registration.confirm(destination);
+        self.play.located();
     }
 
     fn remember(&mut self, key: (String, u64)) {
@@ -838,6 +846,7 @@ impl Play<'_> {
                 .map(|w| w.pulse);
             tokio::select! {
                 Some(notice)=self.notices.recv(), if mode==Relay::Playing => self.notify(notice).await?,
+                Some(packet) = crate::chat::Seat::recv(&mut self.chat), if mode != Relay::AwaitingProof => self.client.link.send(packet).await?,
                 Some(message) = async {
                     match &mut self.warnings {
                         Some(inbox) => inbox.recv().await,
@@ -908,7 +917,13 @@ impl Play<'_> {
     }
 
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
+        let preferences = self.client.state.chat_settings();
         let kind = self.client.state.observe(&packet, true)?;
+        if preferences != self.client.state.chat_settings()
+            && let Some(seat) = &self.chat
+        {
+            seat.settings(self.client.state.chat_settings());
+        }
         if kind == ClientPacket::Acknowledged {
             return Err(WireError::Invalid("unexpected configuration acknowledgement").into());
         }
@@ -916,6 +931,20 @@ impl Play<'_> {
             return Ok(());
         }
         self.target.gate.set_locale(self.client.state.locale());
+        // Consume the acknowledgement exactly once, even when a sanction
+        // or a local command handler suppresses the rest of the packet.
+        let input = self.client.owned_input(kind, &packet)?;
+        if let Some(chat) = input
+            && chat.offset > 0
+            && let Some(server) = &mut self.target.server
+        {
+            server.send(serverbound::chat_ack(chat.offset)?).await?;
+        }
+        // Owned chat applies the canonical sanction inside dispatch. This
+        // keeps a rejection in the same history as every other outcome.
+        if self.chat_input(kind, input).await? {
+            return Ok(());
+        }
         if let Some(reason) = self
             .target
             .gate
@@ -965,6 +994,14 @@ impl Play<'_> {
             _ => {}
         }
         if let Some(server) = &mut self.target.server {
+            // Pumpkin executes these as ordinary commands. A signature from
+            // the client stream cannot attest to the backend's chat chain.
+            let packet = match kind {
+                ClientPacket::ChatCommand(command) if input.is_some() => {
+                    serverbound::command_verbatim(command)?
+                }
+                _ => packet,
+            };
             server.send(packet).await?;
         }
         Ok(())

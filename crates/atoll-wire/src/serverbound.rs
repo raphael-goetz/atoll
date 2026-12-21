@@ -146,6 +146,12 @@ pub fn chat_ack(offset: i32) -> Result<Vec<u8>, WireError> {
 
 /// Encode an unsigned offline message up to 256 Java UTF-16 code units.
 pub fn chat(text: &str) -> Result<Vec<u8>, WireError> {
+    chat_fixture(text, None)
+}
+
+/// Encode offline protocol fixtures with or without the signature field.
+/// The synthetic timestamp and salt cannot establish signing provenance.
+pub fn chat_fixture(text: &str, signature: Option<&[u8; 256]>) -> Result<Vec<u8>, WireError> {
     if text.encode_utf16().nth(256).is_some()
         || text.chars().any(|c| c == '§' || c < ' ' || c == '\u{7f}')
     {
@@ -158,7 +164,7 @@ pub fn chat(text: &str) -> Result<Vec<u8>, WireError> {
         message: text,
         timestamp: i64::try_from(elapsed.as_millis()).map_err(WireError::codec)?,
         salt: 0,
-        signature: None,
+        signature: signature.map(<[u8; 256]>::as_slice),
         message_count: VarInt(0),
         acknowledged: &[0; 3],
         checksum: 0,
@@ -167,9 +173,13 @@ pub fn chat(text: &str) -> Result<Vec<u8>, WireError> {
 
 /// Encode an unsigned command, stripping one optional leading slash.
 pub fn command(text: &str) -> Result<Vec<u8>, WireError> {
-    encode(&play::SChatCommand {
-        command: text.strip_prefix('/').unwrap_or(text),
-    })
+    command_verbatim(text.strip_prefix('/').unwrap_or(text))
+}
+
+/// Re-encode an already parsed Java command without signatures or receipts.
+/// A remaining leading slash belongs to the command name.
+pub fn command_verbatim(command: &str) -> Result<Vec<u8>, WireError> {
+    encode(&play::SChatCommand { command })
 }
 
 /// Send an absolute player position with no horizontal collision.

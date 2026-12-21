@@ -7,7 +7,122 @@ part B own validation, command handling, connection state and actual transport.
 The boundaries follow [MD-016–023](../requirements/moderation.md),
 [NW-010 and NW-052](../requirements/network.md) and [RT-015](../requirements/runtime.md).
 
+## Listener dispatch
+
+[`atoll up`](../../crates/atoll/src/up.rs) enables chat and shares its history
+with the audited registry. The [proxy binary](../../crates/atoll-proxy/src/main.rs)
+enables dispatch when a sanctions authority is configured. Embedding hosts
+can call `Proxy::with_chat` on a
+listener that has the same network's [sanctions edge](../../crates/atoll-proxy/README.md#network-sanctions).
+One [hub](../../crates/atoll-proxy/src/chat.rs) per listener owns the pipeline,
+so quotas and evidence survive backend switches. The synchronized edge cache
+supplies final enforcement under its lock. Each attempt adds a delivery record
+without text to a 256-entry ring, which `ChatHandle::records` returns.
+
+The [authority](../../crates/atoll-proxy/src/sanctions/authority.rs) checks
+the network and server credential before serving configuration. The listener
+checks the committed head before accepting Java connections. It then waits
+for this network's `chat.config.update` events and reloads the head on every
+timeout or reconnect. Reading the outbox cursor and revision in one transaction
+closes the gap between a snapshot and the next subscription. Failed updates
+suspend chat until reconciliation. `ChatHandle::revision` reports the active
+revision or `None` while suspended. Idle maintenance also expires old captures.
+
+| Input | Channel key | Audience |
+| --- | --- | --- |
+| Plain chat | `public` | Players on the sender's current backend |
+| `/g`, `/global` | `global` | Every player on the listener |
+| `/msg`, `/tell`, `/w`, `/dm`, `/whisper` | `direct` | One currently visible contact on the listener |
+| `/r`, `/reply` | `direct` | Last successful partner, subject to the same checks |
+| `/pc`, `/partychat`, `/party chat` | `party` | Members of the sender's party, read from the social authority |
+| `/sc`, `/staffchat` | `staff` | Listener staff in `switch_staff` |
+
+`with_network_channels` registers `global` and `staff` as custom channels
+when a configuration lacks them, inheriting the public filter and rate limits.
+Custom channels use private retention with
+capture off by default, so the public buffer and reports cover server chat.
+Recipients see `<Name> text` with the channel label outside the approved
+body. Missing or hidden targets receive the same generic refusal. The
+listener requests an audience from the authenticated authority for each
+attempt. The authority evaluates both directions of visibility and blocking
+in one read transaction, including party mutes and message preferences
+for private contacts. The response carries only permitted references and
+the current party ID when applicable. A failed request permits no send.
+The listener also applies the recipient's Java chat mode and text filtering.
+
+### Secure chat across switches
+
+Design choice: the proxy terminates secure chat. It never verifies, stores or
+forwards a client message signature.
+
+- Every public chat packet from the client ends at the proxy. Its signature,
+  salt and last-seen list are read by the
+  [wire adapter](../../crates/atoll-wire/src/chat.rs) only to validate the
+  frame and are then dropped.
+- Approved text goes to each recipient as unsigned disguised chat with the
+  engine's raw chat type, never as a player chat packet. No signature
+  therefore exists that could stop verifying after a backend switch.
+- Signed commands lose their argument signatures. Commands the proxy does not
+  handle reach Pumpkin as ordinary unsigned commands with their original text.
+- Only the current backend receives the acknowledgement offset, including for
+  rejected messages and commands, so its last-seen tracking stays consistent.
+- On a switch the listener sends Reset Chat during configuration and replays
+  the player's latest unexpired chat session (the profile key, not a message
+  signature) to the new backend after Join Game. Chat typed during the
+  configuration handoff is refused with a notice instead of reaching the old
+  backend.
+
+Consequences:
+
+- Attribution comes from the proxy's authenticated session, not from the
+  player's signing key. Delivered messages carry no Mojang-verifiable
+  signature, so a stock client's own chat report (the vanilla report screen)
+  has no signed messages to attach. Atoll's `/report` and case evidence are
+  the supported path.
+- Backends must not enforce secure profiles. They already run with chat
+  reports disabled.
+- A client set to show only secure chat may treat these messages as
+  unverified. How a stock client renders them has not been checked against
+  Mojang-authenticated clients in the test environment. The automated checks
+  use offline bots that send synthetic 256-byte signatures before and after a
+  switch, and assert that recipients only ever receive unsigned disguised chat
+  and never a player chat packet
+  ([bot scenario](../../crates/atoll-testkit/tests/proxy/sanctions/chat.rs)).
+
+Remaining limits:
+
+- Channel fan-out is local to one listener (one proxy process). Global, staff,
+  party and direct chat reach the players connected through the same proxy,
+  across all of its backends. A network that runs several proxies has no
+  proxy-to-proxy chat relay yet, so those channels do not cross proxies.
+  This leaves MD-017 and MD-018 open for multi-proxy networks. An audience
+  request is limited to 4,096 candidates.
+- Clan chat has no membership source. The social authority
+  ([atoll-social](../../crates/atoll-social/src/lib.rs)) has parties but no
+  clans, so `clan` exists only as a policy route and a command classification.
+- Chat a backend produces itself (`/me`, `/say`, `/teammsg`, extension and
+  programmatic sends) does not pass through the proxy pipeline. The proxy only
+  applies sanctions to those commands through
+  [command policy](../../crates/atoll-proxy/src/commands.rs) before forwarding
+  them. Filters, rate limits, delivery records and evidence do not cover them
+  until backends get a final dispatch hook (MD-017, programmatic dispatch).
+
+## Standalone Java servers
+
+The [engine adapter](../../crates/atoll-pumpkin/src/chat.rs) handles public
+chat after Pumpkin's validation and spam checks. It respects event cancellation,
+recipient lists, isolated worlds and client chat preferences. It consumes the
+event before Pumpkin's default logging and broadcast. Direct servers have a
+local, in-memory policy and no network sanctions authority. See
+[standalone settings](../../crates/atoll-server/README.md#standalone-public-chat).
+Forwarded engines do not dispatch the same message twice.
+
 ## Part B integration
+
+The following requirements also apply to future producers, including
+extensions and adapters that verify player signatures. The listener above
+uses the unsigned delivery path. Its Reset Chat starts a fresh backend
+session and no signed player message crosses that boundary.
 
 1. Bind one `Pipeline` to an authenticated network. Initialize it from
    `config::load` in the control store or a trusted replica of that snapshot.
@@ -33,8 +148,8 @@ The boundaries follow [MD-016–023](../requirements/moderation.md),
    edge denies dispatch. The pipeline replaces the producer's action with the
    canonical channel check, even for an incoming command or help classification.
 5. Supply one consistent `Audience` view of the current social state. The
-   [social crate](../../crates/atoll-social/src/lib.rs) has no implementation in
-   this base. Resolve membership against the exact group, apply its local speaking
+   [social authority](../../crates/atoll-social/src/lib.rs) supplies membership.
+   Resolve the exact group, apply its local speaking
    mute, and check blocks and identity visibility in both directions. Return
    false for unknown membership or visibility. Omit hidden players and never
    substitute a real identity for a disguise. Return `Preference::Hide` when
@@ -61,7 +176,7 @@ hidden and unavailable destinations have identical sender feedback. Registered
 custom channels cannot impersonate built-in routes. Group administration belongs
 to the social authority. Removing a local mute cannot clear a network restriction.
 
-### Secure-chat provenance
+### Provenance for adapters that verify signatures
 
 Only the verified adapter may create `Origin::Verified`. Supply the current
 session epoch, signed stream index, signature fingerprint and BLAKE3 of the
@@ -164,6 +279,8 @@ exclusive deadline. Neither a case number nor a staff grant alone suffices.
 The [rolling buffers](../../crates/atoll-chat/src/evidence.rs) are memory-only.
 Public capture defaults to 900 seconds and 64 MiB. Private capture defaults to
 off and requires `moderation.evidence` for both proposer and confirmer to enable.
+Each retained channel also evicts the oldest entry from an author when
+that author would exceed 256 records, including rejected attempts.
 Each enabled private channel gets a separate window. The maximum combined
 budget is 256 MiB per network. The budget counts encoded bodies, record metadata,
 audience references and queue nodes. Allocator overhead and temporary copies
@@ -179,7 +296,7 @@ that reporter. The owned case copy includes the outcomes, exact displays,
 audiences, capture and preservation times and a BLAKE3 digest. Never send the
 case copy to the reporter. Missing and expired references are unavailable.
 Step 84 owns atomic case persistence, integrity checks and review access.
-Restarting the process discards ordinary buffers and local quota state.
+Restarting the process discards ordinary buffers and local quota state. Preserved case copies follow the [case retention](cases.md#retention-and-erasure).
 
 ## Reproduce the checks
 

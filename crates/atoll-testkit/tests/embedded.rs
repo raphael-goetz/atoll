@@ -366,6 +366,104 @@ async fn stalled_reader_reports_outbound_payload_without_stalling_ticks() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_chat_filters_and_limits_public_messages() -> Result {
+    use atoll_pumpkin::ChatConfig;
+    use atoll_types::{
+        Timestamp,
+        chat::{
+            Outcome, Rejection,
+            filter::{Action, Matcher, Rule},
+            limits::{Bucket, LimitReason, RateLimits},
+        },
+    };
+
+    let data = tempfile::tempdir()?;
+    let server = Engine::start(EngineConfig {
+        data_dir: data.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        chat: Some(ChatConfig {
+            rules: vec![
+                Rule {
+                    matcher: Matcher::Pattern("spoiler".into()),
+                    action: Action::Mask,
+                },
+                Rule {
+                    matcher: Matcher::Exact("blocked".into()),
+                    action: Action::Reject {
+                        reason: "Message refused.".into(),
+                    },
+                },
+            ],
+            limits: RateLimits {
+                player: Bucket {
+                    burst: 2,
+                    refill_ms: 60_000,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    let mut sender = Bot::connect_embedded(&server, BotOptions::named("Speaker")).await?;
+    let mut viewer = Bot::connect_embedded(&server, BotOptions::named("Viewer")).await?;
+    sender.chat("blocked").await?;
+    sender
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text == "Message refused."),
+            WAIT,
+        )
+        .await?;
+    sender.chat("a spoiler").await?;
+    viewer
+        .wait_for(
+            |event| {
+                if let BotEvent::Chat { text, .. } = event
+                    && text.contains("<Speaker>")
+                {
+                    assert_eq!(text, "<Speaker> ***");
+                    return true;
+                }
+                false
+            },
+            WAIT,
+        )
+        .await?;
+    sender.chat("over quota").await?;
+    sender
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("too quickly")),
+            WAIT,
+        )
+        .await?;
+    let (network, history) = server.chat_history().ok_or("no standalone chat history")?;
+    let records = history.records(network, 10, Timestamp::now())?;
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].delivered, 0);
+    assert!(
+        records[0]
+            .outcomes
+            .contains(&Outcome::Rejected(Rejection::Limited(LimitReason::Player)))
+    );
+    assert_eq!(records[1].delivered, 2);
+    assert!(records[1].outcomes.contains(&Outcome::Transformed));
+    assert_eq!(records[2].delivered, 0);
+    assert!(
+        records[2]
+            .outcomes
+            .contains(&Outcome::Rejected(Rejection::Filtered(
+                "Message refused.".into()
+            )))
+    );
+    sender.disconnect().await?;
+    viewer.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_bot_receives_chat() -> Result {
     scenario(async |server| {
         let addr = server.local_addr();

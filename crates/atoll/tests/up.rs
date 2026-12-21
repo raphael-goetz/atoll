@@ -613,6 +613,18 @@ async fn bundled_proxy_enforces_an_owner_ban_on_reconnect() -> Result<()> {
     .await
     .context("waiting for routing policy at bundled proxy")??;
     lobby_echo(&mut bot, "before ban").await?;
+    let history = staff
+        .read::<Vec<atoll_types::chat::DeliveryRecord>>("chat.delivery.list", &json!({"limit": 1}))
+        .await?
+        .output;
+    let last = history.first().context("missing listener chat record")?;
+    assert_eq!(last.channel, "public");
+    assert_eq!(last.delivered, 1);
+    let evidence = staff
+        .read::<atoll_types::chat::Evidence>("chat.evidence.public", &json!({"id": last.id}))
+        .await?
+        .output;
+    assert_eq!(evidence.dispatch.displayed[0].display.text, "before ban");
     let subject = staff
         .read::<PlayerRef>("player.lookup", &json!({"name":"Visitor"}))
         .await?
@@ -1090,8 +1102,12 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
             .is_some_and(|url| url.starts_with(&format!("{origin}/packs/")))
     );
     // Publishing alone must leave the bundled lobby vanilla.
-    let mut vanilla = Bot::connect(ready.public, BotOptions::named("Vanilla")).await?;
-    lobby_echo(&mut vanilla, "unmodified lobby").await?;
+    let mut vanilla = Bot::connect(ready.public, BotOptions::named("Vanilla"))
+        .await
+        .context("joining the lobby without a pack")?;
+    lobby_echo(&mut vanilla, "unmodified lobby")
+        .await
+        .context("waiting for chat without a pack")?;
     vanilla.disconnect().await?;
     let reports = staff
         .read::<Value>("pack.sessions", &selection)
@@ -1120,10 +1136,13 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     let layer = &delivery["packs"][0];
     let mut loaded = BotOptions::named("Loaded");
     loaded.pack_responses = vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]];
-    let mut bot = Bot::connect(ready.public, loaded).await?;
+    let mut bot = Bot::connect(ready.public, loaded)
+        .await
+        .context("joining the lobby with a published pack")?;
     let BotEvent::PackPush { pack, in_play } = bot
         .wait_for(|event| matches!(event, BotEvent::PackPush { .. }), WAIT)
-        .await?
+        .await
+        .context("waiting for the published pack")?
     else {
         anyhow::bail!("missing configuration push");
     };
@@ -1141,7 +1160,9 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
         .bytes()
         .await?;
     ensure!(zip.starts_with(b"PK") && layer["digest"] == blake3::hash(&zip).to_string());
-    lobby_echo(&mut bot, "applied pack").await?;
+    lobby_echo(&mut bot, "applied pack")
+        .await
+        .context("waiting for chat after pack application")?;
     bot.disconnect().await?;
     let mut declined = BotOptions::named("Declined");
     declined.pack_responses = vec![vec![Status::Declined]];

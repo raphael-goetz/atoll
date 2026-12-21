@@ -135,6 +135,14 @@ no expiry, the start counts as its end. Live restrictions never age out.
 The authority scrubs replay data in the deletion transaction. A disconnected
 edge still has its previous copy until it [reconciles](../../crates/atoll-moderation/README.md#integrate-a-trusted-edge).
 
+## Reports and cases
+
+The `cases` source owns the case store, the open-case index and report
+quotas. Preserved chat snapshots of a resolved case follow the `evidence`
+period and the rest of the case the `audit` period, both counted from
+resolution. Open cases are deferred with an `active_case` exception. See
+[case retention](cases.md#retention-and-erasure).
+
 ## Kraken attribution and content retention
 
 The [Kraken history guide](../development/kraken-history.md) describes the
