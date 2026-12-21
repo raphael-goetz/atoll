@@ -36,6 +36,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   opens a shared creative world, checks branch and region permissions and saves
   a checkpoint on idle eviction. A standalone Build instance without a project
   provider admits spectators only.
+- **Survival (27)**. New [Survival worlds](architecture/distros.md#running-survival)
+  use normal overworld terrain. Existing worlds retain their saved generators.
+  The server saves terrain and player inventories across restarts. Nether and
+  End travel remain unavailable.
 - **Matchmaking (54)**. [Managed rooms](../crates/atoll-control/README.md#managed-matchmaking)
   keep parties together across team assignments. A dedicated round or shared
   arena slot must confirm readiness before play. The host supplies rating and
@@ -86,7 +90,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 | Area | Steps |
 |---|---|
 | Network manager | 57 transfer and cookies, 59 multi-node scheduling, 60 rolling deploys |
-| Server distros | 27 survival, 28 dev, 30 benchmarks |
+| Server distros | 28 dev, 30 benchmarks |
 | Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
