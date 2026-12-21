@@ -1922,6 +1922,102 @@ impl Server {
         players
     }
 
+    /// Opens a disposable overworld for one match beside the loaded worlds.
+    ///
+    /// Terrain, entities and POIs come from the immutable `base` on demand, or
+    /// from initialized air without one. Changes stay in this world's memory and
+    /// are never written: the host must have chunk saving disabled. Changed
+    /// chunks and entity records outlive their unload until the world closes.
+    /// `root` is a private, otherwise unused directory for the empty storage
+    /// folders.
+    pub fn open_match_world(
+        self: &Arc<Self>,
+        root: PathBuf,
+        base: Option<PathBuf>,
+    ) -> Result<Arc<World>, String> {
+        if self.level_options.capabilities.chunk_saving || self.level_options.static_world.is_some()
+        {
+            return Err("match worlds need a mutable host without chunk saving".into());
+        }
+        let mut options = self.level_options.clone();
+        options.storage = pumpkin_world::level::StoragePolicy::Managed { base: base.clone() };
+        let info = match &base {
+            Some(base) => AnvilLevelInfo
+                .read_world_info(base)
+                .map_err(|err| format!("failed to read the match snapshot: {err}"))?,
+            None => (**self.level_info.load()).clone(),
+        };
+        let dimension = self
+            .datapack_manager
+            .with_dimension_type_attributes(Dimension::OVERWORLD);
+        let generator = info
+            .world_gen_settings
+            .dimensions
+            .get(dimension.minecraft_name)
+            .map(|settings| &settings.generator);
+        let level = Level::from_root_folder_with_generator_and_options(
+            &self.advanced_config.world,
+            root,
+            info.world_gen_settings.seed,
+            dimension.clone(),
+            generator,
+            &options,
+        )
+        .map_err(|err| format!("failed to open match storage: {err}"))?;
+        let world = {
+            let _creating = self.lock_world_creation();
+            self.publish_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
+        };
+        self.fire_world_init(&world);
+        Ok(world)
+    }
+
+    /// Unpublishes a match world and disconnects its players. Returns false for
+    /// the primary world, a saving world or one that is no longer published.
+    /// Finish with [`Self::close_match_world`].
+    pub fn unpublish_match_world(&self, world: &Arc<World>, reason: &TextComponent) -> bool {
+        if world.level.capabilities.chunk_saving
+            || self
+                .worlds
+                .load()
+                .first()
+                .is_some_and(|first| Arc::ptr_eq(first, world))
+        {
+            return false;
+        }
+        // An admission is either visible to the kick pass or sees the
+        // removal and fails before inserting a player into the stale world.
+        let admission = self
+            .admission_closed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut found = false;
+        self.worlds.rcu(|worlds| {
+            let mut remaining = (**worlds).clone();
+            let before = remaining.len();
+            remaining.retain(|other| !Arc::ptr_eq(other, world));
+            found = remaining.len() != before;
+            remaining
+        });
+        drop(admission);
+        for player in world.players.load().iter() {
+            player.kick(DisconnectReason::Kicked, reason);
+        }
+        found
+    }
+
+    /// Finishes [`Self::unpublish_match_world`]: waits for the chunk workers and
+    /// releases the world's references. Nothing is saved.
+    pub async fn close_match_world(&self, world: &Arc<World>) -> Result<(), String> {
+        if world.level.capabilities.chunk_saving {
+            return Err("refusing to discard a saved world".into());
+        }
+        world.unload().await;
+        let result = world.level.shutdown_result().await;
+        world.release_references();
+        result
+    }
+
     pub(crate) fn is_player_list_entry_current(&self, player: &Player) -> bool {
         !player.client.closed()
             && (self.has_scoreboard_recipient(player)
