@@ -336,7 +336,7 @@ html:has(.ui dialog:modal),body:has(.ui dialog:modal) { overflow: hidden }
 .ui dialog::backdrop { background: var(--scrim); animation: ui-pop var(--motion-base) var(--ease-standard) }
 .ui dialog[open] { display: flex; flex-direction: column; gap: var(--space-5) }
 .ui .ui-modal-form,.ui .ui-palette { inline-size: min(var(--layout-palette), 100% - var(--space-8)) }
-.ui-panel-body { min-block-size: min(5rem,25dvh); overflow: auto; overscroll-behavior: contain;
+.ui-panel-body { min-block-size: min(5rem,25dvh); overflow: auto; position: relative; overscroll-behavior: contain;
   padding: var(--space-1); margin: calc(-1 * var(--space-1)) }
 .ui-panel-title,.ui-panel-actions { display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: var(--space-2) }
 .ui-panel-title { justify-content: space-between }
@@ -362,7 +362,9 @@ html:has(.ui dialog:modal),body:has(.ui dialog:modal) { overflow: hidden }
   --drawer-width: 100%; --drawer-x: 0px; --drawer-y: var(--space-4);
   block-size: fit-content; max-block-size: 80dvh; margin: auto 0 0 }
 .ui dialog.ui-sheet-top { margin: 0 0 auto; --drawer-y: calc(-1 * var(--space-4)) }
-.ui dialog.ui-drawer[data-docked=true] { position: static; block-size: 100%; animation: none }
+/* Docked panels stay in flow and keep containing their content. Relative
+   positioning turns the drawer's inset: 0 into a zero offset. */
+.ui dialog.ui-drawer[data-docked=true] { position: relative; block-size: 100%; animation: none }
 .ui-drawer .ui-panel-title h2,.ui-popover .ui-panel-title h2 { font: var(--type-subhead); letter-spacing: var(--tracking-subhead) }
 .ui-drawer :is(.ui-panel-title,.ui-panel-actions) { padding: var(--space-2) var(--space-4);
   min-block-size: var(--layout-bar); border-block-end: var(--stroke-hairline) solid var(--card-edge) }

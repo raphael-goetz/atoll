@@ -399,7 +399,7 @@ pub(crate) const EDITOR_CSS: &str = r#"
 }
 .ui-code-tab[data-filename=true] { font:var(--type-code); letter-spacing:var(--tracking-code); text-transform:none }
 .ui-code-scroll {
-  margin:0; padding-block:var(--space-3); max-inline-size:100%; overflow-x:auto;
+  margin:0; padding-block:var(--space-3); max-inline-size:100%; overflow-x:auto; position:relative;
   overscroll-behavior-inline:contain; background:var(--canvas); tab-size:2;
   font:var(--type-code); font-family:var(--font-mono,ui-monospace); user-select:text;
 }

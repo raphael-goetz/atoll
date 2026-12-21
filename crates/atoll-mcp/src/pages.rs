@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 pub(super) const MAX_ITEMS: usize = 32;
 // Reserve room for MCP framing, the summary, trace, digest and handle.
 pub(super) const PAGE_BYTES: usize = 4800;
+// Discovery pages carry whole descriptors with their schemas. Keep a full
+// catalog to a few round trips while staying below the stdio frame limit
+// and the relay's response limit.
+pub(super) const CATALOG_ITEMS: usize = 128;
+pub(super) const CATALOG_BYTES: usize = 192 * 1024;
 pub(super) const TTL_SECONDS: u64 = 300;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -143,7 +148,8 @@ impl Pager {
     ) -> Result<Option<String>, ApiError> {
         let revision = self.revision(&encoded(items)?)?;
         let start = self.position.offset;
-        let end = start + page_len(items.get(start..).ok_or_else(stale)?, PAGE_BYTES)?;
+        let rest = items.get(start..).ok_or_else(stale)?;
+        let end = start + page_len(rest, CATALOG_BYTES, CATALOG_ITEMS)?;
         let next = self.next(end, items.len(), &revision, None)?;
         items.truncate(end);
         items.drain(..start);
@@ -204,7 +210,8 @@ impl Pager {
                 }
             }
             if fits {
-                let end = start + page_len(items.get(start..).ok_or_else(stale)?, budget)?;
+                let rest = items.get(start..).ok_or_else(stale)?;
+                let end = start + page_len(rest, budget, MAX_ITEMS)?;
                 let next = self.next(end, items.len(), &revision, next_domain)?;
                 return Ok(json!({
                     "items": &items[start..end], "next_cursor": next, "result_ref": revision,
@@ -238,6 +245,10 @@ pub(super) fn mutation(output: Value) -> Result<Value, ApiError> {
         result["resource"] = json!(format!("atoll://v1/plans/{id}"));
         result["digest"] = output["digest"].clone();
         result["expires_at"] = output["expires_at"].clone();
+        // The token is issued once. Never make the caller replan to see it.
+        if output["approval_token"].is_string() {
+            result["approval_token"] = output["approval_token"].clone();
+        }
         result["requires_approval"] = json!(
             output["impact"]["approvals"]
                 .as_array()
@@ -261,15 +272,15 @@ pub(super) fn domain_page(op: &Descriptor) -> bool {
         && op.output_schema["properties"].get("items").is_some()
 }
 
-fn page_len<T: Serialize>(items: &[T], budget: usize) -> Result<usize, ApiError> {
+fn page_len<T: Serialize>(items: &[T], budget: usize, max: usize) -> Result<usize, ApiError> {
     let mut bytes = 0;
-    for (index, item) in items.iter().take(MAX_ITEMS).enumerate() {
+    for (index, item) in items.iter().take(max).enumerate() {
         bytes += encoded(item)?.len() + 1;
         if bytes > budget && index > 0 {
             return Ok(index);
         }
     }
-    Ok(items.len().min(MAX_ITEMS))
+    Ok(items.len().min(max))
 }
 
 #[cfg(test)]

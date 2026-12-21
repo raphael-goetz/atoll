@@ -69,7 +69,7 @@ Rebuild and compare the following calls with the same principal.
 
 Use `atoll ops describe system.version` to check both schemas. For nested inputs,
 `--input @file.json` reads a file and `--input -` reads stdin. MCP wraps inputs
-that would collide with `mode`, `plan_id` or `cursor` under `input`.
+that would collide with `mode`, `plan_id`, `approval_token` or `cursor` under `input`.
 
 ## Changes that require a plan
 
@@ -85,7 +85,13 @@ services. The local demo grants only `system.read`.
    the preview inside a write transaction. A changed digest or expired plan
    returns `conflict`. Protected plans require explicit staff confirmation
    through `Context::with_approval`. The reviewer must have the operation grant
-   and, for production or destructive plans, `ops.production`.
+   and, for production or destructive plans, `ops.production`. On a context
+   marked with `Context::with_agent_surface`, such as every MCP session, plan
+   also returns a single-plan `approval_token` and apply requires it through
+   `Context::with_approval_token`. The token is checked against the stored plan,
+   its normalized input and the caller in the commit transaction. Agent
+   surfaces also audit successful dry-runs and plans, with arguments redacted
+   by `audit::redact`.
 3. In `apply`, stage all changes in the supplied transaction. Audit, outbox,
    plan consumption and the retry receipt commit together. Retry an uncertain
    commit with the same scoped request ID and payload. Credential issuance
