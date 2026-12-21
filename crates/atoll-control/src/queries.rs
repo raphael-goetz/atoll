@@ -65,7 +65,44 @@ macro_rules! network_list {
 network_list!(ListEnvironments, Environment, environments);
 network_list!(ListNodes, Node, nodes);
 network_list!(ListTemplates, Template, templates);
-network_list!(ListGroups, Group, groups);
+/// Group policy plus the controller target at the time of this read.
+#[derive(Serialize, JsonSchema)]
+pub struct ListedGroup {
+    /// Published group configuration.
+    #[serde(flatten)]
+    pub group: Group,
+    /// Current effective target including tickets and schedules.
+    pub target: u32,
+}
+
+/// List groups and effective targets in one network snapshot.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListGroups {
+    /// Owning network.
+    pub network_id: NetworkId,
+}
+
+impl Query for ListGroups {
+    type Output = Vec<ListedGroup>;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        scope.network(self.network_id)?;
+        let now = Timestamp::now();
+        let s = Snapshot::load(tx, self.network_id)?;
+        s.desired
+            .groups
+            .values()
+            .map(|group| {
+                let target = crate::scaling::current_target(tx, &s, group, now)?;
+                Ok(ListedGroup {
+                    group: group.clone(),
+                    target,
+                })
+            })
+            .collect()
+    }
+}
 
 /// Reference to an existing group.
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -170,12 +207,23 @@ impl ListInstances {
         project: impl Fn(Instance) -> T,
     ) -> Result<Vec<T>, ApiError> {
         let s = Snapshot::load(tx, self.network_id)?;
+        self.project_snapshot(tx, &s, now, include_history, project)
+    }
+
+    pub(crate) fn project_snapshot<T>(
+        &self,
+        tx: &impl ReadTransaction,
+        s: &Snapshot,
+        now: Timestamp,
+        include_history: bool,
+        project: impl Fn(Instance) -> T,
+    ) -> Result<Vec<T>, ApiError> {
         if let Some(id) = self.group_id {
             s.desired.group(id)?;
         }
         let mut instances = Vec::with_capacity(s.desired.assignments.len());
         let mut latest = BTreeMap::new();
-        for a in s.desired.assignments.into_values() {
+        for a in s.desired.assignments.values() {
             if self.group_id.is_none_or(|id| id == a.group_id) {
                 let mut instance = Instance {
                     group_kind: s.desired.groups.get(&a.group_id).map(|group| group.kind),
@@ -196,7 +244,7 @@ impl ListInstances {
                     } else {
                         Vec::new()
                     },
-                    assignment: a,
+                    assignment: a.clone(),
                 };
                 if !instance.phase.terminal() {
                     let node_id = instance.assignment.node_id;

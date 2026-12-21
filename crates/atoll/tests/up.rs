@@ -906,3 +906,38 @@ async fn a_surviving_server_blocks_its_replacement_and_is_named() -> Result<()> 
     assert_eq!(exit_receipt(&old)?, atoll_node::MONITOR_LOST);
     restarted.shutdown().await
 }
+
+#[tokio::test]
+async fn the_controller_expires_a_lobby_override_and_returns_to_policy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let group = json!({"network_id":ready.network_id,"group_id":ready.group_id});
+    let view = owner
+        .read::<Value>("group.scaling.plan", &group)
+        .await?
+        .output;
+    assert_eq!(view["plan"]["target"], 1);
+    assert_eq!(view["policy"]["fixed"]["replicas"], 1);
+    let mut automatic = group.clone();
+    automatic["policy"] = json!({"ready_buffer":{"ready":1,"max":1}});
+    automatic["counter"] = json!({"unit":"players","idle_seconds":1});
+    change(&owner, "group.scaling.set", automatic).await?;
+    let mut input = group.clone();
+    input["replicas"] = json!(0);
+    input["expires_at"] = json!(atoll_types::Timestamp::now().checked_add(Duration::from_secs(20)));
+    change(&owner, "group.scale", input).await?;
+    let old = ready.instance(&owner, "stopped").await?;
+    let new = ready.instance(&owner, "ready").await?;
+    assert_eq!(old["id"], new["id"]);
+    assert_ne!(old["generation"], new["generation"]);
+    let view = owner
+        .read::<Value>("group.scaling.plan", &group)
+        .await?
+        .output;
+    assert_eq!(view["plan"]["target"], 1);
+    assert!(view["manual"].is_null());
+    assert_eq!(view["events"]["drains"], 1);
+    network.shutdown().await
+}

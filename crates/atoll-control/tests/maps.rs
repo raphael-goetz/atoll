@@ -237,7 +237,7 @@ impl Scenario {
                 kind: GroupKind::Arena,
                 template_id: self.template_id,
                 revision,
-                policy: Policy::Fixed { replicas },
+                policy: Some(Policy::Fixed { replicas }),
                 capacity: None,
             },
         )

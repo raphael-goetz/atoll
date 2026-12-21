@@ -1,6 +1,9 @@
 //! Exercise the same plan, commit, authorization and recovery path as a remote node.
 #![cfg(test)]
 
+#[path = "control/scaling.rs"]
+mod scaling;
+
 use atoll_auth::{Authenticator, players::Subject};
 use atoll_control::{
     Instance, Manifest, RuntimePhase, RuntimeReport, RuntimeRequirements, admission,

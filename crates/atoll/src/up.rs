@@ -204,6 +204,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         _ = &mut server => Err(unavailable("Management listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.serve(java).await } => result.map_err(proxy_error),
+        () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
     };

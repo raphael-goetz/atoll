@@ -113,6 +113,7 @@ impl HealthSample {
         {
             return Err(conflict("Health sample predates the latest observation"));
         }
+        crate::scaling::record_idle(tx, self)?;
         tx.put(
             SAMPLES,
             &(h.network_id, h.node_id, slot(self.at)),
@@ -134,6 +135,15 @@ pub(crate) struct LatestSample {
 }
 
 impl LatestSample {
+    pub(crate) fn continuous(&self, health: &InstanceHealth, at: Timestamp) -> bool {
+        at.duration_since(self.at)
+            .is_some_and(|age| age < RUNTIME_LEASE)
+            && self
+                .inventory
+                .get(&health.instance_id)
+                .is_some_and(|old| old.generation == health.generation)
+    }
+
     pub(crate) fn take(
         &mut self,
         instance: &Instance,
@@ -687,6 +697,7 @@ mod tests {
                 policy: Policy::Fixed {
                     replicas: u32::from(count),
                 },
+                counter: None,
                 manual: None,
             },
         );

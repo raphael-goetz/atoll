@@ -17,6 +17,7 @@ mod queries;
 mod repository;
 mod routing;
 mod runtime;
+pub mod scaling;
 
 pub use commands::*;
 pub use health::*;

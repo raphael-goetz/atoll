@@ -1,0 +1,357 @@
+use std::{collections::BTreeMap, time::Duration};
+
+use atoll_control::scaling::{DemandStage, DemandTicket, replace_demand, run_once};
+use atoll_routing::seats::ReservationId;
+
+use super::*;
+
+fn later(now: Timestamp, seconds: u64) -> Timestamp {
+    now.checked_add(Duration::from_secs(seconds)).unwrap()
+}
+
+fn tick(host: &Host, at: Timestamp) {
+    let errors = run_once(&host.store, at).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+fn demand(host: &Host, f: &Fixture, tickets: BTreeMap<ReservationId, DemandTicket>) {
+    let id = serde_json::from_value(f.group["group_id"].clone()).unwrap();
+    host.store
+        .write(|tx| Ok(replace_demand(tx, f.network, id, &tickets)?))
+        .unwrap();
+}
+
+fn policy(f: &Fixture, ready: u32) -> Value {
+    let mut input = f.group.clone();
+    input["policy"] = json!({"ready_buffer":{"ready":ready,"max":2}});
+    input["counter"] = json!({"unit":"players","idle_seconds":10});
+    input
+}
+
+async fn plan(host: &Host, f: &Fixture) -> Value {
+    host.operator()
+        .read("group.scaling.plan", f.group.clone())
+        .await
+}
+
+async fn cold(host: &Host, f: &Fixture) {
+    host.operator().change("group.scale", f.scale(0)).await;
+    let cancelled = &f.node.poll(host).await["assignments"][0];
+    assert_eq!(cancelled["intent"], "stop");
+    f.node.report(host, cancelled, "stopped").await;
+    host.operator()
+        .change("group.scaling.set", policy(f, 0))
+        .await;
+    assert_eq!(f.node.poll(host).await["assignments"], json!([]));
+}
+
+#[tokio::test]
+async fn reserved_party_wakes_an_empty_group_then_drains_after_continuous_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    cold(&host, &f).await;
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(
+            ReservationId::generate(),
+            DemandTicket {
+                unit: "players".into(),
+                units: 20,
+                stage: DemandStage::Reserved,
+                expires_at: later(Timestamp::now(), 60),
+            },
+        )]),
+    );
+    let before = f.node.poll(&host).await;
+    let status = plan(&host, &f).await;
+    assert_eq!(status["forecast"]["reserved"], 20);
+    assert_eq!(status["plan"]["target"], 1);
+    assert_eq!(status["plan"]["actions"][0]["action"], "start");
+    assert_eq!(status["plan"]["after"]["ready"], 0);
+    assert_eq!(status["plan"]["incremental_monthly_cents"], 0);
+    assert_eq!(status, plan(&host, &f).await);
+    assert_eq!(before, f.node.poll(&host).await);
+    tick(&host, Timestamp::now());
+    assert_eq!(plan(&host, &f).await["forecast"]["starting"], 1);
+    f.ready_replica(&host).await;
+    demand(&host, &f, BTreeMap::new());
+    let now = Timestamp::now();
+    tick(&host, later(now, 5));
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    tick(&host, later(now, 11));
+    let drained = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(drained["intent"], "drain");
+    for phase in ["draining", "saving", "stopped"] {
+        f.node.report(&host, drained, phase).await;
+    }
+    tick(&host, later(now, 12));
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+    let final_plan = plan(&host, &f).await;
+    assert_eq!(final_plan["events"]["drains"], 1);
+    assert_eq!(final_plan["plan"]["target"], 0);
+}
+
+#[tokio::test]
+async fn a_real_hold_replaces_its_ticket_and_refills_the_warm_pool_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let replica = f.ready_replica(&host).await;
+    host.operator()
+        .change("group.scaling.set", policy(&f, 1))
+        .await;
+    let member = host.login(f.network, "Visitor");
+    let seats = admission::Authority::managed(host.store.clone(), f.network);
+    let held = seats
+        .reserve(
+            OperationId::generate(),
+            member,
+            &RouteRequest::default(),
+            &replica,
+            true,
+        )
+        .unwrap();
+    let now = Timestamp::now();
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(
+            held.reservation,
+            DemandTicket {
+                unit: "players".into(),
+                units: 1,
+                stage: DemandStage::Queued,
+                expires_at: later(now, 60),
+            },
+        )]),
+    );
+    let view = plan(&host, &f).await;
+    assert_eq!(view["forecast"]["queued"], 0);
+    assert_eq!(view["forecast"]["reserved"], 1);
+    assert_eq!(view["forecast"]["warm_ready"], 0);
+    assert_eq!(view["plan"]["target"], 2);
+    let groups = host
+        .operator()
+        .read("group.list", json!({"network_id": f.network}))
+        .await;
+    assert_eq!(groups[0]["target"], 2);
+    assert_eq!(groups[0]["policy"], policy(&f, 1)["policy"]);
+    tick(&host, later(now, 12));
+    tick(&host, later(now, 13));
+    let snapshot = f.node.poll(&host).await;
+    assert_eq!(snapshot["assignments"].as_array().unwrap().len(), 2);
+    assert!(
+        snapshot["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["intent"] == "run")
+    );
+    let mut down = f.scale(0);
+    down["expires_at"] = json!(later(now, 20));
+    host.operator().change("group.scale", down).await;
+    assert_eq!(plan(&host, &f).await["plan"]["target"], 0);
+    tick(&host, later(now, 15));
+    assert!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["intent"] == "run")
+    );
+    tick(&host, later(now, 20));
+    assert!(plan(&host, &f).await["manual"].is_null());
+    seats.redeem(&held).unwrap();
+    seats.confirm(&held, member.epoch).unwrap();
+    let view = plan(&host, &f).await;
+    assert_eq!(view["forecast"]["occupied"], 1);
+    assert_eq!(view["forecast"]["reserved"], 0);
+    assert_eq!(view["forecast"]["queued"], 0);
+}
+
+#[tokio::test]
+async fn an_active_round_and_a_stale_sample_both_prevent_retirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    f.ready_replica(&host).await;
+    host.operator()
+        .change("group.scaling.set", policy(&f, 0))
+        .await;
+    let snapshot = f.node.poll(&host).await;
+    let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+    heartbeat["instances"][0]["runtime"]["game_phase"] = json!("playing");
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, heartbeat)
+        .await;
+    let now = Timestamp::now();
+    assert_eq!(plan(&host, &f).await["forecast"]["busy"], 1);
+    for seconds in [15, 31, 300] {
+        tick(&host, later(now, seconds));
+        assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    }
+}
+
+#[tokio::test]
+async fn a_stuck_boot_is_fenced_before_exactly_one_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    host.operator()
+        .change("group.scaling.set", policy(&f, 1))
+        .await;
+    let now = Timestamp::now();
+    let snapshot = f.node.poll(&host).await;
+    let tail = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    for seconds in [30, 60, 90, 120, 150] {
+        tick(&host, later(now, seconds));
+        assert_eq!(tail, host.store.read(|tx| tx.outbox_tail()).unwrap());
+    }
+    assert_eq!(snapshot, f.node.poll(&host).await);
+    tick(&host, later(now, 180));
+    tick(&host, later(now, 181));
+    let cancelled = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(cancelled["intent"], "stop");
+    f.node.report(&host, cancelled, "stopped").await;
+    tick(&host, later(now, 182));
+    tick(&host, later(now, 183));
+    let current = f.node.poll(&host).await;
+    assert_eq!(current["assignments"].as_array().unwrap().len(), 1);
+    assert_eq!(current["assignments"][0]["generation"], 2);
+    assert_eq!(current["assignments"][0]["intent"], "run");
+}
+
+#[tokio::test]
+async fn schedule_burst_bounds_and_counter_rounding_have_one_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_capacity(
+        &host,
+        json!({"players":20,"matches":2,"exclusive_rounds":1}),
+    )
+    .await;
+    let op = host.operator();
+    let mut input = policy(&f, 0);
+    let now = Timestamp::now();
+    let start = later(now, 30);
+    let end = later(now, 90);
+    let window = json!({"start":start,"end":end,"minimum":2});
+    input["counter"] = json!({"unit":"matches","schedule":[window,window]});
+    assert_eq!(
+        op.preview("group.scaling.set", input.clone())
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["counter.schedule"]
+    );
+    input["counter"]["schedule"] = json!([window]);
+    input["counter"]["burst"] = json!(1);
+    op.change("group.scaling.set", input.clone()).await;
+    let ticket = DemandTicket {
+        unit: "matches".into(),
+        units: 1,
+        stage: DemandStage::Queued,
+        expires_at: start,
+    };
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(ReservationId::generate(), ticket.clone())]),
+    );
+    assert_eq!(plan(&host, &f).await["plan"]["target"], 1);
+    demand(
+        &host,
+        &f,
+        (0..7)
+            .map(|_| (ReservationId::generate(), ticket.clone()))
+            .collect(),
+    );
+    assert_eq!(plan(&host, &f).await["plan"]["target"], 2);
+    tick(&host, start);
+    assert_eq!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    input["policy"] = json!({"fixed":{"replicas":1}});
+    assert_eq!(
+        op.preview("group.scaling.set", input)
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["counter"]
+    );
+    let mut over = f.scale(3);
+    over["expires_at"] = json!(end);
+    assert_eq!(
+        op.preview("group.scale", over)
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["replicas"]
+    );
+    let viewer = host.client(Principal::new("viewer", ["network.read"]));
+    viewer.denied("group.scaling.set", policy(&f, 0)).await;
+}
+
+#[tokio::test]
+async fn writable_drains_wait_for_a_checkpoint_and_failed_saves_block_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let mut f = Fixture::create(&host).await;
+    cold(&host, &f).await;
+    let op = host.operator();
+    let mut writable = f.template.clone();
+    writable["manifest"]["distro"] = json!("build");
+    writable["manifest"]["world"] = json!("writable");
+    writable["manifest"]["content_release"] = Value::Null;
+    let revision = op.change("template.publish", writable).await;
+    let created = op
+        .change(
+            "group.create",
+            json!({
+                "network_id": f.network,"name":"builder","environment":"dev","kind":"build",
+                "template_id":f.template["template_id"],"revision":revision["revision"]
+            }),
+        )
+        .await;
+    assert_eq!(
+        created["policy"],
+        json!({"ready_buffer":{"ready":0,"max":1}})
+    );
+    f.group["group_id"] = created["id"].clone();
+    let mut start = policy(&f, 1);
+    start["policy"]["ready_buffer"]["max"] = json!(1);
+    op.change("group.scaling.set", start.clone()).await;
+    f.ready_replica(&host).await;
+    let mut down = start.clone();
+    down["policy"]["ready_buffer"]["ready"] = json!(0);
+    op.change("group.scaling.set", down).await;
+    tick(&host, later(Timestamp::now(), 12));
+    let assignment = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(assignment["intent"], "drain");
+    for phase in ["draining", "saving"] {
+        f.node.report(&host, assignment, phase).await;
+    }
+    op.change("group.scaling.set", start).await;
+    tick(&host, Timestamp::now());
+    assert_eq!(
+        f.node.poll(&host).await["assignments"][0]["phase"],
+        "saving"
+    );
+    let mut failed = f.node.observation(assignment, "failed");
+    failed["outcome"] = json!("save_failed");
+    f.node
+        .client(&host)
+        .change(control::NODE_REPORT, failed)
+        .await;
+    let status = plan(&host, &f).await;
+    assert!(status["plan"]["blocked"].to_string().contains("checkpoint"));
+    assert_eq!(run_once(&host.store, Timestamp::now()).unwrap().len(), 1);
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+}
