@@ -44,7 +44,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 | 5. Kraken CMS | Version content and configuration, review changes, publish to an environment and track activation across servers in real time. | 61–70 |
 | 6. Building and maps | Make reversible edits in game, explore a 3D map without joining, compare snapshots and release a reviewed map to server groups. | 75–80 |
 | 7. Moderation and live support | Handle reports, evidence, sanctions, appeals and private conversations across server switches. | 81–90 |
-| 8. AI and automation | Expose the same operations through an API, command line and Model Context Protocol (MCP) server. Studio’s optional Copilot can use them too. | 10–13, 70, 94–96 |
+| 8. AI and automation | Expose the same operations through an API, command line and Model Context Protocol (MCP) server. Studio’s optional assistant, Tern, can use them too. | 10–13, 70, 94–96 |
 | 9. Atoll Studio | Bring live operations, editors, previews and staff tools into one Dioxus web app, with a [shared design guide](style-guide/README.md). | 2, 19, 69, 71–74, 79, 86 |
 
 ## Principles we can test

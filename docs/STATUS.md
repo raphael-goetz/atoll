@@ -111,7 +111,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 | Maps and building | 76 build tooling |
 | Moderation and support | 83 part B (proxy and server chat dispatch, signed chat, switching), 84 reports and cases, 85 appeals, 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
 | Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
-| AI workflow | 96 Studio copilot |
+| AI workflow | 96 Tern (Studio assistant) |
 | Release | 97 operations hardening, 98 packaging and docs, 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups

@@ -1,4 +1,4 @@
-# ADR-0011 · MCP agents, optional copilot and human authorization
+# ADR-0011 · MCP agents, optional Studio assistant and human authorization
 
 **Status** Accepted · **Date** 2026-12-20
 
@@ -10,7 +10,7 @@ A creator should be able to draft and test a change with an existing agent, with
 
 Treat Claude Code, Codex and other external agents as first-class **Model Context Protocol (MCP)** clients. Expose typed tools, resources and prompts through `atoll-mcp` using the same operation registry as Studio and the CLI ([ADR-0005](0005-operation-registry.md)). Use authenticated local standard input and output by default. No Atoll model provider is required.
 
-The built-in Studio copilot (`atoll-ai`) is optional. Support a local model or a provider with an operator-supplied key. Keep provider credentials on the server. Limit agent authority to the intersection of delegation, user capabilities and project policy. Treat imported text and tool output as data. Write proposed content into attributed drafts.
+The built-in Studio assistant, Tern (`atoll-ai`), is optional. Support a local model or a provider with an operator-supplied key. Keep provider credentials on the server. Limit agent authority to the intersection of delegation, user capabilities and project policy. Treat imported text and tool output as data. Write proposed content into attributed drafts.
 
 **Production deployments, destructive operations, permission changes and sanctions always require explicit, attributable human authorization.** Present the exact target and effects in a trusted Studio or interactive CLI session. Bind confirmation to the authenticated reviewer, plan digest and expiry. Recheck it at apply and record the actor and delegation in the audit. An agent cannot approve itself. The same confirmation rule covers outbound support replies under AI-013.
 
@@ -20,7 +20,7 @@ Operators can work without paid inference. Review can pause a workflow, and chan
 
 ## Alternatives considered
 
-- **Hosted copilot as the only interface** centralizes model access but makes provider availability a prerequisite.
+- **Hosted assistant as the only interface** centralizes model access but makes provider availability a prerequisite.
 - **An agent with administrator powers** reduces review steps but lets an untrusted instruction trigger changes outside the user's delegated scope.
 
 ## Verification
