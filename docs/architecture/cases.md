@@ -79,6 +79,43 @@ and edit receipts always omit them. Private channel
 capture and investigation grants follow [chat evidence](chat.md#evidence-lifecycle).
 
 The rolling buffer's age and size limits apply only to the original
-messages. Preserved copies currently remain in the case after resolution.
-The separate retention and erasure policy for case evidence is still
-pending under [ADR 0013](../adr/0013-security-and-privacy.md).
+messages. A case copy follows the case lifecycle below.
+
+## Retention and erasure
+
+The [case privacy owner](../../crates/atoll-moderation/src/cases/privacy.rs)
+is registered with the installation's
+[privacy registry](../../crates/atoll-auth/src/privacy/cases.rs) as the
+`cases` source, covering the case store, the open-case index and report
+quotas. Periods come from the retention policy (`privacy.retention.change`)
+and are counted from the resolution time.
+
+| Record | Kept | Then |
+| --- | --- | --- |
+| Open or claimed case and its evidence | Until resolved | Never expires while active |
+| Preserved snapshots of a resolved case | `evidence` days (default 180) | Snapshots are erased. Each `evidence_attached` entry keeps its message ID and digest and the timeline gains one `evidence_erased` entry with the count |
+| Rest of a resolved case (timeline, reasons, notes) | `audit` days (default 365), never shorter than `evidence` | The case is deleted |
+| Report quota rows | Ten-minute window | Pruned once no filing is recent |
+
+A deadline equal to the sweep instant has expired. A privacy hold on a case
+defers both steps. Once the hold is released, the resolved case is deleted
+on the next sweep.
+
+An erasure request for a player or staff account:
+
+- deletes resolved cases about the player,
+- redacts resolved cases they reported or handled: their reporter reference
+  or staff account is replaced, their reasons and notes are cleared and the
+  preserved snapshots are erased, because snapshots list every recipient and
+  cannot be edited without breaking their digest,
+- erases snapshots of resolved cases in which they were a recipient,
+- removes their report quotas,
+- defers open and claimed cases with an `active_case` exception reviewed
+  every 30 days.
+
+An export lists only the player's own role, dates, case status and own
+reasons, never other reporters, recipients, evidence or staff notes.
+
+Staff-note retention (`staff_notes`) is not applied separately yet. Notes go
+with the case record. This belongs to the retention review of step 90
+(MD-050).

@@ -52,9 +52,24 @@ async fn publish(control: &Control, revision: u64, pattern: &str) -> Result {
     Ok(())
 }
 
+// The listener terminates secure chat. A player chat packet, signed or not,
+// would mean a client signature or attribution crossed the proxy.
+fn unsigned(event: &BotEvent) {
+    if let BotEvent::Chat {
+        sender: Some(_),
+        text,
+    } = event
+    {
+        panic!("player chat packet reached a client: {text}");
+    }
+}
+
 async fn heard(bot: &mut Bot, expected: &str) -> Result {
     bot.wait_for(
-        |event| matches!(event, BotEvent::Chat { text, sender: None } if text == expected),
+        |event| {
+            unsigned(event);
+            matches!(event, BotEvent::Chat { text, sender: None } if text == expected)
+        },
         WAIT,
     )
     .await?;
@@ -64,6 +79,7 @@ async fn heard(bot: &mut Bot, expected: &str) -> Result {
 async fn silent(bot: &mut Bot, forbidden: &str, marker: &str) -> Result {
     bot.wait_for(
         |event| {
+            unsigned(event);
             if let BotEvent::Chat { text, .. } = event {
                 assert!(!text.contains(forbidden), "{text}");
                 return text.contains(marker);

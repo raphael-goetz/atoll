@@ -475,3 +475,242 @@ fn reporters_are_rate_limited_without_sanctioning_the_subject() {
     assert_eq!(all.len(), REPORT_LIMIT + 1);
     assert!(all.iter().all(|c| c.status == Status::Open));
 }
+
+mod retention {
+    use super::*;
+    use atoll_moderation::cases::privacy::{self, Protection, Subject};
+    use atoll_types::PlayerId;
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    fn after(base: Timestamp, days: u64) -> Timestamp {
+        base.checked_add(DAY * days as u32).unwrap()
+    }
+
+    fn cutoff(now: Timestamp, days: u64) -> Timestamp {
+        now.checked_sub(DAY * days as u32).unwrap()
+    }
+
+    // File one evidenced report, claim it and resolve it at `resolved`.
+    fn resolved_case(
+        store: &Store,
+        network: NetworkId,
+        reporter: PlayerRef,
+        subject: PlayerRef,
+        resolved: Timestamp,
+    ) -> CaseId {
+        let staff = AccountId::generate();
+        let filed = store
+            .write(|tx| {
+                Ok(cases::report(
+                    tx,
+                    network,
+                    filing(reporter, subject, "spam", true),
+                )?)
+            })
+            .unwrap();
+        for change in [
+            Edit::Claim,
+            Edit::Resolve(Resolution::NoAction, "ok".into()),
+        ] {
+            store
+                .write(|tx| {
+                    let revision = cases::get(tx, network, filed.case_id)?.revision;
+                    Ok(cases::edit(
+                        tx,
+                        network,
+                        filed.case_id,
+                        revision,
+                        staff,
+                        change,
+                        resolved,
+                    )?)
+                })
+                .unwrap();
+        }
+        filed.case_id
+    }
+
+    fn sweep(store: &Store, now: Timestamp, held: Option<CaseId>) -> privacy::Swept {
+        store
+            .write(|tx| {
+                let protection = |(_, id): privacy::Key| {
+                    Ok(if Some(id) == held {
+                        Protection::Held
+                    } else {
+                        Protection::Ordinary
+                    })
+                };
+                let preview =
+                    privacy::preview(tx, now, cutoff(now, 180), cutoff(now, 365), protection)?;
+                let swept =
+                    privacy::retain(tx, now, cutoff(now, 180), cutoff(now, 365), protection)?;
+                assert_eq!(preview, swept.len());
+                Ok(swept)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn preserved_evidence_is_erased_after_resolution_and_the_case_after_its_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let base = Timestamp::now();
+        let open = store
+            .write(|tx| {
+                Ok(cases::report(
+                    tx,
+                    network,
+                    filing(PlayerRef::generate(), PlayerRef::generate(), "spam", true),
+                )?)
+            })
+            .unwrap()
+            .case_id;
+        let done = resolved_case(
+            &store,
+            network,
+            PlayerRef::generate(),
+            PlayerRef::generate(),
+            base,
+        );
+        let held = resolved_case(
+            &store,
+            network,
+            PlayerRef::generate(),
+            PlayerRef::generate(),
+            base,
+        );
+        let get = |id| store.read(|tx| Ok(cases::get(tx, network, id)?)).unwrap();
+        let before = get(done);
+        assert!(before.intact(&before.evidence[0]));
+
+        // One second before the evidence period ends nothing changes.
+        let early = after(base, 180)
+            .checked_sub(Duration::from_secs(1))
+            .unwrap();
+        let swept = sweep(&store, early, Some(held));
+        assert!(swept.evidence_erased.is_empty() && swept.cases_deleted.is_empty());
+        assert_eq!(get(done).evidence.len(), 1);
+
+        // At the exact boundary the resolved case loses its snapshots only.
+        let swept = sweep(&store, after(base, 180), Some(held));
+        assert_eq!(swept.evidence_erased, vec![(network, done)]);
+        let erased = get(done);
+        assert!(erased.evidence.is_empty());
+        assert!(erased.timeline.iter().any(|e| matches!(
+            &e.kind,
+            EventKind::EvidenceAttached { digest, .. } if *digest == before.evidence[0].digest
+        )));
+        let last = erased.timeline.last().unwrap();
+        assert_eq!(last.kind, EventKind::EvidenceErased { count: 1 });
+        assert_eq!(last.revision, erased.revision);
+        assert_eq!(last.at, after(base, 180));
+        // An open case and a held case keep their evidence.
+        assert_eq!(get(open).evidence.len(), 1);
+        assert_eq!(get(held).evidence.len(), 1);
+        // A second sweep is idempotent.
+        assert!(
+            sweep(&store, after(base, 200), Some(held))
+                .evidence_erased
+                .is_empty()
+        );
+
+        let swept = sweep(&store, after(base, 365), Some(held));
+        assert_eq!(swept.cases_deleted, vec![(network, done)]);
+        let missing = store.read(|tx| Ok(cases::get(tx, network, done)?));
+        assert_eq!(code(missing.err().unwrap()), ErrorCode::NotFound);
+        assert_eq!(get(held).evidence.len(), 1);
+        assert_eq!(get(open).evidence.len(), 1);
+        // Releasing the hold makes the deletion due at once.
+        store
+            .write(|tx| {
+                let swept = privacy::retain(
+                    tx,
+                    after(base, 400),
+                    cutoff(after(base, 400), 180),
+                    cutoff(after(base, 400), 365),
+                    |(_, id)| {
+                        Ok(if id == held {
+                            Protection::Pending
+                        } else {
+                            Protection::Ordinary
+                        })
+                    },
+                )?;
+                assert_eq!(swept.cases_deleted, vec![(network, held)]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(get(open).evidence.len(), 1);
+    }
+
+    #[test]
+    fn erasure_deletes_resolved_cases_redacts_reports_and_defers_open_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let player = PlayerRef::generate();
+        let who = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000001"
+                .parse::<PlayerId>()
+                .unwrap(),
+            reference: player,
+            account: None,
+        };
+        let base = Timestamp::now();
+        let about = resolved_case(&store, network, PlayerRef::generate(), player, base);
+        let other = PlayerRef::generate();
+        let filed_by = resolved_case(&store, network, player, other, base);
+        let open = store
+            .write(|tx| {
+                Ok(cases::report(
+                    tx,
+                    network,
+                    filing(player, PlayerRef::generate(), "spam", true),
+                )?)
+            })
+            .unwrap()
+            .case_id;
+        let unrelated = resolved_case(
+            &store,
+            network,
+            PlayerRef::generate(),
+            PlayerRef::generate(),
+            base,
+        );
+        let exported = store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+        assert_eq!(exported.len(), 3);
+        assert!(exported.iter().all(|row| row.get("evidence").is_none()));
+        assert!(store.read(|tx| Ok(privacy::discover(tx, who)?)).unwrap());
+
+        let outcome = store
+            .write(|tx| Ok(privacy::erase(tx, who, base, |_| Ok(Protection::Ordinary))?))
+            .unwrap();
+        assert_eq!(outcome.deferred, vec![(network, open)]);
+        let mut removed = outcome.removed.clone();
+        removed.sort();
+        let mut expected = vec![(network, about), (network, filed_by)];
+        expected.sort();
+        assert_eq!(removed, expected);
+
+        let get = |id| store.read(|tx| Ok(cases::get(tx, network, id)?));
+        assert_eq!(code(get(about).err().unwrap()), ErrorCode::NotFound);
+        let redacted = get(filed_by).unwrap();
+        assert_eq!(redacted.subject, other);
+        assert!(redacted.evidence.is_empty());
+        assert!(redacted.timeline.iter().all(|e| match &e.kind {
+            EventKind::Reported {
+                reporter, reason, ..
+            } => *reporter != Reporter::Player(player) && reason.is_empty(),
+            _ => true,
+        }));
+        // The open case keeps its evidence for the recorded exception.
+        assert_eq!(get(open).unwrap().evidence.len(), 1);
+        assert_eq!(get(unrelated).unwrap().evidence.len(), 1);
+        // Only the deferred open case still refers to the subject.
+        let exported = store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+        assert_eq!(exported.len(), 1);
+    }
+}

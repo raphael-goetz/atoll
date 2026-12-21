@@ -16,6 +16,8 @@ use atoll_types::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod privacy;
+
 const CASES: Table<(NetworkId, CaseId), Case> = Table::new("moderation.cases", 1);
 // One open case per subject. Later reports about the same player join it.
 const OPEN: Table<(NetworkId, PlayerRef), CaseId> = Table::new("moderation.cases.open", 1);
@@ -110,6 +112,12 @@ pub enum EventKind {
         message: MessageId,
         /// Digest from the preservation.
         digest: String,
+    },
+    /// Retention or an erasure removed every preserved snapshot. The
+    /// `evidence_attached` entries keep only message IDs and digests.
+    EvidenceErased {
+        /// Number of snapshots removed.
+        count: u32,
     },
     /// A staff member took ownership.
     Claimed {

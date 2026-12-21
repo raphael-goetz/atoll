@@ -36977,6 +36977,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "properties": {
+                  "evidence_erased": {
+                    "properties": {
+                      "count": {
+                        "description": "Number of snapshots removed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "count"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_erased"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "A staff member took ownership.",
                 "properties": {
                   "claimed": {
@@ -37802,6 +37826,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "properties": {
+                  "evidence_erased": {
+                    "properties": {
+                      "count": {
+                        "description": "Number of snapshots removed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "count"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_erased"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "A staff member took ownership.",
                 "properties": {
                   "claimed": {
@@ -38536,6 +38584,30 @@
                 },
                 "required": [
                   "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "properties": {
+                  "evidence_erased": {
+                    "properties": {
+                      "count": {
+                        "description": "Number of snapshots removed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "count"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_erased"
                 ],
                 "type": "object"
               },
@@ -39330,6 +39402,30 @@
                 },
                 "required": [
                   "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "properties": {
+                  "evidence_erased": {
+                    "properties": {
+                      "count": {
+                        "description": "Number of snapshots removed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "count"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_erased"
                 ],
                 "type": "object"
               },
@@ -40216,6 +40312,30 @@
                 },
                 "required": [
                   "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "properties": {
+                  "evidence_erased": {
+                    "properties": {
+                      "count": {
+                        "description": "Number of snapshots removed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "count"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_erased"
                 ],
                 "type": "object"
               },

@@ -52,27 +52,60 @@ The listener also applies the recipient's Java chat mode and text filtering.
 
 ### Secure chat across switches
 
-The proxy terminates secure chat. It consumes every public chat packet and
-never forwards a client signature to a backend or another client, so no
-forwarded signature can stop verifying after a switch. Approved text goes out
-as unsigned disguised chat with the engine's raw chat type. The backends
-already run with chat reports disabled. The [wire adapter](../../crates/atoll-wire/src/chat.rs)
-validates chat and signed command frames. Only the current backend receives
-the acknowledgement offset, including on rejected messages and commands.
-Unconsumed signed commands reach Pumpkin as ordinary commands with their
-original command text. On a switch the listener sends Reset Chat during
-configuration and replays the latest unexpired chat session to the new
-backend after Join Game. Chat typed during the configuration handoff is
-refused with a notice instead of reaching the old backend.
+Design choice: the proxy terminates secure chat. It never verifies, stores or
+forwards a client message signature.
 
-Recipients see unsigned messages. This mode does not authenticate incoming
-signatures or provide Mojang-verifiable player reports. Remaining limits
-include the following.
+- Every public chat packet from the client ends at the proxy. Its signature,
+  salt and last-seen list are read by the
+  [wire adapter](../../crates/atoll-wire/src/chat.rs) only to validate the
+  frame and are then dropped.
+- Approved text goes to each recipient as unsigned disguised chat with the
+  engine's raw chat type, never as a player chat packet. No signature
+  therefore exists that could stop verifying after a backend switch.
+- Signed commands lose their argument signatures. Commands the proxy does not
+  handle reach Pumpkin as ordinary unsigned commands with their original text.
+- Only the current backend receives the acknowledgement offset, including for
+  rejected messages and commands, so its last-seen tracking stays consistent.
+- On a switch the listener sends Reset Chat during configuration and replays
+  the player's latest unexpired chat session (the profile key, not a message
+  signature) to the new backend after Join Game. Chat typed during the
+  configuration handoff is refused with a notice instead of reaching the old
+  backend.
 
-- Channel fan-out is local to one listener. An audience request is limited
-  to 4,096 candidates.
-- Clan membership and arbitrary backend command rewrites are outside
-  this listener adapter. Backend extensions still need a final dispatch hook.
+Consequences:
+
+- Attribution comes from the proxy's authenticated session, not from the
+  player's signing key. Delivered messages carry no Mojang-verifiable
+  signature, so a stock client's own chat report (the vanilla report screen)
+  has no signed messages to attach. Atoll's `/report` and case evidence are
+  the supported path.
+- Backends must not enforce secure profiles. They already run with chat
+  reports disabled.
+- A client set to show only secure chat may treat these messages as
+  unverified. How a stock client renders them has not been checked against
+  Mojang-authenticated clients in the test environment. The automated checks
+  use offline bots that send synthetic 256-byte signatures before and after a
+  switch, and assert that recipients only ever receive unsigned disguised chat
+  and never a player chat packet
+  ([bot scenario](../../crates/atoll-testkit/tests/proxy/sanctions/chat.rs)).
+
+Remaining limits:
+
+- Channel fan-out is local to one listener (one proxy process). Global, staff,
+  party and direct chat reach the players connected through the same proxy,
+  across all of its backends. A network that runs several proxies has no
+  proxy-to-proxy chat relay yet, so those channels do not cross proxies.
+  This leaves MD-017 and MD-018 open for multi-proxy networks. An audience
+  request is limited to 4,096 candidates.
+- Clan chat has no membership source. The social authority
+  ([atoll-social](../../crates/atoll-social/src/lib.rs)) has parties but no
+  clans, so `clan` exists only as a policy route and a command classification.
+- Chat a backend produces itself (`/me`, `/say`, `/teammsg`, extension and
+  programmatic sends) does not pass through the proxy pipeline. The proxy only
+  applies sanctions to those commands through
+  [command policy](../../crates/atoll-proxy/src/commands.rs) before forwarding
+  them. Filters, rate limits, delivery records and evidence do not cover them
+  until backends get a final dispatch hook (MD-017, programmatic dispatch).
 
 ## Standalone Java servers
 
@@ -263,7 +296,7 @@ that reporter. The owned case copy includes the outcomes, exact displays,
 audiences, capture and preservation times and a BLAKE3 digest. Never send the
 case copy to the reporter. Missing and expired references are unavailable.
 Step 84 owns atomic case persistence, integrity checks and review access.
-Restarting the process discards ordinary buffers and local quota state.
+Restarting the process discards ordinary buffers and local quota state. Preserved case copies follow the [case retention](cases.md#retention-and-erasure).
 
 ## Reproduce the checks
 

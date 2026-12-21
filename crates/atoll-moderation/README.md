@@ -156,3 +156,8 @@ with an open case and verifies every snapshot digest. `cases::edit` claims,
 comments on or resolves a case against its current revision, so one of two
 concurrent claims wins and the other gets a recoverable conflict. Staff use the
 `moderation.case.*` registry operations. See [reports and cases](../../docs/architecture/cases.md).
+[`cases::privacy`](src/cases/privacy.rs) erases preserved snapshots once a
+resolved case passes the evidence period, deletes the case after the longer
+case period and handles export and erasure for the privacy registry. The
+caller supplies the clock and both cutoffs. See
+[retention and erasure](../../docs/architecture/cases.md#retention-and-erasure).
