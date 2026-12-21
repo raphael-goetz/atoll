@@ -28,7 +28,8 @@ impl StaticConfiguration {
     pub(crate) fn prepare(server: &Server) -> Result<Self, PacketEncodeError> {
         let network = &server.advanced_config.networking;
         let mut writer = TCPNetworkEncoder::new(tokio::io::sink());
-        // Forwarded logins skip the direct listener's compression offer.
+        // Forwarded logins can negotiate per-client compression (P029).
+        // Precompute the default uncompressed variant and check each writer.
         if !network.proxy.enabled && network.java.compression.enabled {
             let config = &network.java.compression.info;
             writer.set_compression((config.threshold as usize, config.level));
