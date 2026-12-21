@@ -45,8 +45,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ✅ |
 | 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ✅ |
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ✅ |
-| 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ⬜ |
-| 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ⬜ |
+| 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ✅ |
+| 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ✅ |
 | 28 | Dev distro | Hot reload of content and games, debug overlays, profiler endpoints | 23 | ⬜ |
 | 29 | World instancing | Copy-on-write instances from immutable map snapshots; a small map resets in under a second | 22 | ✅ |
 | 30 | Benchmarks | Reproducible RAM, CPU and tick benchmarks per distro with bots; results committed; nightly regression gate | 24–27 | 🔄 |
@@ -88,12 +88,12 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 51 | Routing rules | Compiled rules by host, group, player state and version, with explanations and a simulation operation | 18 | ✅ |
 | 52 | Reservations | Authoritative seat reservations across lobbies and replicas, global limits, reconnect grants | 51 | ✅ |
 | 53 | Queues | Network admission queue and per-mode waiting rooms in the proxy limbo, with position display | 52 | ✅ |
-| 54 | Matchmaking | Party-aware modes and team sizes, optional rating, dense arena packing, allocation | 52, 25 | ⬜ |
-| 55 | Social core | Friends, parties, blocks, presence, cross-server invites | 17 | 🔄 |
-| 56 | Multi-proxy | Shared presence and session ownership, global counts, consistent routing | 52 | ⬜ |
-| 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ⬜ |
+| 54 | Matchmaking | Party-aware modes and team sizes, optional rating, dense arena packing, allocation | 52, 25 | ✅ |
+| 55 | Social core | Friends, parties, blocks, presence, cross-server invites | 17 | ✅ |
+| 56 | Multi-proxy | Shared presence and session ownership, global counts, consistent routing | 52 | ✅ |
+| 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ✅ |
 | 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ✅ |
-| 59 | Multi-node scheduling | Bin-packing with resource accounting, affinity, node failure handling | 58 | ⬜ |
+| 59 | Multi-node scheduling | Bin-packing with resource accounting, affinity, node failure handling | 58 | ✅ |
 | 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | 🔄 |
 
 ## Phase 7: Kraken CMS (M7 "Kraken")
