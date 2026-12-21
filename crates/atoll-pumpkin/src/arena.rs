@@ -444,6 +444,48 @@ impl RunningEngine {
         Ok(arena.info(id, entry))
     }
 
+    /// Prove the assigned snapshot can start in a private world before
+    /// advertising any slots. A missing chunk filled with air must fail the
+    /// floor check. The probe never becomes a placement target.
+    pub async fn verify_match_template(
+        &self,
+        template: &MatchTemplate,
+        spawns: &[[i32; 3]],
+    ) -> Result<(), ArenaError> {
+        let arena = self.arena()?;
+        let _lease = lease(template)?;
+        let root = arena.root.join(format!("probe-{}", Uuid::new_v4()));
+        let result = async {
+            let world = open(
+                &self.server,
+                root.clone(),
+                template,
+                arena.config.pinned_radius,
+            )
+            .await?;
+            let result = async {
+                for &[x, y, z] in spawns {
+                    let feet = BlockPos::new(x, y, z);
+                    let _hold = ChunkHold::new(&world, feet.chunk_position()).await?;
+                    if !(-63..=318).contains(&y)
+                        || world.get_block_state(&feet.down()).is_air()
+                        || !world.get_block_state(&feet).is_air()
+                        || !world.get_block_state(&feet.up()).is_air()
+                    {
+                        return Err(ArenaError::Template("unavailable spawn floor or clearance"));
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            discard(&self.server, &world).await;
+            result
+        }
+        .await;
+        remove_root(&root);
+        result
+    }
+
     /// Create a match from a published revision. Returns once the base area
     /// around the snapshot's spawn is loaded and players can be placed.
     pub async fn create_match(&self, template: MatchTemplate) -> Result<MatchInfo, ArenaError> {

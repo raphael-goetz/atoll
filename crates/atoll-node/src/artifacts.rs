@@ -62,8 +62,10 @@ pub(crate) fn prepare(
     for pin in manifest.retained_blobs() {
         objects.verify(pin)?;
     }
-    if manifest.map.is_some() {
-        // A digest alone does not provide an extracted, validated world tree.
+    if manifest.map.is_some()
+        && (manifest.distro != "arena" || !crate::arena_map::staged(directory))
+    {
+        // A direct pin alone does not provide a complete world tree.
         return Err(PrepareError::Map);
     }
     let config = objects

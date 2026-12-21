@@ -21,6 +21,10 @@ pub struct RuntimeRequirements {
     pub participant_limit: u32,
     /// Pinned publication that must be active before readiness.
     pub release: Option<ReleaseId>,
+    /// World revision pinned to this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub map: Option<BlobId>,
     /// Subsystems required by the template.
     pub required_capabilities: BTreeSet<String>,
     /// Persistent worlds require a verified checkpoint on shutdown.
@@ -42,6 +46,7 @@ impl From<&Manifest> for RuntimeRequirements {
                 .copied()
                 .unwrap_or(capacity.players),
             release: manifest.content_release,
+            map: manifest.map,
             required_capabilities: manifest.required_capabilities.clone(),
             writable: manifest.world == WorldPolicy::Writable,
             game: manifest.game.is_some(),
@@ -173,6 +178,10 @@ pub struct RuntimeReport {
     pub capabilities: BTreeSet<String>,
     /// Effective content publication, if one is active.
     pub release: Option<ReleaseId>,
+    /// World revision pinned to this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub map: Option<BlobId>,
     /// Maximum simultaneous connections advertised to routing.
     pub connection_limit: u32,
     /// Maximum simultaneous participants.
@@ -213,6 +222,7 @@ impl RuntimeReport {
             ));
         }
         if let Some(arena) = &self.arena {
+            let pin = expected.map.map(|id| id.to_string());
             let mut ids = BTreeSet::new();
             if arena
                 .last_command
@@ -223,6 +233,7 @@ impl RuntimeReport {
                     m.id == 0
                         || !ids.insert(m.id)
                         || !runtime_tag(&m.map)
+                        || pin.as_ref().is_some_and(|id| id != &m.map)
                         || !matches!(m.state.as_str(), "ready" | "running" | "resetting")
                 })
             {
@@ -247,6 +258,7 @@ impl RuntimeReport {
                 || self.connection_limit != expected.connection_limit
                 || self.participant_limit != expected.participant_limit
                 || self.release != expected.release
+                || self.map != expected.map
                 || !expected.required_capabilities.is_subset(&self.capabilities))
         {
             return Err(invalid(
@@ -280,7 +292,7 @@ mod tests {
     fn duel(id: u32) -> MatchReport {
         MatchReport {
             id,
-            map: "duel".into(),
+            map: BlobId::digest(b"assigned map").to_string(),
             revision: 3,
             state: "running".into(),
             resets: 1,
@@ -292,6 +304,7 @@ mod tests {
     fn readiness_requires_complete_ticks_and_the_published_inputs() {
         let expected = RuntimeRequirements {
             release: Some(ReleaseId::generate()),
+            map: Some(BlobId::digest(b"assigned map")),
             connection_limit: 12,
             participant_limit: 8,
             required_capabilities: BTreeSet::from(["inventories".into()]),
@@ -304,6 +317,7 @@ mod tests {
             connection_limit: 12,
             participant_limit: 8,
             release: expected.release,
+            map: expected.map,
             capabilities: expected.required_capabilities.clone(),
             ..RuntimeReport::default()
         };
@@ -312,6 +326,25 @@ mod tests {
         report.metrics.tick_count = 2;
         report.validate(&expected).unwrap();
         for invalid in [
+            RuntimeReport {
+                map: None,
+                ..report.clone()
+            },
+            RuntimeReport {
+                map: Some(BlobId::digest(b"another generation")),
+                ..report.clone()
+            },
+            RuntimeReport {
+                arena: Some(ArenaReport {
+                    last_command: None,
+                    capacity: 1,
+                    matches: vec![MatchReport {
+                        map: "empty".into(),
+                        ..duel(1)
+                    }],
+                }),
+                ..report.clone()
+            },
             RuntimeReport {
                 game_phase: Some("invalid phase".into()),
                 ..report.clone()

@@ -387,6 +387,33 @@ pub struct FetchArtifact {
 }
 
 impl FetchArtifact {
+    /// Verify the generation and exact map selection before reading the
+    /// publication. Only the deployment graph crosses this boundary.
+    pub fn arena_objects(&self, store: &Store, scope: Boundary) -> Result<Vec<Vec<u8>>, ApiError> {
+        store.read(|tx| {
+            let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+            let assignment = state
+                .desired
+                .assignments
+                .get(&self.instance_id)
+                .filter(|a| {
+                    a.node_id == self.node_id
+                        && a.generation == self.generation
+                        && a.intent == crate::Intent::Run
+                        && !a.phase(&state.observed).terminal()
+                })
+                .ok_or_else(forbidden)?;
+            let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
+            if manifest.check_profile()? != GroupKind::Arena || manifest.map != Some(self.digest) {
+                return Err(forbidden().into());
+            }
+            Ok(())
+        })?;
+        atoll_world::MapStore::new(store.clone())
+            .arena_objects(self.instance_id, self.generation, self.digest)
+            .map_err(|_| crate::missing("Assigned arena must be a verified small native snapshot"))
+    }
+
     /// Authorize before opening the blob. The store verifies its digest on read.
     pub fn fetch(&self, store: &Store, scope: Boundary) -> Result<Vec<u8>, ApiError> {
         store.read(|tx| {
