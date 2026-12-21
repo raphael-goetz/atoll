@@ -7,6 +7,7 @@ use atoll_moderation::cases::{
     self, Edit, EventKind, EvidenceStatus, Filing, Priority, REPORT_LIMIT, Reporter, Resolution,
     Status,
 };
+use atoll_moderation::decisions::{self, Change, Confirmation, NetworkPolicy, RoleLimits};
 use atoll_store::{Storage, Store};
 use atoll_types::{
     AccountId, CaseId, ErrorCode, NetworkId, Timestamp,
@@ -14,7 +15,9 @@ use atoll_types::{
         CaseSnapshot, DeliveryRecord, Dispatch, Displayed, Evidence, MessageId, Outcome,
         Presentation, Representation,
     },
+    moderation::{Explanation, SanctionKind, SanctionScope},
     players::PlayerRef,
+    sanctions::Issue,
 };
 
 fn snapshot(statement: CaseId, sender: PlayerRef, reporter: PlayerRef) -> CaseSnapshot {
@@ -98,6 +101,7 @@ fn reports_join_one_open_case_and_keep_distinct_statements() {
         .unwrap();
     assert_eq!(repeat.case_id, first.case_id);
     assert!(!repeat.created);
+    assert_eq!(repeat.evidence, EvidenceStatus::Preserved);
     for reporter in [b, c] {
         let joined = store
             .write(|tx| {
@@ -131,8 +135,7 @@ fn reports_join_one_open_case_and_keep_distinct_statements() {
     let own = filing(a, a, "me", false);
     let error = store
         .write(|tx| Ok(cases::report(tx, network, own)?))
-        .err()
-        .expect("expected an error");
+        .expect_err("self-report was accepted");
     assert_eq!(code(error), ErrorCode::InvalidInput);
     let mut forged = filing(b, subject, "forged", true);
     forged.evidence[0].evidence.dispatch.displayed[0]
@@ -141,13 +144,157 @@ fn reports_join_one_open_case_and_keep_distinct_statements() {
     assert!(!cases::verify(&forged.evidence[0]));
     let error = store
         .write(|tx| Ok(cases::report(tx, network, forged)?))
-        .err()
-        .expect("expected an error");
+        .expect_err("altered evidence was accepted");
     assert_eq!(code(error), ErrorCode::InvalidInput);
 }
 
 fn code(error: atoll_store::Error) -> ErrorCode {
     atoll_types::ApiError::from(error).code
+}
+
+#[test]
+fn new_sources_join_the_case_and_are_bound_to_its_identity() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let subject = PlayerRef::generate();
+    let reporter = PlayerRef::generate();
+    let file = |input| store.write(|tx| Ok(cases::report(tx, network, input)?));
+    let first = file(filing(reporter, subject, "spam", false))?;
+    assert_eq!(first.evidence, EvidenceStatus::Unavailable);
+    let mut second = filing(reporter, subject, "spam", true);
+    let source = second.evidence[0].clone();
+    second.evidence.push(source.clone());
+    let added = file(second)?;
+    assert_eq!(added.evidence, EvidenceStatus::Preserved);
+    let mut retry = filing(reporter, subject, "spam", false);
+    retry.statement = source.case_id;
+    retry.evidence.push(source);
+    assert_eq!(file(retry)?, added);
+    let case = store.read(|tx| Ok(cases::get(tx, network, first.case_id)?))?;
+    assert_eq!(case.revision, 3);
+    assert_eq!(case.evidence.len(), 1);
+    let snapshot = &case.evidence[0];
+    assert_eq!(snapshot.case_id, first.case_id);
+    assert!(case.intact(snapshot));
+    let unrelated = self::snapshot(CaseId::generate(), subject, reporter);
+    assert!(cases::verify(&unrelated));
+    assert!(!case.intact(&unrelated));
+    let rehashed = self::snapshot(first.case_id, subject, reporter);
+    assert!(cases::verify(&rehashed));
+    assert!(!case.intact(&rehashed));
+    Ok(())
+}
+
+#[test]
+fn valid_digests_cannot_substitute_other_players_or_channels() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let subject = PlayerRef::generate();
+    let reporter = PlayerRef::generate();
+    for (author, recipient, channel) in [
+        (PlayerRef::generate(), reporter, "public"),
+        (subject, PlayerRef::generate(), "public"),
+        (subject, reporter, "direct"),
+    ] {
+        let mut input = filing(reporter, subject, "spam", false);
+        let mut source = snapshot(input.statement, author, recipient);
+        source.evidence.dispatch.record.channel = channel.into();
+        let bytes =
+            serde_json::to_vec(&(source.case_id, source.frozen_at, &source.evidence)).unwrap();
+        source.digest = blake3::hash(&bytes).to_hex().to_string();
+        assert!(cases::verify(&source));
+        input.evidence.push(source);
+        let error = store
+            .write(|tx| Ok(cases::report(tx, network, input)?))
+            .expect_err("unrelated source was accepted");
+        assert_eq!(code(error), ErrorCode::InvalidInput);
+    }
+    assert!(
+        store
+            .read(|tx| Ok(cases::list(tx, network, None, 1)?))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn sanction_resolution_checks_the_case_and_subject_before_closing() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let subject = PlayerRef::generate();
+    let actor = AccountId::generate();
+    let now = Timestamp::now();
+    let input = filing(PlayerRef::generate(), subject, "spam", false);
+    let policy = NetworkPolicy {
+        staff: [(actor, RoleLimits::network(1, 60))].into(),
+        ..NetworkPolicy::default()
+    };
+    let case = store.write(|tx| {
+        decisions::configure(tx, network, &policy, 0)?;
+        let filed = cases::report(tx, network, input)?;
+        Ok(cases::edit(
+            tx,
+            network,
+            filed.case_id,
+            1,
+            actor,
+            Edit::Claim,
+            now,
+        )?)
+    })?;
+    for (target, case_id, expected_revision) in [
+        (PlayerRef::generate(), case.id, 0),
+        (subject, CaseId::generate(), 0),
+        (subject, case.id, 1),
+    ] {
+        let input = Issue {
+            subject: target,
+            expected_revision,
+            case_id,
+            reason: "Synthetic warning".into(),
+            address: None,
+            kind: SanctionKind::Warn,
+            scope: SanctionScope::Network,
+            explanation: Explanation::plain("Please review the rules"),
+            starts_at: now,
+            expires_at: None,
+        };
+        let approval = Confirmation {
+            requester: actor,
+            reviewer: actor,
+            permanent: false,
+        };
+        let receipt = store.write(|tx| {
+            Ok(decisions::commit(
+                tx,
+                network,
+                approval,
+                Change::Issue(&input),
+                now,
+            )?)
+        })?;
+        let resolution = Edit::Resolve(Resolution::Sanctioned(receipt.id), "Reviewed".into());
+        let result = store.write(|tx| {
+            Ok(cases::edit(
+                tx,
+                network,
+                case.id,
+                case.revision,
+                actor,
+                resolution,
+                now,
+            )?)
+        });
+        if target == subject && case_id == case.id {
+            assert_eq!(result?.status, Status::Resolved);
+        } else {
+            assert_eq!(result.err().map(code), Some(ErrorCode::InvalidInput));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -312,8 +459,7 @@ fn reporters_are_rate_limited_without_sanctioning_the_subject() {
                 filing(reporter, PlayerRef::generate(), "spam", false),
             )?)
         })
-        .err()
-        .expect("expected an error");
+        .expect_err("report quota was exceeded");
     assert_eq!(code(error), ErrorCode::RateLimited);
     // A later window accepts the reporter again.
     let mut later = filing(reporter, PlayerRef::generate(), "spam", false);

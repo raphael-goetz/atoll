@@ -414,25 +414,25 @@ impl Gate {
         ))
     }
 
-    /// The sender's current party and its members, from the social authority.
-    pub(crate) async fn party(
+    /// Ask for one authorized audience using the live sender epoch.
+    pub(crate) async fn chat_audience(
         &self,
-    ) -> Option<(
-        atoll_types::social::PartyId,
-        Vec<atoll_types::players::PlayerRef>,
-    )> {
+        action: atoll_types::social::AudienceAction,
+        candidates: std::collections::BTreeSet<atoll_types::players::PlayerRef>,
+    ) -> Option<crate::chat::Access> {
         let route = self.0.as_ref()?;
         let epoch = self.epoch()?;
         route
             .shared
             .remote
-            .request::<Option<_>>(Request::Party {
+            .request(Request::ChatAudience {
                 player: route.player,
                 epoch,
+                action,
+                candidates,
             })
             .await
             .ok()
-            .flatten()
     }
 
     /// File a report for this exact session with frozen evidence.

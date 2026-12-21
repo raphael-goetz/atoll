@@ -13,7 +13,7 @@ use std::{
 use atoll_routing::{Purpose, seats::RequestId};
 use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
-    WireError, limbo,
+    WireError, limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
 use tokio::{
@@ -136,7 +136,7 @@ impl<'a> Session<'a> {
         };
         session
             .play
-            .join_chat(&session.registration, &session.profile);
+            .join_chat(&session.registration, &session.profile)?;
         match session
             .play
             .enter(&mut session.registration, &session.host)
@@ -917,7 +917,13 @@ impl Play<'_> {
     }
 
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
+        let preferences = self.client.state.chat_settings();
         let kind = self.client.state.observe(&packet, true)?;
+        if preferences != self.client.state.chat_settings()
+            && let Some(seat) = &self.chat
+        {
+            seat.settings(self.client.state.chat_settings());
+        }
         if kind == ClientPacket::Acknowledged {
             return Err(WireError::Invalid("unexpected configuration acknowledgement").into());
         }
@@ -925,6 +931,20 @@ impl Play<'_> {
             return Ok(());
         }
         self.target.gate.set_locale(self.client.state.locale());
+        // Consume the acknowledgement exactly once, even when a sanction
+        // or a local command handler suppresses the rest of the packet.
+        let input = self.client.owned_input(kind, &packet)?;
+        if let Some(chat) = input
+            && chat.offset > 0
+            && let Some(server) = &mut self.target.server
+        {
+            server.send(serverbound::chat_ack(chat.offset)?).await?;
+        }
+        // Owned chat applies the canonical sanction inside dispatch. This
+        // keeps a rejection in the same history as every other outcome.
+        if self.chat_input(kind, input).await? {
+            return Ok(());
+        }
         if let Some(reason) = self
             .target
             .gate
@@ -932,9 +952,6 @@ impl Play<'_> {
             .await?
         {
             return self.client.link.send(limbo::status(&reason)?).await;
-        }
-        if self.chat_input(kind, &packet).await? {
-            return Ok(());
         }
         match kind {
             ClientPacket::PackResponse { uuid, status } => {
@@ -977,6 +994,14 @@ impl Play<'_> {
             _ => {}
         }
         if let Some(server) = &mut self.target.server {
+            // Pumpkin executes these as ordinary commands. A signature from
+            // the client stream cannot attest to the backend's chat chain.
+            let packet = match kind {
+                ClientPacket::ChatCommand(command) if input.is_some() => {
+                    serverbound::command_verbatim(command)?
+                }
+                _ => packet,
+            };
             server.send(packet).await?;
         }
         Ok(())

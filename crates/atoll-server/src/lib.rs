@@ -280,6 +280,25 @@ mod tests {
     use super::*;
     use atoll_pumpkin::{MissingChunkPolicy, StorageMode, WorldKind};
 
+    #[test]
+    fn standalone_chat_toml_inherits_default_limits() -> Result<()> {
+        let args = Args::try_parse_from(["atoll-server"])?;
+        let settings = args.resolve(
+            r#"
+            [server.chat]
+            rules = [{ matcher = { pattern = "spoiler" }, action = "mask" }]
+            "#,
+        )?;
+        let chat = settings.server.chat.context("missing standalone chat")?;
+        assert_eq!(chat.rules.len(), 1);
+        assert_eq!(
+            chat.limits,
+            atoll_types::chat::limits::RateLimits::default()
+        );
+        assert!(args.resolve("[server.chat]\nunknown = 1").is_err());
+        Ok(())
+    }
+
     #[cfg(feature = "lobby")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn partial_tables_retain_profile_defaults_and_report_applied_values() -> Result<()> {

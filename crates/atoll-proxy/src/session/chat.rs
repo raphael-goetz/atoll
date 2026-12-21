@@ -1,7 +1,7 @@
 //! Hooks between one connection and the listener's chat dispatch.
 
 use atoll_types::chat::{ChatGroupId, Route};
-use atoll_wire::{limbo, serverbound, switch::ClientPacket};
+use atoll_wire::{WireError, chat::Incoming, limbo, switch::ClientPacket};
 
 use super::Play;
 use crate::{
@@ -11,25 +11,32 @@ use crate::{
 };
 
 impl Play<'_> {
-    pub(super) fn join_chat(&mut self, registration: &Registration, profile: &Profile) {
+    pub(super) fn join_chat(
+        &mut self,
+        registration: &Registration,
+        profile: &Profile,
+    ) -> Result<(), ProxyError> {
         let Some(hub) = &self.proxy.chat else {
-            return;
+            return Ok(());
         };
-        let Some(reference) = registration
+        let reference = registration
             .identity
             .as_ref()
             .and_then(|identity| identity.member().ok())
             .and_then(|member| member.reference)
-        else {
-            return;
-        };
+            .ok_or(ProxyError::Denied)?;
         let staff = self.proxy.config.switch_staff.contains(&profile.id);
-        self.chat = hub.join(reference, &profile.name, staff);
-        self.client.owned_chat = self.chat.is_some();
+        self.chat = Some(
+            hub.join(reference, &profile.name, staff)
+                .ok_or(ProxyError::Cache)?,
+        );
+        self.client.owned_chat = true;
+        Ok(())
     }
 
     pub(super) fn located(&self) {
         if let Some(seat) = &self.chat {
+            seat.settings(self.client.state.chat_settings());
             seat.located(
                 self.target
                     .server
@@ -43,7 +50,7 @@ impl Play<'_> {
     pub(super) async fn chat_input(
         &mut self,
         kind: ClientPacket<'_>,
-        packet: &[u8],
+        input: Option<Incoming<'_>>,
     ) -> Result<bool, ProxyError> {
         let Some(seat) = &self.chat else {
             return Ok(false);
@@ -51,21 +58,24 @@ impl Play<'_> {
         let gate = &self.target.gate;
         let reply = match kind {
             ClientPacket::Chat => {
-                let chat = atoll_wire::chat::incoming(packet)?;
-                // The signature is dropped. Relay only the acknowledgement so
-                // the backend's last-seen window stays in step with the client.
-                if chat.offset > 0
-                    && let Some(server) = &mut self.target.server
-                {
-                    server.send(serverbound::chat_ack(chat.offset)?).await?;
-                }
+                let chat = input.ok_or(WireError::Invalid("missing chat input"))?;
                 seat.say(gate, Route::Public, chat.body).await
             }
             ClientPacket::Command(command) | ClientPacket::ChatCommand(command) => {
-                match parse(command) {
+                let parsed = parse(command);
+                if matches!(parsed, Some(Parsed::Report(..) | Parsed::Usage(_)))
+                    && let Some(reason) = gate.blocked(kind, self.client.state.locale()).await?
+                {
+                    self.client.link.send(limbo::status(&reason)?).await?;
+                    return Ok(true);
+                }
+                match parsed {
                     None => return Ok(false),
                     Some(Parsed::Usage(text)) => Some(text.into()),
                     Some(Parsed::Say(route, text)) => seat.say(gate, route, text).await,
+                    Some(Parsed::Direct(name, text)) => {
+                        seat.say(gate, seat.direct(name), text).await
+                    }
                     // The authority supplies the actual party.
                     Some(Parsed::Party(text)) => {
                         let placeholder = Route::Party(ChatGroupId::generate());

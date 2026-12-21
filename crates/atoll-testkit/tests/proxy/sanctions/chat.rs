@@ -35,20 +35,26 @@ impl AuditSink for Quiet {
     }
 }
 
-fn filtered() -> Configuration {
-    let mut config = Configuration::default();
-    config.filters[0].rules.push(Rule {
-        matcher: Matcher::Pattern("forbiddenword".into()),
+async fn publish(control: &Control, revision: u64, pattern: &str) -> Result {
+    let rule = Rule {
+        matcher: Matcher::Pattern(pattern.into()),
         action: Action::Reject {
             reason: "Message blocked by the network filter.".into(),
         },
-    });
-    config
+    };
+    let (_, committed) = confirmed(
+        &control.registry,
+        &control.staff,
+        "chat.config.update",
+        json!({"expected_revision": revision, "change": {"filter": {"name": "default", "rules": [rule]}}}),
+    ).await?;
+    assert_eq!(committed, revision + 1);
+    Ok(())
 }
 
 async fn heard(bot: &mut Bot, expected: &str) -> Result {
     bot.wait_for(
-        |event| matches!(event, BotEvent::Chat { text, .. } if text == expected),
+        |event| matches!(event, BotEvent::Chat { text, sender: None } if text == expected),
         WAIT,
     )
     .await?;
@@ -67,6 +73,97 @@ async fn silent(bot: &mut Bot, forbidden: &str, marker: &str) -> Result {
         WAIT,
     )
     .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn listener_chat_rechecks_social_rules_for_direct_reply_party_and_global() -> Result {
+    async fn social(bot: &mut Bot, command: &str) -> Result {
+        bot.command(command).await?;
+        notice(bot, "Social request completed.").await
+    }
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby =
+        forwarded_engine(&dir.path().join("lobby"), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    let edge = Gateway::build(
+        config,
+        &key,
+        vec![route("lobby", &lobby)],
+        None,
+        false,
+        None,
+        Some(Configuration::default()),
+    )
+    .await?;
+    let mut leader = edge.connect("Visitor").await?;
+    let mut member = edge.connect("Member").await?;
+
+    // The default private-message audience is friends. A failed delivery
+    // neither bypasses the policy via a namespace nor establishes a reply.
+    leader.command("/minecraft:tell Member first try").await?;
+    notice(&mut leader, "Message not delivered.").await?;
+    member.command("/r nobody").await?;
+    notice(&mut member, "Message not delivered.").await?;
+    social(&mut leader, "/friend request Member").await?;
+    social(&mut member, "/friend accept Visitor").await?;
+    leader.command("/w Member private hello").await?;
+    heard(&mut member, "[Private] <Visitor> private hello").await?;
+    member.command("/reply welcome").await?;
+    heard(&mut leader, "[Private] <Member> welcome").await?;
+
+    social(&mut leader, "/party create").await?;
+    social(&mut leader, "/party invite Member").await?;
+    let invitation = member
+        .wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains("/party accept ")),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::SystemMessage(text) = invitation else {
+        return Err("missing invite".into());
+    };
+    let id = text
+        .split_once("/party accept ")
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .ok_or("missing offer")?;
+    social(&mut member, &format!("/party accept {id}")).await?;
+    member.command("/party chat together").await?;
+    heard(&mut leader, "[Party] <Member> together").await?;
+    social(&mut leader, "/party mute Member").await?;
+    member.command("/pc muted words").await?;
+    notice(&mut member, "Message not delivered.").await?;
+    social(&mut member, "/party leave").await?;
+    social(&mut member, "/friend block Visitor").await?;
+    leader.command("/r blocked reply").await?;
+    notice(&mut leader, "Message not delivered.").await?;
+    // Neither a private conversation nor a guessed name authorizes the
+    // reporter to discover a blocked player's current presence.
+    for name in ["Member", "Absent"] {
+        leader.command(&format!("/report {name} example")).await?;
+        notice(&mut leader, "Player not found on this server network.").await?;
+    }
+    leader.command("/global blocked broadcast").await?;
+    heard(&mut leader, "[Global] <Visitor> blocked broadcast").await?;
+    member.chat("still here").await?;
+    silent(&mut member, "blocked", "still here").await?;
+    let records = edge.chat.as_ref().ok_or("missing chat")?.records();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.channel == "party" && r.delivered == 0)
+    );
+    assert!(
+        records
+            .iter()
+            .any(|r| r.channel == "global" && r.delivered == 1)
+    );
+    drop((member, leader));
+    edge.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
     Ok(())
 }
 
@@ -109,11 +206,22 @@ async fn listener_chat_spans_backends_filters_limits_and_preserves_reports() -> 
     let (control, [config]) = Control::start::<1>(dir.path()).await?;
     let network = config.network;
     let routes = vec![route("first", &first), route("second", &second)];
-    let edge = Gateway::build(config, &key, routes, None, false, None, Some(filtered())).await?;
+    publish(&control, 0, "beforelogin").await?;
+    let edge = Gateway::build(
+        config,
+        &key,
+        routes,
+        None,
+        false,
+        None,
+        Some(Configuration::default()),
+    )
+    .await?;
     let chat = edge.chat.clone().ok_or("chat dispatch disabled")?;
     // "Visitor" is staff on this listener and may switch servers.
     let mut staff = edge.connect("Visitor").await?;
     let mut player = edge.connect("Member").await?;
+    assert_eq!(chat.revision(), Some(1));
     // Put both players on the same backend, then move staff to the other one.
     let engines = [("first", &first), ("second", &second)];
     let home = timeout(WAIT, async {
@@ -133,6 +241,10 @@ async fn listener_chat_spans_backends_filters_limits_and_preserves_reports() -> 
     // Public chat on a shared backend is the evidence a report preserves.
     player.chat("hello everyone here").await?;
     heard(&mut staff, "<Member> hello everyone here").await?;
+    // Both sides of the switch consume the signature field without
+    // attributing the delivered text to a verified player signing key.
+    staff.chat_fixture("before the switch", &[5; 256]).await?;
+    heard(&mut player, "<Visitor> before the switch").await?;
 
     // Server chat stays on one backend. Global chat crosses after a switch.
     move_to(&mut staff, &engines, away).await?;
@@ -141,7 +253,7 @@ async fn listener_chat_spans_backends_filters_limits_and_preserves_reports() -> 
     player.command("/g hello network").await?;
     heard(&mut player, "[Global] <Member> hello network").await?;
     silent(&mut staff, "server only", "hello network").await?;
-    staff.chat("after the switch").await?;
+    staff.chat_fixture("after the switch", &[6; 256]).await?;
     heard(&mut staff, "<Visitor> after the switch").await?;
     staff.command("/g staff is back").await?;
     silent(&mut player, "after the switch", "staff is back").await?;
@@ -152,6 +264,14 @@ async fn listener_chat_spans_backends_filters_limits_and_preserves_reports() -> 
     staff.command("/sc internal note").await?;
     heard(&mut staff, "[Staff] <Visitor> internal note").await?;
 
+    // Reconfigure without reconnecting the players or clearing their evidence.
+    publish(&control, 1, "forbiddenword").await?;
+    timeout(WAIT, async {
+        while chat.revision() != Some(2) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     // A filtered message is blocked and recorded without its text.
     player.command("/g a forbiddenword here").await?;
     notice(&mut player, "Message blocked by the network filter.").await?;
@@ -165,6 +285,7 @@ async fn listener_chat_spans_backends_filters_limits_and_preserves_reports() -> 
         })
         .ok_or("missing filter outcome")?;
     assert_eq!(blocked.channel, "global");
+    assert_eq!(blocked.configuration_revision, 2);
     assert_eq!(blocked.delivered, 0);
     assert!(
         records

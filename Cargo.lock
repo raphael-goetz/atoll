@@ -356,6 +356,7 @@ name = "atoll-api"
 version = "0.0.0"
 dependencies = [
  "atoll-auth",
+ "atoll-chat",
  "atoll-client",
  "atoll-content",
  "atoll-mcp",
@@ -795,6 +796,7 @@ dependencies = [
 name = "atoll-pumpkin"
 version = "0.0.0"
 dependencies = [
+ "atoll-chat",
  "atoll-observe",
  "atoll-types",
  "atoll-wire",

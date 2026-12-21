@@ -2,7 +2,9 @@
 //! from authentication. Case references in input never grant evidence access.
 
 use atoll_chat::evidence::History;
-use atoll_moderation::cases::{self, Case, Edit, Filed, Filing, Reporter, Resolution, Status};
+use atoll_moderation::cases::{
+    self, Case, Edit, EventKind, Filed, Filing, Reporter, Resolution, Status,
+};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{
     AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, chat::MessageId,
@@ -64,11 +66,7 @@ pub(super) fn audit_target(name: &str, input: &Value) -> Option<String> {
         | "moderation.case.resolve" => input.get("id")?.as_str()?.parse::<CaseId>().ok()?,
         _ => return None,
     };
-    Some(
-        blake3::hash(&id.into_ulid().to_bytes())
-            .to_hex()
-            .to_string(),
-    )
+    Some(cases::audit_reference(id))
 }
 
 /// Staff view. Preserved evidence requires the separate evidence duty.
@@ -77,16 +75,22 @@ struct CaseView {
     case: Case,
     /// Integrity of each preserved snapshot, in order.
     intact: Vec<bool>,
-    /// True when evidence was removed for lack of `moderation.evidence`.
+    /// True when the response omits preserved evidence.
     withheld: bool,
 }
 
-fn view(ctx: &Context, mut case: Case) -> CaseView {
-    let intact = case.evidence.iter().map(cases::verify).collect();
-    let withheld = !ctx.principal.allows(EVIDENCE) && !case.evidence.is_empty();
-    if withheld {
+fn view(mut case: Case, include_evidence: bool) -> CaseView {
+    let withheld = !include_evidence && !case.evidence.is_empty();
+    if !include_evidence {
         case.evidence.clear();
+        case.timeline
+            .retain(|event| !matches!(event.kind, EventKind::EvidenceAttached { .. }));
     }
+    let intact = case
+        .evidence
+        .iter()
+        .map(|snapshot| case.intact(snapshot))
+        .collect();
     CaseView {
         case,
         intact,
@@ -99,7 +103,7 @@ fn view(ctx: &Context, mut case: Case) -> CaseView {
 struct Report {
     subject: PlayerRef,
     reason: String,
-    /// Public messages you received from the subject, at most 16.
+    /// Public messages you received from the subject, at most 16. Omit for recent context.
     #[serde(default)]
     messages: Vec<MessageId>,
 }
@@ -119,6 +123,10 @@ impl Operation for FileReport {
 
 impl Mutation for FileReport {
     const PRIVATE_EVENTS: bool = true;
+
+    fn audit_target(output: &Filed, _: &Impact) -> String {
+        cases::audit_reference(output.case_id)
+    }
 
     fn preview(
         &self,
@@ -144,17 +152,23 @@ impl Mutation for FileReport {
         let (network, reporter) = player(ctx)?;
         let statement = CaseId::generate();
         let now = Timestamp::now();
-        let history = ctx.service::<History>().ok();
-        let evidence = input
-            .messages
-            .iter()
-            .filter_map(|id| {
-                let snapshot = history?.freeze_public(network, reporter, statement, *id, now);
-                snapshot
-                    .ok()
-                    .filter(|s| s.evidence.dispatch.record.sender == input.subject)
-            })
-            .collect();
+        let evidence = match ctx.service::<History>() {
+            Ok(history) if input.messages.is_empty() => {
+                history.freeze_recent_public(network, reporter, input.subject, statement, now)?
+            }
+            Ok(history) => history.freeze_cited_public(
+                network,
+                reporter,
+                input.subject,
+                statement,
+                &input.messages,
+                now,
+            )?,
+            // A host without a listener can still accept a statement. Never
+            // silently discard an explicit request to preserve named sources.
+            Err(_) if input.messages.is_empty() => Vec::new(),
+            Err(error) => return Err(error),
+        };
         cases::report(
             tx,
             network,
@@ -205,7 +219,7 @@ impl ReadOperation for Get {
         let case = services
             .store
             .read(|tx| Ok(cases::get(tx, network, input.id)?))?;
-        Ok(view(ctx, case))
+        Ok(view(case, ctx.principal.allows(EVIDENCE)))
     }
 }
 
@@ -230,19 +244,7 @@ impl ReadOperation for List {
         let found = services
             .store
             .read(|tx| Ok(cases::list(tx, network, input.status, input.limit)?))?;
-        Ok(found
-            .into_iter()
-            .map(|mut case| {
-                let intact = case.evidence.iter().map(cases::verify).collect();
-                let withheld = !case.evidence.is_empty();
-                case.evidence.clear();
-                CaseView {
-                    case,
-                    intact,
-                    withheld,
-                }
-            })
-            .collect())
+        Ok(found.into_iter().map(|case| view(case, false)).collect())
     }
 }
 
@@ -285,6 +287,23 @@ macro_rules! edit {
         }
 
         impl Mutation for $op {
+            const PRIVATE_EVENTS: bool = true;
+
+            fn audit_target(output: &CaseView, _: &Impact) -> String {
+                cases::audit_reference(output.case.id)
+            }
+
+            fn related_grants(
+                input: &Revise,
+                _: &impl ReadTransaction,
+            ) -> Result<Vec<String>, ApiError> {
+                Ok(if matches!(input.change, Change::Resolve { .. }) {
+                    vec!["moderation.read".into()]
+                } else {
+                    vec![]
+                })
+            }
+
             fn normalized_input(input: &Revise, _: &Value) -> Result<Value, ApiError> {
                 encode(input)
             }
@@ -319,7 +338,8 @@ macro_rules! edit {
                     change,
                     Timestamp::now(),
                 )?;
-                Ok(view(ctx, case))
+                // Retry receipts must never retain a second copy of evidence.
+                Ok(view(case, false))
             }
         }
 
@@ -341,6 +361,9 @@ fn revise<O: Mutation + Accepts>(
     tx: &impl ReadTransaction,
 ) -> Result<Preview, ApiError> {
     let (network, _) = staff(ctx)?;
+    if !ctx.principal.allows("moderation.read") {
+        return Err(denied());
+    }
     if !O::accepts(&input.change) {
         return Err(ApiError::new(
             ErrorCode::InvalidInput,

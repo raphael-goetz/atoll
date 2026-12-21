@@ -1,6 +1,9 @@
 //! Case operations: revision-pinned plans, exactly one concurrent claim and duty checks.
 #![cfg(test)]
 
+use std::time::Duration;
+
+use atoll_chat::{Audience, Enforcement, Pipeline, Preference};
 use atoll_moderation::cases::{self, Filing, Reporter, Status};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
@@ -8,7 +11,10 @@ use atoll_ops::{
 };
 use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId, players::PlayerRef,
+    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId,
+    chat::{Configuration, Message, Origin, Route},
+    moderation::{Check, CheckContext},
+    players::PlayerRef,
 };
 use serde_json::{Value, json};
 
@@ -21,7 +27,8 @@ impl Authority for Staff {
 
 struct Audit;
 impl AuditSink for Audit {
-    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+    fn record(&self, _: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+        assert_eq!(event.target.len(), 64);
         Ok(())
     }
     fn access(&self, _: &mut WriteTx, _: AuditRow) -> Result<(), ApiError> {
@@ -42,6 +49,15 @@ async fn plan(
     name: &str,
     input: Value,
 ) -> Result<Call, ApiError> {
+    Ok(proposal(registry, ctx, name, input).await?.1)
+}
+
+async fn proposal(
+    registry: &Registry,
+    ctx: &Context,
+    name: &str,
+    input: Value,
+) -> Result<(Plan, Call), ApiError> {
     let mut call = Call {
         input,
         mode: Mode::Plan,
@@ -52,7 +68,7 @@ async fn plan(
             .map_err(|_| ApiError::new(ErrorCode::Internal, "bad plan"))?;
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
-    Ok(call)
+    Ok((plan, call))
 }
 
 #[tokio::test]
@@ -77,7 +93,7 @@ async fn two_planned_claims_leave_one_owner_and_other_duties_are_refused() {
             )?)
         })
         .unwrap();
-    let first = staff(&store, network, &["moderation.read"]);
+    let first = staff(&store, network, &["moderation.read", "moderation.sanction"]);
     let second = staff(&store, network, &["moderation.read", "moderation.sanction"]);
     let claim = json!({"id": filed.case_id, "expected_revision": 1, "change": "claim"});
     let a = plan(&registry, &first, "moderation.case.claim", claim.clone())
@@ -148,32 +164,30 @@ async fn two_planned_claims_leave_one_owner_and_other_duties_are_refused() {
         "id": filed.case_id, "expected_revision": 2,
         "change": {"resolve": {"resolution": "no_action", "note": "Reviewed"}}
     });
-    if winner.principal.allows("moderation.sanction") {
-        let call = plan(&registry, winner, "moderation.case.resolve", resolve)
-            .await
-            .unwrap();
-        registry
-            .dispatch(&winner.fresh(), "moderation.case.resolve", call)
-            .await
-            .unwrap();
-    } else {
-        let error = plan(
-            &registry,
-            winner,
-            "moderation.case.resolve",
-            resolve.clone(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, ErrorCode::Forbidden);
-        let call = plan(&registry, other, "moderation.case.resolve", resolve)
-            .await
-            .unwrap();
-        let error = registry
-            .dispatch(&other.fresh(), "moderation.case.resolve", call)
+    let operation = "moderation.case.resolve";
+    for grant in ["moderation.read", "moderation.sanction"] {
+        let restricted = staff(&store, network, &[grant]);
+        let error = plan(&registry, &restricted, operation, resolve.clone())
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+    for actor in [other, winner] {
+        let (proposal, call) = proposal(&registry, actor, operation, resolve.clone())
+            .await
+            .unwrap();
+        let unconfirmed = registry
+            .dispatch(&actor.fresh(), operation, call.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(unconfirmed.code, ErrorCode::Forbidden);
+        let approved = actor.fresh().with_approval(&proposal, &actor.principal);
+        let result = registry.dispatch(&approved, operation, call).await;
+        if actor.principal.id == owner {
+            assert_eq!(result.unwrap()["case"]["status"], "resolved");
+        } else {
+            assert_eq!(result.unwrap_err().code, ErrorCode::Forbidden);
+        }
     }
     let view = registry
         .dispatch(&second.fresh(), "moderation.case.get", lookup)
@@ -195,4 +209,200 @@ async fn two_planned_claims_leave_one_owner_and_other_duties_are_refused() {
         })
         .collect();
     assert_eq!(kinds[..2], ["reported".to_owned(), "claimed".to_owned()]);
+}
+
+struct Link;
+
+impl Authority for Link {
+    fn policy_revision(&self) -> String {
+        "link-v1/test".into()
+    }
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+struct Room(PlayerRef);
+
+impl Audience for Room {
+    fn candidates(&self, _: &Route) -> &[PlayerRef] {
+        std::slice::from_ref(&self.0)
+    }
+    fn reply_target(&self, _: PlayerRef) -> Option<PlayerRef> {
+        None
+    }
+    fn member(&self, _: PlayerRef, _: &Route) -> bool {
+        true
+    }
+    fn muted(&self, _: PlayerRef, _: &Route) -> bool {
+        false
+    }
+    fn blocked(&self, _: PlayerRef, _: PlayerRef) -> bool {
+        false
+    }
+    fn visible(&self, _: PlayerRef, _: PlayerRef) -> bool {
+        true
+    }
+    fn preference(&self, _: PlayerRef, _: &Route) -> Preference {
+        Preference::Receive
+    }
+}
+
+struct RejectAudit;
+
+impl AuditSink for RejectAudit {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Err(ApiError::new(ErrorCode::Unavailable, "Audit failed"))
+    }
+    fn access(&self, _: &mut WriteTx, _: AuditRow) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn linked_reports_preserve_delivered_sources_and_only_evidence_readers_see_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let subject = PlayerRef::generate();
+    let reporter = PlayerRef::generate();
+    let now = Timestamp::now();
+    let mut pipeline = Pipeline::new(network, Configuration::default()).unwrap();
+    let mut send = |sender, recipient, text: &str| {
+        let message = Message {
+            sender,
+            route: Route::Public,
+            raw: text.into(),
+            origin: Origin::Unsigned,
+            client_timestamp: None,
+        };
+        pipeline
+            .dispatch(
+                &message,
+                &CheckContext::new(sender, Check::Help),
+                Enforcement::Snapshot(&[]),
+                &Room(recipient),
+                now,
+                |_| true,
+            )
+            .record
+            .id
+    };
+    let source = send(subject, reporter, "synthetic source");
+    let unseen = send(subject, PlayerRef::generate(), "unseen source");
+    let another = PlayerRef::generate();
+    let unrelated = send(another, reporter, "unrelated source");
+    let mut principal = Principal::new(reporter.to_string(), ["social.write"]).authenticated(
+        PrincipalKind::Local,
+        TokenId::generate(),
+        Link,
+    );
+    principal.scope = format!("network:{network}");
+    let linked = Context::new(principal)
+        .with_service(WriteServices::new(store.clone(), Audit))
+        .with_service(pipeline.history());
+    let name = "moderation.case.report";
+    let input =
+        json!({"subject": subject, "reason": "abuse", "messages": [source, unseen, unrelated]});
+    let unlinked = staff(&store, network, &["social.write"]);
+    assert_eq!(
+        plan(&registry, &unlinked, name, input.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let call = plan(&registry, &linked, name, input).await.unwrap();
+    let failed = linked
+        .fresh()
+        .with_service(WriteServices::new(store.clone(), RejectAudit));
+    assert_eq!(
+        registry
+            .dispatch(&failed, name, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert!(
+        store
+            .read(|tx| Ok(cases::list(tx, network, None, 1)?))
+            .unwrap()
+            .is_empty()
+    );
+    let filed = registry
+        .dispatch(&linked.fresh(), name, call)
+        .await
+        .unwrap();
+    assert_eq!(filed["evidence"], "preserved");
+    assert!(!filed.to_string().contains("synthetic source"));
+    let case = &filed["case_id"];
+    // A profile report without selected ids preserves recent visible context.
+    let recent = json!({"subject": another, "reason": "separate incident"});
+    let call = plan(&registry, &linked, name, recent).await.unwrap();
+    let automatic = registry
+        .dispatch(&linked.fresh(), name, call)
+        .await
+        .unwrap();
+    assert_ne!(automatic["case_id"], *case);
+    assert_eq!(automatic["evidence"], "preserved");
+    let history = pipeline.history();
+    history
+        .expire(now.checked_add(Duration::from_secs(901)).unwrap())
+        .unwrap();
+    let lookup = Call {
+        input: json!({"id": case}),
+        ..Call::default()
+    };
+    let reviewer = staff(&store, network, &["moderation.read", "moderation.evidence"]);
+    let read = "moderation.case.get";
+    let full = registry
+        .dispatch(&reviewer.fresh(), read, lookup.clone())
+        .await
+        .unwrap();
+    assert_eq!(full["intact"], json!([true]));
+    assert_eq!(full["case"]["evidence"][0]["case_id"], *case);
+    assert!(full.to_string().contains("synthetic source"));
+    assert!(!full.to_string().contains("unseen source"));
+    assert!(!full.to_string().contains("unrelated source"));
+    let reader = staff(&store, network, &["moderation.read"]);
+    let restricted = registry.dispatch(&reader, read, lookup).await.unwrap();
+    let list = Call {
+        input: json!({"limit": 2}),
+        ..Call::default()
+    };
+    let listed = registry
+        .dispatch(&reviewer.fresh(), "moderation.case.list", list)
+        .await
+        .unwrap();
+    let claim = json!({"id": case, "expected_revision": 2, "change": "claim"});
+    let call = plan(&registry, &reviewer, "moderation.case.claim", claim)
+        .await
+        .unwrap();
+    let receipt = registry
+        .dispatch(&reviewer.fresh(), "moderation.case.claim", call)
+        .await
+        .unwrap();
+    let listed_case = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["case"]["id"] == *case)
+        .unwrap();
+    for redacted in [&restricted, listed_case, &receipt] {
+        assert_eq!(redacted["withheld"], true);
+        assert_eq!(redacted["intact"], json!([]));
+        assert_eq!(redacted["case"]["evidence"], json!([]));
+        assert!(!redacted.to_string().contains(&source.to_string()));
+        assert!(!redacted.to_string().contains("synthetic source"));
+    }
+    let expired = json!({"subject": subject, "reason": "new incident", "messages": [source]});
+    let call = plan(&registry, &linked, name, expired).await.unwrap();
+    let filed = registry
+        .dispatch(&linked.fresh(), name, call)
+        .await
+        .unwrap();
+    assert_eq!(filed["evidence"], "unavailable");
+    assert_eq!(filed["case_id"], *case);
 }

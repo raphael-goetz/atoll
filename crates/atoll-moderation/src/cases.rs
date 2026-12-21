@@ -3,14 +3,15 @@
 //! two staff members claiming at once leave exactly one assignee. Callers
 //! supply verified identities and live capability checks.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use atoll_store::{ReadTransaction, Table, WriteTransaction};
 use atoll_types::{
     AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp,
-    chat::{CaseSnapshot, MessageId},
+    chat::{CaseSnapshot, MessageId, Outcome},
     moderation::SanctionId,
     players::PlayerRef,
+    sanctions::Explain,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -161,7 +162,7 @@ pub struct Case {
     pub assignee: Option<AccountId>,
     /// Time of the first report.
     pub created_at: Timestamp,
-    /// Preserved chat, bound to the statement that captured it.
+    /// Preserved chat, bound to this case and referenced by its statements.
     pub evidence: Vec<CaseSnapshot>,
     /// Every change in revision order.
     pub timeline: Vec<Event>,
@@ -217,10 +218,97 @@ fn text(value: &str, max: usize) -> Result<String, ApiError> {
     Ok(value.into())
 }
 
+/// Redacted case reference shared by registry and in-game audit records.
+pub fn audit_reference(id: CaseId) -> String {
+    blake3::hash(&id.into_ulid().to_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn digest(snapshot: &CaseSnapshot) -> Result<String, ApiError> {
+    serde_json::to_vec(&(snapshot.case_id, snapshot.frozen_at, &snapshot.evidence))
+        .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not seal chat evidence"))
+}
+
 /// Recompute a snapshot digest. False means the preserved copy was altered.
 pub fn verify(snapshot: &CaseSnapshot) -> bool {
-    serde_json::to_vec(&(snapshot.case_id, snapshot.frozen_at, &snapshot.evidence))
-        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == snapshot.digest)
+    digest(snapshot).is_ok_and(|value| value == snapshot.digest)
+}
+
+impl Case {
+    /// Verify the content, case binding and separately recorded attachment digest.
+    pub fn intact(&self, snapshot: &CaseSnapshot) -> bool {
+        snapshot.case_id == self.id
+            && snapshot.evidence.dispatch.record.sender == self.subject
+            && verify(snapshot)
+            && self.timeline.iter().any(|event| {
+                matches!(&event.kind, EventKind::EvidenceAttached { message, digest }
+                    if *message == snapshot.evidence.dispatch.record.id && *digest == snapshot.digest)
+            })
+    }
+
+    fn duplicate(&self, filing: &Filing, reason: &str) -> Option<EvidenceStatus> {
+        // Attachments follow the statement that cites them. A repeated reason
+        // with a new source is a new statement, even for the same reporter.
+        let mut previous = None;
+        let mut matching = false;
+        let mut sources = BTreeSet::new();
+        for event in &self.timeline {
+            match &event.kind {
+                EventKind::Reported {
+                    reporter,
+                    reason: other,
+                    evidence,
+                    ..
+                } => {
+                    matching = *reporter == filing.reporter && other == reason;
+                    if matching {
+                        previous = Some(*evidence);
+                    }
+                }
+                EventKind::EvidenceAttached { message, .. } if matching => {
+                    sources.insert(*message);
+                }
+                _ => {}
+            }
+        }
+        previous.filter(|_| {
+            filing
+                .evidence
+                .iter()
+                .all(|s| sources.contains(&s.evidence.dispatch.record.id))
+        })
+    }
+}
+
+fn eligible(filing: &Filing, snapshot: &CaseSnapshot) -> bool {
+    let Reporter::Player(reporter) = filing.reporter else {
+        return false;
+    };
+    let dispatch = &snapshot.evidence.dispatch;
+    let record = &dispatch.record;
+    snapshot.case_id == filing.statement
+        && record.sender == filing.subject
+        && record.channel == "public"
+        && record.at <= snapshot.frozen_at
+        && snapshot.evidence.held_text.is_none()
+        && record.outcomes.contains(&Outcome::Delivered)
+        && !record
+            .outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Outcome::Held | Outcome::Rejected(_)))
+        && dispatch
+            .displayed
+            .iter()
+            .map(|d| d.recipients.len())
+            .sum::<usize>()
+            == record.delivered as usize
+        && dispatch
+            .displayed
+            .iter()
+            .any(|d| d.recipients.contains(&reporter))
+        && verify(snapshot)
 }
 
 fn push(case: &mut Case, at: Timestamp, kind: EventKind) -> Result<(), ApiError> {
@@ -274,11 +362,7 @@ pub fn report(
     if filing.reporter == Reporter::Player(filing.subject) {
         return Err(invalid("Players cannot report themselves"));
     }
-    if filing.evidence.len() > MAX_EVIDENCE
-        || filing
-            .evidence
-            .iter()
-            .any(|s| s.case_id != filing.statement || !verify(s))
+    if filing.evidence.len() > MAX_EVIDENCE || filing.evidence.iter().any(|s| !eligible(&filing, s))
     {
         return Err(invalid("Evidence does not match this report"));
     }
@@ -290,18 +374,14 @@ pub fn report(
         ),
         None => None,
     };
-    if let Some(row) = &existing {
-        let repeated = row.value.timeline.iter().any(|event| {
-            matches!(&event.kind, EventKind::Reported { reporter, reason: previous, .. }
-                if *reporter == filing.reporter && *previous == reason)
+    if let Some(row) = &existing
+        && let Some(evidence) = row.value.duplicate(&filing, &reason)
+    {
+        return Ok(Filed {
+            case_id: row.value.id,
+            created: false,
+            evidence,
         });
-        if repeated {
-            return Ok(Filed {
-                case_id: row.value.id,
-                created: false,
-                evidence: status(&filing.evidence),
-            });
-        }
     }
     charge(tx, network, filing.reporter, filing.at)?;
     let (mut case, version) = match existing {
@@ -343,25 +423,36 @@ pub fn report(
             evidence,
         },
     )?;
-    for snapshot in filing.evidence {
+    let mut attached = BTreeSet::new();
+    for mut snapshot in filing.evidence {
         let message = snapshot.evidence.dispatch.record.id;
-        // Event-based deduplication: one preserved copy per source message.
-        if case
-            .evidence
-            .iter()
-            .any(|s| s.evidence.dispatch.record.id == message)
-        {
+        if !attached.insert(message) {
             continue;
         }
+        // Keep one copy per source, with a timeline reference for each
+        // statement. The listener could only know the provisional id.
+        snapshot.case_id = case.id;
+        let digest = if let Some(existing) = case
+            .evidence
+            .iter()
+            .find(|s| s.evidence.dispatch.record.id == message)
+        {
+            snapshot.frozen_at = existing.frozen_at;
+            if !case.intact(existing) || digest(&snapshot)? != existing.digest {
+                return Err(invalid("The source differs from the preserved evidence"));
+            }
+            existing.digest.clone()
+        } else {
+            snapshot.digest = digest(&snapshot)?;
+            let value = snapshot.digest.clone();
+            case.evidence.push(snapshot);
+            value
+        };
         push(
             &mut case,
             filing.at,
-            EventKind::EvidenceAttached {
-                message,
-                digest: snapshot.digest.clone(),
-            },
+            EventKind::EvidenceAttached { message, digest },
         )?;
-        case.evidence.push(snapshot);
     }
     let mut reporters: Vec<Reporter> = case
         .timeline
@@ -446,7 +537,10 @@ pub fn edit(
 ) -> Result<Case, ApiError> {
     let row = tx.get(CASES, &(network, id))?.ok_or_else(missing)?;
     let mut case = row.value;
-    if matches!(change, Edit::Claim) && case.assignee == Some(staff) {
+    if matches!(change, Edit::Claim)
+        && case.status == Status::Claimed
+        && case.assignee == Some(staff)
+    {
         return Ok(case);
     }
     if case.revision != expected_revision {
@@ -471,6 +565,12 @@ pub fn edit(
                     ErrorCode::Forbidden,
                     "Claim the case before resolving it",
                 ));
+            }
+            if let Resolution::Sanctioned(id) = resolution {
+                let sanction = crate::decisions::explain(tx, network, Explain { id })?.sanction;
+                if sanction.case_id != case.id || sanction.original.subject != case.subject {
+                    return Err(invalid("The sanction does not belong to this case"));
+                }
             }
             let note = text(&note, MAX_COMMENT)?;
             case.status = Status::Resolved;

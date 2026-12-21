@@ -5,7 +5,7 @@
 //! approved text as unsigned chat. See `docs/architecture/chat.md`.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -14,11 +14,12 @@ use atoll_moderation::cases::{EvidenceStatus, Filed};
 use atoll_types::{
     CaseId, NetworkId, Timestamp,
     chat::{
-        AudienceRule, CaseSnapshot, Channel, ChatGroupId, Configuration, DeliveryRecord, Message,
-        Origin, Outcome, Rejection, Retention, Route, limits::RateLimits,
+        AudienceRule, Channel, ChatGroupId, Configuration, DeliveryRecord, Message, Origin,
+        Outcome, Rejection, Retention, Route,
     },
     moderation::CheckContext,
     players::PlayerRef,
+    social::{AudienceAction, PartyId},
 };
 use tokio::sync::mpsc;
 
@@ -30,19 +31,22 @@ pub const GLOBAL: &str = "global";
 pub const STAFF: &str = "staff";
 const RECORDS: usize = 256;
 const OUTBOX: usize = 64;
-const MAX_EVIDENCE: usize = 8;
 
 /// Register the global and staff channels when a configuration lacks them.
 /// Custom channels use private retention, whose capture is off by default.
 pub fn with_network_channels(mut config: Configuration) -> Configuration {
+    let Some(public) = config.channels.iter().find(|c| c.name == "public").cloned() else {
+        // The pipeline rejects configurations missing a built-in channel.
+        return config;
+    };
     for name in [GLOBAL, STAFF] {
         if !config.channels.iter().any(|c| c.name == name) {
             config.channels.push(Channel {
                 name: name.into(),
                 audience: AudienceRule::Members,
                 retention: Retention::Private(None),
-                filter: "default".into(),
-                limits: RateLimits::default(),
+                filter: public.filter.clone(),
+                limits: public.limits,
             });
         }
     }
@@ -54,11 +58,13 @@ struct Member {
     staff: bool,
     server: Option<String>,
     reply: Option<PlayerRef>,
+    preference: Preference,
     outbox: mpsc::Sender<Vec<u8>>,
 }
 
 struct State {
     pipeline: Pipeline,
+    synchronized: bool,
     members: BTreeMap<PlayerRef, Member>,
     records: VecDeque<DeliveryRecord>,
 }
@@ -74,6 +80,29 @@ pub(crate) struct Hub {
 pub struct ChatHandle(Arc<Hub>);
 
 impl ChatHandle {
+    /// Initialize a listener before binding its evidence buffers to the API.
+    /// The listener reconciles this snapshot before accepting connections.
+    pub fn new(network: NetworkId, config: Configuration) -> Result<Self, ProxyError> {
+        let pipeline = Pipeline::new(network, with_network_channels(config))
+            .map_err(|_| ProxyError::Config("invalid chat configuration"))?;
+        Ok(Self(Arc::new(Hub {
+            network,
+            history: pipeline.history(),
+            state: Mutex::new(State {
+                pipeline,
+                synchronized: false,
+                members: BTreeMap::new(),
+                records: VecDeque::new(),
+            }),
+        })))
+    }
+
+    /// Current policy revision, or none while dispatch is suspended.
+    pub fn revision(&self) -> Option<u64> {
+        let state = self.0.state.lock().ok()?;
+        state.synchronized.then(|| state.pipeline.revision())
+    }
+
     /// Newest delivery records on this listener, across all channels.
     pub fn records(&self) -> Vec<DeliveryRecord> {
         self.0
@@ -92,33 +121,75 @@ impl ChatHandle {
 impl Proxy {
     /// Dispatch all chat on this listener through one pipeline. Requires the
     /// sanctions edge, whose synchronized cache supplies final enforcement.
-    pub fn with_chat(
-        mut self,
-        network: NetworkId,
-        config: Configuration,
-    ) -> Result<Self, ProxyError> {
-        if self.sanctions.is_none() {
+    pub fn with_chat(self, network: NetworkId, config: Configuration) -> Result<Self, ProxyError> {
+        self.with_chat_handle(ChatHandle::new(network, config)?)
+    }
+
+    /// Bind one preconfigured listener to its network's enforcement edge.
+    pub fn with_chat_handle(mut self, chat: ChatHandle) -> Result<Self, ProxyError> {
+        if self
+            .sanctions
+            .as_ref()
+            .is_none_or(|edge| edge.network() != chat.0.network)
+        {
             return Err(ProxyError::Config(
-                "chat dispatch requires the sanctions edge",
+                "chat dispatch requires the same network's sanctions edge",
             ));
         }
-        let pipeline = Pipeline::new(network, with_network_channels(config))
-            .map_err(|_| ProxyError::Config("invalid chat configuration"))?;
-        self.chat = Some(Arc::new(Hub {
-            network,
-            history: pipeline.history(),
-            state: Mutex::new(State {
-                pipeline,
-                members: BTreeMap::new(),
-                records: VecDeque::new(),
-            }),
-        }));
+        self.chat = Some(chat.0);
         Ok(self)
     }
 
     /// The chat inspection handle, if dispatch is enabled.
     pub fn chat(&self) -> Option<ChatHandle> {
         self.chat.clone().map(ChatHandle)
+    }
+
+    pub(crate) async fn refresh_chat(&self, wait: bool) -> Result<(), ProxyError> {
+        let Some(hub) = &self.chat else { return Ok(()) };
+        let edge = self.sanctions.as_ref().ok_or(ProxyError::Cache)?;
+        let revision = hub
+            .state
+            .lock()
+            .map_err(|_| ProxyError::Cache)?
+            .pipeline
+            .revision();
+        let next = edge.chat_config(revision, wait).await;
+        let hub = hub.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = hub.state.lock().map_err(|_| ProxyError::Cache)?;
+            state.synchronized = false;
+            hub.history
+                .expire(Timestamp::now())
+                .map_err(|_| ProxyError::Cache)?;
+            if let Some(config) = next? {
+                state
+                    .pipeline
+                    .install(with_network_channels(config))
+                    .map_err(|_| ProxyError::Config("invalid chat configuration update"))?;
+            }
+            state.synchronized = true;
+            Ok(())
+        })
+        .await
+        .map_err(|_| ProxyError::Cache)?
+    }
+
+    pub(crate) async fn watch_chat(&self) {
+        if self.chat.is_none() {
+            return std::future::pending().await;
+        }
+        let mut wait = true;
+        loop {
+            let result = self.refresh_chat(wait).await;
+            if result.is_err() {
+                if wait {
+                    tracing::warn!("Chat policy unavailable, dispatch suspended");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            wait = result.is_ok();
+        }
     }
 }
 
@@ -140,6 +211,7 @@ impl Drop for Seat {
 /// A chat command the proxy owns.
 pub(crate) enum Parsed<'a> {
     Say(Route, &'a str),
+    Direct(&'a str, &'a str),
     Party(&'a str),
     Report(&'a str, &'a str),
     Usage(&'static str),
@@ -147,7 +219,11 @@ pub(crate) enum Parsed<'a> {
 
 /// Recognize proxy chat commands. Other commands go to the backend.
 pub(crate) fn parse(command: &str) -> Option<Parsed<'_>> {
-    let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+    let command = command.trim_start().trim_start_matches('/');
+    let (verb, rest) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    let verb = verb.rsplit(':').next()?;
     let rest = rest.trim();
     let say = |route| {
         Some(if rest.is_empty() {
@@ -157,6 +233,13 @@ pub(crate) fn parse(command: &str) -> Option<Parsed<'_>> {
         })
     };
     match verb.to_ascii_lowercase().as_str() {
+        "msg" | "tell" | "w" | "dm" | "whisper" => {
+            Some(match rest.split_once(char::is_whitespace) {
+                Some((name, body)) if !body.trim().is_empty() => Parsed::Direct(name, body.trim()),
+                _ => Parsed::Usage("Use /msg <player> <message>"),
+            })
+        }
+        "reply" | "r" => say(Route::Reply),
         "g" | "global" => say(Route::Custom(GLOBAL.into())),
         "sc" | "staffchat" => say(Route::Custom(STAFF.into())),
         "pc" | "partychat" => Some(if rest.is_empty() {
@@ -164,9 +247,16 @@ pub(crate) fn parse(command: &str) -> Option<Parsed<'_>> {
         } else {
             Parsed::Party(rest)
         }),
-        "party" => rest
-            .strip_prefix("chat ")
-            .map(|text| Parsed::Party(text.trim())),
+        "party" => {
+            let (action, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            action.eq_ignore_ascii_case("chat").then(|| {
+                if text.trim().is_empty() {
+                    Parsed::Usage("Use /party chat <message>")
+                } else {
+                    Parsed::Party(text.trim())
+                }
+            })
+        }
         "report" => Some(match rest.split_once(' ') {
             Some((name, reason)) if !reason.trim().is_empty() => {
                 Parsed::Report(name, reason.trim())
@@ -177,10 +267,17 @@ pub(crate) fn parse(command: &str) -> Option<Parsed<'_>> {
     }
 }
 
+/// A point-in-time social decision scoped to a single authenticated sender.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Access {
+    pub party: Option<PartyId>,
+    pub allowed: BTreeSet<PlayerRef>,
+}
+
 struct View<'a> {
     members: &'a BTreeMap<PlayerRef, Member>,
     server: Option<&'a str>,
-    roster: &'a [PlayerRef],
+    access: &'a Access,
     candidates: Vec<PlayerRef>,
 }
 
@@ -192,7 +289,10 @@ impl View<'_> {
         match route {
             Route::Public => member.server.is_some() && member.server.as_deref() == self.server,
             Route::Direct(_) => true,
-            Route::Party(_) => self.roster.contains(&player),
+            Route::Party(group) => self
+                .access
+                .party
+                .is_some_and(|id| id.into_ulid() == group.into_ulid()),
             Route::Custom(name) if name == GLOBAL => true,
             Route::Custom(name) if name == STAFF => member.staff,
             _ => false,
@@ -210,19 +310,21 @@ impl Audience for View<'_> {
     fn member(&self, player: PlayerRef, route: &Route) -> bool {
         self.eligible(player, route)
     }
-    // Blocks, party mutes and disguises live in the social authority and are
-    // not replicated to the listener yet. See the crate README.
-    fn muted(&self, _: PlayerRef, _: &Route) -> bool {
-        false
+    // The authority combines blocks, speaking mutes and both visibility
+    // directions. No individual relationship is disclosed to the listener.
+    fn muted(&self, player: PlayerRef, _: &Route) -> bool {
+        !self.access.allowed.contains(&player)
     }
-    fn blocked(&self, _: PlayerRef, _: PlayerRef) -> bool {
-        false
+    fn blocked(&self, player: PlayerRef, other: PlayerRef) -> bool {
+        !self.visible(player, other)
     }
-    fn visible(&self, _: PlayerRef, _: PlayerRef) -> bool {
-        true
+    fn visible(&self, player: PlayerRef, other: PlayerRef) -> bool {
+        self.access.allowed.contains(&player) && self.access.allowed.contains(&other)
     }
-    fn preference(&self, _: PlayerRef, _: &Route) -> Preference {
-        Preference::Receive
+    fn preference(&self, player: PlayerRef, _: &Route) -> Preference {
+        self.members
+            .get(&player)
+            .map_or(Preference::Hide, |member| member.preference)
     }
 }
 
@@ -259,6 +361,9 @@ impl Hub {
     ) -> Option<Seat> {
         let (outbox, inbox) = mpsc::channel(OUTBOX);
         let mut state = self.state.lock().ok()?;
+        if state.members.contains_key(&reference) {
+            return None;
+        }
         state.members.insert(
             reference,
             Member {
@@ -266,6 +371,7 @@ impl Hub {
                 staff,
                 server: None,
                 reply: None,
+                preference: Preference::Hide,
                 outbox,
             },
         );
@@ -293,20 +399,24 @@ impl Hub {
         body: &str,
         context: &CheckContext,
         enforcement: Enforcement<'_>,
-        roster: &[PlayerRef],
+        access: &Access,
     ) -> Option<String> {
         let mut guard = self.state.lock().ok()?;
         let State {
             pipeline,
+            synchronized,
             members,
             records,
         } = &mut *guard;
+        if !*synchronized {
+            return Some("Chat is unavailable.".into());
+        }
         let author = members.get(&sender)?;
         let (name, server) = (author.name.clone(), author.server.clone());
         let mut view = View {
             members,
             server: server.as_deref(),
-            roster,
+            access,
             candidates: vec![],
         };
         view.candidates = members
@@ -339,38 +449,19 @@ impl Hub {
         );
         if let Route::Direct(target) = route
             && dispatch.record.delivered > 0
-            && let Some(member) = members.get_mut(&sender)
         {
-            member.reply = Some(target);
+            if let Some(member) = members.get_mut(&sender) {
+                member.reply = Some(target);
+            }
+            if let Some(member) = members.get_mut(&target) {
+                member.reply = Some(sender);
+            }
         }
         if records.len() == RECORDS {
             records.pop_front();
         }
         records.push_back(dispatch.record.clone());
         feedback(&dispatch.record)
-    }
-
-    /// Freeze recent public messages from `subject` delivered to the reporter.
-    fn preserve(
-        &self,
-        reporter: PlayerRef,
-        subject: PlayerRef,
-        statement: CaseId,
-    ) -> Vec<CaseSnapshot> {
-        let now = Timestamp::now();
-        let Ok(records) = self.history.records(self.network, 100, now) else {
-            return vec![];
-        };
-        records
-            .into_iter()
-            .filter(|record| record.sender == subject)
-            .filter_map(|record| {
-                self.history
-                    .freeze_public(self.network, reporter, statement, record.id, now)
-                    .ok()
-            })
-            .take(MAX_EVIDENCE)
-            .collect()
     }
 }
 
@@ -380,6 +471,23 @@ impl Seat {
             Some(seat) => seat.inbox.recv().await,
             None => std::future::pending().await,
         }
+    }
+
+    pub(crate) fn settings(&self, settings: Option<(bool, bool)>) {
+        if let Ok(mut state) = self.hub.state.lock()
+            && let Some(member) = state.members.get_mut(&self.reference)
+        {
+            member.preference = match settings {
+                Some((true, false)) => Preference::Receive,
+                Some((true, true)) => Preference::Mask,
+                _ => Preference::Hide,
+            };
+        }
+    }
+
+    pub(crate) fn direct(&self, name: &str) -> Route {
+        // An unresolved name and a self-address both fail the same gate.
+        Route::Direct(self.hub.find(name).unwrap_or(self.reference))
     }
 
     /// Record the confirmed backend for the server channel.
@@ -398,21 +506,50 @@ impl Seat {
         route: Route,
         body: &str,
     ) -> Option<String> {
-        let (route, roster) = match route {
-            Route::Party(_) => {
-                let Some((party, roster)) = gate.party().await else {
-                    return Some("You are not in a party.".into());
-                };
-                (
-                    Route::Party(ChatGroupId::from_ulid(party.into_ulid())),
-                    roster,
-                )
-            }
-            route => (route, vec![]),
+        let (mut route, action, candidates) = {
+            let Ok(state) = self.hub.state.lock() else {
+                return Some("Chat is unavailable.".into());
+            };
+            let author = state.members.get(&self.reference)?;
+            let route = match route {
+                Route::Reply => author.reply.map_or(Route::Reply, Route::Direct),
+                route => route,
+            };
+            let (action, candidates) = match &route {
+                Route::Direct(target) => (AudienceAction::DirectMessage, BTreeSet::from([*target])),
+                Route::Reply => (AudienceAction::DirectMessage, BTreeSet::new()),
+                Route::Party(_) => (
+                    AudienceAction::PartyMessage,
+                    state.members.keys().copied().collect(),
+                ),
+                _ => (
+                    AudienceAction::Lookup,
+                    state
+                        .members
+                        .iter()
+                        .filter_map(|(id, member)| match &route {
+                            Route::Public if member.server != author.server => None,
+                            Route::Custom(name) if name == STAFF && !member.staff => None,
+                            _ => Some(*id),
+                        })
+                        .collect(),
+                ),
+            };
+            (route, action, candidates)
         };
+        let access = if matches!(route, Route::Direct(target) if target == self.reference) {
+            Access::default()
+        } else {
+            gate.chat_audience(action, candidates)
+                .await
+                .unwrap_or_default()
+        };
+        if let Some(party) = access.party {
+            route = Route::Party(ChatGroupId::from_ulid(party.into_ulid()));
+        }
         gate.with_enforcement(|context, enforcement| {
             self.hub
-                .dispatch(self.reference, route, body, context, enforcement, &roster)
+                .dispatch(self.reference, route, body, context, enforcement, &access)
         })
         .await
         .unwrap_or_else(|| Some("Chat is unavailable.".into()))
@@ -425,11 +562,30 @@ impl Seat {
         name: &str,
         reason: &str,
     ) -> String {
+        const NOT_FOUND: &str = "Player not found on this server network.";
         let Some(subject) = self.hub.find(name).filter(|s| *s != self.reference) else {
-            return "Player not found on this server network.".into();
+            return NOT_FOUND.into();
         };
         let statement = CaseId::generate();
-        let evidence = self.hub.preserve(self.reference, subject, statement);
+        let Ok(evidence) = self.hub.history.freeze_recent_public(
+            self.hub.network,
+            self.reference,
+            subject,
+            statement,
+            Timestamp::now(),
+        ) else {
+            return "Report not accepted. Try again later.".into();
+        };
+        // A delivered message remains reportable after a block. Without a
+        // prior delivery, a guessed name must not reveal a hidden session.
+        if evidence.is_empty()
+            && !gate
+                .chat_audience(AudienceAction::Lookup, BTreeSet::from([subject]))
+                .await
+                .is_some_and(|access| access.allowed.contains(&subject))
+        {
+            return NOT_FOUND.into();
+        }
         match gate.report(subject, reason, statement, evidence).await {
             Some(Filed {
                 case_id, evidence, ..
@@ -474,6 +630,13 @@ mod tests {
         ));
         assert!(matches!(parse("report Name"), Some(Parsed::Usage(_))));
         assert!(matches!(parse("g"), Some(Parsed::Usage(_))));
-        assert!(parse("msg Name hi").is_none());
+        assert!(matches!(
+            parse("minecraft:msg Name hi"),
+            Some(Parsed::Direct("Name", "hi"))
+        ));
+        assert!(matches!(
+            parse("r hello"),
+            Some(Parsed::Say(Route::Reply, "hello"))
+        ));
     }
 }

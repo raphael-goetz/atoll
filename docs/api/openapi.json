@@ -36452,6 +36452,4075 @@
         "title": "ResolvedMap",
         "type": "object"
       },
+      "moderation.case.claim.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Change": {
+            "oneOf": [
+              {
+                "const": "claim",
+                "description": "Take ownership of an open case.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Add a staff note.",
+                "properties": {
+                  "comment": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "comment"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Close the case as its assignee.",
+                "properties": {
+                  "resolve": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "note": {
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Input/$defs/Resolution"
+                      }
+                    },
+                    "required": [
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolve"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.claim.Input/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/moderation.case.claim.Input/$defs/Change"
+          },
+          "expected_revision": {
+            "description": "Revision you last observed. A stale value returns a conflict.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.case.claim.Input/$defs/CaseId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision",
+          "change"
+        ],
+        "title": "Revise",
+        "type": "object"
+      },
+      "moderation.case.claim.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Case": {
+            "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current owner."
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Timestamp",
+                "description": "Time of the first report."
+              },
+              "evidence": {
+                "description": "Preserved chat, bound to this case and referenced by its statements.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/CaseSnapshot"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/CaseId",
+                "description": "Stable reference returned to the reporter."
+              },
+              "priority": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Priority",
+                "description": "Triage order."
+              },
+              "revision": {
+                "description": "Optimistic concurrency token. Claims and edits must supply it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Status",
+                "description": "Lifecycle state."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/PlayerRef",
+                "description": "Reported player."
+              },
+              "timeline": {
+                "description": "Every change in revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Event"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "revision",
+              "status",
+              "priority",
+              "assignee",
+              "created_at",
+              "evidence",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseSnapshot": {
+            "description": "An immutable copy, independent of subsequent ordinary buffer eviction.",
+            "properties": {
+              "case_id": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/CaseId",
+                "description": "The case holding this source."
+              },
+              "digest": {
+                "description": "BLAKE3 of the case, preservation time and evidence tuple encoded as JSON.",
+                "type": "string"
+              },
+              "evidence": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Evidence",
+                "description": "Captured public message."
+              },
+              "frozen_at": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Timestamp",
+                "description": "Time of preservation."
+              }
+            },
+            "required": [
+              "case_id",
+              "frozen_at",
+              "evidence",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "Event": {
+            "description": "A timeline entry in revision order.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Timestamp",
+                "description": "Authority time."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/EventKind",
+                "description": "What happened."
+              },
+              "revision": {
+                "description": "Case revision this entry produced.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "One immutable timeline entry.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A statement opened or joined the case.",
+                "properties": {
+                  "reported": {
+                    "properties": {
+                      "evidence": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/EvidenceStatus",
+                        "description": "Whether the statement preserved context."
+                      },
+                      "reason": {
+                        "description": "Literal reason. Render as plain text.",
+                        "type": "string"
+                      },
+                      "reporter": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Reporter",
+                        "description": "Filing identity."
+                      },
+                      "statement": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/CaseId",
+                        "description": "Binds preserved snapshots to this statement."
+                      }
+                    },
+                    "required": [
+                      "statement",
+                      "reporter",
+                      "reason",
+                      "evidence"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reported"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One message was preserved under a statement.",
+                "properties": {
+                  "evidence_attached": {
+                    "properties": {
+                      "digest": {
+                        "description": "Digest from the preservation.",
+                        "type": "string"
+                      },
+                      "message": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/MessageId",
+                        "description": "Source message."
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff member took ownership.",
+                "properties": {
+                  "claimed": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId",
+                        "description": "New assignee."
+                      }
+                    },
+                    "required": [
+                      "by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "claimed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff note. Never shown to players.",
+                "properties": {
+                  "commented": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId",
+                        "description": "Author."
+                      },
+                      "text": {
+                        "description": "Literal text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "commented"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The assignee closed the case.",
+                "properties": {
+                  "resolved": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId",
+                        "description": "Closing staff member."
+                      },
+                      "note": {
+                        "description": "Literal closing note.",
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Resolution",
+                        "description": "Outcome."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolved"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Evidence": {
+            "description": "Captured record including checked but withheld text for review.",
+            "properties": {
+              "dispatch": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Dispatch",
+                "description": "Approved variants and actual delivery outcomes."
+              },
+              "held_text": {
+                "description": "Present only on a successful hold decision.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "dispatch",
+              "held_text"
+            ],
+            "type": "object"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Priority": {
+            "description": "Triage order. Report counts raise priority but never impose a sanction.",
+            "oneOf": [
+              {
+                "const": "normal",
+                "description": "One or two independent reporters.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "Three or more independent reporters.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Reporter": {
+            "description": "Who filed a statement. A player reference never reveals an account.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "An authenticated player, in game or through a linked web session.",
+                "properties": {
+                  "player": {
+                    "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/PlayerRef"
+                  }
+                },
+                "required": [
+                  "player"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff account.",
+                "properties": {
+                  "staff": {
+                    "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId"
+                  }
+                },
+                "required": [
+                  "staff"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Staff view. Preserved evidence requires the separate evidence duty.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Case"
+          },
+          "intact": {
+            "description": "Integrity of each preserved snapshot, in order.",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          },
+          "withheld": {
+            "description": "True when the response omits preserved evidence.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case",
+          "intact",
+          "withheld"
+        ],
+        "title": "CaseView",
+        "type": "object"
+      },
+      "moderation.case.comment.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Change": {
+            "oneOf": [
+              {
+                "const": "claim",
+                "description": "Take ownership of an open case.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Add a staff note.",
+                "properties": {
+                  "comment": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "comment"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Close the case as its assignee.",
+                "properties": {
+                  "resolve": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "note": {
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Input/$defs/Resolution"
+                      }
+                    },
+                    "required": [
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolve"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.comment.Input/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/moderation.case.comment.Input/$defs/Change"
+          },
+          "expected_revision": {
+            "description": "Revision you last observed. A stale value returns a conflict.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.case.comment.Input/$defs/CaseId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision",
+          "change"
+        ],
+        "title": "Revise",
+        "type": "object"
+      },
+      "moderation.case.comment.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Case": {
+            "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current owner."
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Timestamp",
+                "description": "Time of the first report."
+              },
+              "evidence": {
+                "description": "Preserved chat, bound to this case and referenced by its statements.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/CaseSnapshot"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/CaseId",
+                "description": "Stable reference returned to the reporter."
+              },
+              "priority": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Priority",
+                "description": "Triage order."
+              },
+              "revision": {
+                "description": "Optimistic concurrency token. Claims and edits must supply it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Status",
+                "description": "Lifecycle state."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/PlayerRef",
+                "description": "Reported player."
+              },
+              "timeline": {
+                "description": "Every change in revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Event"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "revision",
+              "status",
+              "priority",
+              "assignee",
+              "created_at",
+              "evidence",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseSnapshot": {
+            "description": "An immutable copy, independent of subsequent ordinary buffer eviction.",
+            "properties": {
+              "case_id": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/CaseId",
+                "description": "The case holding this source."
+              },
+              "digest": {
+                "description": "BLAKE3 of the case, preservation time and evidence tuple encoded as JSON.",
+                "type": "string"
+              },
+              "evidence": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Evidence",
+                "description": "Captured public message."
+              },
+              "frozen_at": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Timestamp",
+                "description": "Time of preservation."
+              }
+            },
+            "required": [
+              "case_id",
+              "frozen_at",
+              "evidence",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "Event": {
+            "description": "A timeline entry in revision order.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Timestamp",
+                "description": "Authority time."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/EventKind",
+                "description": "What happened."
+              },
+              "revision": {
+                "description": "Case revision this entry produced.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "One immutable timeline entry.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A statement opened or joined the case.",
+                "properties": {
+                  "reported": {
+                    "properties": {
+                      "evidence": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/EvidenceStatus",
+                        "description": "Whether the statement preserved context."
+                      },
+                      "reason": {
+                        "description": "Literal reason. Render as plain text.",
+                        "type": "string"
+                      },
+                      "reporter": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Reporter",
+                        "description": "Filing identity."
+                      },
+                      "statement": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/CaseId",
+                        "description": "Binds preserved snapshots to this statement."
+                      }
+                    },
+                    "required": [
+                      "statement",
+                      "reporter",
+                      "reason",
+                      "evidence"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reported"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One message was preserved under a statement.",
+                "properties": {
+                  "evidence_attached": {
+                    "properties": {
+                      "digest": {
+                        "description": "Digest from the preservation.",
+                        "type": "string"
+                      },
+                      "message": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/MessageId",
+                        "description": "Source message."
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff member took ownership.",
+                "properties": {
+                  "claimed": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId",
+                        "description": "New assignee."
+                      }
+                    },
+                    "required": [
+                      "by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "claimed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff note. Never shown to players.",
+                "properties": {
+                  "commented": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId",
+                        "description": "Author."
+                      },
+                      "text": {
+                        "description": "Literal text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "commented"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The assignee closed the case.",
+                "properties": {
+                  "resolved": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId",
+                        "description": "Closing staff member."
+                      },
+                      "note": {
+                        "description": "Literal closing note.",
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Resolution",
+                        "description": "Outcome."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolved"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Evidence": {
+            "description": "Captured record including checked but withheld text for review.",
+            "properties": {
+              "dispatch": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Dispatch",
+                "description": "Approved variants and actual delivery outcomes."
+              },
+              "held_text": {
+                "description": "Present only on a successful hold decision.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "dispatch",
+              "held_text"
+            ],
+            "type": "object"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Priority": {
+            "description": "Triage order. Report counts raise priority but never impose a sanction.",
+            "oneOf": [
+              {
+                "const": "normal",
+                "description": "One or two independent reporters.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "Three or more independent reporters.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Reporter": {
+            "description": "Who filed a statement. A player reference never reveals an account.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "An authenticated player, in game or through a linked web session.",
+                "properties": {
+                  "player": {
+                    "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/PlayerRef"
+                  }
+                },
+                "required": [
+                  "player"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff account.",
+                "properties": {
+                  "staff": {
+                    "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId"
+                  }
+                },
+                "required": [
+                  "staff"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Staff view. Preserved evidence requires the separate evidence duty.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Case"
+          },
+          "intact": {
+            "description": "Integrity of each preserved snapshot, in order.",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          },
+          "withheld": {
+            "description": "True when the response omits preserved evidence.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case",
+          "intact",
+          "withheld"
+        ],
+        "title": "CaseView",
+        "type": "object"
+      },
+      "moderation.case.get.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/moderation.case.get.Input/$defs/CaseId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "moderation.case.get.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Case": {
+            "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current owner."
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Timestamp",
+                "description": "Time of the first report."
+              },
+              "evidence": {
+                "description": "Preserved chat, bound to this case and referenced by its statements.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.get.Output/$defs/CaseSnapshot"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/CaseId",
+                "description": "Stable reference returned to the reporter."
+              },
+              "priority": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Priority",
+                "description": "Triage order."
+              },
+              "revision": {
+                "description": "Optimistic concurrency token. Claims and edits must supply it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Status",
+                "description": "Lifecycle state."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/PlayerRef",
+                "description": "Reported player."
+              },
+              "timeline": {
+                "description": "Every change in revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Event"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "revision",
+              "status",
+              "priority",
+              "assignee",
+              "created_at",
+              "evidence",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseSnapshot": {
+            "description": "An immutable copy, independent of subsequent ordinary buffer eviction.",
+            "properties": {
+              "case_id": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/CaseId",
+                "description": "The case holding this source."
+              },
+              "digest": {
+                "description": "BLAKE3 of the case, preservation time and evidence tuple encoded as JSON.",
+                "type": "string"
+              },
+              "evidence": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Evidence",
+                "description": "Captured public message."
+              },
+              "frozen_at": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Timestamp",
+                "description": "Time of preservation."
+              }
+            },
+            "required": [
+              "case_id",
+              "frozen_at",
+              "evidence",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.get.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "Event": {
+            "description": "A timeline entry in revision order.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Timestamp",
+                "description": "Authority time."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/EventKind",
+                "description": "What happened."
+              },
+              "revision": {
+                "description": "Case revision this entry produced.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "One immutable timeline entry.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A statement opened or joined the case.",
+                "properties": {
+                  "reported": {
+                    "properties": {
+                      "evidence": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/EvidenceStatus",
+                        "description": "Whether the statement preserved context."
+                      },
+                      "reason": {
+                        "description": "Literal reason. Render as plain text.",
+                        "type": "string"
+                      },
+                      "reporter": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Reporter",
+                        "description": "Filing identity."
+                      },
+                      "statement": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/CaseId",
+                        "description": "Binds preserved snapshots to this statement."
+                      }
+                    },
+                    "required": [
+                      "statement",
+                      "reporter",
+                      "reason",
+                      "evidence"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reported"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One message was preserved under a statement.",
+                "properties": {
+                  "evidence_attached": {
+                    "properties": {
+                      "digest": {
+                        "description": "Digest from the preservation.",
+                        "type": "string"
+                      },
+                      "message": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/MessageId",
+                        "description": "Source message."
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff member took ownership.",
+                "properties": {
+                  "claimed": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId",
+                        "description": "New assignee."
+                      }
+                    },
+                    "required": [
+                      "by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "claimed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff note. Never shown to players.",
+                "properties": {
+                  "commented": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId",
+                        "description": "Author."
+                      },
+                      "text": {
+                        "description": "Literal text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "commented"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The assignee closed the case.",
+                "properties": {
+                  "resolved": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId",
+                        "description": "Closing staff member."
+                      },
+                      "note": {
+                        "description": "Literal closing note.",
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Resolution",
+                        "description": "Outcome."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolved"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Evidence": {
+            "description": "Captured record including checked but withheld text for review.",
+            "properties": {
+              "dispatch": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Dispatch",
+                "description": "Approved variants and actual delivery outcomes."
+              },
+              "held_text": {
+                "description": "Present only on a successful hold decision.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "dispatch",
+              "held_text"
+            ],
+            "type": "object"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Priority": {
+            "description": "Triage order. Report counts raise priority but never impose a sanction.",
+            "oneOf": [
+              {
+                "const": "normal",
+                "description": "One or two independent reporters.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "Three or more independent reporters.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/moderation.case.get.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Reporter": {
+            "description": "Who filed a statement. A player reference never reveals an account.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "An authenticated player, in game or through a linked web session.",
+                "properties": {
+                  "player": {
+                    "$ref": "#/components/schemas/moderation.case.get.Output/$defs/PlayerRef"
+                  }
+                },
+                "required": [
+                  "player"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff account.",
+                "properties": {
+                  "staff": {
+                    "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId"
+                  }
+                },
+                "required": [
+                  "staff"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.get.Output/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Staff view. Preserved evidence requires the separate evidence duty.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Case"
+          },
+          "intact": {
+            "description": "Integrity of each preserved snapshot, in order.",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          },
+          "withheld": {
+            "description": "True when the response omits preserved evidence.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case",
+          "intact",
+          "withheld"
+        ],
+        "title": "CaseView",
+        "type": "object"
+      },
+      "moderation.case.list.Input": {
+        "$defs": {
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.case.list.Input/$defs/Status"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "ListCases",
+        "type": "object"
+      },
+      "moderation.case.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Case": {
+            "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current owner."
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Timestamp",
+                "description": "Time of the first report."
+              },
+              "evidence": {
+                "description": "Preserved chat, bound to this case and referenced by its statements.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.list.Output/$defs/CaseSnapshot"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/CaseId",
+                "description": "Stable reference returned to the reporter."
+              },
+              "priority": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Priority",
+                "description": "Triage order."
+              },
+              "revision": {
+                "description": "Optimistic concurrency token. Claims and edits must supply it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Status",
+                "description": "Lifecycle state."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/PlayerRef",
+                "description": "Reported player."
+              },
+              "timeline": {
+                "description": "Every change in revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Event"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "revision",
+              "status",
+              "priority",
+              "assignee",
+              "created_at",
+              "evidence",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseSnapshot": {
+            "description": "An immutable copy, independent of subsequent ordinary buffer eviction.",
+            "properties": {
+              "case_id": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/CaseId",
+                "description": "The case holding this source."
+              },
+              "digest": {
+                "description": "BLAKE3 of the case, preservation time and evidence tuple encoded as JSON.",
+                "type": "string"
+              },
+              "evidence": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Evidence",
+                "description": "Captured public message."
+              },
+              "frozen_at": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Timestamp",
+                "description": "Time of preservation."
+              }
+            },
+            "required": [
+              "case_id",
+              "frozen_at",
+              "evidence",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "CaseView": {
+            "description": "Staff view. Preserved evidence requires the separate evidence duty.",
+            "properties": {
+              "case": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Case"
+              },
+              "intact": {
+                "description": "Integrity of each preserved snapshot, in order.",
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              "withheld": {
+                "description": "True when the response omits preserved evidence.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "case",
+              "intact",
+              "withheld"
+            ],
+            "type": "object"
+          },
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.list.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "Event": {
+            "description": "A timeline entry in revision order.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Timestamp",
+                "description": "Authority time."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/EventKind",
+                "description": "What happened."
+              },
+              "revision": {
+                "description": "Case revision this entry produced.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "One immutable timeline entry.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A statement opened or joined the case.",
+                "properties": {
+                  "reported": {
+                    "properties": {
+                      "evidence": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/EvidenceStatus",
+                        "description": "Whether the statement preserved context."
+                      },
+                      "reason": {
+                        "description": "Literal reason. Render as plain text.",
+                        "type": "string"
+                      },
+                      "reporter": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Reporter",
+                        "description": "Filing identity."
+                      },
+                      "statement": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/CaseId",
+                        "description": "Binds preserved snapshots to this statement."
+                      }
+                    },
+                    "required": [
+                      "statement",
+                      "reporter",
+                      "reason",
+                      "evidence"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reported"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One message was preserved under a statement.",
+                "properties": {
+                  "evidence_attached": {
+                    "properties": {
+                      "digest": {
+                        "description": "Digest from the preservation.",
+                        "type": "string"
+                      },
+                      "message": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/MessageId",
+                        "description": "Source message."
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff member took ownership.",
+                "properties": {
+                  "claimed": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId",
+                        "description": "New assignee."
+                      }
+                    },
+                    "required": [
+                      "by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "claimed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff note. Never shown to players.",
+                "properties": {
+                  "commented": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId",
+                        "description": "Author."
+                      },
+                      "text": {
+                        "description": "Literal text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "commented"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The assignee closed the case.",
+                "properties": {
+                  "resolved": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId",
+                        "description": "Closing staff member."
+                      },
+                      "note": {
+                        "description": "Literal closing note.",
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Resolution",
+                        "description": "Outcome."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolved"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Evidence": {
+            "description": "Captured record including checked but withheld text for review.",
+            "properties": {
+              "dispatch": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Dispatch",
+                "description": "Approved variants and actual delivery outcomes."
+              },
+              "held_text": {
+                "description": "Present only on a successful hold decision.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "dispatch",
+              "held_text"
+            ],
+            "type": "object"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Priority": {
+            "description": "Triage order. Report counts raise priority but never impose a sanction.",
+            "oneOf": [
+              {
+                "const": "normal",
+                "description": "One or two independent reporters.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "Three or more independent reporters.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/moderation.case.list.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Reporter": {
+            "description": "Who filed a statement. A player reference never reveals an account.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "An authenticated player, in game or through a linked web session.",
+                "properties": {
+                  "player": {
+                    "$ref": "#/components/schemas/moderation.case.list.Output/$defs/PlayerRef"
+                  }
+                },
+                "required": [
+                  "player"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff account.",
+                "properties": {
+                  "staff": {
+                    "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId"
+                  }
+                },
+                "required": [
+                  "staff"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.list.Output/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/moderation.case.list.Output/$defs/CaseView"
+        },
+        "title": "Array_of_CaseView",
+        "type": "array"
+      },
+      "moderation.case.report.Input": {
+        "$defs": {
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "messages": {
+            "default": [],
+            "description": "Public messages you received from the subject, at most 16. Omit for recent context.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.case.report.Input/$defs/MessageId"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/moderation.case.report.Input/$defs/PlayerRef"
+          }
+        },
+        "required": [
+          "subject",
+          "reason"
+        ],
+        "title": "Report",
+        "type": "object"
+      },
+      "moderation.case.report.Output": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Reference returned to the reporter. It reveals no other statement.",
+        "properties": {
+          "case_id": {
+            "$ref": "#/components/schemas/moderation.case.report.Output/$defs/CaseId",
+            "description": "Case holding the statement."
+          },
+          "created": {
+            "description": "False when the statement joined an existing open case.",
+            "type": "boolean"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/moderation.case.report.Output/$defs/EvidenceStatus",
+            "description": "Whether this statement preserved context."
+          }
+        },
+        "required": [
+          "case_id",
+          "created",
+          "evidence"
+        ],
+        "title": "Filed",
+        "type": "object"
+      },
+      "moderation.case.resolve.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Change": {
+            "oneOf": [
+              {
+                "const": "claim",
+                "description": "Take ownership of an open case.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Add a staff note.",
+                "properties": {
+                  "comment": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "comment"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Close the case as its assignee.",
+                "properties": {
+                  "resolve": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "note": {
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Input/$defs/Resolution"
+                      }
+                    },
+                    "required": [
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolve"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Input/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/moderation.case.resolve.Input/$defs/Change"
+          },
+          "expected_revision": {
+            "description": "Revision you last observed. A stale value returns a conflict.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.case.resolve.Input/$defs/CaseId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision",
+          "change"
+        ],
+        "title": "Revise",
+        "type": "object"
+      },
+      "moderation.case.resolve.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Case": {
+            "description": "A durable case. Preserved snapshots survive chat buffer rotation.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current owner."
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Timestamp",
+                "description": "Time of the first report."
+              },
+              "evidence": {
+                "description": "Preserved chat, bound to this case and referenced by its statements.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/CaseSnapshot"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/CaseId",
+                "description": "Stable reference returned to the reporter."
+              },
+              "priority": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Priority",
+                "description": "Triage order."
+              },
+              "revision": {
+                "description": "Optimistic concurrency token. Claims and edits must supply it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Status",
+                "description": "Lifecycle state."
+              },
+              "subject": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/PlayerRef",
+                "description": "Reported player."
+              },
+              "timeline": {
+                "description": "Every change in revision order.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Event"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "revision",
+              "status",
+              "priority",
+              "assignee",
+              "created_at",
+              "evidence",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseSnapshot": {
+            "description": "An immutable copy, independent of subsequent ordinary buffer eviction.",
+            "properties": {
+              "case_id": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/CaseId",
+                "description": "The case holding this source."
+              },
+              "digest": {
+                "description": "BLAKE3 of the case, preservation time and evidence tuple encoded as JSON.",
+                "type": "string"
+              },
+              "evidence": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Evidence",
+                "description": "Captured public message."
+              },
+              "frozen_at": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Timestamp",
+                "description": "Time of preservation."
+              }
+            },
+            "required": [
+              "case_id",
+              "frozen_at",
+              "evidence",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "DeliveryRecord": {
+            "description": "Redacted delivery ledger entry. Its message ID joins to the actual variants.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Timestamp",
+                "description": "Server capture time."
+              },
+              "channel": {
+                "description": "Canonical dispatch channel.",
+                "type": "string"
+              },
+              "configuration_revision": {
+                "description": "Applied policy snapshot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "delivered": {
+                "description": "Count of successful recipients across all variants.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "filter": {
+                "description": "Filter profile used for this attempt.",
+                "type": "string"
+              },
+              "filter_revision": {
+                "description": "Active rule version.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/MessageId",
+                "description": "Stable source reference."
+              },
+              "outcomes": {
+                "description": "Ordered events, including partial delivery failures.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Outcome"
+                },
+                "type": "array"
+              },
+              "sender": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/PlayerRef",
+                "description": "Opaque author reference."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "configuration_revision",
+              "filter",
+              "filter_revision",
+              "outcomes",
+              "delivered"
+            ],
+            "type": "object"
+          },
+          "Dispatch": {
+            "description": "Trusted host result. Sender feedback must exclude the recipient lists.",
+            "properties": {
+              "displayed": {
+                "description": "Grouped by exact representation. No speculative sends.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Displayed"
+                },
+                "type": "array"
+              },
+              "record": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/DeliveryRecord",
+                "description": "Final disposition."
+              }
+            },
+            "required": [
+              "record",
+              "displayed"
+            ],
+            "type": "object"
+          },
+          "Displayed": {
+            "description": "One approved display and the players to whom it was actually sent.",
+            "properties": {
+              "display": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Representation",
+                "description": "Exact variant."
+              },
+              "recipients": {
+                "description": "Only destinations acknowledged by the host.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "display",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "Event": {
+            "description": "A timeline entry in revision order.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Timestamp",
+                "description": "Authority time."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/EventKind",
+                "description": "What happened."
+              },
+              "revision": {
+                "description": "Case revision this entry produced.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "One immutable timeline entry.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A statement opened or joined the case.",
+                "properties": {
+                  "reported": {
+                    "properties": {
+                      "evidence": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/EvidenceStatus",
+                        "description": "Whether the statement preserved context."
+                      },
+                      "reason": {
+                        "description": "Literal reason. Render as plain text.",
+                        "type": "string"
+                      },
+                      "reporter": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Reporter",
+                        "description": "Filing identity."
+                      },
+                      "statement": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/CaseId",
+                        "description": "Binds preserved snapshots to this statement."
+                      }
+                    },
+                    "required": [
+                      "statement",
+                      "reporter",
+                      "reason",
+                      "evidence"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reported"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One message was preserved under a statement.",
+                "properties": {
+                  "evidence_attached": {
+                    "properties": {
+                      "digest": {
+                        "description": "Digest from the preservation.",
+                        "type": "string"
+                      },
+                      "message": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/MessageId",
+                        "description": "Source message."
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "digest"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_attached"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff member took ownership.",
+                "properties": {
+                  "claimed": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId",
+                        "description": "New assignee."
+                      }
+                    },
+                    "required": [
+                      "by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "claimed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff note. Never shown to players.",
+                "properties": {
+                  "commented": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId",
+                        "description": "Author."
+                      },
+                      "text": {
+                        "description": "Literal text.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "commented"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The assignee closed the case.",
+                "properties": {
+                  "resolved": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId",
+                        "description": "Closing staff member."
+                      },
+                      "note": {
+                        "description": "Literal closing note.",
+                        "type": "string"
+                      },
+                      "resolution": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Resolution",
+                        "description": "Outcome."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "resolution",
+                      "note"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "resolved"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Evidence": {
+            "description": "Captured record including checked but withheld text for review.",
+            "properties": {
+              "dispatch": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Dispatch",
+                "description": "Approved variants and actual delivery outcomes."
+              },
+              "held_text": {
+                "description": "Present only on a successful hold decision.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "dispatch",
+              "held_text"
+            ],
+            "type": "object"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          },
+          "LimitReason": {
+            "description": "Redacted reason for suppressing an attempt.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The sender has exhausted their token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "channel",
+                "description": "The channel has exhausted its aggregate token bucket.",
+                "type": "string"
+              },
+              {
+                "const": "flood",
+                "description": "Too many messages in a rolling second.",
+                "type": "string"
+              },
+              {
+                "const": "duplicate",
+                "description": "This sender recently submitted equivalent text on this channel.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "The limiter cannot safely track another entry.",
+                "type": "string"
+              },
+              {
+                "const": "clock",
+                "description": "The server clock moved backwards or a deadline cannot be represented.",
+                "type": "string"
+              }
+            ]
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Outcome": {
+            "description": "Ordered history for one attempt.",
+            "oneOf": [
+              {
+                "const": "attempted",
+                "description": "Entered the final pipeline.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No delivery permitted.",
+                "properties": {
+                  "rejected": {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Rejection"
+                  }
+                },
+                "required": [
+                  "rejected"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "held",
+                "description": "Awaiting review. No delivery permitted.",
+                "type": "string"
+              },
+              {
+                "const": "transformed",
+                "description": "At least one representation was modified.",
+                "type": "string"
+              },
+              {
+                "const": "delivery_failed",
+                "description": "One or more authorized sends failed at the host.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Presentation": {
+            "description": "How to encode a recipient's approved display.",
+            "oneOf": [
+              {
+                "const": "preserve_original",
+                "description": "Forward the matching original verified packet without editing it.",
+                "type": "string"
+              },
+              {
+                "const": "unsigned",
+                "description": "Unsigned source.",
+                "type": "string"
+              },
+              {
+                "const": "modified",
+                "description": "Rewritten or masked. Never attribute a signature to this body.",
+                "type": "string"
+              }
+            ]
+          },
+          "Priority": {
+            "description": "Triage order. Report counts raise priority but never impose a sanction.",
+            "oneOf": [
+              {
+                "const": "normal",
+                "description": "One or two independent reporters.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "Three or more independent reporters.",
+                "type": "string"
+              }
+            ]
+          },
+          "Rejection": {
+            "description": "Redacted routing and filter denial categories.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Validation failed, the sender changed or the attempt was cancelled.",
+                "type": "string"
+              },
+              {
+                "const": "restricted",
+                "description": "Sanction or incomplete enforcement facts.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible audience. Deliberately hides the cause.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Abuse protection.",
+                "properties": {
+                  "limited": {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/LimitReason"
+                  }
+                },
+                "required": [
+                  "limited"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Reviewed rule explanation, rendered as literal text.",
+                "properties": {
+                  "filtered": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "filtered"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "evaluation_failed",
+                "description": "Filter evaluation failed. No body is retained.",
+                "type": "string"
+              }
+            ]
+          },
+          "Reporter": {
+            "description": "Who filed a statement. A player reference never reveals an account.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "An authenticated player, in game or through a linked web session.",
+                "properties": {
+                  "player": {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/PlayerRef"
+                  }
+                },
+                "required": [
+                  "player"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A staff account.",
+                "properties": {
+                  "staff": {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId"
+                  }
+                },
+                "required": [
+                  "staff"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Representation": {
+            "description": "Exact approved literal text and its provenance.",
+            "properties": {
+              "presentation": {
+                "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Presentation",
+                "description": "Encoding instruction for the host."
+              },
+              "text": {
+                "description": "Literal body after filtering and recipient preferences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "presentation"
+            ],
+            "type": "object"
+          },
+          "Resolution": {
+            "description": "How staff closed the case.",
+            "oneOf": [
+              {
+                "const": "no_action",
+                "description": "The reports did not justify action.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sanction decided through the sanction registry.",
+                "properties": {
+                  "sanctioned": {
+                    "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/SanctionId"
+                  }
+                },
+                "required": [
+                  "sanctioned"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SanctionId": {
+            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Staff view. Preserved evidence requires the separate evidence duty.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Case"
+          },
+          "intact": {
+            "description": "Integrity of each preserved snapshot, in order.",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          },
+          "withheld": {
+            "description": "True when the response omits preserved evidence.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case",
+          "intact",
+          "withheld"
+        ],
+        "title": "CaseView",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -68681,6 +72750,698 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.case.claim": {
+      "post": {
+        "description": "Supply the observed revision and change claim. Exactly one concurrent claim wins. The loser receives a conflict and must refresh.",
+        "operationId": "moderation.case.claim",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.case.claim.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Claim an open case",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.case.comment": {
+      "post": {
+        "description": "Supply the observed revision and change comment. Notes are never shown to players.",
+        "operationId": "moderation.case.comment",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.case.comment.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Add a staff note to a case",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.case.get": {
+      "post": {
+        "description": "Returns the timeline in revision order. Preserved evidence and its integrity require moderation.evidence.",
+        "operationId": "moderation.case.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.case.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect a case timeline",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.case.list": {
+      "post": {
+        "description": "Optionally filter by status. Evidence is always withheld from listings.",
+        "operationId": "moderation.case.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.case.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the newest cases",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.case.report": {
+      "post": {
+        "description": "Linked players only. Preserves still-buffered public messages from the subject that were delivered to you and returns the case reference. Expired messages leave an evidence-unavailable status. Reports are rate limited and never sanction on their own.",
+        "operationId": "moderation.case.report",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.report.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.case.report.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Report a player and preserve messages you received",
+        "x-capability": "social.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.case.resolve": {
+      "post": {
+        "description": "Only the assignee can resolve. Record no_action or the sanction decided through sanction.issue.",
+        "operationId": "moderation.case.resolve",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.case.resolve.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Resolve a claimed case",
+        "x-capability": "moderation.sanction",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

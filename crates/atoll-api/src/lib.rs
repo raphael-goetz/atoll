@@ -80,6 +80,7 @@ pub struct Api {
     origin: Option<String>,
     pack_base: Option<PublicBaseUrl>,
     pack_observations: Option<PackObservations>,
+    chat_history: Option<atoll_chat::evidence::History>,
     pack_limits: packs::PackLimits,
     mcp: Option<mcp::Listener>,
     limits: Limits,
@@ -97,6 +98,7 @@ impl Api {
             origin: None,
             pack_base: None,
             pack_observations: None,
+            chat_history: None,
             pack_limits: packs::PackLimits::default(),
             mcp: None,
             limits: Limits::default(),
@@ -131,7 +133,16 @@ impl Api {
         self
     }
 
-    fn pack_context(&self, mut ctx: Context) -> Context {
+    /// Share the local listener's network-bound history with audited operations.
+    pub fn with_chat_history(mut self, history: atoll_chat::evidence::History) -> Self {
+        self.chat_history = Some(history);
+        self
+    }
+
+    fn operation_context(&self, mut ctx: Context) -> Context {
+        if let Some(history) = &self.chat_history {
+            ctx = ctx.with_service(history.clone());
+        }
         if let Some(observations) = &self.pack_observations {
             ctx = ctx.with_service(observations.clone());
         }
@@ -295,7 +306,7 @@ async fn call(
         ctx.request_id = key;
     }
     let trace = ctx.request_id;
-    invoke(&api, api.pack_context(ctx), &name, &headers, request)
+    invoke(&api, api.operation_context(ctx), &name, &headers, request)
         .await
         .map_err(|e| Failure::new(trace, e))
 }

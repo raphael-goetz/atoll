@@ -376,6 +376,13 @@ impl Bot {
         self.send(serverbound::chat(text)?, Change::None).await
     }
 
+    /// Exercise the signed packet layout with synthetic bytes on an offline
+    /// listener. This does not authenticate a chat session or a message.
+    pub async fn chat_fixture(&self, text: &str, signature: &[u8; 256]) -> Result<(), BotError> {
+        let packet = serverbound::chat_fixture(text, Some(signature))?;
+        self.send(packet, Change::None).await
+    }
+
     /// Send an unsigned command, with or without its initial slash.
     pub async fn command(&self, text: &str) -> Result<(), BotError> {
         self.send(serverbound::command(text)?, Change::None).await

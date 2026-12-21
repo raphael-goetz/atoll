@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use atoll_wire::{
-    WireError, limbo,
+    WireError,
+    chat::Incoming,
+    limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
@@ -28,11 +30,23 @@ pub(super) struct Client {
     pub(super) state: ClientState,
     pub(super) limit: Duration,
     pub(super) online_mode: bool,
-    // The listener dispatches public chat. Never hand it to a backend.
+    // The listener terminates signed chat and command packets.
     pub(super) owned_chat: bool,
 }
 
 impl Client {
+    /// The two play packet forms that carry an embedded acknowledgement.
+    pub(super) fn owned_input<'a>(
+        &self,
+        kind: ClientPacket<'_>,
+        packet: &'a [u8],
+    ) -> Result<Option<Incoming<'a>>, WireError> {
+        if self.owned_chat && matches!(kind, ClientPacket::Chat | ClientPacket::ChatCommand(_)) {
+            return atoll_wire::chat::incoming(packet).map(Some);
+        }
+        Ok(None)
+    }
+
     /// Start Configuration is the last clientbound play packet. Only the
     /// previous backend may consume chat and receipts still in flight, up to
     /// (but excluding) the client's final play acknowledgement.
@@ -59,11 +73,22 @@ impl Client {
                     | ClientPacket::ChatCommand(_)
                     | ClientPacket::ChatAck
                     | ClientPacket::ChatSession => {
+                        let input = self.owned_input(kind, &frame)?;
+                        if let Some(chat) = input
+                            && chat.offset > 0
+                            && let Some(server) = &mut old
+                            && server
+                                .send(serverbound::chat_ack(chat.offset)?)
+                                .await
+                                .is_err()
+                        {
+                            old = None;
+                        }
                         if let Some(reason) = gate.blocked(kind, self.state.locale()).await? {
                             self.pending_notice = Some(reason);
                             continue;
                         }
-                        if self.owned_chat && kind == ClientPacket::Chat {
+                        if input.is_some() {
                             self.pending_notice =
                                 Some("Message not delivered. Send it again.".into());
                             continue;
