@@ -32,6 +32,25 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   ZIPs and publish a release. [Select the lobby pack](architecture/pack-hosting.md)
   at startup to see recent client responses. Remote players need an explicit
   pack host. Publication alone leaves the lobby unchanged.
+- **Build projects (26)**. The [embedded host](architecture/distros.md#hosting-a-build-project)
+  opens a shared creative world, checks branch and region permissions and saves
+  a checkpoint on idle eviction. A standalone Build instance without a project
+  provider admits spectators only.
+- **Matchmaking (54)**. [Managed rooms](../crates/atoll-control/README.md#managed-matchmaking)
+  keep parties together across team assignments. A dedicated round or shared
+  arena slot must confirm readiness before play. The host supplies rating and
+  latency for ranked modes. Each match is limited to 16 seats.
+- **Social commands (55)**. Players on authenticated listeners can manage
+  [friends, parties and visibility](../crates/atoll-proxy/README.md#player-social-commands)
+  across servers. Eligible party members can follow their leader between
+  lobbies and waiting games. Active matches stay in place.
+- **Multiple proxies (56)**. [Independent listeners](../crates/atoll-proxy/README.md#multiple-proxy-processes)
+  can share an authoritative directory, session leases and seat counts.
+  During a partition, established players keep playing and new admissions
+  pause until reconciliation. The local launcher still starts one listener.
+- **Managed maps**. Each new arena generation verifies its assigned map
+  before opening. Delivery requires native regions with inspectable spawn
+  chunks and supports up to 8 MiB of decoded objects.
 
 ## Landed on main on 20 December
 
@@ -59,16 +78,15 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Work in progress
 
-- **54**. Match parties to teams and reserve an arena slot or dedicated game.
-- **Arena follow-up**. Deliver a verified, generation-specific native map
-  snapshot to a managed arena process.
+- **57**. Move players between approved listeners during planned replacement.
+- **59**. Apply node health, resource and affinity requirements to placement.
 
 ## Open roadmap work by area
 
 | Area | Steps |
 |---|---|
-| Network manager | 54 matchmaking, 55 part B (proxy commands, invitations, following), 56 multi-proxy, 57 transfer and cookies, 59 multi-node scheduling, 60 rolling deploys |
-| Server distros | 26 build, 27 survival, 28 dev, 30 benchmarks |
+| Network manager | 57 transfer and cookies, 59 multi-node scheduling, 60 rolling deploys |
+| Server distros | 27 survival, 28 dev, 30 benchmarks |
 | Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
