@@ -179,7 +179,17 @@ pub struct Context {
     pub(crate) approval: Option<Approval>,
     pub(crate) committing: Option<(PlanId, String)>,
     pub(crate) operation_count: usize,
+    pub(crate) approval_token: Option<ApprovalToken>,
+    pub(crate) audit_request: Option<crate::audit::AuditRequest>,
 }
+
+/// Trusted marker for a model-facing surface. Installed by the host, never
+/// derived from request data, and retained by [Context::fresh].
+pub(crate) struct AgentSurface(pub(crate) &'static str);
+
+/// A plan approval token presented on apply. Never logged or audited.
+#[derive(Clone)]
+pub(crate) struct ApprovalToken(pub(crate) String);
 
 impl Context {
     /// Start a request with a fresh ID and a 30-second budget.
@@ -192,7 +202,29 @@ impl Context {
             approval: None,
             committing: None,
             operation_count: 0,
+            approval_token: None,
+            audit_request: None,
         }
+    }
+
+    /// Mark every request on this connection as coming from a model-facing
+    /// surface such as `mcp`. Plans then return a single-use approval token,
+    /// apply requires that token, and dry-runs and plans are audited too,
+    /// with redacted arguments.
+    pub fn with_agent_surface(self, surface: &'static str) -> Self {
+        self.with_service(AgentSurface(surface))
+    }
+
+    /// The trusted agent surface of this connection, if any.
+    pub fn agent_surface(&self) -> Option<&'static str> {
+        self.service::<AgentSurface>().ok().map(|surface| surface.0)
+    }
+
+    /// Present the approval token returned with a plan. The registry checks it
+    /// against the stored plan, its normalized input and this caller at commit.
+    pub fn with_approval_token(mut self, token: impl Into<String>) -> Self {
+        self.approval_token = Some(ApprovalToken(token.into()));
+        self
     }
 
     /// Attach an explicit staff confirmation from a trusted interactive

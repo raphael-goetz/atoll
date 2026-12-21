@@ -173,6 +173,7 @@ impl AuditSink for AuditLog {
                     digest: Some(event.digest.into()),
                     approved_by: event.approved_by.map(String::from),
                     reason: None,
+                    request: event.request.clone(),
                 },
             },
         )
