@@ -319,7 +319,7 @@ impl Catalog {
 pub(super) fn Explorer() -> Element {
     let cms = use_context::<Cms>();
     let mut list = use_resource(move || async move { Catalog::load(cms).await.map(Rc::new) });
-    let mut installing = use_signal(|| false);
+    let mut installing = use_signal(|| None::<&'static str>);
     let mut receipt = use_signal(|| None::<Result<String, String>>);
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
     let mut filters = use_context::<Signal<Filters>>();
@@ -332,21 +332,23 @@ pub(super) fn Explorer() -> Element {
             receipt.set(Some(Ok(format!("Registered {schema} · Version {version}"))));
         }
     });
-    let install = move || {
-        if installing() {
+    let mut install = move |name: &'static str, family: &'static str| {
+        if installing().is_some() {
             return;
         }
-        installing.set(true);
+        installing.set(Some(name));
         spawn(async move {
-            let result = cms.write("schema.install_builtins", json!({})).await;
+            let result = cms.write(name, json!({})).await;
             receipt.set(Some(match result {
                 Ok(_) => {
                     list.restart();
-                    Ok("Presentation schemas are installed across this network.".into())
+                    Ok(format!(
+                        "{family} schemas are installed across this network."
+                    ))
                 }
                 Err(error) => Err(error.message),
             }));
-            installing.set(false);
+            installing.set(None);
         });
     };
     let mut actions = vec![
@@ -363,16 +365,23 @@ pub(super) fn Explorer() -> Element {
         })
         .icon(Glyph::Retry),
     ];
-    if cms.can("schema.install_builtins") {
-        actions.push(
-            ToolbarAction::new(
-                "Install presentation schemas",
-                ToolbarPriority::Tertiary,
-                install,
-            )
-            .disabled(!cms.connected())
-            .pending(installing().then(|| "Installing".to_owned())),
-        );
+    for (name, family, label) in [
+        (
+            "schema.install_builtins",
+            "Presentation",
+            "Install presentation schemas",
+        ),
+        ("schema.install_packs", "Pack", "Install pack schemas"),
+    ] {
+        if cms.can(name) {
+            actions.push(
+                ToolbarAction::new(label, ToolbarPriority::Tertiary, move || {
+                    install(name, family)
+                })
+                .disabled(!cms.connected() || installing().is_some())
+                .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
+            );
+        }
     }
     let value = list.read();
     rsx! {

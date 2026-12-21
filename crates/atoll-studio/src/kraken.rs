@@ -4,6 +4,7 @@
 mod api;
 mod editor;
 mod explorer;
+mod packs;
 mod release;
 mod review;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -44,6 +45,7 @@ pub(super) fn environment_label(name: &str) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 enum View {
     Explorer,
+    Packs,
     Designer {
         schema: String,
         version: u32,
@@ -66,6 +68,7 @@ impl View {
     fn name(&self) -> &'static str {
         match self {
             Self::Explorer => "explorer",
+            Self::Packs => "packs",
             Self::Designer { .. } => "schema",
             Self::Entry { .. } => "entry",
             Self::Review { .. } => "review",
@@ -109,6 +112,7 @@ impl View {
     fn render(self) -> Element {
         match self {
             Self::Explorer => rsx! { explorer::Explorer {} },
+            Self::Packs => rsx! { packs::Packs {} },
             Self::Designer { schema, version } => rsx! { editor::Designer { schema, version } },
             Self::Entry {
                 schema,
@@ -212,6 +216,7 @@ pub(super) fn Kraken(
     let draft = draft.unwrap_or_default();
     let view = match screen.as_deref().unwrap_or("explorer") {
         "explorer" => View::Explorer,
+        "packs" => View::Packs,
         "schema" => View::Designer { schema, version },
         "entry" if !schema.is_empty() || entry.is_some() => View::Entry {
             schema,
@@ -300,6 +305,7 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
                 draft: String::new(),
             },
         ),
+        ("Packs", Glyph::Box, View::Packs),
     ];
     let current = view.name();
     rsx! {

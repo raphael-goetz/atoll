@@ -144,6 +144,12 @@ them out of logs and operator views.
 
 ## Resource packs
 
+For the bundled network see [offering a release with
+`atoll up`](../../docs/architecture/pack-hosting.md). The optional
+`--lobby-pack` selection is scoped to the otherwise unpinned seed lobby.
+It uses the ordinary seat deadline and never replaces a different
+runtime pin.
+
 For a release pin with pack delivery enabled, the authority adds the pack
 timeout to the arrival hold once, rounded up to whole seconds and capped by
 the request replay window. The proxy and managed runtime receive the same

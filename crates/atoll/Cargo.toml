@@ -22,6 +22,7 @@ atoll-moderation.workspace = true
 atoll-node.workspace = true
 atoll-observe.workspace = true
 atoll-ops.workspace = true
+atoll-pack.workspace = true
 atoll-proxy.workspace = true
 atoll-server.workspace = true
 atoll-store.workspace = true

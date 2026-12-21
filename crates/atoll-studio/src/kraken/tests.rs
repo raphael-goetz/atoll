@@ -20,6 +20,7 @@ fn routes_round_trip_without_carrying_a_draft_across_networks() {
     let n = atoll_types::NetworkId::generate();
     for view in [
         View::Explorer,
+        View::Packs,
         View::Designer {
             schema: "game.quest".into(),
             version: 3,
@@ -374,5 +375,217 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["hub:arrival", "Published"],
     )
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let (base, server, _, _) = serve_raw(
+        &store,
+        Limits {
+            requests_per_minute: 2000,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = change(
+        &base,
+        "network.create",
+        json!({"name":"pack-fixture","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let n = serde_json::from_value(network["id"].clone()).unwrap();
+    let staff = base.clone().with_scope(Scope::Network(n));
+    open(
+        &base,
+        &View::Explorer.route(Some(n), "dev").to_string(),
+        &["Install pack schemas"],
+    )
+    .await;
+    let installed = change(&staff, "kraken.schema.install_packs", json!({})).await;
+    assert_eq!(
+        installed["added"],
+        json!(["atoll.item", "atoll.block", "atoll.font", "atoll.hud"])
+    );
+    let again = change(&staff, "kraken.schema.install_packs", json!({})).await;
+    assert_eq!(again["added"], json!([]));
+    let route = View::Packs.route(Some(n), "dev").to_string();
+    open(
+        &base,
+        &route,
+        &["Resource packs", "No releases or drafts here"],
+    )
+    .await;
+    let created = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Board font"}),
+    )
+    .await;
+    let draft = created["draft_id"].as_str().unwrap();
+    let add = json!({"draft_id":draft,"expected":0,"key":"port:board","schema":"atoll.font","version":1,
+        "payload":{"glyphs":{"coin":{"kind":"bitmap","ascent":7,"height":8,
+        "source":{"path":"port:coin.png","hash":"a".repeat(64)}}}}});
+    let staged = change(&staff, "kraken.draft.add", add).await;
+    let id = staged["entry_id"].as_str().unwrap();
+    let input = json!({"source":{"draft":draft}});
+    let broken = staff
+        .read::<Value>("pack.check", &input)
+        .await
+        .unwrap()
+        .output;
+    assert!(broken["summary"].is_null());
+    assert_eq!(broken["diagnostics"][0]["entry"], id, "{broken}");
+    let (rendered, link) = super::packs::render_draft(&broken, draft).unwrap();
+    assert!(rendered.contains("Fix draft entry"));
+    let fix = View::Entry {
+        schema: "atoll.font".into(),
+        version: 1,
+        id: id.into(),
+        draft: draft.into(),
+    };
+    assert_eq!(link, Some(fix.clone()));
+    open(
+        &base,
+        &fix.route(Some(n), "dev").to_string(),
+        &["port:board", "Save draft"],
+    )
+    .await;
+    change(
+        &staff,
+        "kraken.draft.patch",
+        json!({"draft_id":draft,"expected":1,"id":id,
+        "edits":[{"path":"/glyphs/coin","value":{"kind":"space","advance":4}}]}),
+    )
+    .await;
+    let checked = staff
+        .read::<Value>("pack.check", &input)
+        .await
+        .unwrap()
+        .output;
+    assert!(checked["summary"]["bytes"].as_u64().unwrap() > 0);
+    let (rendered, link) = super::packs::render_draft(&checked, draft).unwrap();
+    assert!(link.is_none() && rendered.contains("Verified preview"));
+    assert_eq!(checked["edit_version"], 2);
+    assert_eq!(checked["pinned"], false);
+    assert_eq!(checked["profile"]["playable"], true);
+    let compat = staff
+        .read::<Value>(
+            "pack.check",
+            &json!({"source":{"draft":draft},"target":"java-1.21.4"}),
+        )
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(compat["profile"]["playable"], false);
+    open(
+        &base,
+        &route,
+        &["Resource packs", "Check pack", "Java 26.4.1", "Board font"],
+    )
+    .await;
+    let request = change(
+        &staff,
+        "kraken.review.request",
+        json!({"draft_id":draft,"expected":2}),
+    )
+    .await;
+    let candidate = json!({"draft_id":draft,"candidate":request["candidate"]});
+    change(&staff, "kraken.review.approve", candidate.clone()).await;
+    let published = change(&staff, "kraken.release.publish", candidate).await;
+    let release = published["release_id"].clone();
+    let args = json!({"release":release});
+    let staged = change(&staff, "pack.build", args.clone()).await;
+    assert_eq!(
+        staged["packs"][0]["pack"]["blake3"],
+        checked["summary"]["packs"][0]["pack"]["blake3"]
+    );
+    assert_eq!(
+        staff
+            .read::<Value>("pack.delivery", &args)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    let live = change(&staff, "pack.publish", args.clone()).await;
+    assert_eq!(live["manifest"], staged["manifest"]);
+    let report = staff
+        .read::<Value>("pack.check", &json!({"source":{"release":release}}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(report["published"], true);
+    let detached = staff
+        .read::<Value>("pack.sessions", &args)
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(detached, json!({"attached":false,"rows":[]}));
+    open(
+        &base,
+        &route,
+        &[
+            "Published downloads",
+            "Inspect published pack",
+            "Session applications",
+            "No proxy observer",
+        ],
+    )
+    .await;
+    assert!(base.read::<Value>("pack.sessions", &args).await.is_err());
+    let other = change(
+        &base,
+        "network.create",
+        json!({"name":"pack-other","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let other = base.clone().with_scope(Scope::Network(
+        serde_json::from_value(other["id"].clone()).unwrap(),
+    ));
+    assert_eq!(
+        other
+            .read::<Value>("pack.check", &json!({"source":{"release":release}}))
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        other
+            .read::<Value>("pack.sessions", &args)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    let next = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Wider spacing"}),
+    )
+    .await;
+    change(
+        &staff,
+        "kraken.draft.patch",
+        json!({"draft_id":next["draft_id"],"expected":0,"id":id,
+        "edits":[{"path":"/glyphs/coin/advance","value":6}]}),
+    )
+    .await;
+    let after = staff
+        .read::<Value>("pack.check", &json!({"source":{"draft":next["draft_id"]}}))
+        .await
+        .unwrap()
+        .output;
+    let (rendered, _) =
+        super::packs::render_draft(&after, next["draft_id"].as_str().unwrap()).unwrap();
+    assert!(rendered.contains("Compared with") && rendered.contains("Modified"));
+    assert_eq!(after["summary"]["diff"]["base"], release);
+    assert!(after["summary"]["diff"]["modified"].as_u64().unwrap() > 0);
     server.abort();
 }

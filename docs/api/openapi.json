@@ -24412,6 +24412,28 @@
         "title": "Installed",
         "type": "object"
       },
+      "kraken.schema.install_packs.Input": {
+        "additionalProperties": false,
+        "description": "Install the pack compiler's built-in schema families as one staff action.",
+        "title": "InstallPackSchemas",
+        "type": "object"
+      },
+      "kraken.schema.install_packs.Output": {
+        "description": "Newly installed families. Existing identical versions are left in place.",
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "added"
+        ],
+        "title": "Installed",
+        "type": "object"
+      },
       "kraken.schema.list.Input": {
         "$defs": {
           "Cursor": {
@@ -37768,6 +37790,553 @@
         "title": "Transition",
         "type": "object"
       },
+      "pack.build.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/pack.build.Input/$defs/ReleaseId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.build.Input/$defs/Target",
+            "default": "java-26.4.1"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "pack.build.Output": {
+        "$defs": {
+          "Artifact": {
+            "description": "Content address and exact byte length of an artifact or archive member.",
+            "properties": {
+              "blake3": {
+                "description": "Lowercase BLAKE3 storage address.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Number of bytes before any further compression.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "blake3",
+              "size"
+            ],
+            "type": "object"
+          },
+          "PackLayer": {
+            "description": "One immutable ZIP in a release's low-to-high priority stack.",
+            "properties": {
+              "dependencies": {
+                "description": "Earlier layers needed to use these resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Unique name within the release.",
+                "type": "string"
+              },
+              "order": {
+                "description": "Zero-based push order, starting with `base`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pack": {
+                "$ref": "#/components/schemas/pack.build.Output/$defs/Artifact",
+                "description": "Storage address and exact download size."
+              },
+              "required": {
+                "description": "Whether this layer gates dependent content.",
+                "type": "boolean"
+              },
+              "sha1": {
+                "description": "Forty lowercase hexadecimal digits for Java delivery.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "order",
+              "required",
+              "dependencies",
+              "pack",
+              "sha1"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Public delivery metadata. The private manifest also retains allocations,\nfallback representations, source revisions and rig data.",
+        "properties": {
+          "manifest": {
+            "description": "BLAKE3 of the canonical build manifest.",
+            "type": "string"
+          },
+          "packs": {
+            "description": "Ordered, separately cacheable ZIPs.",
+            "items": {
+              "$ref": "#/components/schemas/pack.build.Output/$defs/PackLayer"
+            },
+            "type": "array"
+          },
+          "registry": {
+            "description": "BLAKE3 of the verified, server-only registry.",
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/pack.build.Output/$defs/ReleaseId",
+            "description": "Immutable release identity assigned by the content owner."
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.build.Output/$defs/Target",
+            "description": "One release may be compiled for multiple profiles."
+          }
+        },
+        "required": [
+          "release",
+          "target",
+          "manifest",
+          "registry",
+          "packs"
+        ],
+        "title": "HostedRelease",
+        "type": "object"
+      },
+      "pack.check.Input": {
+        "$defs": {
+          "DiffTarget": {
+            "description": "The right side of a comparison. A draft can be open or already submitted.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Compare with another retained deployment, including across environments.",
+                "properties": {
+                  "release": {
+                    "$ref": "#/components/schemas/pack.check.Input/$defs/ReleaseId"
+                  }
+                },
+                "required": [
+                  "release"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Compare with the saved edits, frozen candidate or published result.",
+                "properties": {
+                  "draft": {
+                    "$ref": "#/components/schemas/pack.check.Input/$defs/DraftId"
+                  }
+                },
+                "required": [
+                  "draft"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/pack.check.Input/$defs/DiffTarget"
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.check.Input/$defs/Target",
+            "default": "java-26.4.1"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "CheckInput",
+        "type": "object"
+      },
+      "pack.check.Output": {
+        "$defs": {
+          "Artifact": {
+            "description": "Content address and exact byte length of an artifact or archive member.",
+            "properties": {
+              "blake3": {
+                "description": "Lowercase BLAKE3 storage address.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Number of bytes before any further compression.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "blake3",
+              "size"
+            ],
+            "type": "object"
+          },
+          "Changes": {
+            "properties": {
+              "added": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "$ref": "#/components/schemas/pack.check.Output/$defs/ReleaseId"
+              },
+              "bytes_before": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "carriers_before": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "modified": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "removed": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "base",
+              "bytes_before",
+              "carriers_before",
+              "added",
+              "removed",
+              "modified",
+              "paths"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Issue": {
+            "properties": {
+              "entry": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/pack.check.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "schema": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "message",
+              "path",
+              "entry",
+              "schema",
+              "version"
+            ],
+            "type": "object"
+          },
+          "PackLayer": {
+            "description": "One immutable ZIP in a release's low-to-high priority stack.",
+            "properties": {
+              "dependencies": {
+                "description": "Earlier layers needed to use these resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Unique name within the release.",
+                "type": "string"
+              },
+              "order": {
+                "description": "Zero-based push order, starting with `base`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pack": {
+                "$ref": "#/components/schemas/pack.check.Output/$defs/Artifact",
+                "description": "Storage address and exact download size."
+              },
+              "required": {
+                "description": "Whether this layer gates dependent content.",
+                "type": "boolean"
+              },
+              "sha1": {
+                "description": "Forty lowercase hexadecimal digits for Java delivery.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "order",
+              "required",
+              "dependencies",
+              "pack",
+              "sha1"
+            ],
+            "type": "object"
+          },
+          "Profile": {
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "max_bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_files": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "playable": {
+                "type": "boolean"
+              },
+              "target": {
+                "$ref": "#/components/schemas/pack.check.Output/$defs/Target"
+              }
+            },
+            "required": [
+              "target",
+              "format",
+              "max_bytes",
+              "max_files",
+              "playable"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Summary": {
+            "properties": {
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "carriers": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "diff": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/pack.check.Output/$defs/Changes"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "files": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "items": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "packs": {
+                "items": {
+                  "$ref": "#/components/schemas/pack.check.Output/$defs/PackLayer"
+                },
+                "type": "array"
+              },
+              "rigs": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "packs",
+              "bytes",
+              "files",
+              "carriers",
+              "items",
+              "rigs",
+              "diff"
+            ],
+            "type": "object"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/pack.check.Output/$defs/Issue"
+            },
+            "type": "array"
+          },
+          "edit_version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/pack.check.Output/$defs/Profile"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/pack.check.Output/$defs/Summary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "profile",
+          "edit_version",
+          "pinned",
+          "published",
+          "summary",
+          "diagnostics"
+        ],
+        "title": "CheckResult",
+        "type": "object"
+      },
       "pack.delivery.Input": {
         "$defs": {
           "ReleaseId": {
@@ -38209,6 +38778,105 @@
           "packs"
         ],
         "title": "HostedRelease",
+        "type": "object"
+      },
+      "pack.sessions.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "Supported compiler targets. This enum does not affect protocol negotiation.",
+            "oneOf": [
+              {
+                "const": "java-26.4.1",
+                "description": "Pinned Java release.",
+                "type": "string"
+              },
+              {
+                "const": "java-1.21.4",
+                "description": "Compile-only compatibility fixture.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/pack.sessions.Input/$defs/ReleaseId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/pack.sessions.Input/$defs/Target",
+            "default": "java-26.4.1"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "pack.sessions.Output": {
+        "$defs": {
+          "Application": {
+            "description": "One confirmed push, updated only by replies to that offer.",
+            "properties": {
+              "outcome": {
+                "description": "Last effective client response or local expiry.",
+                "type": "string"
+              },
+              "phase": {
+                "description": "Java protocol phase at push time.",
+                "type": "string"
+              },
+              "push": {
+                "description": "Unique layer push ID.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "session": {
+                "description": "Random connection identifier, replaced at reconnect.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "updated": {
+                "$ref": "#/components/schemas/pack.sessions.Output/$defs/Timestamp",
+                "description": "Time of the last transition."
+              }
+            },
+            "required": [
+              "session",
+              "push",
+              "phase",
+              "outcome",
+              "updated"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "attached": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/pack.sessions.Output/$defs/Application"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "attached",
+          "rows"
+        ],
+        "title": "Recent",
         "type": "object"
       },
       "plan.approve.Input": {
@@ -60749,6 +61417,133 @@
         "x-version": 1
       }
     },
+    "/v1/operations/kraken.schema.install_packs": {
+      "post": {
+        "description": "Install item, block, font and HUD schemas as staff",
+        "operationId": "kraken.schema.install_packs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.schema.install_packs.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/kraken.schema.install_packs.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Install item, block, font and HUD schemas as staff",
+        "x-capability": "cms.review",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/kraken.schema.list": {
       "post": {
         "description": "List schema IDs and versions in this network",
@@ -65873,6 +66668,222 @@
         "x-version": 1
       }
     },
+    "/v1/operations/pack.build": {
+      "post": {
+        "description": "Verify the frozen release, target and predecessor allocations. Publication of downloadable ZIPs is a separate action.",
+        "operationId": "pack.build",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/pack.build.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/pack.build.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Compile and privately pin an immutable Kraken release",
+        "x-capability": "content.publish",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/pack.check": {
+      "post": {
+        "description": "Inspect the target, validation findings, ZIP and file changes without publishing or staging a build. Requires full network content access.",
+        "operationId": "pack.check",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/pack.check.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/pack.check.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Compile a saved Kraken draft or inspect a pinned release pack",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/pack.delivery": {
       "post": {
         "description": "Returns public URLs, digests, Java SHA-1 hashes and fresh push UUIDs. Obtain a new offer for each connection or retry.",
@@ -66169,6 +67180,92 @@
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/pack.sessions": {
+      "post": {
+        "description": "Client responses and local deadlines from the attached proxy. The in-memory window contains up to 512 pushes across releases and resets on restart.",
+        "operationId": "pack.sessions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/pack.sessions.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/pack.sessions.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect recent application reports for one published network pack",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

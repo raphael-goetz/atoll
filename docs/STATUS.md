@@ -27,6 +27,11 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   jump to changed blocks, discuss a location and share a camera link. Recipients
   need their own read access. Preview jobs can render overhead and isometric
   thumbnails.
+- **Pack Studio (74)**. [Check a saved draft](architecture/pack-studio.md),
+  compare files and reservations against a previous build, review private
+  ZIPs and publish a release. [Select the lobby pack](architecture/pack-hosting.md)
+  at startup to see recent client responses. Remote players need an explicit
+  pack host. Publication alone leaves the lobby unchanged.
 
 ## Landed on main on 20 December
 
@@ -55,8 +60,6 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 ## Work in progress
 
 - **54**. Match parties to teams and reserve an arena slot or dedicated game.
-- **74**. Compile and compare resource packs in Studio, publish a reviewed
-  release and see client outcomes. Connect pack offers to the bundled proxy.
 - **Arena follow-up**. Deliver a verified, generation-specific native map
   snapshot to a managed arena process.
 
@@ -67,7 +70,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 | Network manager | 54 matchmaking, 55 part B (proxy commands, invitations, following), 56 multi-proxy, 57 transfer and cookies, 59 multi-node scheduling, 60 rolling deploys |
 | Server distros | 26 build, 27 survival, 28 dev, 30 benchmarks |
 | Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 43 part B and 44 part B (rigs and animation in the engine), 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
-| CMS and Studio | 72 content editor UI, 73 model and mob editor, 74 pack UI |
+| CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
 | Moderation and support | 83 part B (proxy and server chat dispatch, signed chat, switching), 84 reports and cases, 85 appeals, 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
 | Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
@@ -76,8 +79,6 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Known issues and follow-ups
 
-- Studio: the content security policy blocks video playback; the Kraken pages still need a visual
-  review in a browser.
 - Moderation: staff-to-player hierarchy bindings are not modelled in the built-in roles yet.
 - Network: runtime-requested moves (NW-021) are shared by steps 51, 55 and 56 and not implemented yet.
 - Privacy: MD-051 and MD-052 are deferred; physical backup deletion belongs to step 97.

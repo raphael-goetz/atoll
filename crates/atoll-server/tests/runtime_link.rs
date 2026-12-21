@@ -417,6 +417,21 @@ async fn acceptance() -> Result<()> {
     ensure!(report.connection_limit == 8 && report.participant_limit == 4);
     ensure!(report.connections == Some(0) && report.participants == Some(0));
     ensure!(report.release == Some(pin.release) && report.capabilities.contains("saving"));
+    // Build the exact immutable release reported by the running server. No
+    // environment head or freshly generated identity may replace this pin.
+    let content = host.owner.clone().with_scope(Scope::Network(network));
+    let selection = json!({"release":report.release});
+    let staged = apply(&content, "pack.build", selection.clone()).await?;
+    ensure!(staged["release"] == json!(pin.release));
+    let published = apply(&content, "pack.publish", selection.clone()).await?;
+    ensure!(published == staged);
+    let delivery = content
+        .read::<Value>("pack.delivery", &selection)
+        .await?
+        .output;
+    ensure!(delivery["release"] == published["release"]);
+    ensure!(delivery["manifest"] == published["manifest"]);
+    ensure!(delivery["packs"][0]["digest"] == published["packs"][0]["pack"]["blake3"]);
 
     let mut resident = Bot::connect(address, BotOptions::named("Resident")).await?;
     let uuid = resident.uuid();

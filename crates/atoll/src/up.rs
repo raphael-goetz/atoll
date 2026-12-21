@@ -2,6 +2,7 @@
 //! Node and game lifetimes are independent of the public listener.
 
 mod agent;
+mod packs;
 mod seed;
 mod status;
 
@@ -43,6 +44,14 @@ pub(super) fn command() -> Command {
         .arg(
             arg!(--"listen-public" <ADDR> "Java listener (default loopback port 25565)")
                 .value_parser(socket),
+        )
+        .arg(
+            arg!(--"pack-base-url" <URL> "Public pack address (defaults to the local API for loopback Java)")
+                .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
+        )
+        .arg(
+            arg!(--"lobby-pack" <RELEASE> "Offer a published Java pack on the bundled lobby")
+                .value_parser(value_parser!(atoll_types::ReleaseId)),
         )
         .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
         .arg(
@@ -134,8 +143,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     if !cfg!(feature = "embed-studio") && dir.is_none() {
         dir = Some(Path::new("target/studio"));
     }
-    let router = studio::router(service.router(), origin.clone(), dir)?;
+    let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
+    let router = service.router().merge(studio);
     let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
     let (authority, token) = local_authority(store.clone(), seed.network_id, proxy_id);
     let router = router
@@ -175,6 +186,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     .await
     .map_err(proxy_error)?
     .with_authority(seats);
+    let proxy = match packs {
+        Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
+        None => proxy,
+    };
 
     #[cfg(unix)]
     let signal = {

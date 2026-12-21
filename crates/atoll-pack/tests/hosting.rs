@@ -142,3 +142,25 @@ fn public_addresses_are_absolute_and_do_not_embed_authority_or_query_data() {
         assert!(invalid.parse::<PublicBaseUrl>().is_err());
     }
 }
+
+#[test]
+fn failed_receipt_rolls_back_the_candidate_index_and_all_archive_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = PackHost::new(store.clone());
+    let release = ReleaseId::generate();
+    let pack = build(&store, CURRENT, true);
+    let proof = host.prepare_stage("local", release, &pack).unwrap();
+    let failed: atoll_store::Result<()> = store.write(|tx| {
+        assert!(proof.commit(tx)?.is_some());
+        Err(atoll_types::ApiError::new(atoll_types::ErrorCode::Unavailable, "Audit failed").into())
+    });
+    assert!(failed.is_err());
+    assert!(matches!(
+        host.publish("local", release, CURRENT),
+        Err(HostError::NotFound)
+    ));
+    assert!(store.read(retained_blobs).unwrap().is_empty());
+    assert!(store.write(|tx| proof.commit(tx)).unwrap().is_some());
+    assert!(host.open(pack.manifest.pack.blake3).unwrap().is_none());
+}
