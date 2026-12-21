@@ -6,12 +6,12 @@ use std::{
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
     Risk,
-    audit::{AuditMetadata, AuditRow, Outcome},
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
     encode, plans,
 };
 
@@ -165,6 +165,8 @@ pub struct AuditEvent<'a> {
     pub digest: &'a str,
     /// UTC time of the change.
     pub timestamp: Timestamp,
+    /// Redacted arguments, when an agent surface carried the request.
+    pub request: Option<AuditRequest>,
 }
 
 impl std::fmt::Debug for AuditEvent<'_> {
@@ -212,7 +214,9 @@ impl WriteServices {
         op: &Descriptor,
         target: Option<String>,
         reason: Option<ErrorCode>,
+        plan: Option<(PlanId, String)>,
     ) -> Result<(), ApiError> {
+        let (plan_id, digest) = plan.unzip();
         let mut row = AuditRow {
             actor: ctx.principal.id.clone(),
             kind: ctx.principal.kind(),
@@ -232,6 +236,9 @@ impl WriteServices {
             metadata: AuditMetadata {
                 risk: Some(op.risk),
                 reason,
+                plan_id,
+                digest,
+                request: ctx.audit_request.clone(),
                 ..Default::default()
             },
         };
@@ -268,6 +275,9 @@ struct Pending {
     request: String,
     digest: String,
     expires_at: Timestamp,
+    // Keyed verifier of the approval token issued to an agent surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,6 +287,61 @@ struct Receipt {
     output: Value,
     #[serde(default)]
     related_grants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval: Option<String>,
+}
+
+const APPROVAL_PREFIX: &str = "atl_approval_";
+
+// A fresh bearer for one plan. Only the planner sees it. The store keeps a
+// verifier keyed by the token over the plan and the caller-bound request.
+fn approval_token() -> Result<String, ApiError> {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key)
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Approval tokens unavailable"))?;
+    Ok(format!(
+        "{APPROVAL_PREFIX}{}",
+        blake3::Hash::from_bytes(key).to_hex()
+    ))
+}
+
+fn approval_verifier(token: &str, plan_id: PlanId, request: &str) -> Option<blake3::Hash> {
+    let key = blake3::Hash::from_hex(token.strip_prefix(APPROVAL_PREFIX)?).ok()?;
+    let mut hasher = blake3::Hasher::new_keyed(key.as_bytes());
+    hasher.update(b"atoll plan approval v1\0");
+    hasher.update(plan_id.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(request.as_bytes());
+    Some(hasher.finalize())
+}
+
+fn token_denied() -> ApiError {
+    ApiError::new(
+        ErrorCode::Forbidden,
+        "Apply requires the approval token issued with this plan to this caller",
+    )
+}
+
+// A plan issued with a token can only be applied with it, through any
+// surface. Agent surfaces never apply a plan issued without one.
+fn check_token(
+    ctx: &Context,
+    expected: Option<&str>,
+    plan_id: PlanId,
+    request: &str,
+) -> Result<(), ApiError> {
+    match (expected, &ctx.approval_token) {
+        (None, None) if ctx.agent_surface().is_none() => Ok(()),
+        (Some(expected), Some(token)) => {
+            let expected = blake3::Hash::from_hex(expected).map_err(|_| token_denied())?;
+            // blake3::Hash equality runs in constant time.
+            match approval_verifier(&token.0, plan_id, request) {
+                Some(actual) if actual == expected => Ok(()),
+                _ => Err(token_denied()),
+            }
+        }
+        _ => Err(token_denied()),
+    }
 }
 
 const PLANS: Table<PlanId, Pending> = Table::new("ops.plans", 1);
@@ -435,10 +500,20 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         expires_at,
         impact: preview.impact,
     };
+    let token = ctx.agent_surface().map(|_| approval_token()).transpose()?;
+    let approval = token
+        .as_deref()
+        .map(|token| {
+            approval_verifier(token, plan.plan_id, &request)
+                .map(|hash| hash.to_hex().to_string())
+                .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Invalid approval token"))
+        })
+        .transpose()?;
     let pending = Pending {
         request,
         digest: plan.digest.clone(),
         expires_at,
+        approval,
     };
     services.store.write(|tx| {
         ctx.check_deadline()?;
@@ -452,7 +527,11 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         }
         Ok(())
     })?;
-    encode(plan)
+    let mut output = encode(plan)?;
+    if let Some(token) = token {
+        output["approval_token"] = json!(token);
+    }
+    Ok(output)
 }
 
 impl WriteServices {
@@ -475,6 +554,7 @@ impl WriteServices {
                 ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
                 if let Some(receipt) = tx.get(RECEIPTS, &key)? {
                     if receipt.value.request == request && receipt.value.plan_id == plan_id {
+                        check_token(ctx, receipt.value.approval.as_deref(), plan_id, &request)?;
                         for grant in &receipt.value.related_grants {
                             ctx.principal.authorize(grant, Some(tx))?;
                         }
@@ -498,6 +578,7 @@ impl WriteServices {
                 if pending.request != request || pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
+                check_token(ctx, pending.approval.as_deref(), plan_id, &request)?;
                 let preview = inspect(op, ctx, &input, tx)?;
                 if pending.digest != plan_digest(&request, &preview, pending.expires_at)?
                     || pending.expires_at <= Timestamp::now()
@@ -566,6 +647,7 @@ impl WriteServices {
                     plan_id,
                     digest: &pending.digest,
                     timestamp: Timestamp::now(),
+                    request: ctx.audit_request.clone(),
                 };
                 let output = encode(output)?;
                 self.audit.record(tx, &event)?;
@@ -591,6 +673,7 @@ impl WriteServices {
                 let receipt = Receipt {
                     request,
                     plan_id,
+                    approval: pending.approval.clone(),
                     related_grants,
                     output: if O::ONE_TIME_OUTPUT {
                         Value::Null
