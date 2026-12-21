@@ -118,8 +118,8 @@ pub fn decode_section_update(payload: &[u8]) -> Result<Vec<(BlockPosition, u16)>
     for _ in 0..count {
         let entry = read_varlong(&mut input)?;
         let local = entry & 0xfff;
-        let value =
-            u16::try_from(entry >> 12).map_err(|_| WireError::Invalid("block state out of range"))?;
+        let value = u16::try_from(entry >> 12)
+            .map_err(|_| WireError::Invalid("block state out of range"))?;
         updates.push((
             [
                 section[0] * 16 + ((local >> 8) & 15) as i32,
@@ -247,8 +247,8 @@ fn unpack(
 ) -> Result<(), WireError> {
     let per_long = 64 / usize::from(bits);
     let mask = (1u64 << bits) - 1;
-    for (word, chunk) in data.chunks_exact(8).zip(out.chunks_mut(per_long)) {
-        let mut word = u64::from_be_bytes(array(&mut &word[..])?);
+    for (word, chunk) in data.as_chunks::<8>().0.iter().zip(out.chunks_mut(per_long)) {
+        let mut word = u64::from_be_bytes(*word);
         for cell in chunk {
             let index = (word & mask) as usize;
             word >>= bits;
@@ -259,7 +259,8 @@ fn unpack(
                     .get(index)
                     .ok_or(WireError::Invalid("palette index out of range"))?
             };
-            *cell = u16::try_from(value).map_err(|_| WireError::Invalid("block state out of range"))?;
+            *cell =
+                u16::try_from(value).map_err(|_| WireError::Invalid("block state out of range"))?;
         }
     }
     Ok(())
@@ -276,7 +277,12 @@ impl ChunkColumn {
         for _ in 0..maps {
             read_varint(&mut input)?;
             let longs = length(&mut input)?;
-            take(&mut input, longs.checked_mul(8).ok_or(WireError::Invalid("heightmap"))?)?;
+            take(
+                &mut input,
+                longs
+                    .checked_mul(8)
+                    .ok_or(WireError::Invalid("heightmap"))?,
+            )?;
         }
         let heightmaps = start[..start.len() - input.len()].to_vec();
         let size = length(&mut input)?;

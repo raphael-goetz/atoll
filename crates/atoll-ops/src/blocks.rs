@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use atoll_content::{
-    BlockPreview, BlockRegistry, CarrierFamily, CollisionClass, Key, PoolStatus, RegisteredBlock,
+    BlockPreview, BlockRegistry, CarrierFamily, CarrierState, CollisionClass, Key, PoolStatus,
+    RegisteredBlock,
 };
-use atoll_pack::host::PackHost;
+use atoll_pack::{compiler::carrier_state, host::PackHost};
 use atoll_types::{ApiError, ContentId, ErrorCode, ReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(List)?;
     registry.register_read(Get)?;
     registry.register_read(Preview)?;
+    registry.register_read(Allocations)?;
     registry.register_read(PoolStatusQuery)
 }
 
@@ -186,5 +188,104 @@ impl ReadOperation for PoolStatusQuery {
             })
         })
         .await
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AllocationsInput {
+    release: ReleaseId,
+}
+
+/// The Java block state a carrier slot stands for. Display carriers have none.
+#[derive(Serialize, JsonSchema)]
+struct JavaState {
+    /// Vanilla block resource location, such as `minecraft:note_block`.
+    block: String,
+    /// Complete property selector of the state, in the order clients use.
+    properties: String,
+}
+
+impl JavaState {
+    fn of(state: CarrierState) -> Option<Self> {
+        carrier_state(state.family, state.slot).map(|(block, properties)| Self {
+            block: block.to_owned(),
+            properties,
+        })
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Allocation {
+    /// Permanent block ID.
+    id: ContentId,
+    key: Key,
+    /// Empty for the default appearance, otherwise the override's selector.
+    when: BTreeMap<String, String>,
+    carrier: CarrierState,
+    /// State that clients with the release's pack render as the custom model.
+    state: Option<JavaState>,
+    /// Reserved state that genuine vanilla blocks in `state` are sent as to
+    /// clients with the pack, so they keep their look. Absent when the slot
+    /// displaces no vanilla visual.
+    vanilla_shown_as: Option<JavaState>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct BlockAllocations {
+    world: Key,
+    /// Active appearances in permanent ID order, default first.
+    allocations: Vec<Allocation>,
+    /// Capacity, including slots retained for retired blocks.
+    pools: Vec<PoolStatus>,
+}
+
+struct Allocations;
+
+impl Operation for Allocations {
+    type Input = AllocationsInput;
+    type Output = BlockAllocations;
+    const NAME: &'static str = "block.allocations";
+    const SUMMARY: &'static str = "Inspect block allocations of a published release";
+    const DESCRIPTION: &'static str = "Return every active custom block appearance with its \
+        carrier slot, the Java block state servers substitute and pool capacity.";
+    const CAPABILITY: &'static str = "content.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Allocations {
+    async fn execute(
+        &self,
+        ctx: &Context,
+        input: AllocationsInput,
+    ) -> Result<Self::Output, ApiError> {
+        query(ctx, input.release, |blocks| Ok(allocations(blocks))).await
+    }
+}
+
+fn allocations(blocks: &BlockRegistry) -> BlockAllocations {
+    let allocations = blocks
+        .iter()
+        .flat_map(|entry| {
+            entry.assignments.iter().map(|assignment| {
+                let carrier = assignment.state();
+                Allocation {
+                    id: entry.id,
+                    key: entry.key.clone(),
+                    when: assignment.when.clone(),
+                    carrier,
+                    state: JavaState::of(carrier),
+                    vanilla_shown_as: Some(blocks.vanilla(carrier))
+                        .filter(|shown| *shown != carrier)
+                        .and_then(JavaState::of),
+                }
+            })
+        })
+        .collect();
+    BlockAllocations {
+        world: blocks.world().clone(),
+        allocations,
+        pools: blocks.pool_status(),
     }
 }

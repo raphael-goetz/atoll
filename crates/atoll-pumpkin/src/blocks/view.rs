@@ -19,11 +19,13 @@ use pumpkin_data::{Block, BlockStateId};
 use super::BlockRuntime;
 
 pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
-    server.plugin_manager.register_blocking::<PacketSentEvent, _>(
-        Arc::new(Viewer(Arc::clone(runtime))),
-        EventPriority::Lowest,
-        None,
-    );
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(
+            Arc::new(Viewer(Arc::clone(runtime))),
+            EventPriority::Lowest,
+            None,
+        );
 }
 
 struct Viewer(Arc<BlockRuntime>);
@@ -70,11 +72,7 @@ impl BlockRuntime {
         }
     }
 
-    fn rewrite_updates(
-        &self,
-        updates: &mut [([i32; 3], u16)],
-        pack: bool,
-    ) -> bool {
+    fn rewrite_updates(&self, updates: &mut [([i32; 3], u16)], pack: bool) -> bool {
         let chunks = self.chunks();
         let mut changed = false;
         for (position, state) in updates.iter_mut() {
@@ -133,7 +131,10 @@ impl BlockRuntime {
 
     /// Replacement payload for one outgoing packet, or `None` to keep it.
     fn view(&self, server: &Server, player: &Player, id: i32, payload: &[u8]) -> Option<Vec<u8>> {
-        if !matches!(id, BLOCK_UPDATE | SECTION_BLOCKS_UPDATE | LEVEL_CHUNK_WITH_LIGHT) {
+        if !matches!(
+            id,
+            BLOCK_UPDATE | SECTION_BLOCKS_UPDATE | LEVEL_CHUNK_WITH_LIGHT
+        ) {
             return None;
         }
         if !self.is_world(&player.world()) {
@@ -168,7 +169,10 @@ impl EventRwHandler<PacketSentEvent> for Viewer {
         event: &'a mut PacketSentEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(payload) = self.0.view(server, &event.player, event.packet_id, &event.payload) {
+            if let Some(payload) =
+                self.0
+                    .view(server, &event.player, event.packet_id, &event.payload)
+            {
                 event.payload = payload.into();
             }
         })

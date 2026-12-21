@@ -79,11 +79,7 @@ pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
         EventPriority::Highest,
         None,
     );
-    manager.register_blocking::<BlockPistonRetractEvent, _>(
-        handler,
-        EventPriority::Highest,
-        None,
-    );
+    manager.register_blocking::<BlockPistonRetractEvent, _>(handler, EventPriority::Highest, None);
 }
 
 struct Hooks(Arc<BlockRuntime>);
@@ -161,7 +157,12 @@ impl Hooks {
                 .block
                 .placement_properties(outward(player), axis(face)),
         };
-        if blocked || self.0.write(world, target, Some(logical), expected).is_err() {
+        if blocked
+            || self
+                .0
+                .write(world, target, Some(logical), expected)
+                .is_err()
+        {
             Self::resync(world, &[clicked, target]);
             return;
         }
@@ -172,7 +173,13 @@ impl Hooks {
         self.play(world, &target, block.block.sounds.place);
     }
 
-    fn drops(&self, world: &Arc<World>, position: &BlockPos, block: &RegisteredBlock, tool: &ItemStack) {
+    fn drops(
+        &self,
+        world: &Arc<World>,
+        position: &BlockPos,
+        block: &RegisteredBlock,
+        tool: &ItemStack,
+    ) {
         if let Some(requirement) = &block.block.tool
             && requirement.required_for_drops
             && !has_tag(tool, requirement.tag.as_str())

@@ -7437,22 +7437,16 @@ impl World {
             return Block::AIR.default_state.id;
         }
         let refused = std::cell::Cell::new(false);
-        let replaced_block_state_id = self.write_block_state_checked(
-            position,
-            block_state_id,
-            |_| true,
-            |_| true,
-            &refused,
-        );
+        let replaced_block_state_id =
+            self.write_block_state_checked(position, block_state_id, |_| true, |_| true, &refused);
         if refused.get() {
             // Like a static world: a vetoed write has no callbacks or drops.
             return self.get_block_state_id(position);
         }
-        let replaced_block_state_id = replaced_block_state_id
-            .unwrap_or(BlockChange {
-                previous: Block::AIR.default_state.id,
-                outgoing_entity: None,
-            });
+        let replaced_block_state_id = replaced_block_state_id.unwrap_or(BlockChange {
+            previous: Block::AIR.default_state.id,
+            outgoing_entity: None,
+        });
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
     }
 

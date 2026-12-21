@@ -56,6 +56,17 @@ pub struct BlockContent {
     pub locale: String,
 }
 
+/// A host edit of one custom cell failed.
+#[derive(Debug, thiserror::Error)]
+pub enum BlockEditError {
+    /// Blocks are not installed or the engine stopped.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    /// The edit was invalid, stale, out of the world or in an unloaded chunk.
+    #[error(transparent)]
+    Rejected(#[from] BlockMutationError),
+}
+
 /// One placed custom block, for inspection tools.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlacedBlock {
@@ -118,8 +129,9 @@ impl BlockRuntime {
         let mut to_engine = BTreeMap::new();
         let mut from_engine = HashMap::new();
         let mut map = |state: CarrierState| -> Result<BlockStateId, EngineError> {
-            let (name, selector) = (content.states)(state.family, state.slot)
-                .ok_or(EngineError::InvalidConfig("carrier outside the Java catalog"))?;
+            let (name, selector) = (content.states)(state.family, state.slot).ok_or(
+                EngineError::InvalidConfig("carrier outside the Java catalog"),
+            )?;
             let id = resolve_state(name, &selector)
                 .ok_or(EngineError::InvalidConfig("carrier unknown to the engine"))?;
             to_engine.insert(state, id);
@@ -185,10 +197,7 @@ impl BlockRuntime {
     fn active(&self, position: &BlockPos) -> Option<RegisteredBlock> {
         let (chunk, local) = split(position)?;
         let chunks = self.chunks();
-        chunks
-            .get(&chunk)?
-            .active(local, self.registry())
-            .cloned()
+        chunks.get(&chunk)?.active(local, self.registry()).cloned()
     }
 
     /// Validate an edit against the current revision, then perform the
@@ -326,7 +335,9 @@ impl RunningEngine {
             .clone();
         let runtime = Arc::new(BlockRuntime::new(content, world, root.join(SIDECAR))?);
         if self.blocks.0.set(Arc::clone(&runtime)).is_err() {
-            return Err(EngineError::InvalidConfig("custom blocks already installed"));
+            return Err(EngineError::InvalidConfig(
+                "custom blocks already installed",
+            ));
         }
         world
             .block_guard
@@ -340,6 +351,43 @@ impl RunningEngine {
     /// Committed custom cells in height, Z, X order, including inert ones.
     pub fn placed_blocks(&self) -> Vec<PlacedBlock> {
         self.blocks.0.get().map(|r| r.placed()).unwrap_or_default()
+    }
+
+    /// Place, replace or remove custom blocks as the host, in one batch
+    /// before the next tick. Use this for tools and bulk edits. Each edit
+    /// commits its sidecar cell and physical carrier together like a player
+    /// edit and reaches viewers in the same tick. Edits play no sounds and
+    /// drop nothing. A placement overwrites the vanilla block in the cell.
+    /// Edits apply in order and stop at the first rejected one, which is
+    /// returned with its index. Chunks must be loaded.
+    pub async fn set_custom_blocks(
+        &self,
+        edits: Vec<([i32; 3], Option<LogicalBlockState>)>,
+    ) -> Result<(), BlockEditError> {
+        let runtime = self
+            .blocks
+            .0
+            .get()
+            .cloned()
+            .ok_or(EngineError::InvalidConfig("custom blocks not installed"))?;
+        let receipt = self
+            .commands()
+            .try_enqueue(move |_| {
+                let world = runtime
+                    .world
+                    .upgrade()
+                    .ok_or(BlockMutationError::NoChange)?;
+                for ([x, y, z], block) in edits {
+                    let position = BlockPos::new(x, y, z);
+                    let expected = world
+                        .get_block_state_id_if_loaded(&position)
+                        .ok_or(BlockMutationError::NoChange)?;
+                    runtime.write(&world, position, block, expected)?;
+                }
+                Ok::<_, BlockMutationError>(())
+            })
+            .map_err(EngineError::from)?;
+        Ok(receipt.wait().await.map_err(EngineError::from)?.1?)
     }
 
     /// Give a player the custom item that places `block`, in the selected slot.

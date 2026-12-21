@@ -29,13 +29,10 @@ atoll-wire.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 pumpkin-config.workspace = true
-pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "data_component", "dimension", "entity_type", "item", "sound", "tag"] }
+pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "data_component", "dimension", "entity", "entity_type", "item", "meta_data_type", "packet", "sound", "tag", "tracked_data"] }
 # The workspace paths enable upstream defaults, including native plugins.
 pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
 pumpkin-nbt.workspace = true
-pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "data_component", "dimension", "entity", "entity_type", "item", "meta_data_type", "packet", "tracked_data"] }
-# The workspace paths enable upstream defaults, including native plugins.
-pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world = { path = "../../vendor/pumpkin/crates/pumpkin-world", default-features = false }
@@ -50,7 +47,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

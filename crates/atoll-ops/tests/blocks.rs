@@ -168,6 +168,7 @@ async fn block_reads_require_scope_publication_and_unprojected_content_access() 
             json!({"id":f.id,"properties":{"lit":"on"}}),
         ),
         ("block.pool_status", json!({"world":WORLD})),
+        ("block.allocations", json!({})),
     ] {
         let descriptor = f.ops.descriptor(name).unwrap();
         assert_eq!(descriptor.capability, "content.read");
@@ -221,6 +222,41 @@ async fn preview_and_pool_status_match_the_frozen_world_and_definition() {
     assert!(status["pools"].as_array().unwrap().contains(&json!({
         "family":"note_block","capacity":3,"active":2,"retired":0,"free":1
     })));
+    // Both appearances map onto reserved note block states of the pools.
+    let table = f
+        .call(&f.ctx, "block.allocations", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(table["world"], WORLD);
+    assert_eq!(table["pools"], status["pools"]);
+    let rows = table["allocations"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, assignment) in rows.iter().zip(block["assignments"].as_array().unwrap()) {
+        assert_eq!(row["id"], json!(f.id));
+        assert_eq!(row["key"], "demo:lamp");
+        assert_eq!(row["carrier"]["slot"], assignment["slot"]);
+        assert!([5, 6, 8].contains(&row["carrier"]["slot"].as_u64().unwrap()));
+        assert_eq!(row["state"]["block"], "minecraft:note_block");
+        assert!(
+            row["state"]["properties"]
+                .as_str()
+                .unwrap()
+                .starts_with("instrument=")
+        );
+        // A custom note slot shows genuine note blocks as the first reserved state.
+        assert_eq!(
+            row["vanilla_shown_as"]["properties"],
+            "instrument=harp,note=0,powered=false"
+        );
+    }
+    assert_eq!(rows[0]["when"], json!({}));
+    assert_eq!(
+        f.call(&f.ctx, "block.allocations", json!({"world":WORLD}))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
     let unknown = ContentId::generate();
     for (name, input, reason) in [
         ("block.get", json!({"id":unknown}), ErrorCode::NotFound),

@@ -90,7 +90,7 @@ impl Bot {
         let finish = sequence
             .checked_add(1)
             .ok_or(WireError::Invalid("sequence overflow"))?;
-        for (status, id) in [(0, sequence), (3, finish)] {
+        for (status, id) in [(0, sequence), (2, finish)] {
             let mut packet = vec![PLAYER_ACTION, status];
             packet.extend(target(position)?);
             packet.push(1);

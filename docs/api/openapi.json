@@ -3845,6 +3845,226 @@
         "title": "Batch",
         "type": "object"
       },
+      "block.allocations.Input": {
+        "$defs": {
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/block.allocations.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "AllocationsInput",
+        "type": "object"
+      },
+      "block.allocations.Output": {
+        "$defs": {
+          "Allocation": {
+            "properties": {
+              "carrier": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/CarrierState"
+              },
+              "id": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/ContentId",
+                "description": "Permanent block ID."
+              },
+              "key": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/Key"
+              },
+              "state": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.allocations.Output/$defs/JavaState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "State that clients with the release's pack render as the custom model."
+              },
+              "vanilla_shown_as": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.allocations.Output/$defs/JavaState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Reserved state that genuine vanilla blocks in `state` are sent as to\nclients with the pack, so they keep their look. Absent when the slot\ndisplaces no vanilla visual."
+              },
+              "when": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Empty for the default appearance, otherwise the override's selector.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "when",
+              "carrier",
+              "state",
+              "vanilla_shown_as"
+            ],
+            "type": "object"
+          },
+          "CarrierFamily": {
+            "description": "Visual representation requested by a custom block.",
+            "oneOf": [
+              {
+                "const": "note_block",
+                "description": "Instrument, note and power combinations.",
+                "type": "string"
+              },
+              {
+                "const": "mushroom",
+                "description": "Mushroom cap or stem face combinations.",
+                "type": "string"
+              },
+              {
+                "const": "tripwire",
+                "description": "Thin, non-solid decorations.",
+                "type": "string"
+              },
+              {
+                "const": "slab",
+                "description": "Dry bottom slabs with a visually identical vanilla counterpart.",
+                "type": "string"
+              },
+              {
+                "const": "display_entity",
+                "description": "A separately rendered display with a profile-defined backing.",
+                "type": "string"
+              }
+            ]
+          },
+          "CarrierState": {
+            "additionalProperties": false,
+            "description": "Family-local state in the Java carrier catalog. Never a protocol state ID.",
+            "properties": {
+              "family": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/CarrierFamily",
+                "description": "Determines collision and how to interpret the slot."
+              },
+              "slot": {
+                "description": "Stable index, including genuine vanilla states outside the custom pool.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "family",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "JavaState": {
+            "description": "The Java block state a carrier slot stands for. Display carriers have none.",
+            "properties": {
+              "block": {
+                "description": "Vanilla block resource location, such as `minecraft:note_block`.",
+                "type": "string"
+              },
+              "properties": {
+                "description": "Complete property selector of the state, in the order clients use.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "block",
+              "properties"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "PoolStatus": {
+            "description": "Usage of one configured family, excluding vanilla-only slots.",
+            "properties": {
+              "active": {
+                "description": "Slots occupied by active appearances.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "capacity": {
+                "description": "Configured number of eligible slots.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "family": {
+                "$ref": "#/components/schemas/block.allocations.Output/$defs/CarrierFamily",
+                "description": "Family in the world's selected profile."
+              },
+              "free": {
+                "description": "Slots available for new appearances.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "retired": {
+                "description": "Inactive reservations retained for rollback or restoration.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "family",
+              "capacity",
+              "active",
+              "retired",
+              "free"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "allocations": {
+            "description": "Active appearances in permanent ID order, default first.",
+            "items": {
+              "$ref": "#/components/schemas/block.allocations.Output/$defs/Allocation"
+            },
+            "type": "array"
+          },
+          "pools": {
+            "description": "Capacity, including slots retained for retired blocks.",
+            "items": {
+              "$ref": "#/components/schemas/block.allocations.Output/$defs/PoolStatus"
+            },
+            "type": "array"
+          },
+          "world": {
+            "$ref": "#/components/schemas/block.allocations.Output/$defs/Key"
+          }
+        },
+        "required": [
+          "world",
+          "allocations",
+          "pools"
+        ],
+        "title": "BlockAllocations",
+        "type": "object"
+      },
       "block.get.Input": {
         "$defs": {
           "ContentId": {
@@ -3935,6 +4155,17 @@
                 "minimum": 0,
                 "type": "number"
               },
+              "item": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/block.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom item that places this block. An item places at most one block."
+              },
               "light": {
                 "default": 0,
                 "description": "Emitted light level.",
@@ -4021,6 +4252,7 @@
               "tool",
               "fallback",
               "hardness",
+              "item",
               "drops",
               "sounds",
               "light",
@@ -63388,6 +63620,92 @@
         ],
         "summary": "Inspect batch receipts and recovery instructions",
         "x-capability": "plans.batch",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/block.allocations": {
+      "post": {
+        "description": "Return every active custom block appearance with its carrier slot, the Java block state servers substitute and pool capacity.",
+        "operationId": "block.allocations",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/block.allocations.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/block.allocations.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect block allocations of a published release",
+        "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

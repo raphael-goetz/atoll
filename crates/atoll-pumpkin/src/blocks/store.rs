@@ -43,13 +43,18 @@ pub(super) fn load(path: &Path) -> Result<HashMap<(i32, i32), BlockChunk>, Engin
     let mut chunks = HashMap::new();
     for row in sidecar.chunks {
         if chunks.insert((row.x, row.z), row.blocks).is_some() {
-            return Err(EngineError::InvalidConfig("duplicate chunk in block sidecar"));
+            return Err(EngineError::InvalidConfig(
+                "duplicate chunk in block sidecar",
+            ));
         }
     }
     Ok(chunks)
 }
 
-pub(super) fn save(path: &Path, chunks: &HashMap<(i32, i32), BlockChunk>) -> Result<(), EngineError> {
+pub(super) fn save(
+    path: &Path,
+    chunks: &HashMap<(i32, i32), BlockChunk>,
+) -> Result<(), EngineError> {
     let mut rows: Vec<_> = chunks
         .iter()
         .filter(|(_, chunk)| chunk.iter().next().is_some())

@@ -47,7 +47,7 @@ pub use arena::{
     ArenaConfig, ArenaError, MAX_MATCHES, MatchId, MatchInfo, MatchSlots, MatchState, MatchTemplate,
 };
 pub use arrival::{ArrivalError, Redemption, ReservedSeat};
-pub use blocks::{BlockContent, CarrierStates, PlacedBlock};
+pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
 pub use checkpoint::SaveOutcome;

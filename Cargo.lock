@@ -792,6 +792,7 @@ dependencies = [
 name = "atoll-pumpkin"
 version = "0.0.0"
 dependencies = [
+ "atoll-content",
  "atoll-model",
  "atoll-observe",
  "atoll-types",
@@ -801,9 +802,11 @@ dependencies = [
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
+ "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-util",
  "pumpkin-world",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sysinfo",
