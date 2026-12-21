@@ -1,5 +1,6 @@
 //! Independently hosted Pumpkin instances with tick-boundary commands and telemetry.
 
+pub mod actors;
 mod arena;
 mod arrival;
 mod build;

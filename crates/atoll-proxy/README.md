@@ -539,6 +539,22 @@ at most three eligible lobbies in routing policy order, skipping failed generati
 Each preparation gets at most three seconds or one quarter of the login
 deadline, whichever is shorter.
 
+## Drain switching
+
+During a [rolling deployment](../../docs/architecture/rollouts.md), keep
+the old generation in the directory with `draining = true`. Publish healthy
+destinations in the same group first. On each refresh the proxy requests
+up to 32 moves for confirmed lobby sessions or waiting game sessions.
+Players with a match placement and games already in progress stay put.
+Standalone replicas need a shared `routing_group` for these moves.
+
+Each request is tied to its source claim. It passes through normal routing,
+sanction checks, reservation and backend configuration on the existing
+client connection. A busy session or unavailable destination can retry on
+the next refresh. Watch `reservation.inspect` and the old runtime's
+connection count before removing the process. The rollout controller waits
+for both to clear before starting a normal surge drain.
+
 ## Built-in limbo
 
 An empty backend list is valid. [Limbo](src/waiting.rs) shares one vanilla

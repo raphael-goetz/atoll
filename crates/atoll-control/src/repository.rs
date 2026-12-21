@@ -118,14 +118,19 @@ pub struct Prepared<T> {
 }
 
 impl<T: Clone> Prepared<T> {
-    /// Stage only the exact effects rechecked by the registry on this writer.
-    pub fn commit(&self, tx: &mut WriteTx) -> Result<T, ApiError> {
-        let s = &self.snapshot;
-        if s.blocked {
+    pub(crate) fn changes_desired_state(&self) -> Result<bool, ApiError> {
+        if self.snapshot.blocked {
             return Err(conflict(
                 "Placement blocked. Review budget and node availability",
             ));
         }
+        Ok(self.snapshot.dirty)
+    }
+
+    /// Stage only the exact effects rechecked by the registry on this writer.
+    pub fn commit(&self, tx: &mut WriteTx) -> Result<T, ApiError> {
+        let s = &self.snapshot;
+        self.changes_desired_state()?;
         let network = &s.desired.network;
         if s.dirty || !s.pending.is_empty() || self.sample.is_some() || self.routing.is_some() {
             crate::admission::invalidate(tx, network.id)?;

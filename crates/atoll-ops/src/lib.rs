@@ -5,6 +5,7 @@
 //!
 #![doc = include_str!("../../../docs/architecture/operations.md")]
 
+pub mod actors;
 pub mod audit;
 pub mod auth;
 mod blocks;

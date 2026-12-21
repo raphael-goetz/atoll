@@ -496,9 +496,22 @@ impl Play {
                 self.track(entity_id, |_| position);
             }
             PlayPacket::EntitiesRemoved(ids) => {
-                for id in ids {
-                    self.players.remove(&id);
+                for id in &ids {
+                    self.players.remove(id);
                 }
+                self.emit(BotEvent::EntitiesRemoved(ids));
+            }
+            PlayPacket::DisplaySpawned {
+                entity_id,
+                uuid,
+                position,
+            } => self.emit(BotEvent::DisplaySpawned {
+                entity_id,
+                uuid,
+                position,
+            }),
+            PlayPacket::DisplayData { entity_id, data } => {
+                self.emit(BotEvent::DisplayData { entity_id, data });
             }
             PlayPacket::Login { .. } | PlayPacket::StartConfiguration => {
                 return Err(WireError::Invalid("unexpected play transition").into());

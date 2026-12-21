@@ -146,8 +146,14 @@ pub fn reconcile(
     group_id: GroupId,
     now: Timestamp,
 ) -> Result<Reconciliation, ApiError> {
-    if desired.group(group_id)?.canary.is_some() {
-        return Err(conflict("Scaling paused during a lobby canary"));
+    let group = desired.group(group_id)?;
+    if group.canary.is_some()
+        || group
+            .rollout
+            .as_ref()
+            .is_some_and(crate::Rollout::pauses_scaling)
+    {
+        return Err(conflict("Scaling paused during a deployment"));
     }
     simulate(desired, observed, group_id, now, None, None, |_| Ok(None))
 }

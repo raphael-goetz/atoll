@@ -22,14 +22,17 @@ fluids = ["pumpkin-core/fluids"]
 
 [dependencies]
 atoll-chat.workspace = true
+atoll-model.workspace = true
 atoll-observe.workspace = true
 atoll-types.workspace = true
 atoll-wire.workspace = true
 blake3.workspace = true
+bytes.workspace = true
 pumpkin-config.workspace = true
-pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "dimension", "entity_type"] }
+pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "data_component", "dimension", "entity", "entity_type", "item", "meta_data_type", "packet", "tracked_data"] }
 # The workspace paths enable upstream defaults, including native plugins.
 pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
+pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world = { path = "../../vendor/pumpkin/crates/pumpkin-world", default-features = false }
 serde.workspace = true
