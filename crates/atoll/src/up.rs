@@ -314,6 +314,23 @@ fn lobby_ready(group: GroupId, backend: &Backend) -> bool {
         && !backend.failed
 }
 
+fn failed_lobby(list: &[Instance]) -> Option<&Instance> {
+    // Reconciliation can reuse a different slot (e.g. a later canary exit).
+    // An older failed assignment must not abort that replacement's startup.
+    let serving = list
+        .iter()
+        .filter(|i| !i.canary && i.assignment.intent == Intent::Run);
+    if serving
+        .clone()
+        .any(|i| !matches!(i.phase, Phase::Failed | Phase::Stopped))
+    {
+        return None;
+    }
+    serving
+        .filter(|i| i.phase == Phase::Failed)
+        .max_by_key(|i| i.transitions.last().map(|t| t.at))
+}
+
 async fn publication(registry: &Registry, seed: &Seed) -> Result<RoutingPublication, ApiError> {
     seed::read(
         registry,
@@ -413,10 +430,7 @@ async fn supervise(
                 if startup.elapsed() > Duration::from_secs(90) {
                     return Err(unavailable("Lobby exit confirmation timed out"));
                 }
-            } else if let Some(failed) = list
-                .iter()
-                .find(|i| i.phase == Phase::Failed && i.assignment.intent == Intent::Run)
-            {
+            } else if let Some(failed) = failed_lobby(&list) {
                 // A new invocation retries an earlier failure once, after
                 // enrollment. In this run only a lost monitor can trigger a
                 // fresh attempt after the agent exhausts its retry budget.
@@ -520,6 +534,53 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_slot_does_not_abort_a_replacement_starting_in_another_slot() {
+        let group = GroupId::generate();
+        let host = atoll_types::NodeId::generate();
+        let template = atoll_types::TemplateId::generate();
+        let lobby = |phase, generation, port| Instance {
+            assignment: Assignment {
+                id: InstanceId::generate(),
+                group_id: group,
+                node_id: host,
+                generation,
+                restarts: 0,
+                port,
+                intent: Intent::Run,
+                template_id: template,
+                revision: 1,
+            },
+            group_kind: Some(atoll_control::GroupKind::Lobby),
+            canary: false,
+            spectator_limit: None,
+            phase,
+            live_at: None,
+            runtime: None,
+            runtime_at: None,
+            transitions: vec![],
+        };
+        let mut list = [
+            lobby(Phase::Failed, 1, 25566),
+            lobby(Phase::Assigned, 2, 25567),
+        ];
+        assert!(failed_lobby(&list).is_none());
+        list.swap(0, 1);
+        list[0].phase = Phase::Starting;
+        assert!(failed_lobby(&list).is_none());
+        let now = Timestamp::now();
+        assert!(!lobby_ready(group, &backend(&list[0], now, now)));
+
+        // A trial alone cannot replace or mask a failed serving lobby.
+        list[0].canary = true;
+        list[0].phase = Phase::Ready;
+        assert_eq!(
+            failed_lobby(&list).map(|i| i.assignment.id),
+            Some(list[1].assignment.id)
+        );
+        assert!(!lobby_ready(group, &backend(&list[0], now, now)));
+    }
 
     #[test]
     fn isolated_or_draining_lobby_cannot_announce_startup() {
