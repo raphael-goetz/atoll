@@ -1,10 +1,155 @@
 //! Public wire types for permission-checked inspection and export of audit history.
 
-use atoll_types::{Cursor, ErrorCode, OperationId, Timestamp};
+use atoll_types::{Cursor, ErrorCode, Mode, OperationId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::{PlanId, PrincipalKind, Risk};
+
+/// Placeholder for an argument value withheld from the audit trail.
+pub const REDACTED: &str = "[redacted]";
+const MAX_ITEMS: usize = 8;
+const MAX_DEPTH: usize = 8;
+const MAX_BYTES: usize = 2048;
+// Prefixes of typed identifiers that refer to a player or a player session.
+const PERSONAL_IDS: [&str; 3] = ["pref_", "epoch_", "link_"];
+
+/// Redacted shape of the arguments of one call, recorded by agent surfaces.
+/// Published field names, numbers, booleans, closed-vocabulary strings and
+/// opaque Atoll references remain. Free text, credentials, player references
+/// and keys of free-form maps are replaced before the record is staged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuditRequest {
+    /// Trusted management surface that carried the call, such as `mcp`.
+    pub surface: String,
+    /// Generated tool name used by the caller.
+    pub tool: String,
+    /// Requested execution phase.
+    pub mode: Mode,
+    /// Redacted operation arguments. Never contains plan approval tokens.
+    pub params: Value,
+}
+
+/// Replace every value the schema does not identify as safe to retain.
+/// The result is bounded in depth, list length and serialized size.
+pub fn redact(schema: &Value, input: &Value) -> Value {
+    let value = walk(schema, schema, input, 0);
+    match serde_json::to_vec(&value) {
+        Ok(bytes) if bytes.len() <= MAX_BYTES => value,
+        _ => {
+            let fields: Vec<_> = input
+                .as_object()
+                .map(|obj| {
+                    obj.keys()
+                        .filter(|key| published(schema, schema, key))
+                        .take(32)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({"truncated": true, "fields": fields})
+        }
+    }
+}
+
+// Resolve document-relative references and collect every alternative so a
+// field or literal published by any branch of a union is recognized.
+fn alternatives<'a>(root: &'a Value, schema: &'a Value, out: &mut Vec<&'a Value>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    if let Some(target) = schema["$ref"].as_str().and_then(|r| r.strip_prefix('#')) {
+        if let Some(resolved) = root.pointer(target) {
+            alternatives(root, resolved, out, depth + 1);
+        }
+        return;
+    }
+    out.push(schema);
+    for key in ["oneOf", "anyOf", "allOf"] {
+        for branch in schema[key].as_array().into_iter().flatten() {
+            alternatives(root, branch, out, depth + 1);
+        }
+    }
+}
+
+fn published(root: &Value, schema: &Value, key: &str) -> bool {
+    let mut all = Vec::new();
+    alternatives(root, schema, &mut all, 0);
+    all.iter().any(|s| s["properties"].get(key).is_some())
+}
+
+fn walk(root: &Value, schema: &Value, input: &Value, depth: usize) -> Value {
+    let mut all = Vec::new();
+    alternatives(root, schema, &mut all, 0);
+    match input {
+        Value::Null | Value::Bool(_) | Value::Number(_) => input.clone(),
+        _ if depth > MAX_DEPTH => json!(REDACTED),
+        Value::String(text) => {
+            let literal = all.iter().any(|s| {
+                s["const"] == *input
+                    || s["enum"]
+                        .as_array()
+                        .is_some_and(|values| values.contains(input))
+            });
+            if literal || reference(text) {
+                input.clone()
+            } else {
+                json!(REDACTED)
+            }
+        }
+        Value::Array(items) => {
+            let item_schema = all
+                .iter()
+                .map(|s| &s["items"])
+                .find(|s| !s.is_null())
+                .unwrap_or(&Value::Null);
+            let mut out: Vec<_> = items
+                .iter()
+                .take(MAX_ITEMS)
+                .map(|item| walk(root, item_schema, item, depth + 1))
+                .collect();
+            if items.len() > MAX_ITEMS {
+                out.push(json!(format!("[{} more]", items.len() - MAX_ITEMS)));
+            }
+            Value::Array(out)
+        }
+        Value::Object(fields) => {
+            let mut out = Map::new();
+            let mut hidden = 0_usize;
+            for (key, value) in fields {
+                let field = all
+                    .iter()
+                    .map(|s| &s["properties"][key])
+                    .find(|s| !s.is_null());
+                match field {
+                    Some(field) => {
+                        out.insert(key.clone(), walk(root, field, value, depth + 1));
+                    }
+                    None => hidden += 1,
+                }
+            }
+            if hidden > 0 {
+                out.insert("redacted_keys".into(), json!(hidden));
+            }
+            Value::Object(out)
+        }
+    }
+}
+
+// Typed Atoll identifiers are opaque references, except those of players.
+fn reference(text: &str) -> bool {
+    let Some((prefix, ulid)) = text.split_once('_') else {
+        return false;
+    };
+    (2..=6).contains(&prefix.len())
+        && prefix.bytes().all(|b| b.is_ascii_lowercase())
+        && ulid.len() == 26
+        && ulid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && !PERSONAL_IDS.iter().any(|p| text.starts_with(p))
+}
 
 /// Result of an audited request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -31,6 +176,9 @@ pub struct AuditMetadata {
     pub approved_by: Option<String>,
     /// Stable error category for an unsuccessful attempt.
     pub reason: Option<ErrorCode>,
+    /// Redacted arguments of a call through an agent surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<AuditRequest>,
 }
 
 /// One immutable, redacted record in commit order.
@@ -121,5 +269,59 @@ impl std::fmt::Debug for AuditMetadata {
             .field("risk", &self.risk)
             .field("reason", &self.reason)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redaction_keeps_shape_and_safe_scalars_only() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "kind": {"$ref": "#/$defs/Kind"},
+                "network_id": {"type": "string"},
+                "player": {"type": "string"},
+                "count": {"type": "integer"},
+                "labels": {"type": "array", "items": {"type": "string"}},
+                "extra": {"type": "object", "additionalProperties": true},
+            },
+            "$defs": {"Kind": {"oneOf": [{"const": "lobby"}, {"const": "game"}]}},
+        });
+        let network = atoll_types::NetworkId::generate().to_string();
+        let player = atoll_types::players::PlayerRef::generate().to_string();
+        let input = json!({
+            "name": "secret-marker", "kind": "lobby", "network_id": network,
+            "player": player, "count": 3, "labels": vec!["x"; 10],
+            "extra": {"password": "hunter2"}, "unknown": "value",
+        });
+        let redacted = redact(&schema, &input);
+        assert_eq!(redacted["name"], REDACTED);
+        assert_eq!(redacted["kind"], "lobby");
+        assert_eq!(redacted["network_id"], json!(network));
+        assert_eq!(redacted["player"], REDACTED);
+        assert_eq!(redacted["count"], 3);
+        assert_eq!(redacted["labels"].as_array().unwrap().len(), MAX_ITEMS + 1);
+        assert_eq!(redacted["extra"], json!({"redacted_keys": 1}));
+        assert_eq!(redacted["redacted_keys"], 1);
+        let text = redacted.to_string();
+        for marker in ["secret-marker", "hunter2", "password", "unknown", &player] {
+            assert!(!text.contains(marker), "{marker}");
+        }
+        // Oversized redactions fall back to the list of published field names.
+        let fields: Map<String, Value> = (0..200)
+            .map(|i| (format!("field_{i:03}"), json!({"type": "integer"})))
+            .collect();
+        let wide = json!({"type": "object", "properties": fields});
+        let input: Map<String, Value> = (0..200)
+            .map(|i| (format!("field_{i:03}"), json!(u64::MAX)))
+            .collect();
+        let bounded = redact(&wide, &Value::Object(input));
+        assert_eq!(bounded["truncated"], true);
+        assert_eq!(bounded["fields"].as_array().unwrap().len(), 32);
+        assert!(serde_json::to_vec(&bounded).unwrap().len() <= MAX_BYTES);
     }
 }

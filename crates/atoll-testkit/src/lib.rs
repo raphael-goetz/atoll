@@ -226,6 +226,24 @@ pub enum BotEvent {
         /// Position after applying the movement.
         position: [f64; 3],
     },
+    /// An item display entered view, such as one bone of a rigged actor.
+    DisplaySpawned {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Entity UUID.
+        uuid: Uuid,
+        /// Anchor coordinates.
+        position: [f64; 3],
+    },
+    /// Item display fields changed.
+    DisplayData {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Fields present in the update.
+        data: atoll_wire::DisplayData,
+    },
+    /// The server released these entity IDs.
+    EntitiesRemoved(Vec<i32>),
     /// The server disconnected the bot or the transport failed.
     Disconnect {
         /// Server-supplied plain text or a transport diagnostic.

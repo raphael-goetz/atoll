@@ -393,7 +393,7 @@ pub(crate) fn idle_work(output: &Value) -> bool {
 /// Audit instance reads and console commands against the instance, never
 /// against a caller-supplied path or command.
 pub(crate) fn audit_target(name: &str, input: &Value) -> Option<String> {
-    if ![LOGS, FILES_LIST, FILES_READ, CONSOLE].contains(&name) {
+    if ![LOGS, FILES_LIST, FILES_READ, CONSOLE].contains(&name) && !name.starts_with("actor.") {
         return None;
     }
     let id: InstanceId = input.get("instance_id")?.as_str()?.parse().ok()?;

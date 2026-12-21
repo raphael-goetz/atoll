@@ -246,7 +246,7 @@ pub(super) const CSS: &str = r#"
   block-size:100%; gap:var(--space-4)
 }
 .ui-lightbox-image {
-  display:flex; overflow:auto; overscroll-behavior:contain; direction:ltr; cursor:grab;
+  display:flex; overflow:auto; position:relative; overscroll-behavior:contain; direction:ltr; cursor:grab;
   background:var(--canvas); border:var(--stroke-hairline) solid var(--card-edge);
   user-select:none; overflow-anchor:none
 }

@@ -185,7 +185,7 @@ pub fn ChatThread(
 
 pub(super) const CSS: &str = r#"
 .ui-thread { background:var(--surface); border:var(--stroke-hairline) solid var(--card-edge); gap:0 }
-.ui-thread-log { overflow:auto; overflow-anchor:none; max-block-size:min(36rem,60dvh); padding:var(--space-1); scroll-padding:var(--space-2) }
+.ui-thread-log { overflow:auto; position:relative; overflow-anchor:none; max-block-size:min(36rem,60dvh); padding:var(--space-1); scroll-padding:var(--space-2) }
 .ui-thread-log:empty { padding:0 }
 .ui-thread-history { justify-content:center; padding:var(--space-3) }
 .ui-thread-day { display:flex; align-items:center; gap:var(--space-3); padding:var(--space-2) var(--space-3) }

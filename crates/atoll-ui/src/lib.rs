@@ -5,6 +5,8 @@
 
 mod comms;
 mod controls;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod css_audit;
 mod data;
 mod display;
 mod editor;
@@ -109,6 +111,14 @@ pub fn stylesheet() -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::{fs, path::Path};
+
+    #[test]
+    fn every_scroll_container_is_a_containing_block() {
+        assert_eq!(
+            crate::css_audit::violations(&super::stylesheet()),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn stylesheet_uses_only_bundled_font_faces() -> std::io::Result<()> {

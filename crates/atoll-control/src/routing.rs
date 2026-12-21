@@ -324,6 +324,7 @@ impl Instance {
                             && report.capabilities.contains(crate::ARENA_CAPABILITY)))
             }),
             draining: self.assignment.intent != Intent::Run
+                || self.retiring
                 || matches!(self.phase, Phase::Draining | Phase::Saving)
                 || matches!(phase, Some(RuntimePhase::Draining | RuntimePhase::Saving)),
             failed: self.phase == Phase::Failed || phase == Some(RuntimePhase::Failed),

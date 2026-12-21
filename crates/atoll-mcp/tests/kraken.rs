@@ -36,6 +36,10 @@ async fn edit(client: &Client, name: &'static str, mut input: Value) -> Value {
     assert_eq!(plan["impact"], impact);
     input["mode"] = json!("apply");
     input["plan_id"] = plan["plan_id"].clone();
+    // Applying without the plan's approval token never commits.
+    let denied = tool(client, name, input.clone()).await.unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    input["approval_token"] = plan["approval_token"].clone();
     let receipt = tool(client, name, input.clone()).await.unwrap();
     // Both calls must return the same committed edit, even after its version advanced.
     assert_eq!(tool(client, name, input).await.unwrap(), receipt);

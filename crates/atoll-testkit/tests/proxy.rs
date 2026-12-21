@@ -10,6 +10,8 @@ mod pack_benchmark;
 mod packs;
 #[path = "proxy/reservations.rs"]
 mod reservations;
+#[path = "proxy/rollout.rs"]
+mod rollout;
 #[path = "proxy/sanctions.rs"]
 mod sanctions;
 

@@ -183,6 +183,23 @@ fn malformed_graph_motion_and_metadata_are_rejected() {
 }
 
 #[test]
+fn cosmetic_sampling_checks_valid_ranges_audience_and_readiness() {
+    let mut actor = instance();
+    let mut index = ViewerIndex::default();
+    index.insert(viewer(NEAR, 1.)).unwrap();
+    assert!(actor.has_viewer(&index, |_| true));
+    assert!(!actor.has_viewer(&index, |_| false));
+    actor.audience = Audience::Player(viewer(FAR, 1.).player);
+    assert!(!actor.has_viewer(&index, |_| true));
+    actor.audience = Audience::Public;
+    for radius in [-64., f64::NAN, f64::INFINITY, f64::MAX] {
+        actor.tracking.range = radius;
+        assert!(actor.tracking.validate().is_err());
+        assert!(!actor.has_viewer(&index, |_| true));
+    }
+}
+
+#[test]
 fn distance_tiers_use_their_own_baselines_and_share_one_current_pose() {
     let mut actor = instance();
     let mut index = ViewerIndex::default();
