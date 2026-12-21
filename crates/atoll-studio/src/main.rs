@@ -11,6 +11,7 @@ mod maps;
 mod networks;
 mod overview;
 mod player;
+mod queues;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
 mod theme;
@@ -77,6 +78,8 @@ enum Route {
         network: Option<String>,
         camera: Option<String>,
     },
+    #[route("/queues?:network")]
+    Queues { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -121,6 +124,7 @@ impl Route {
             | Self::MapViewer { network, .. }
             | Self::Operations { network }
             | Self::Groups { network }
+            | Self::Queues { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -134,9 +138,16 @@ impl Route {
         }
     }
 
+    fn queues(id: Option<NetworkId>) -> Self {
+        Self::Queues {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+
     fn with_network(&self, id: Option<NetworkId>) -> Self {
         match self {
             Self::Overview { .. } => Self::overview(id),
+            Self::Queues { .. } => Self::queues(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
@@ -224,6 +235,11 @@ fn Session(network: Option<NetworkId>) -> Element {
 #[component]
 fn Overview(network: Option<String>) -> Element {
     rsx! { overview::OverviewScreen {} }
+}
+
+#[component]
+fn Queues(network: Option<String>) -> Element {
+    rsx! { queues::QueuesScreen {} }
 }
 
 #[component]

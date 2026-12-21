@@ -87,6 +87,17 @@ fn destinations(
             },
         );
     }
+    if network.is_some() && crate::queues::available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Queues and matches".into(),
+                href: Route::queues(network).to_string(),
+                icon: Glyph::Clock,
+                count: None,
+            },
+        );
+    }
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
             name: "Kraken CMS".into(),
@@ -210,6 +221,7 @@ pub(super) fn Workspace(
     use_context_provider(|| ShellNavigation(navigate));
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
+        Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
@@ -237,7 +249,11 @@ pub(super) fn Workspace(
     let items = notifications(live.read().visible(), &read.read());
     let editor = !matches!(
         route,
-        Route::Overview { .. } | Route::Maps { .. } | Route::Groups { .. } | Route::Group { .. }
+        Route::Overview { .. }
+            | Route::Maps { .. }
+            | Route::Queues { .. }
+            | Route::Groups { .. }
+            | Route::Group { .. }
     );
     let ancestors = vec![Destination {
         name: "Studio".into(),
