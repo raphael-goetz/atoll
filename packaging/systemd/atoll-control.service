@@ -1,0 +1,51 @@
+# Split role: the control plane with the API, Studio and optional HTTP MCP.
+# It owns the only writable store. Nodes and proxies connect to it.
+[Unit]
+Description=Atoll control plane
+Documentation=file:/usr/local/share/doc/atoll/README.md
+After=network-online.target
+Wants=network-online.target
+Conflicts=atoll.service
+
+[Service]
+Type=exec
+User=atoll
+Group=atoll
+# Set ATOLL_CONTROL_ARGS. Remote listeners need --tls-cert and --tls-key.
+EnvironmentFile=-/etc/atoll/control.env
+ExecStart=/usr/local/bin/atoll api serve --data-dir /var/lib/atoll/control $ATOLL_CONTROL_ARGS
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+StateDirectory=atoll atoll/control
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/atoll
+UMask=0077
+
+# Hardening. The data directory is the only writable path.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

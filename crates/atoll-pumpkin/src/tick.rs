@@ -1,3 +1,4 @@
+mod matches;
 mod runtime;
 
 use std::{
@@ -22,6 +23,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{EngineError, MatchId, PackGate, RunningEngine, arena::Arena};
+pub use matches::MatchPlayer;
 use runtime::{RuntimeSampler, TickWindow};
 
 /// Short-lived access to this instance at the start of a tick.

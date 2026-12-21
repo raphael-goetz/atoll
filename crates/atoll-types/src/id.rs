@@ -138,6 +138,7 @@ define_id!(OperationId, "op");
 define_id!(ReleaseId, "rel");
 define_id!(ContentId, "cnt");
 define_id!(CaseId, "case");
+define_id!(AppealId, "apl");
 define_id!(TicketId, "tkt");
 
 /// A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.

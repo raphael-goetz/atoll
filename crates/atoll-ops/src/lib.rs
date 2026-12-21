@@ -7,6 +7,7 @@
 
 pub mod actors;
 pub mod assistant;
+mod appeals;
 pub mod audit;
 pub mod auth;
 mod blocks;
@@ -200,6 +201,7 @@ impl Registry {
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
+        appeals::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -351,6 +353,7 @@ impl Registry {
         let target = sanctions::audit_target(name, &call.input)
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
+            .or_else(|| appeals::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;

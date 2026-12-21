@@ -182,6 +182,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         ));
     let mut cli = Command::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))
+        .long_version(LONG_VERSION)
         .about("Manage Atoll operations")
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -207,6 +208,21 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
     }
     cli
 }
+
+/// `--version` output. Release archives record the same fields in their manifest.
+const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\nrevision  ",
+    env!("ATOLL_BUILD_REVISION"),
+    "\ndate      ",
+    env!("ATOLL_BUILD_DATE"),
+    "\ntarget    ",
+    env!("ATOLL_BUILD_TARGET"),
+    "\nstudio    ",
+    env!("ATOLL_BUILD_STUDIO"),
+    "\nlicense   ",
+    env!("CARGO_PKG_LICENSE"),
+);
 
 fn with_modes(command: Command) -> Command {
     command

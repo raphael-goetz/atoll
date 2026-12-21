@@ -147,19 +147,20 @@ impl Pending {
     /// Send only after the engine has checked the actual forwarded player and
     /// the world-load acknowledgement on the connection that carried this offer.
     pub async fn loaded(mut self) -> io::Result<()> {
-        if self.claim.expires_at <= Timestamp::now() {
+        let remaining = self
+            .claim
+            .expires_at
+            .duration_since(Timestamp::now())
+            .ok_or_else(refused)?;
+        let proof = self.mac.finalize().into_bytes();
+        timeout(SETUP, self.stream.write_all(&proof)).await??;
+        // The proxy commits only after the authority has converted the hold
+        // to occupancy, a durable write that can outlast the local setup
+        // budget on a loaded host. The claim's own deadline bounds that wait.
+        if timeout(remaining, self.stream.read_u8()).await?? != 1 {
             return Err(refused());
         }
-        timeout(SETUP, async {
-            self.stream
-                .write_all(&self.mac.finalize().into_bytes())
-                .await?;
-            if self.stream.read_u8().await? != 1 {
-                return Err(refused());
-            }
-            Ok(())
-        })
-        .await?
+        Ok(())
     }
 }
 
@@ -284,6 +285,53 @@ mod tests {
             result = proof.arrived() => result?,
         }
         tokio::try_join!(arrival, proof.commit())?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runtime_waits_for_a_commit_that_outlasts_setup_within_the_hold() -> io::Result<()> {
+        let instance = InstanceId::generate();
+        let secret = key()?;
+        let claim = claim(instance)?;
+        let (mut edge, mut runtime) = pair().await?;
+        let (mut proof, pending) = tokio::try_join!(
+            offer(&mut edge, &secret, &claim),
+            accept(&mut runtime, &secret, (instance, 1))
+        )?;
+        // The authority write between the runtime's proof and the proxy's
+        // commit takes longer than the setup budget. The 30 s hold remains.
+        let proxy = async {
+            proof.arrived().await?;
+            tokio::time::sleep(SETUP + Duration::from_millis(500)).await;
+            proof.commit().await
+        };
+        tokio::try_join!(pending.loaded(), proxy)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runtime_refuses_a_commit_after_the_hold_expires() -> io::Result<()> {
+        let instance = InstanceId::generate();
+        let secret = key()?;
+        let mut claim = claim(instance)?;
+        claim.expires_at = Timestamp::now()
+            .checked_add(Duration::from_millis(300))
+            .ok_or_else(refused)?;
+        let (mut edge, mut runtime) = pair().await?;
+        let (mut proof, pending) = tokio::try_join!(
+            offer(&mut edge, &secret, &claim),
+            accept(&mut runtime, &secret, (instance, 1))
+        )?;
+        let proxy = async {
+            proof.arrived().await?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            // The runtime has already given up; a late commit cannot revive it.
+            let _ = proof.commit().await;
+            Ok::<_, io::Error>(())
+        };
+        let (runtime, proxy) = tokio::join!(pending.loaded(), proxy);
+        proxy?;
+        assert!(runtime.is_err());
         Ok(())
     }
 
