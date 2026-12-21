@@ -263,6 +263,9 @@ pub struct Level {
     pub should_save: AtomicBool,
     checkpoints: mpsc::Sender<oneshot::Sender<()>>,
     checkpoint_lock: tokio::sync::Mutex<()>,
+    // Shared by active region mutations. Publication takes the exclusive
+    // side only after the scheduler and its queued writes have drained.
+    region_writes: tokio::sync::RwLock<()>,
     /// Background saves have no caller to return to. Report the first failure
     /// at the next explicit checkpoint, even if a subsequent retry succeeds.
     write_error: Mutex<Option<String>>,
@@ -780,6 +783,7 @@ impl Level {
             should_save: AtomicBool::new(false),
             checkpoints,
             checkpoint_lock: tokio::sync::Mutex::new(()),
+            region_writes: tokio::sync::RwLock::new(()),
             write_error: Mutex::default(),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
@@ -967,6 +971,14 @@ impl Level {
 
     /// Syncs block and entity region files and closes those with no pending I/O.
     pub async fn flush_all_regions(&self) -> Result<(), String> {
+        self.freeze_regions().await.map(drop)
+    }
+
+    /// Wait for in-flight terrain and entity writes, sync their results and
+    /// retain the exclusive permit while the host verifies its snapshot.
+    /// Never wait for a scheduler barrier while holding this permit.
+    pub async fn freeze_regions(&self) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, String> {
+        let guard = self.region_writes.write().await;
         let world_id = self.level_folder.root_folder.display();
         info!("Flushing chunk data to disk for {}...", world_id);
         let terrain = self
@@ -985,11 +997,13 @@ impl Level {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        background.map_or(Ok(()), Err).and(terrain).and(entities)
+        background.map_or(Ok(()), Err).and(terrain).and(entities)?;
+        Ok(guard)
     }
 
     /// Writes region files whose saved chunks have waited long enough.
     pub async fn flush_due_regions(&self) {
+        let _write = self.region_writes.read().await;
         if let Err(error) = self.chunk_saver.flush_due().await {
             self.record_write_error(format!("Failed to flush terrain: {error}"));
         }
@@ -1341,6 +1355,7 @@ impl Level {
         if !self.capabilities.chunk_saving || self.is_chunk_loaded(&pos) {
             return false;
         }
+        let _write = self.region_writes.read().await;
         let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
         let entity_deleted = self
             .entity_saver
@@ -1620,6 +1635,7 @@ impl Level {
                 entities.push((pos, chunk));
             }
         }
+        let _write = self.region_writes.read().await;
         self.chunk_saver
             .save_chunks(&self.level_folder, terrain)
             .await?;
@@ -1638,6 +1654,7 @@ impl Level {
             return;
         }
 
+        let _write = self.region_writes.read().await;
         let chunk_saver = self.chunk_saver.clone();
         let level_folder = self.level_folder.clone();
 
@@ -1658,6 +1675,7 @@ impl Level {
             return;
         }
 
+        let _write = self.region_writes.read().await;
         let chunk_saver = self.entity_saver.clone();
         let level_folder = self.level_folder.clone();
 

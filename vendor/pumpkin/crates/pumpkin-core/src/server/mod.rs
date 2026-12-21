@@ -1243,14 +1243,26 @@ impl Server {
             result = result.and(Err(format!("Failed to save player advancements: {err}")));
         }
 
-        for world in self.worlds.load().iter() {
+        let worlds = self.worlds.load_full();
+        for world in worlds.iter() {
             if let Err(err) = world.save().await {
                 error!("{err}");
                 result = result.and(Err(err));
             }
         }
 
-        let result = result.and_then(|()| publish());
+        result?;
+        // A scheduler barrier acknowledges only preceding work. An unload
+        // can start while another dimension is saving. Sync once more with
+        // all later writers excluded, then keep the guards through publish.
+        let mut guards = Vec::with_capacity(worlds.len());
+        for world in worlds.iter() {
+            if world.level.capabilities.chunk_saving {
+                guards.push(world.freeze_storage().await?);
+            }
+        }
+        let result = publish();
+        drop(guards);
         if result.is_ok() {
             self.management_hub.broadcast_server_saved();
         }
