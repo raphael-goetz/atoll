@@ -20,6 +20,7 @@ use atoll_moderation::{
     feed::{Feed, Page, Projection},
 };
 use atoll_ops::{Principal, PrincipalKind};
+use atoll_routing::seats::Claim;
 use atoll_store::{Storage, Store};
 use atoll_types::{
     ApiError, ErrorCode, InstanceId, NetworkId, PlayerId, Timestamp, TokenId,
@@ -54,6 +55,12 @@ pub(super) enum Request {
         wait_ms: u64,
     },
     Snapshot,
+    Migrate {
+        player: PlayerId,
+        name: String,
+        addresses: BTreeSet<AddressRange>,
+        cookie: [u8; 32],
+    },
     Login {
         #[serde(default)]
         shared: bool,
@@ -306,7 +313,7 @@ impl Host {
                 if shared != self.cluster.is_some() {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                return self.attach(&principal, proxy, player, addresses, |_| {
+                return encode(self.attach(&principal, proxy, player, addresses, |_| {
                     if let Some(cluster) = &self.cluster {
                         cluster.login(proxy, player, None)?;
                     }
@@ -319,8 +326,34 @@ impl Host {
                             Profile { name, skin: None },
                             destination(proxy, proxy),
                         )
+                        .map(|session| (session, None))
                         .map_err(status)
-                });
+                })?);
+            }
+            Request::Migrate {
+                player,
+                name,
+                addresses,
+                cookie,
+            } => {
+                let cluster = self.cluster.as_ref().ok_or(StatusCode::FORBIDDEN)?;
+                let mut host = None;
+                let binding = self.attach(&principal, proxy, player, addresses, |_| {
+                    let (original, grant) = cluster.consume(proxy, player, cookie)?;
+                    host = Some(original);
+                    self.auth
+                        .player_login(
+                            Subject {
+                                network: self.network,
+                                player,
+                            },
+                            Profile { name, skin: None },
+                            destination(proxy, proxy),
+                        )
+                        .map(|session| (session, grant))
+                        .map_err(status)
+                })?;
+                return encode((binding, host.ok_or(UNAVAILABLE)?));
             }
             Request::Command {
                 player,
@@ -381,18 +414,21 @@ impl Host {
                 server,
                 addresses,
             } => {
-                return self.attach(&principal, proxy, player, addresses, |session| {
-                    if let Some(cluster) = &self.cluster {
-                        cluster.login(proxy, player, Some((epoch, server)))?;
-                    }
-                    let session = owner(session, proxy, epoch)?;
-                    let route = destination(proxy, server);
-                    match follow {
-                        Some(request) => self.auth.player_follow(session, route, request),
-                        None => self.auth.player_transfer(session, route),
-                    }
-                    .map_err(status)
-                });
+                return encode(
+                    self.attach(&principal, proxy, player, addresses, |session| {
+                        if let Some(cluster) = &self.cluster {
+                            cluster.login(proxy, player, Some((epoch, server)))?;
+                        }
+                        let session = owner(session, proxy, epoch)?;
+                        let route = destination(proxy, server);
+                        match follow {
+                            Some(request) => self.auth.player_follow(session, route, request),
+                            None => self.auth.player_transfer(session, route),
+                        }
+                        .map(|session| (session, None))
+                        .map_err(status)
+                    })?,
+                );
             }
             Request::Disconnect { player, epoch } => {
                 let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
@@ -478,8 +514,10 @@ impl Host {
         proxy: InstanceId,
         player: PlayerId,
         addresses: BTreeSet<AddressRange>,
-        start: impl FnOnce(Option<&PlayerSession>) -> Result<PlayerSession, StatusCode>,
-    ) -> Result<Response, StatusCode> {
+        start: impl FnOnce(
+            Option<&PlayerSession>,
+        ) -> Result<(PlayerSession, Option<Box<Claim>>), StatusCode>,
+    ) -> Result<super::gate::Binding, StatusCode> {
         let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
         if !principal.allows(READ) {
             return Err(StatusCode::FORBIDDEN);
@@ -490,7 +528,7 @@ impl Host {
         if sessions.len() >= edges.saturating_mul(65_536) && !sessions.contains_key(&player) {
             return Err(UNAVAILABLE);
         }
-        let session = start(sessions.get(&player))?;
+        let (session, grant) = start(sessions.get(&player))?;
         let epoch = session.session().epoch;
         let binding = self
             .auth
@@ -506,10 +544,10 @@ impl Host {
         match binding {
             Ok(reference) => {
                 if let Some(cluster) = &self.cluster {
-                    cluster.bind(&session)?;
+                    cluster.bind(&session, grant)?;
                 }
                 sessions.insert(player, session);
-                encode((reference, epoch, proxy))
+                Ok((reference, epoch, proxy))
             }
             Err(error) => {
                 sessions.remove(&player);

@@ -548,6 +548,47 @@ compression enabled and eight concurrent joins. It counts the client event
 buffers, allocator and shared registries. It excludes kernel buffers and does
 not measure peak memory during a login burst.
 
+## Planned listener replacement
+
+Use online authentication on both listeners, a common cluster authority and
+the network's pinned pack store. The trusted control host calls
+`ClusterHandle::set_destinations` with enrolled listener IDs and their public
+`sanctions::Endpoint` addresses. The initial allowlist is empty. Removing
+or changing an address invalidates outstanding transfers to that listener.
+Backends cannot redirect the client or access the reserved `atoll:handoff`
+cookie during configuration or play.
+
+Call `SwitchHandle::start_drain` on the old listener to stop registrations and
+list remaining players. Submit `migrate(player, destination, capable)` for each
+confirmed session. Retry busy or preparing players while the old listener
+continues serving them. A rejected request leaves that socket available.
+Pass `true` only for clients known to support the pinned native Transfer
+protocol. Other clients see a disconnect asking them to reconnect normally.
+Sending Transfer does not prove that the destination accepted a player.
+Check the new listener's identity and confirmed seat before reporting success.
+
+The old listener sends a random 32-byte reference followed by Transfer.
+The control process retains its digest and original virtual host for ten
+seconds, bound to the network, account, source epoch, destination and exact
+seat or waiting ticket. There is one outstanding reference per player and a
+network cap of 65,536. A controller restart invalidates pending transfers.
+The new listener asks for the cookie only after a fresh encrypted account
+login with Transfer intent. An explicit missing cookie uses ordinary admission.
+Invalid, oversized, replayed and expired responses fail closed. If the
+client reaches the destination before the old listener confirms closure,
+the destination retries only the explicit pending response, with bounded
+backoff inside the login deadline. A lost response never triggers a replay.
+
+The handoff does not extend the seat or queue grace period. A valid cookie
+restores the original routing host. The destination checks current sanctions,
+admission, directory, runtime generation, phase and release before reclaiming
+a grant. An ineligible match falls back through normal lobby or waiting-room
+selection. A live waiting ticket retains its order under a fresh attachment
+and requires a new readiness echo. Each connection confirms its own pinned
+pack stack. An application receipt on the old socket cannot unlock a world
+on the new one. After a crash, control loss or a refused handoff, reconnect
+normally once ownership has been reconciled.
+
 ## Authentication and network access
 
 The proxy listens locally by default. Status requires no external calls.

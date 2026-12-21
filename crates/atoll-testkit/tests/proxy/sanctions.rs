@@ -55,6 +55,7 @@ use super::{
 };
 
 struct Control {
+    listeners: Vec<InstanceId>,
     cluster: Option<ClusterHandle>,
     partition: Arc<AtomicBool>,
     registry: Registry,
@@ -104,6 +105,7 @@ impl Control {
         getrandom::fill(&mut address_key).map_err(|_| "test key generation failed")?;
         let mut bindings = BTreeMap::new();
         let mut configs = Vec::new();
+        let mut listeners = Vec::new();
         for index in 0..N {
             let input = json!({
                 "kind": "server", "label": format!("edge-{index}"),
@@ -112,7 +114,9 @@ impl Control {
             });
             let (_, result) = confirmed(&registry, &admin, "token.create", input).await?;
             let id: TokenId = serde_json::from_value(result["id"].clone())?;
-            bindings.insert(id, InstanceId::generate());
+            let listener = InstanceId::generate();
+            bindings.insert(id, listener);
+            listeners.push(listener);
             configs.push(EdgeConfig {
                 network,
                 endpoint: format!("http://{addr}"),
@@ -178,6 +182,7 @@ impl Control {
         });
         Ok((
             Self {
+                listeners,
                 cluster,
                 partition,
                 registry,
@@ -289,7 +294,19 @@ impl Gateway {
         packs: Option<PackConfig>,
         cluster: bool,
     ) -> Result<Self> {
+        Self::build(config, key, routes, packs, cluster, None).await
+    }
+
+    async fn build(
+        config: EdgeConfig,
+        key: &str,
+        routes: Vec<Backend>,
+        packs: Option<PackConfig>,
+        cluster: bool,
+        online: Option<Arc<dyn atoll_proxy::SessionVerifier>>,
+    ) -> Result<Self> {
         let mut settings = offline();
+        settings.online_mode = online.is_some();
         settings.switch_staff.push(Profile::offline("Visitor").id);
         let listener = TcpListener::bind(settings.listen).await?;
         let addr = listener.local_addr()?;
@@ -299,7 +316,7 @@ impl Gateway {
             settings,
             key.into(),
             Arc::new(directory),
-            Arc::new(Sessions::default()),
+            online.unwrap_or_else(|| Arc::new(Sessions::default())),
         )
         .await?
         .with_authority(seats.clone())
@@ -1027,19 +1044,6 @@ async fn remote_edges_share_a_directory_and_survive_control_loss_without_duplica
         (Err(BotError::Disconnected(_)), Ok(bot)) => (bot, &b, &a),
         _ => return Err("duplicate login did not yield exactly one owner".into()),
     };
-    // Join Game may reach the bot just before the seat receipt is stored.
-    async fn wait_for_players(cluster: &ClusterHandle, players: u32) -> Result {
-        timeout(WAIT, async {
-            while !cluster
-                .counts()
-                .is_ok_and(|counts| counts.playing == players && counts.total() == players)
-            {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
-        Ok(())
-    }
     wait_for_players(cluster, 1).await?;
     let mut guest = other.connect("Guest").await?;
     wait_for_players(cluster, 2).await?;
@@ -1079,5 +1083,190 @@ async fn remote_edges_share_a_directory_and_survive_control_loss_without_duplica
     control.stop().await?;
     first.shutdown().await?;
     next.shutdown().await?;
+    Ok(())
+}
+
+// Join Game may reach the bot just before the seat receipt is stored.
+async fn wait_for_players(cluster: &ClusterHandle, players: u32) -> Result {
+    timeout(WAIT, async {
+        while !cluster
+            .counts()
+            .is_ok_and(|counts| counts.playing == players && counts.total() == players)
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Transfers(std::sync::Mutex<Option<String>>);
+
+impl Transfers {
+    fn join(&self, digest: &str) {
+        let old = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(digest.into());
+        assert!(old.is_none());
+    }
+}
+
+impl atoll_proxy::SessionVerifier for Transfers {
+    fn verify<'a>(&'a self, username: &'a str, hash: &'a str) -> atoll_proxy::Verification<'a> {
+        Box::pin(async move {
+            let joined = self
+                .0
+                .lock()
+                .map_err(|_| super::AuthError::Rejected)?
+                .take();
+            if username != "Verified" || joined.as_deref() != Some(hash) {
+                return Err(super::AuthError::Rejected);
+            }
+            Ok(Profile {
+                id: super::ACCOUNT,
+                name: username.into(),
+                properties: Vec::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn planned_drain_transfers_an_encrypted_player_and_reoffers_the_pinned_release() -> Result {
+    use atoll_pack::host::PackHost;
+    use atoll_proxy::sanctions::Endpoint;
+    use atoll_wire::packs::Status as Response;
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let server =
+        forwarded_engine(&dir.path().join("lobby"), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let store = Store::open(dir.path().join("packs"))?;
+    let mut lobby = route("lobby", &server);
+    lobby.release = Some(super::packs::publish_base(&store, true)?.to_string());
+    // A transfer handshake advertises localhost. Only the original virtual
+    // host can enter this lobby, so a plain second login cannot pass the test.
+    let mut rules = atoll_routing::RuleSet::default();
+    rules.rules[0].when.host = Some("127.0.0.1".into());
+    let policy =
+        atoll_routing::CompiledPolicy::compile(1, &rules).map_err(|_| "virtual host policy")?;
+    let snapshot = atoll_proxy::Snapshot::new(1, vec![lobby])?.with_policy(Arc::new(policy));
+    let (_publisher, directory) = atoll_proxy::DirectoryPublisher::new(snapshot);
+    let (control, [a, b]) = Control::open::<2>(dir.path(), Some(Arc::new(directory))).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    let [source, target] = control.listeners[..] else {
+        return Err("listeners".into());
+    };
+    let left = Arc::new(Transfers::default());
+    let right = Arc::new(Transfers::default());
+    let packs = || {
+        Some(PackConfig::new(
+            PackHost::new(store.clone()),
+            "test",
+            Default::default(),
+        ))
+    };
+    let a = Gateway::build(a, &key, vec![], packs(), true, Some(left.clone())).await?;
+    let b = Gateway::build(b, &key, vec![], packs(), true, Some(right.clone())).await?;
+    let options = || BotOptions {
+        pack_responses: vec![vec![Response::Loaded]],
+        ..BotOptions::named("Verified")
+    };
+    let mut bot = Bot::connect_encrypted(a.addr, options(), |hash| left.join(hash)).await?;
+    let player = bot.uuid();
+    let BotEvent::PackPush { pack: original, .. } = bot
+        .wait_for(|e| matches!(e, BotEvent::PackPush { .. }), WAIT)
+        .await?
+    else {
+        return Err("missing initial pack".into());
+    };
+    wait_for_players(cluster, 1).await?;
+    chat_echo(&mut bot, "before migration").await?;
+    let old = a.switches.identity(player).ok_or("initial identity")?;
+    assert_eq!(a.switches.start_drain(), vec![player]);
+    assert_eq!(
+        a.switches.migrate(player, target, true).await,
+        Err(SwitchError::Unavailable)
+    );
+    chat_echo(&mut bot, "unlisted target refused").await?;
+    let endpoint = |addr: SocketAddr| Endpoint {
+        host: "localhost".into(),
+        port: addr.port(),
+    };
+    cluster.set_destinations([(target, endpoint(b.addr)), (source, endpoint(a.addr))].into())?;
+    timeout(WAIT, a.switches.migrate(player, target, true)).await??;
+    let BotEvent::Handoff(cookie) = bot
+        .wait_for(|e| matches!(e, BotEvent::Handoff(_)), WAIT)
+        .await?
+    else {
+        return Err("missing handoff".into());
+    };
+    let BotEvent::Transfer { host, port } = bot
+        .wait_for(|e| matches!(e, BotEvent::Transfer { .. }), WAIT)
+        .await?
+    else {
+        return Err("missing transfer".into());
+    };
+    assert_eq!(host, "localhost");
+    assert_eq!(port, b.addr.port());
+    drop(bot);
+    // Promotion affects new content only. This backend still names the old release.
+    super::packs::publish(&store, true, "promoted", None)?;
+    let reconnect = |cookie| {
+        Bot::connect_transferred(b.addr, options(), &host, cookie, |hash| right.join(hash))
+    };
+    let mut moved = reconnect(Some(cookie)).await?;
+    assert_eq!(moved.uuid(), player);
+    moved
+        .wait_for(
+            |e| {
+                matches!(e, BotEvent::PackPush { in_play: false, pack }
+            if pack.required && pack.url == original.url && pack.sha1 == original.sha1)
+            },
+            WAIT,
+        )
+        .await?;
+    wait_for_players(cluster, 1).await?;
+    chat_echo(&mut moved, "after migration").await?;
+    let new = b.switches.identity(player).ok_or("destination identity")?;
+    assert_eq!(old.0, new.0);
+    assert_ne!(old.1, new.1);
+    // An unsupported client gets only the reconnect reason, no redirect.
+    timeout(WAIT, b.switches.migrate(player, source, false)).await??;
+    let first = moved
+        .wait_for(
+            |e| {
+                matches!(
+                    e,
+                    BotEvent::Disconnect { .. } | BotEvent::Transfer { .. } | BotEvent::Handoff(_)
+                )
+            },
+            WAIT,
+        )
+        .await?;
+    assert!(
+        matches!(&first, BotEvent::Disconnect { reason } if reason.contains("reconnect")),
+        "unexpected unsupported-client outcome: {first:?}"
+    );
+    drop(moved);
+    wait_for_players(cluster, 0).await?;
+    assert!(matches!(
+        reconnect(Some(cookie)).await,
+        Err(BotError::Disconnected(_))
+    ));
+    let mut ordinary = Bot::connect_transferred(b.addr, options(), "127.0.0.1", None, |hash| {
+        right.join(hash)
+    })
+    .await?;
+    chat_echo(&mut ordinary, "ordinary admission").await?;
+    drop(ordinary);
+    wait_for_players(cluster, 0).await?;
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    server.shutdown().await?;
     Ok(())
 }

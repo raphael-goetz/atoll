@@ -331,7 +331,7 @@ impl Proxy {
         mut client: Link,
         ip: IpAddr,
     ) -> Result<Option<impl Future<Output = Result<Session<'a>, ProxyError>>>, ProxyError> {
-        let (intent, host) = edge::handshake_with_host(&client.receive().await?)?;
+        let (intent, mut host) = edge::handshake_with_host(&client.receive().await?)?;
         match intent {
             Intent::Status => {
                 client.transition(Phase::Status)?;
@@ -371,11 +371,20 @@ impl Proxy {
             self.check_authority().await?;
             let mut registration = self.switches.register(&profile)?;
             if let Some(edge) = &self.sanctions {
-                let mut identity = edge
-                    .login(&profile, ip, matches!(intent, Intent::Transfer(_)))
+                let transfer = matches!(intent, Intent::Transfer(_));
+                // No cookie is requested or trusted before online proof.
+                let cookie = if transfer && self.config.online_mode && self.seats.network.is_some()
+                {
+                    client.send(atoll_wire::migration::request()?).await?;
+                    atoll_wire::migration::decode_response(&client.receive().await?)?
+                } else {
+                    None
+                };
+                let (identity, original) = edge
+                    .login(&profile, ip, transfer, cookie, &self.seats)
                     .await?;
-                if self.seats.network.is_some() {
-                    identity.seats = Some(self.seats.clone());
+                if let Some(original) = original {
+                    host = original;
                 }
                 registration.identity = Some(identity);
             }

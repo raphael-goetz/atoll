@@ -54,26 +54,42 @@ async fn encrypt(
     Ok(())
 }
 
+pub(super) struct Transfer<'a> {
+    pub host: &'a str,
+    pub cookie: Option<atoll_wire::migration::Cookie>,
+}
+
 async fn login(
     addr: SocketAddr,
     options: &BotOptions,
     reader: &mut Reader,
     writer: &mut Writer,
     join: Option<impl FnOnce(&str)>,
+    transfer: Option<Transfer<'_>>,
 ) -> Result<(Uuid, Option<usize>), BotError> {
-    let host = addr.ip().to_string();
-    writer
-        .write(serverbound::login_handshake(
-            &host,
-            addr.port(),
-            options.protocol,
-        )?)
-        .await?;
+    let handshake = match &transfer {
+        Some(transfer) => {
+            serverbound::transfer_handshake(transfer.host, addr.port(), options.protocol)?
+        }
+        None => {
+            serverbound::login_handshake(&addr.ip().to_string(), addr.port(), options.protocol)?
+        }
+    };
+    writer.write(handshake).await?;
     writer
         .write(serverbound::login_start(&options.name, Uuid::nil())?)
         .await?;
     if let Some(join) = join {
         encrypt(reader, writer, &options.name, join).await?;
+    }
+
+    if let Some(transfer) = transfer {
+        if reader.read().await? != atoll_wire::migration::request()? {
+            return Err(WireError::Invalid("missing handoff cookie request").into());
+        }
+        writer
+            .write(atoll_wire::migration::response(transfer.cookie)?)
+            .await?;
     }
 
     // On protocol 779 the threshold is announced in advance. Even the login
@@ -113,6 +129,7 @@ pub(super) async fn connect(
     options: BotOptions,
     join: Option<impl FnOnce(&str)>,
     embedded: Option<DuplexStream>,
+    transfer: Option<Transfer<'_>>,
 ) -> Result<Bot, BotError> {
     let (read, stream): (Input, Output) = if let Some(transport) = embedded {
         let (reader, writer) = split(transport);
@@ -125,7 +142,8 @@ pub(super) async fn connect(
     };
     let mut reader = Reader::new(BufReader::new(read));
     let mut writer = Writer::new(stream);
-    let (uuid, compression) = login(addr, &options, &mut reader, &mut writer, join).await?;
+    let (uuid, compression) =
+        login(addr, &options, &mut reader, &mut writer, join, transfer).await?;
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
@@ -373,6 +391,17 @@ impl Play {
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+        use atoll_wire::migration::{Notice, observe};
+        if let Some(notice) = observe(bytes)? {
+            self.emit(match notice {
+                Notice::Store(cookie) => BotEvent::Handoff(cookie),
+                Notice::Transfer(host, port) => BotEvent::Transfer {
+                    host: host.to_owned(),
+                    port,
+                },
+            });
+            return Ok(PlayPacket::Other);
+        }
         let packet = match decode_play(bytes) {
             Err(_) if self.lenient => PlayPacket::Other,
             result => result?,
