@@ -335,6 +335,24 @@ impl Registry {
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
+        let mode = call.mode;
+        // Agent surfaces audit every call with redacted arguments. Redact the
+        // caller's own input before any transport reference is resolved.
+        let audited;
+        let ctx = match (ctx.agent_surface(), self.entries.get(name)) {
+            (Some(surface), Some(entry)) => {
+                let mut request = ctx.clone();
+                request.audit_request = Some(audit::AuditRequest {
+                    surface: surface.into(),
+                    tool: entry.descriptor.tool_name(),
+                    mode,
+                    params: audit::redact(&entry.descriptor.input_schema, &call.input),
+                });
+                audited = request;
+                &audited
+            }
+            _ => ctx,
+        };
         let result = async {
             let entry = self
                 .entries
@@ -371,16 +389,27 @@ impl Registry {
         }
         // Successful changes are audited inside apply. Denials and privileged
         // reads need their own transaction, even if a mutation rolled back.
+        // Agent surfaces also record each successful dry-run and plan.
+        let agent_preview = ctx.agent_surface().is_some() && mode != Mode::Apply;
         if let Some(entry) = self.entries.get(name)
             && let Ok(services) = ctx.service::<WriteServices>()
-            && (entry.descriptor.risk == Risk::Read || result.is_err())
+            && (entry.descriptor.risk == Risk::Read || result.is_err() || agent_preview)
         {
+            let plan = result
+                .as_ref()
+                .ok()
+                .filter(|_| entry.descriptor.supports_plan && mode == Mode::Plan)
+                .and_then(|plan| {
+                    let id = serde_json::from_value(plan["plan_id"].clone()).ok()?;
+                    Some((id, plan["digest"].as_str()?.to_owned()))
+                });
             services
                 .audit_access(
                     ctx,
                     &entry.descriptor,
                     target,
                     result.as_ref().err().map(|e| e.code),
+                    plan,
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;

@@ -196,7 +196,7 @@ pub(super) const CSS: &str = r#"
 .ui-form-chips li > .ui-btn { flex:none; color:inherit }
 .ui-form-chips li:has(:disabled) { color:var(--muted); background:var(--canvas) }
 .ui-form-listbox {
-    padding:var(--space-1); margin:0; list-style:none; overflow:auto; max-block-size:15rem;
+    padding:var(--space-1); margin:0; list-style:none; overflow:auto; position:relative; max-block-size:15rem;
     background:var(--surface); border:var(--stroke-hairline) solid var(--edge);
 }
 .ui-form-listbox:empty { display:none }

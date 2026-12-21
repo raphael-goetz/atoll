@@ -559,7 +559,7 @@ pub(crate) const CSS: &str = r#"
    even when this region is nested in an open details element. */
 .ui-data-scroll {
     min-inline-size:0; inline-size:100%; max-inline-size:100%; contain:inline-size;
-    max-block-size:54dvh; overflow:auto; overscroll-behavior-inline:contain;
+    max-block-size:54dvh; overflow:auto; position:relative; overscroll-behavior-inline:contain;
     padding:var(--space-1); scroll-padding-block-start:calc(var(--space-12) + 1em)
 }
 .ui-data-scroll table {inline-size:100%; min-inline-size:min-content; text-align:start; border-spacing:0; font-variant-numeric:tabular-nums}

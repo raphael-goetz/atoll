@@ -244,6 +244,7 @@ impl Fixture {
                         plan_id: PlanId::generate(),
                         digest: "fixture",
                         timestamp: "1970-01-01T00:00:00Z".parse().unwrap(),
+                        request: None,
                     },
                 )?;
                 Ok(())
