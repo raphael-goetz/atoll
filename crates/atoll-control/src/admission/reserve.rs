@@ -316,6 +316,10 @@ impl Authority {
                 }
             };
             context.remember(id, fingerprint, &limits, now)?;
+            if let Context::Managed(tx, network, _) = &mut context {
+                let instance = replica.replica.parse().map_err(|_| SeatError::Stale)?;
+                crate::scaling::reset_idle(tx, *network, instance).map_err(|_| SeatError::Unavailable)?;
+            }
             Ok(claims)
         })
     }

@@ -13,7 +13,8 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
-| `network.scale` | `group.scale`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
+| `network.scale` | `group.scale`, `group.scaling.set`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
+| `network.read` | `group.scaling.plan` | Installation, matching network or matching group |
 | `network.read` | `node.health` | Installation or matching network |
 | `network.read` | `routing.policy.get`, `routing.policy.history`, `routing.policy.validate`, `routing.simulate` | Installation or matching network |
 | `network.write` | `routing.policy.publish` | Installation or matching network. A protected environment requires `ops.production` approval. |
@@ -206,17 +207,18 @@ is a separate integration.
 
 Each group has one externally tagged [policy](src/model.rs). Set
 `{"fixed":{"replicas":2}}` or `{"ready_buffer":{"ready":1,"max":4}}`.
-The latter targets allocated processes plus the free buffer, capped at
+The latter uses ticket demand, observed load and a ready buffer capped at
 `max`. The v0 bound is 4096 replicas per group. `group.scale` takes
 `network_id`, `group_id` and `replicas`. Supplying a future UTC `expires_at`
 temporarily overrides the policy. Without an expiry it changes a fixed policy
 and clears its override. Ready-buffer overrides always require an expiry.
 
-Group creation and scaling reconcile in the same commit. Call
-`group.reconcile` with the network and group IDs after demand changes, a
-confirmed exit or override expiry. A host should schedule this call at expiry
-and after observations that change demand. V0 supplies the deterministic
-decision and operation. It runs no background scheduler or child supervisor.
+Group creation and scaling reconcile in the same commit. Both `atoll up` and
+`atoll api serve` recheck the [scaling policy](../../docs/architecture/autoscaling.md)
+every five seconds. Use `group.scaling.set` to configure the counter, schedule
+and stabilization window. Inspect the target in `group.list` and its reasons,
+demand and projected changes in `group.scaling.plan`. Use `group.reconcile` for
+an immediate operator pass after resolving a failed generation.
 
 [Placement](src/planner.rs) considers every group's nonterminal reservations.
 It scans eligible hosts in stable ID order, assigning the first free port.

@@ -1,0 +1,352 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_routing::seats::{Role, Status};
+use atoll_store::ReadTransaction;
+use atoll_types::{ApiError, GroupId, InstanceId, Timestamp};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use super::{
+    DemandStage,
+    controller::{idle_runtime, stabilized},
+    demand::tickets,
+    idle_default,
+};
+use crate::{
+    Group, Intent, ListInstances, Phase, Policy, Reconciliation, RuntimeOutcome, WorldPolicy,
+    admission,
+    planner::{Constraints, simulate},
+    repository::Snapshot,
+};
+
+/// Demand gauges and the calculation behind the current replica target.
+#[derive(Default, Serialize, JsonSchema)]
+pub struct Forecast {
+    /// Published unit selected by this policy.
+    pub unit: String,
+    /// Units per replica.
+    pub limit: u32,
+    /// Allocated units, including confirmed arrivals.
+    pub occupied: u64,
+    /// Pending seats and locked tickets, including reconnect grants.
+    pub reserved: u64,
+    /// Waiting demand with no current allocation.
+    pub queued: u64,
+    /// Extra units for anticipated arrivals.
+    pub burst: u32,
+    /// Empty replicas requested in addition to loaded replicas.
+    pub warm_target: u32,
+    /// Empty, healthy replicas with no holds.
+    pub warm_ready: u32,
+    /// Unfinished boots inside their lease.
+    pub starting: u32,
+    /// Replicas with a live runtime lease, including those currently full.
+    pub healthy: u32,
+    /// Replicas with an active session, game or allocation.
+    pub busy: u32,
+    /// Effective lower bound, including scheduled prewarming.
+    pub minimum: u32,
+    /// Explanation of policy precedence, saturation and deferred drains.
+    pub reasons: Vec<String>,
+}
+
+impl Forecast {
+    fn target(&mut self, group: &Group, now: Timestamp) -> Result<u32, ApiError> {
+        let base = group.target(self.busy, now)?;
+        if let Some(c) = &group.counter {
+            self.minimum = c.minimum;
+            self.burst = c.burst;
+            if let Some(window) = c.schedule.iter().find(|w| w.start <= now && now < w.end) {
+                self.minimum = self.minimum.max(window.minimum);
+                self.reasons.push("Scheduled minimum active".into());
+            }
+        }
+        if group.manual.is_some_and(|m| m.expires_at > now) {
+            self.reasons.push("Temporary manual target active".into());
+            return Ok(base);
+        }
+        let Policy::ReadyBuffer { ready, max } = group.policy else {
+            self.reasons.push("Fixed replica target".into());
+            return Ok(base);
+        };
+        self.warm_target = ready;
+        let load = self.occupied + self.reserved + self.queued + u64::from(self.burst);
+        let required = load
+            .div_ceil(u64::from(self.limit))
+            .max(u64::from(self.busy));
+        let requested = (required + u64::from(ready)).max(u64::from(self.minimum));
+        self.reasons.push(format!(
+            "{load} {} at {} per replica, {} busy replicas and {ready} warm",
+            self.unit, self.limit, self.busy
+        ));
+        if requested > u64::from(max) {
+            self.reasons
+                .push("Demand exceeds the replica ceiling".into());
+        }
+        Ok(requested.min(u64::from(max)) as u32)
+    }
+}
+
+#[derive(Default)]
+struct Load {
+    occupied: u64,
+    reserved: u64,
+    active: bool,
+    last_allocation: Option<Timestamp>,
+}
+
+fn loads(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    id: GroupId,
+    now: Timestamp,
+    f: &mut Forecast,
+) -> Result<BTreeMap<InstanceId, Load>, ApiError> {
+    let network = s.desired.network.id;
+    let mut loads = BTreeMap::<InstanceId, Load>::new();
+    let mut seat_ids = BTreeSet::new();
+    let players = matches!(f.unit.as_str(), "players" | "participants" | "spectators");
+    for seat in admission::inspect(tx, network, now)?.reservations {
+        let Ok(instance) = seat.target.replica.parse::<InstanceId>() else {
+            continue;
+        };
+        let Some(a) = s.desired.assignments.get(&instance).filter(|a| {
+            a.group_id == id
+                && a.generation == seat.target.generation
+                && !a.phase(&s.observed).terminal()
+        }) else {
+            continue;
+        };
+        let load = loads.entry(a.id).or_default();
+        load.active = true;
+        if !players
+            || f.unit == "participants" && seat.role != Role::Participant
+            || f.unit == "spectators" && seat.role != Role::Spectator
+        {
+            continue;
+        }
+        seat_ids.insert(seat.reservation);
+        if seat.status == Status::Occupied {
+            load.occupied += 1;
+        } else {
+            load.reserved += 1;
+        }
+    }
+    for (key, t) in tickets(tx, network, id)? {
+        if t.expires_at <= now {
+            if let DemandStage::Allocated(instance, generation) = t.stage
+                && s.desired
+                    .assignments
+                    .get(&instance)
+                    .is_some_and(|a| a.generation == generation && a.group_id == id)
+            {
+                let load = loads.entry(instance).or_default();
+                load.last_allocation = load.last_allocation.max(Some(t.expires_at));
+            }
+            continue;
+        }
+        let units = u64::from(t.units);
+        if let DemandStage::Allocated(instance, generation) = t.stage {
+            if s.desired
+                .assignments
+                .get(&instance)
+                .is_some_and(|a| a.generation == generation && a.group_id == id)
+            {
+                let load = loads.entry(instance).or_default();
+                load.active = true;
+                if t.unit == f.unit && !seat_ids.contains(&key) {
+                    load.occupied += units;
+                }
+            }
+        } else if t.unit == f.unit && !seat_ids.contains(&key) {
+            if t.stage == DemandStage::Queued {
+                f.queued += units;
+            } else {
+                f.reserved += units;
+            }
+        }
+    }
+    Ok(loads)
+}
+
+struct Assessment {
+    forecast: Forecast,
+    limits: Constraints,
+    quarantine: bool,
+    unfinished_save: bool,
+}
+
+pub(crate) fn current_target(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    group: &Group,
+    now: Timestamp,
+) -> Result<u32, ApiError> {
+    if matches!(group.policy, Policy::Fixed { .. }) {
+        return group.target(0, now);
+    }
+    Ok(assess(tx, s, group.id, now)?.limits.target)
+}
+
+fn assess(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    id: GroupId,
+    now: Timestamp,
+) -> Result<Assessment, ApiError> {
+    let group = s.desired.group(id)?;
+    let network = s.desired.network.id;
+    let mut f = Forecast {
+        unit: group
+            .counter
+            .as_ref()
+            .map_or_else(|| "players".into(), |c| c.unit.clone()),
+        limit: group.scaling_limit()?,
+        ..Default::default()
+    };
+    let mut loads = loads(tx, s, id, now, &mut f)?;
+    let mut limits = Constraints::default();
+    let mut quarantine = false;
+    let mut unfinished_save = false;
+    let mut stale = 0;
+    let idle_seconds = group
+        .counter
+        .as_ref()
+        .map_or_else(idle_default, |c| c.idle_seconds);
+    // Creation is previewed before the group has a durable row.
+    if s.desired.assignments.values().any(|a| a.group_id == id) {
+        let list = ListInstances {
+            network_id: network,
+            group_id: Some(id),
+        };
+        for instance in list.project_snapshot(tx, s, now, false, std::convert::identity)? {
+            let a = &instance.assignment;
+            let phase = instance.phase;
+            let Some(status) = s.observed.get(&a.id) else {
+                continue;
+            };
+            if phase.terminal() {
+                quarantine |= phase == Phase::Failed;
+                unfinished_save |= a.intent == Intent::Drain
+                    && s.desired.manifest(a.template_id, a.revision)?.world
+                        == WorldPolicy::Writable
+                    && !matches!(status.outcome, Some(RuntimeOutcome::Saved { .. }));
+                continue;
+            }
+            if a.intent != Intent::Run {
+                continue;
+            }
+            if matches!(
+                phase,
+                Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
+            ) {
+                // Node startup deadlines handle normal failures. Fence stuck
+                // assignments and wait for confirmed exit before a replacement.
+                if now
+                    .duration_since(status.at)
+                    .is_some_and(|age| age.as_secs() >= 180)
+                {
+                    limits.expired.insert(a.id);
+                } else {
+                    f.starting += 1;
+                }
+                continue;
+            }
+            let mut load = loads.remove(&a.id).unwrap_or_default();
+            if let Some(runtime) = instance.serving_runtime(now) {
+                f.healthy += 1;
+                let observed = match f.unit.as_str() {
+                    "players" => runtime.connections,
+                    "participants" => runtime.participants,
+                    "spectators" => runtime
+                        .connections
+                        .zip(runtime.participants)
+                        .map(|(n, p)| n.saturating_sub(p)),
+                    _ => None,
+                };
+                // The heartbeat may already include an arrival still awaiting proof.
+                // The ledger accounts for it until its matching confirmation.
+                let extra = u64::from(observed.unwrap_or_default()).saturating_sub(load.reserved);
+                load.occupied = load.occupied.max(extra);
+                if phase == Phase::Ready && !load.active && idle_runtime(runtime) {
+                    f.warm_ready += 1;
+                    limits.ready.insert(a.id);
+                    if stabilized(
+                        tx,
+                        network,
+                        a.id,
+                        a.generation,
+                        load.last_allocation.map_or(status.at, |t| t.max(status.at)),
+                        now,
+                        idle_seconds,
+                    )? {
+                        limits.retire.insert(a.id);
+                    }
+                } else {
+                    load.active = true;
+                }
+            } else {
+                stale += 1;
+            }
+            f.busy += u32::from(load.active || phase == Phase::Allocated);
+            f.occupied += load.occupied;
+            f.reserved += load.reserved;
+        }
+    }
+    if stale > 0 {
+        f.reasons
+            .push(format!("{stale} replicas await current health evidence"));
+    }
+    if !limits.expired.is_empty() {
+        f.reasons
+            .push("Startup lease expired, waiting for confirmed exit before replacement".into());
+    }
+    limits.target = f.target(group, now)?;
+    Ok(Assessment {
+        forecast: f,
+        limits,
+        quarantine,
+        unfinished_save,
+    })
+}
+
+pub(crate) fn evaluate(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    id: GroupId,
+    now: Timestamp,
+    mode: super::Mode,
+) -> Result<(Forecast, Reconciliation), ApiError> {
+    let Assessment {
+        forecast: mut f,
+        limits,
+        quarantine,
+        unfinished_save,
+    } = assess(tx, s, id, now)?;
+    let guarded = mode != super::Mode::FixedScale;
+    let mut plan = simulate(
+        &s.desired,
+        &s.observed,
+        id,
+        now,
+        None,
+        guarded.then_some(&limits),
+    )?;
+    if guarded && plan.after.replicas > plan.target {
+        f.reasons.push(
+            "Scale-down deferred until idle and unreserved for the stabilization window".into(),
+        );
+    }
+    if plan.after.replicas > plan.before.replicas {
+        if mode == super::Mode::Automatic && quarantine {
+            plan.blocked
+                .push("Failed generation requires operator reconciliation".into());
+        }
+        if unfinished_save {
+            plan.blocked.push(
+                "Writable world checkpoint unconfirmed, verify recovery before restart".into(),
+            );
+        }
+    }
+    Ok((f, plan))
+}

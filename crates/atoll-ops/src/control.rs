@@ -170,6 +170,7 @@ macro_rules! contracts {
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
+            crate::instances::register(registry)?;
             Ok(())
         }
     };
@@ -184,6 +185,7 @@ contracts! {
         domain::ListTemplates => "template.list", "network.read", Read, "List retained template revisions and their pins";
         domain::ListGroups => "group.list", "network.read", Read, "List groups and scaling policies in a network";
         domain::GroupRef => "group.get", "network.read", Read, "Inspect a group and its scaling policy";
+        domain::scaling::ScalingPlan => "group.scaling.plan", "network.read", Read, "Inspect demand, warm capacity, target reasons, actions and estimated cost without applying changes";
         domain::ListInstances => "instance.list", "network.read", Read, "Inspect placements, lifecycle history and live server reports including player counts";
         domain::GetRoutingPolicy => "routing.policy.get", "network.read", Read, "Read the active routing rules and revision for a network";
         domain::RoutingHistory => "routing.policy.history", "network.read", Read, "List published routing revisions, newest first";
@@ -207,9 +209,11 @@ contracts! {
         domain::PublishTemplate => "template.publish", "network.write", Write, "Verify dependencies and publish an immutable revision";
         domain::CreateGroup => "group.create", "network.write", Write, "Create a group and reserve its initial placements";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
+        domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
         domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
         domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
+        atoll_types::instances::ConsoleCommand => crate::instances::CONSOLE, crate::instances::CONSOLE_GRANT, Write, "Queue one console command for a running generation, at most five per instance in ten seconds";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
     }

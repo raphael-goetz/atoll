@@ -54,39 +54,57 @@ struct Group {
     manual: Option<Override>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Policy {
+pub(crate) enum Policy {
     Fixed { replicas: u32 },
     ReadyBuffer { ready: u32, max: u32 },
 }
 
-#[derive(Deserialize)]
-struct Override {
-    replicas: u32,
-    expires_at: Timestamp,
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct Override {
+    pub(crate) replicas: u32,
+    pub(crate) expires_at: Timestamp,
+}
+
+/// The planner's target at sample time. Mirrors the rules in
+/// crates/atoll-control/src/planner.rs: an unexpired override wins, a ready
+/// buffer adds idle replicas to allocated ones up to its ceiling.
+pub(crate) fn desired(
+    policy: Policy,
+    manual: Option<Override>,
+    allocated: u32,
+    now: Timestamp,
+) -> u32 {
+    match manual.filter(|m| m.expires_at > now) {
+        Some(target) => target.replicas,
+        None => match policy {
+            Policy::Fixed { replicas } => replicas,
+            Policy::ReadyBuffer { ready, max } => ready.saturating_add(allocated).min(max),
+        },
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
-struct Instance {
-    id: InstanceId,
-    group_id: GroupId,
-    intent: Intent,
-    phase: Phase,
-    runtime: Option<Runtime>,
-    runtime_at: Option<Timestamp>,
+pub(crate) struct Instance {
+    pub(crate) id: InstanceId,
+    pub(crate) group_id: GroupId,
+    pub(crate) intent: Intent,
+    pub(crate) phase: Phase,
+    pub(crate) runtime: Option<Runtime>,
+    pub(crate) runtime_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
-struct Runtime {
-    phase: RuntimePhase,
-    connections: Option<u32>,
-    metrics: Metrics,
+pub(crate) struct Runtime {
+    pub(crate) phase: RuntimePhase,
+    pub(crate) connections: Option<u32>,
+    pub(crate) metrics: Metrics,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum RuntimePhase {
+pub(crate) enum RuntimePhase {
     Preparing,
     Ready,
     Serving,
@@ -97,14 +115,14 @@ enum RuntimePhase {
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
-struct Metrics {
-    tps_milli: u32,
-    tick_count: u64,
+pub(crate) struct Metrics {
+    pub(crate) tps_milli: u32,
+    pub(crate) tick_count: u64,
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Intent {
+pub(crate) enum Intent {
     Run,
     Drain,
     Stop,
@@ -112,14 +130,14 @@ enum Intent {
 
 impl Instance {
     // The planner counts these replicas toward the desired total.
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.intent == Intent::Run && matches!(self.phase, Phase::Ready | Phase::Allocated)
     }
 
     // The phase is the controller's last accepted transition. A ready replica
     // is healthy only while it should run and a current report confirms that it
     // accepts players. A lost monitor or an expired lease leaves it unknown.
-    fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         let assigned = self.phase.status();
         if assigned != Status::Healthy {
             return assigned;
@@ -142,7 +160,7 @@ impl Instance {
     }
 
     // A shutdown the controller requested but the replica has not confirmed.
-    fn request(&self) -> Option<&'static str> {
+    pub(crate) fn request(&self) -> Option<&'static str> {
         if self.phase.terminal() {
             return None;
         }
@@ -155,7 +173,7 @@ impl Instance {
 }
 
 // Name the confirmed state only where it differs from the assignment phase.
-fn state_label(phase_label: String, phase: Phase, status: Status) -> String {
+pub(crate) fn state_label(phase_label: String, phase: Phase, status: Status) -> String {
     if status == phase.status() {
         phase_label
     } else {
@@ -165,7 +183,7 @@ fn state_label(phase_label: String, phase: Phase, status: Status) -> String {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
-enum Phase {
+pub(crate) enum Phase {
     Pending,
     Assigned,
     Preparing,
@@ -179,11 +197,11 @@ enum Phase {
 }
 
 impl Phase {
-    fn terminal(self) -> bool {
+    pub(crate) fn terminal(self) -> bool {
         matches!(self, Self::Stopped | Self::Failed)
     }
 
-    fn status(self) -> Status {
+    pub(crate) fn status(self) -> Status {
         match self {
             Self::Ready | Self::Allocated => Status::Healthy,
             Self::Pending | Self::Assigned | Self::Preparing | Self::Starting => Status::Starting,
@@ -214,7 +232,7 @@ struct Row {
 
 // Workload categories are part of group.list. Keep unknown kinds in the
 // capacity table without inventing a role for the topology.
-fn workload(kind: &str) -> Option<InstanceRole> {
+pub(crate) fn workload(kind: &str) -> Option<InstanceRole> {
     Some(match kind {
         "proxy" => InstanceRole::Proxy,
         "lobby" => InstanceRole::Lobby,
@@ -246,17 +264,8 @@ fn summarize(
     let mut rows = Vec::with_capacity(groups.len());
     for group in groups {
         let counts = counts.remove(&group.id).unwrap_or_default();
-        // group.list returns the policy. Display the target using the rules
-        // in crates/atoll-control/src/planner.rs at sample time.
-        let desired = match group.manual.filter(|m| m.expires_at > now) {
-            Some(target) => target.replicas,
-            None => match group.policy {
-                Policy::Fixed { replicas } => replicas,
-                Policy::ReadyBuffer { ready, max } => {
-                    ready.saturating_add(counts.allocated).min(max)
-                }
-            },
-        };
+        // group.list returns the policy. Display the target at sample time.
+        let desired = desired(group.policy, group.manual, counts.allocated, now);
         let location = if network_name.is_empty() {
             group.environment
         } else {

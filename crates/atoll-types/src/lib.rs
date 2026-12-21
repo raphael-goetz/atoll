@@ -8,6 +8,7 @@
 pub mod chat;
 mod error;
 mod id;
+pub mod instances;
 pub mod moderation;
 mod operations;
 pub mod players;
