@@ -100,6 +100,7 @@ pub(crate) struct GroupInfo {
     #[serde(default)]
     pub capacity: Seats,
     pub policy: control::Policy,
+    pub placement: Option<scaling::PlacementPolicy>,
     pub target: Option<u32>,
     pub manual: Option<control::Override>,
 }
@@ -237,14 +238,9 @@ pub(crate) enum Review {
 #[component]
 pub(crate) fn PlanSummary(impact: Same<Impact>) -> Element {
     let impact = impact.0;
-    let (items, reasons) = scaling::review(&impact);
     rsx! {
         div { class: "ui-stack",
-            KeyValue { items }
-            for reason in reasons { p { class: "ui-caption", "{reason}" } }
-            for warning in &impact.warnings {
-                Alert { title: "Blocked or deferred", tone: AlertTone::Warning, body: warning.clone() }
-            }
+            {scaling::review(&impact)}
             for approval in &impact.approvals { p { "Approval required · {approval}" } }
             for recovery in &impact.recovery { p { class: "ui-caption", "Recovery · {recovery}" } }
         }

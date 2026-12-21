@@ -10,6 +10,60 @@ use serde::Deserialize;
 
 use super::short;
 
+/// Only an explicit policy requires fresh inventory even on a single node.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(crate) struct PlacementPolicy {
+    required_labels: Vec<String>,
+    architecture: Option<String>,
+    min_disk_bytes: Option<u64>,
+    min_network_mbps: Option<u64>,
+    distinct_domain: Option<String>,
+}
+
+impl PlacementPolicy {
+    pub(super) fn render(&self) -> Element {
+        let mut items = vec![(
+            "Node inventory".to_owned(),
+            "Current report required".to_owned(),
+        )];
+        if !self.required_labels.is_empty() {
+            items.push(("Required labels".into(), self.required_labels.join(", ")));
+        }
+        if let Some(architecture) = &self.architecture {
+            items.push(("Architecture".into(), architecture.clone()));
+        }
+        if let Some(bytes) = self.min_disk_bytes {
+            items.push((
+                "Minimum free disk".into(),
+                if bytes == 1 {
+                    "1 byte".into()
+                } else {
+                    format!("{} bytes", format_number(bytes))
+                },
+            ));
+        }
+        if let Some(mbps) = self.min_network_mbps {
+            items.push((
+                "Minimum link speed".into(),
+                format!("{} Mbps", format_number(mbps)),
+            ));
+        }
+        if let Some(key) = &self.distinct_domain {
+            items.push((
+                "Failure domain".into(),
+                format!("Distinct {key} per replica"),
+            ));
+        }
+        rsx! {
+            section {aria_label:"Placement requirements",
+                h4 { class:"ui-data-heading", "Placement requirements" }
+                KeyValue { items }
+            }
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Deserialize)]
 pub(super) struct Scaling {
     pub(super) plan: Projection,
@@ -34,6 +88,8 @@ pub(super) struct Projection {
     before: Totals,
     after: Totals,
     actions: Vec<Instruction>,
+    #[serde(default)]
+    placement: Vec<String>,
     blocked: Vec<String>,
     incremental_monthly_cents: Option<u64>,
 }
@@ -85,9 +141,7 @@ impl Scaling {
         rsx! {
             KeyValue { items }
             for reason in &f.reasons { p { class:"ui-caption", "{reason}" } }
-            for reason in &self.plan.blocked {
-                Alert { title:"Scaling blocked", tone:AlertTone::Warning, body:reason.clone() }
-            }
+            {self.plan.diagnostics()}
         }
     }
 }
@@ -98,7 +152,26 @@ pub(super) fn blocked(impact: &Impact) -> bool {
         .is_some_and(|items| !items.is_empty())
 }
 
+/// Present the controller's explanation verbatim. It covers the first
+/// proposed start, even if a later start blocks the entire change.
 impl Projection {
+    fn diagnostics(&self) -> Element {
+        rsx! {
+            if let Some((first, rest)) = self.blocked.split_first() {
+                Alert {title:"Scaling blocked", tone:AlertTone::Warning,
+                    body:format!("{first}. No changes will apply. Resolve the limit and request a new plan.")}
+                {more(rest, "more blocking reason", "more blocking reasons")}
+            }
+            if let Some((first, rest)) = self.placement.split_first() {
+                div {
+                    h4 { class:"ui-data-heading", "First proposed start" }
+                    p { "{first}" }
+                    {more(rest,"other node","other nodes")}
+                }
+            }
+        }
+    }
+
     fn summary(&self) -> String {
         if self.actions.is_empty() {
             return "No instances change".to_owned();
@@ -126,10 +199,22 @@ impl Projection {
     }
 }
 
-pub(super) fn review(impact: &Impact) -> (Vec<(String, String)>, Vec<String>) {
+fn more(entries: &[String], singular: &str, plural: &str) -> Element {
+    rsx! {
+        if !entries.is_empty() {
+            details {class:"ui-disclosure",
+                summary { {format_quantity(entries.len(),singular,plural)} }
+                for entry in entries { p {class:"ui-caption", "{entry}"} }
+            }
+        }
+    }
+}
+
+pub(super) fn review(impact: &Impact) -> Element {
     let mut items = Vec::new();
     let mut reasons = Vec::new();
-    if let Ok(plan) = serde_json::from_value::<Projection>(impact.changes.clone()) {
+    let projection = serde_json::from_value::<Projection>(impact.changes.clone()).ok();
+    if let Some(plan) = &projection {
         items.push(("Affected instances".into(), plan.summary()));
         items.push(("Target replicas".into(), format_number(plan.target)));
         items.push((
@@ -174,5 +259,19 @@ pub(super) fn review(impact: &Impact) -> (Vec<(String, String)>, Vec<String>) {
         "Estimated cost".into(),
         impact.cost.clone().unwrap_or_else(|| "Unknown".into()),
     ));
-    (items, reasons)
+    // Control mirrors placement blockers in warnings. Render them once,
+    // preserving any additional warnings, including on non-scaling plans.
+    let warnings = impact.warnings.iter().filter(|warning| {
+        projection
+            .as_ref()
+            .is_none_or(|plan| !plan.blocked.contains(warning))
+    });
+    rsx! {
+        KeyValue { items }
+        for reason in reasons { p { class: "ui-caption", "{reason}" } }
+        if let Some(plan) = &projection { {plan.diagnostics()} }
+        for warning in warnings {
+            Alert { title: "Blocked or deferred", tone: AlertTone::Warning, body: warning.clone() }
+        }
+    }
 }

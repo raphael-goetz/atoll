@@ -395,10 +395,17 @@ pub(crate) fn GroupScreen(group: String) -> Element {
     if !allowed(&session, "group.get") || !allowed(&session, "instance.list") {
         return rsx! { MissingAccess {} };
     }
-    let client = session.client;
-    let expired = session.expired;
     let estimate = allowed(&session, "group.scaling.plan");
     let templates = allowed(&session, "template.list");
+    // Discard the previous projection and stop its poller on a scope or grant change.
+    rsx! { GroupDetail { key: "{network}/{group_id}/{estimate}/{templates}", network, group_id, estimate, templates } }
+}
+
+#[component]
+fn GroupDetail(network: NetworkId, group_id: GroupId, estimate: bool, templates: bool) -> Element {
+    let session = use_context::<Session>();
+    let client = session.client;
+    let expired = session.expired;
     let mut detail = use_signal(|| ReadState::<Detail>::Loading);
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
@@ -411,6 +418,11 @@ pub(crate) fn GroupScreen(group: String) -> Element {
                 Ok(data) => {
                     updated.set(live::now());
                     detail.set(ReadState::Ready(data));
+                }
+                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
+                    detail.set(ReadState::Failed {
+                        message: failure(&error),
+                    });
                 }
                 Err(error) => {
                     let previous = detail.peek().clone();
@@ -608,6 +620,7 @@ pub(crate) fn GroupPanel(
                             None => atoll_ui::Reading::Unavailable { last_updated: "no estimate".into() },
                         } }
                 }
+                if let Some(policy) = &group.placement { {policy.render()} }
                 if let Some(view) = &data.scaling { {view.render()} }
                 {capacity(row)}
             }
