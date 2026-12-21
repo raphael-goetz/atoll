@@ -51,6 +51,7 @@ struct Group {
     environment: String,
     kind: Option<String>,
     policy: Policy,
+    target: Option<u32>,
     manual: Option<Override>,
 }
 
@@ -67,7 +68,7 @@ pub(crate) struct Override {
     pub(crate) expires_at: Timestamp,
 }
 
-/// The planner's target at sample time. Mirrors the rules in
+/// Fallback for snapshots from older controllers. Mirrors the rules in
 /// crates/atoll-control/src/planner.rs: an unexpired override wins, a ready
 /// buffer adds idle replicas to allocated ones up to its ceiling.
 pub(crate) fn desired(
@@ -264,8 +265,10 @@ fn summarize(
     let mut rows = Vec::with_capacity(groups.len());
     for group in groups {
         let counts = counts.remove(&group.id).unwrap_or_default();
-        // group.list returns the policy. Display the target at sample time.
-        let desired = desired(group.policy, group.manual, counts.allocated, now);
+        // A current controller already accounted for queues and scheduled capacity.
+        let desired = group
+            .target
+            .unwrap_or_else(|| desired(group.policy, group.manual, counts.allocated, now));
         let location = if network_name.is_empty() {
             group.environment
         } else {
