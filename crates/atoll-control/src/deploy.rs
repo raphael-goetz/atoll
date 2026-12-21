@@ -32,7 +32,7 @@ pub struct CanaryLimits {
 }
 
 impl CanaryLimits {
-    fn validate(self) -> Result<(), ApiError> {
+    pub(crate) fn validate(self) -> Result<(), ApiError> {
         if self.max_startup_seconds == 0
             || self.max_tick_ns == 0
             || self.max_rss_bytes == 0
@@ -46,7 +46,7 @@ impl CanaryLimits {
         Ok(())
     }
 
-    fn failure(self, runtime: &RuntimeReport) -> Option<CanaryFailure> {
+    pub(crate) fn failure(self, runtime: &RuntimeReport) -> Option<CanaryFailure> {
         let metrics = &runtime.metrics;
         if metrics.tick_ns > self.max_tick_ns {
             Some(CanaryFailure::Tick)
@@ -223,6 +223,7 @@ impl Change for BeginCanary {
             || !matches!(group.policy, Policy::Fixed { replicas: 1 })
             || group.manual.is_some_and(|m| m.expires_at > now)
             || group.canary.is_some()
+            || group.rollout.as_ref().is_some_and(crate::Rollout::pauses_scaling)
         {
             return Err(conflict(
                 "Select one fixed lobby without a manual override or pending canary",

@@ -554,6 +554,7 @@ mod tests {
             },
             group_kind: Some(atoll_control::GroupKind::Lobby),
             canary: false,
+            retiring: false,
             spectator_limit: None,
             phase,
             live_at: None,

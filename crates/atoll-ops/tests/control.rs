@@ -7,6 +7,8 @@ mod deploy;
 mod matchmaking;
 #[path = "control/placement.rs"]
 mod placement;
+#[path = "control/rollout.rs"]
+mod rollout;
 #[path = "control/scaling.rs"]
 mod scaling;
 

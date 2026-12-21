@@ -26,6 +26,8 @@ use crate::{
 };
 use atoll_auth::players::game::Follow;
 
+mod drain;
+
 /// Outcome of an attempt to move an authenticated session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SwitchError {
