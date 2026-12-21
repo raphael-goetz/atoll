@@ -62,10 +62,14 @@ The managed runtime samples the process and engine every 250 ms. Its
 [metrics](../atoll-observe/src/runtime.rs) count Java connections including
 spectators and count non-spectators separately as participants. The template's
 `capacity.players` and optional `capacity.custom.participants` set the
-respective routing limits. A reservation still needs confirmation by the
-admission authority. [RunningEngine::confirm_arrival](../atoll-pumpkin/src/arrival.rs)
-checks the named session, lifetime, expiry and Java load acknowledgement
-before handing redemption to that authority.
+respective routing limits. Managed forwarding requires a
+[reservation handoff](../atoll-control/src/handoff.rs) on the trusted loopback
+connection before Velocity login. The runtime verifies the assignment and
+expiry, then checks the signed-in profile, connection ID, role and actual
+[Java load acknowledgement](../atoll-pumpkin/src/arrival.rs). A one-use
+loopback stream carries proof back to the proxy for the authority to commit.
+Failed or expired confirmations close the connection. Standalone servers
+keep their existing Java handshake.
 
 For a pinned Kraken release, provision the SDK's verified offline cache at
 `data_dir/kraken-cache-v1` and include the following top-level table in the

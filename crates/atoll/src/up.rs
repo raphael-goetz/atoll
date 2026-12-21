@@ -17,6 +17,7 @@ use atoll_auth::Authenticator;
 use atoll_control::{
     Assignment, Group, GroupRef, Instance, Intent, Phase, RoutingPublication, Shutdown,
 };
+use atoll_node::Orphan;
 use atoll_ops::{Applied, Registry};
 use atoll_proxy::{
     Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
@@ -151,6 +152,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     };
     let (publisher, directory) =
         DirectoryPublisher::new(Snapshot::new(0, vec![]).map_err(proxy_error)?);
+    let seats = atoll_control::admission::Authority::managed(store.clone(), seed.network_id);
+    let recovery = seats.clone();
+    tokio::task::spawn_blocking(move || recovery.recover_local_edge())
+        .await
+        .map_err(|_| unavailable("Seat recovery worker stopped"))?
+        .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
     let proxy = Proxy::new(
         ProxyConfig {
             listen: public,
@@ -166,7 +173,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         ),
     )
     .await
-    .map_err(proxy_error)?;
+    .map_err(proxy_error)?
+    .with_authority(seats);
 
     #[cfg(unix)]
     let signal = {
@@ -196,6 +204,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         _ = &mut server => Err(unavailable("Management listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.serve(java).await } => result.map_err(proxy_error),
+        () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
     };
@@ -208,6 +217,13 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         .unwrap_or_else(|_| Err(unavailable("Timed out waiting for instance exit reports")));
     let stopped = node.stop().await;
     if stopped.is_err() {
+        // Nothing here can stop a server that outlived its monitor.
+        let orphans = orphans(&seed);
+        if !orphans.is_empty() {
+            server.abort();
+            let list = instances(&registry, &seed, None).await.unwrap_or_default();
+            return Err(status::unconfirmed(&orphans, &list));
+        }
         // A signal can race the restart of a crashed agent. Reclaim its
         // private inventory under the normal node lease before exiting.
         let mut recovery = atoll_node::Agent::open_local(
@@ -223,6 +239,29 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     }
     server.abort();
     outcome.and(drained).and(stopped)
+}
+
+/// Server processes that outlived their monitors. The node holds back each
+/// replacement until they have exited, so the operator must see them.
+fn orphans(seed: &Seed) -> Vec<Orphan> {
+    atoll_node::orphans(&seed.node_dir).unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot check for game servers without a monitor");
+        Vec::new()
+    })
+}
+
+async fn reconcile(registry: &Registry, seed: &Seed) -> Result<(), ApiError> {
+    seed::apply::<Group>(
+        registry,
+        &seed.context,
+        "group.reconcile",
+        GroupRef {
+            network_id: seed.network_id,
+            group_id: seed.group_id,
+        },
+    )
+    .await
+    .map(drop)
 }
 
 async fn instances(
@@ -270,7 +309,8 @@ async fn supervise(
 ) -> Result<(), ApiError> {
     let started = Timestamp::now();
     let mut launched = Instant::now();
-    let startup = launched;
+    let mut startup = launched;
+    let mut waiting = Vec::new();
     let mut failures = 0;
     let mut announced = false;
     let mut reconciled = false;
@@ -291,6 +331,16 @@ async fn supervise(
             failures += 1;
         }
         let mut list = instances(registry, seed, None).await?;
+        let orphans = orphans(seed);
+        if orphans != waiting {
+            status.waiting(&orphans, &list)?;
+            waiting = orphans;
+        }
+        if !waiting.is_empty() {
+            // Only the operator can end a process without a monitor. Wait
+            // for it instead of failing startup.
+            startup = Instant::now();
+        }
         let now = Timestamp::now();
         let backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
         // Startup and local status still describe the provisioned lobby only.
@@ -312,13 +362,24 @@ async fn supervise(
             if ready || seed.desired == 0 {
                 status.announce(seed)?;
                 announced = true;
-            } else if list
+            } else if let Some(failed) = list
                 .iter()
-                .any(|i| i.phase == Phase::Failed && i.assignment.intent == Intent::Run)
+                .find(|i| i.phase == Phase::Failed && i.assignment.intent == Intent::Run)
             {
-                return Err(unavailable(
-                    "Lobby startup failed. Inspect instance history and node logs",
-                ));
+                // A host killed repeatedly can exhaust the retries without
+                // any crash of the server itself. Start afresh once.
+                if reconciled
+                    || failed
+                        .transitions
+                        .last()
+                        .is_none_or(|t| t.reason != atoll_node::MONITOR_LOST)
+                {
+                    return Err(unavailable(
+                        "Lobby startup failed. Inspect instance history and node logs",
+                    ));
+                }
+                reconcile(registry, seed).await?;
+                reconciled = true;
             } else if startup.elapsed() > Duration::from_secs(90) {
                 return Err(unavailable(
                     "No ready lobby. Check node status and instance logs",
@@ -330,16 +391,7 @@ async fn supervise(
             {
                 // A previous host may have stopped mid-drain. Wait for the
                 // acknowledgement before asking for the next generation.
-                seed::apply::<Group>(
-                    registry,
-                    &seed.context,
-                    "group.reconcile",
-                    GroupRef {
-                        network_id: seed.network_id,
-                        group_id: seed.group_id,
-                    },
-                )
-                .await?;
+                reconcile(registry, seed).await?;
                 reconciled = true;
             }
         }
@@ -369,13 +421,19 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
             return Err(unavailable("Local node unavailable during shutdown"));
         }
         let list = instances(registry, seed, None).await?;
+        let orphans = orphans(seed);
         let mut waiting = false;
-        for instance in list {
+        let mut stuck = true;
+        for instance in &list {
             if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
                 continue;
             }
             waiting = true;
-            let a = instance.assignment;
+            let a = &instance.assignment;
+            // No drain request can reach a server without its monitor.
+            stuck &= orphans
+                .iter()
+                .any(|o| o.instance == a.id && o.generation == a.generation);
             if a.intent == Intent::Run {
                 let request = Shutdown::<false> {
                     network_id: seed.network_id,
@@ -394,6 +452,9 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
         }
         if !waiting {
             return Ok(());
+        }
+        if stuck {
+            return Err(status::unconfirmed(&orphans, &list));
         }
         sleep(Duration::from_millis(250)).await;
     }

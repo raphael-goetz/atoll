@@ -105,7 +105,7 @@ impl Policy {
 }
 
 impl Group {
-    fn target(&self, allocated: u32, now: Timestamp) -> Result<u32, ApiError> {
+    pub(crate) fn target(&self, allocated: u32, now: Timestamp) -> Result<u32, ApiError> {
         self.policy.validate()?;
         if let Some(manual) = self.manual.filter(|m| m.expires_at > now) {
             let limit = match self.policy {
@@ -300,16 +300,25 @@ pub(crate) fn can_restart(
             .is_none())
 }
 
-/// Compare one group with a snapshot of the entire network. Stale generations
-/// cannot free reservations or satisfy ready-buffer demand. Repeating this
-/// against the committed assignments produces no further actions.
+/// Simulate basic placement with lifecycle observations only. Stale generations
+/// cannot free reservations or satisfy ready-buffer demand. For live scaling,
+/// use [crate::scaling::ScalingPlan], which also reads the seat ledger, runtime
+/// leases, idle evidence, counters, queue tickets and schedule.
 pub fn reconcile(
     desired: &Desired,
     observed: &Observed,
     group_id: GroupId,
     now: Timestamp,
 ) -> Result<Reconciliation, ApiError> {
-    simulate(desired, observed, group_id, now, None)
+    simulate(desired, observed, group_id, now, None, None)
+}
+
+#[derive(Default)]
+pub(crate) struct Constraints {
+    pub target: u32,
+    pub retire: BTreeSet<InstanceId>,
+    pub expired: BTreeSet<InstanceId>,
+    pub ready: BTreeSet<InstanceId>,
 }
 
 pub(crate) fn simulate(
@@ -318,6 +327,7 @@ pub(crate) fn simulate(
     group_id: GroupId,
     now: Timestamp,
     command: Option<(InstanceId, u64, Intent)>,
+    guard: Option<&Constraints>,
 ) -> Result<Reconciliation, ApiError> {
     let group = desired.group(group_id)?;
     let manifest = desired.manifest(group.template_id, group.revision)?;
@@ -343,7 +353,12 @@ pub(crate) fn simulate(
             serving.push((a, phase));
         }
     }
-    let target = group.target(allocated, now)?;
+    let target = if let Some(g) = guard {
+        ready = g.ready.len() as u32;
+        g.target
+    } else {
+        group.target(allocated, now)?
+    };
     let count = serving.len() as u32;
     let before = Totals::new(group, count, ready);
     let mut after = count;
@@ -382,6 +397,15 @@ pub(crate) fn simulate(
             return Err(conflict("Instance generation or shutdown state changed"));
         }
         retire(a, phase, intent);
+    } else if let Some(g) = guard
+        && !g.expired.is_empty()
+    {
+        for (a, phase) in serving
+            .into_iter()
+            .filter(|(a, _)| g.expired.contains(&a.id))
+        {
+            retire(a, phase, Intent::Stop);
+        }
     } else if count > target {
         // Cancel unfinished starts before withdrawing ready or allocated work.
         serving.sort_by_key(|(_, phase)| match phase {
@@ -389,7 +413,11 @@ pub(crate) fn simulate(
             Phase::Ready => 1,
             _ => 0,
         });
-        for (a, phase) in serving.into_iter().take((count - target) as usize) {
+        for (a, phase) in serving
+            .into_iter()
+            .filter(|(a, _)| guard.is_none_or(|g| g.retire.contains(&a.id)))
+            .take((count - target) as usize)
+        {
             let intent = if matches!(phase, Phase::Ready | Phase::Allocated) {
                 Intent::Drain
             } else {

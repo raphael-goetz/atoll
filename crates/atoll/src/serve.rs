@@ -153,9 +153,35 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
     };
     tokio::select! {
         result = serve => result.map_err(failed)?,
+        () = autoscale(store.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Scaling worker stopped")),
         result = registry.run_jobs(store, move |owner| auth.job_context(owner)) => result?,
     }
     Ok(Value::Null)
+}
+
+/// Only the process owning the embedded store runs the replica controller.
+/// A placement failure in one group cannot stop the API or another group.
+pub(super) async fn autoscale(store: atoll_store::Store) {
+    let mut previous = std::collections::BTreeSet::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let worker = store.clone();
+        let pass = tokio::task::spawn_blocking(move || {
+            atoll_control::scaling::run_once(&worker, atoll_types::Timestamp::now())
+        })
+        .await;
+        match pass {
+            Ok(Ok(errors)) => {
+                for (id, error) in &errors {
+                    if !previous.contains(id) {
+                        tracing::warn!(group=%id, code=?error.code, "Scaling deferred, inspect group.scaling.plan");
+                    }
+                }
+                previous = errors.into_keys().collect();
+            }
+            _ => tracing::warn!("Scaling pass failed, retrying"),
+        }
+    }
 }
 
 #[cfg(test)]

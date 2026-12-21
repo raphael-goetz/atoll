@@ -7,8 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_routing::{Purpose, RouteRequest, Target};
+use atoll_routing::{
+    Purpose, RouteRequest,
+    seats::{Claim, Member, RequestId},
+};
 use atoll_types::{
+    PlayerId,
     moderation::Check,
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
@@ -59,10 +63,11 @@ struct Guard {
     request: MoveRequest,
     players: ResolvedPlayers,
     resolve: Arc<MoveResolver>,
-    destination: Option<Arc<Target>>,
+    destination: Option<Arc<Claim>>,
 }
 
 pub(crate) struct Request {
+    pub(crate) id: RequestId,
     action: Check,
     instance: Option<String>,
     group: Option<String>,
@@ -133,7 +138,8 @@ impl Request {
                     .identity
                     .is_some_and(|identity| identity != (follow.leader, follow.leader_epoch))
                 || backend.is_some_and(|b| {
-                    b.replica != expected.replica || b.generation != expected.generation
+                    b.replica != expected.target.replica
+                        || b.generation != expected.target.generation
                 })
             {
                 return Err(SwitchError::Stale);
@@ -147,7 +153,7 @@ struct Entry {
     identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
-    destination: Option<Arc<Target>>,
+    destination: Option<Arc<Claim>>,
 }
 
 #[derive(Default)]
@@ -170,8 +176,19 @@ impl SwitchHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn destination(&self, player: Uuid) -> Option<Arc<Target>> {
+    fn destination(&self, player: Uuid) -> Option<Arc<Claim>> {
         self.sessions().active.get(&player)?.destination.clone()
+    }
+
+    /// Trusted local recovery inventory for the admission authority. Claims
+    /// contain private session bindings and must never be logged or published.
+    /// A session in transit is omitted until the destination confirms it.
+    pub fn occupied(&self) -> Vec<Claim> {
+        self.sessions()
+            .active
+            .values()
+            .filter_map(|entry| entry.destination.as_deref().cloned())
+            .collect()
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -179,6 +196,19 @@ impl SwitchHandle {
     /// destination. The same guard runs again before dialing and cutover.
     pub async fn request_move(
         &self,
+        request: MoveRequest,
+        resolve: Arc<MoveResolver>,
+    ) -> MoveOutcome {
+        self.request_move_with_id(RequestId::generate(), request, resolve)
+            .await
+    }
+
+    /// Submit or retry one logical move. Reuse the same ID when the outcome
+    /// of an earlier submission was lost. A replay cannot initiate another
+    /// switch, even when the player has since left that destination.
+    pub async fn request_move_with_id(
+        &self,
+        id: RequestId,
         request: MoveRequest,
         resolve: Arc<MoveResolver>,
     ) -> MoveOutcome {
@@ -194,7 +224,11 @@ impl SwitchHandle {
                 let Some(destination) = self.destination(leader) else {
                     return MoveOutcome::Unavailable;
                 };
-                (Some(destination.replica.clone()), None, Some(destination))
+                (
+                    Some(destination.target.replica.clone()),
+                    None,
+                    Some(destination),
+                )
             }
             _ => return MoveOutcome::Unavailable,
         };
@@ -209,7 +243,8 @@ impl SwitchHandle {
             resolve,
             destination,
         };
-        let Ok(result) = self.enqueue(players.player, instance, group, action, Some(guard)) else {
+        let Ok(result) = self.enqueue(id, players.player, instance, group, action, Some(guard))
+        else {
             return MoveOutcome::Unavailable;
         };
         match result.await {
@@ -262,11 +297,19 @@ impl SwitchHandle {
         if replica.is_empty() || replica.len() > 128 {
             return Err(SwitchError::Unavailable);
         }
-        self.enqueue(player, Some(replica.into()), None, action, None)
+        self.enqueue(
+            RequestId::generate(),
+            player,
+            Some(replica.into()),
+            None,
+            action,
+            None,
+        )
     }
 
     fn enqueue(
         &self,
+        id: RequestId,
         player: Uuid,
         instance: Option<String>,
         group: Option<String>,
@@ -279,6 +322,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                id,
                 action,
                 instance,
                 group,
@@ -359,6 +403,7 @@ impl SwitchHandle {
         );
         Ok(Registration {
             identity: None,
+            standalone_epoch: SessionEpoch::generate(),
             owner: self.clone(),
             id: profile.id,
             requests,
@@ -370,6 +415,7 @@ impl SwitchHandle {
 
 pub(crate) struct Registration {
     pub(crate) identity: Option<crate::sanctions::Identity>,
+    standalone_epoch: SessionEpoch,
     owner: SwitchHandle,
     id: Uuid,
     pub(crate) requests: mpsc::Receiver<Request>,
@@ -378,21 +424,27 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    pub(crate) fn member(&self) -> Result<Member, ProxyError> {
+        match &self.identity {
+            Some(identity) => identity.member(),
+            None => Ok(Member {
+                player: PlayerId(self.id),
+                epoch: self.standalone_epoch,
+                reference: None,
+            }),
+        }
+    }
+
     pub(crate) fn moving(&self) {
         if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
             entry.destination = None;
         }
     }
 
-    pub(crate) fn confirm(&mut self, backend: Option<&Backend>) {
+    pub(crate) fn confirm(&mut self, claim: Option<&Claim>) {
         self.confirmed = true;
         if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
-            entry.destination = backend.map(|b| {
-                Arc::new(Target {
-                    replica: b.replica.clone(),
-                    generation: b.generation,
-                })
-            });
+            entry.destination = claim.cloned().map(Arc::new);
         }
     }
 
@@ -485,7 +537,14 @@ mod tests {
             }),
         };
         let backend = Backend::ready("lobby", 1, (std::net::Ipv4Addr::LOCALHOST, 25566).into(), 5);
-        leader.confirm(Some(&backend));
+        let claim = Claim {
+            reservation: atoll_routing::seats::ReservationId::generate(),
+            target: backend.candidate().target(),
+            member: leader.member()?,
+            role: atoll_routing::seats::Role::Participant,
+            expires_at: atoll_types::Timestamp::now(),
+        };
+        leader.confirm(Some(&claim));
         assert_eq!(
             handle.request_move(request, Arc::new(|_| None)).await,
             MoveOutcome::Unavailable
@@ -512,7 +571,7 @@ mod tests {
                     Err(SwitchError::Unavailable)
                 );
                 // Even a return to the same generation invalidates this lookup.
-                leader.confirm(Some(&backend));
+                leader.confirm(Some(&claim));
                 let result = directed.check(&handle, Some(&backend));
                 let _ = directed.reply.send(result);
                 Ok::<_, Box<dyn std::error::Error>>(())

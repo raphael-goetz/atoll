@@ -65,6 +65,7 @@ fn scenario(policy: Policy) -> (Desired, GroupId, NodeId) {
             revision: 1,
             capacity: manifest.capacity.clone(),
             policy,
+            counter: None,
             manual: None,
         },
     );

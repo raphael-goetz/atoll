@@ -13,10 +13,13 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
-| `network.scale` | `group.scale`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
+| `network.scale` | `group.scale`, `group.scaling.set`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
+| `network.read` | `group.scaling.plan` | Installation, matching network or matching group |
 | `network.read` | `node.health` | Installation or matching network |
 | `network.read` | `routing.policy.get`, `routing.policy.history`, `routing.policy.validate`, `routing.simulate` | Installation or matching network |
 | `network.write` | `routing.policy.publish` | Installation or matching network. A protected environment requires `ops.production` approval. |
+| `network.read` | `reservation.inspect`, `reservation.limits.get` | Installation or matching network |
+| `network.write` | `reservation.limits.set` | Installation or matching network. A protected environment requires `ops.production` approval. |
 | `node.assignments` | `node.assignments`, `node.artifact` | Enrolled credential and exact network. Artifact reads require a direct pin of a current running assignment. |
 | `node.report` | `node.enroll` | Pre-authorized bootstrap credential for this host and network |
 | `node.report` | `node.report`, `node.heartbeat` | Enrolled credential, exact network and assigned lifetimes |
@@ -66,6 +69,50 @@ replicas and excludes unconfirmed runtimes. An authenticated runtime can
 report a `game_phase` such as `waiting`. A process serving players can still
 be waiting for a round to start, so occupancy never determines the game phase.
 Simulation leaves admission state unchanged. A selected target grants no seat.
+
+## Inspect and limit admission
+
+Read `reservation.inspect` with `network_id` for current holds, occupancy,
+reconnect grants and admission status. The result omits player identities.
+Read `reservation.limits.get` with the same input to see the network's caps,
+expiry windows and revision. Revision zero uses the defaults.
+
+To change the limits, pass the current revision as `expected_revision` to
+`reservation.limits.set`. Review the complete replacement in the plan before
+applying it. For example, this network permits up to 60 participants and
+12 spectators, subject to a combined maximum of 64 connections.
+
+```json
+{
+  "network_id": "net_01J00000000000000000000000",
+  "expected_revision": 0,
+  "limits": {
+    "participants": 60,
+    "spectators": 12,
+    "connections": 64,
+    "hold_seconds": 30,
+    "reconnect_seconds": 30,
+    "replay_seconds": 86400
+  }
+}
+```
+
+Set a cap to zero to close admission for that category. Keep
+`hold_seconds` positive to allow time for the destination to confirm arrival.
+Set `reconnect_seconds` to zero to disable new reconnect grants. The display
+maximum on the Java server list has no effect on seat availability.
+
+`replay_seconds` is the replay window for request IDs. It defaults to 86400
+(24 hours) when omitted, must be at least 60 and at least `hold_seconds`.
+Within the window, repeating a committed request ID returns `Replay` and
+never starts a second move or allocation. A request ID is a ULID, so the
+authority reads its age from the ID itself. An ID dated before the window,
+or more than five minutes ahead of the control clock, is refused with
+`request ID outside the replay window` and nothing is applied. Check the
+earlier outcome, then retry with a new ID. Each committed allocation deletes
+a small batch of expired receipts, so no maintenance job is needed. The
+refusal floor never moves back. Lengthening the window or stepping the clock
+back cannot readmit an ID whose receipt was already deleted.
 
 ## Bring up a desired group
 
@@ -117,9 +164,10 @@ release outputs. The published `capacity` defines the limits for `players`,
 assertions must match these limits.
 
 The local runtime advertises `capacity.players` as its connection limit,
-including spectators. Set `capacity.custom.participants` for a separate
-gameplay limit. It defaults to the connection limit. Occupancy can be zero
-or unknown. A zero connection limit advertises no seats.
+including spectators. Set `capacity.custom.participants` and
+`capacity.custom.spectators` for independent role limits. Each role can use
+the total connection capacity by default. A zero role limit closes that role.
+Occupancy can be zero or unknown. A zero connection limit advertises no seats.
 
 ## Deploy a reviewed map
 
@@ -159,17 +207,18 @@ is a separate integration.
 
 Each group has one externally tagged [policy](src/model.rs). Set
 `{"fixed":{"replicas":2}}` or `{"ready_buffer":{"ready":1,"max":4}}`.
-The latter targets allocated processes plus the free buffer, capped at
+The latter uses ticket demand, observed load and a ready buffer capped at
 `max`. The v0 bound is 4096 replicas per group. `group.scale` takes
 `network_id`, `group_id` and `replicas`. Supplying a future UTC `expires_at`
 temporarily overrides the policy. Without an expiry it changes a fixed policy
 and clears its override. Ready-buffer overrides always require an expiry.
 
-Group creation and scaling reconcile in the same commit. Call
-`group.reconcile` with the network and group IDs after demand changes, a
-confirmed exit or override expiry. A host should schedule this call at expiry
-and after observations that change demand. V0 supplies the deterministic
-decision and operation. It runs no background scheduler or child supervisor.
+Group creation and scaling reconcile in the same commit. Both `atoll up` and
+`atoll api serve` recheck the [scaling policy](../../docs/architecture/autoscaling.md)
+every five seconds. Use `group.scaling.set` to configure the counter, schedule
+and stabilization window. Inspect the target in `group.list` and its reasons,
+demand and projected changes in `group.scaling.plan`. Use `group.reconcile` for
+an immediate operator pass after resolving a failed generation.
 
 [Placement](src/planner.rs) considers every group's nonterminal reservations.
 It scans eligible hosts in stable ID order, assigning the first free port.

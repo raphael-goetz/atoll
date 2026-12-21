@@ -1,0 +1,384 @@
+//! Keep store transactions off socket workers. Every successful allocation
+//! returns an owned guard, including when a login deadline cancels the caller
+//! while an allocation is still running on a blocking worker.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use atoll_control::admission::{Authority, Candidate};
+use atoll_routing::{
+    CompiledPolicy, RouteRequest,
+    seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
+};
+use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
+use tokio::{sync::watch, task::spawn_blocking};
+
+use crate::{Backend, Proxy, ProxyError, SwitchHandle};
+
+#[derive(Default)]
+struct Retirements {
+    writers: HashMap<PlayerId, watch::Sender<usize>>,
+    // At most one entry per unresolved claim. A player with unfinished
+    // cleanup cannot allocate again, including during an immediate retry.
+    failed: HashMap<(PlayerId, ReservationId), Retirement>,
+}
+
+#[derive(Clone)]
+pub(super) struct Seats {
+    authority: Authority,
+    pending: Arc<Mutex<Retirements>>,
+}
+
+impl Seats {
+    pub(super) fn new(authority: Authority) -> Self {
+        Self {
+            authority,
+            pending: Arc::default(),
+        }
+    }
+
+    pub(super) fn managed(&self) -> bool {
+        self.authority.is_managed()
+    }
+
+    fn pending(&self) -> MutexGuard<'_, Retirements> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Retry exact failed departures before presenting this listener's
+    /// surviving attachments. Only a storage failure is auto-recoverable.
+    /// An incomplete inventory keeps a shared authority fenced.
+    pub(super) async fn refresh(&self, switches: SwitchHandle) -> Result<(), SeatError> {
+        let seats = self.clone();
+        self.run(move |authority| {
+            authority.refresh()?;
+            let failed: Vec<_> = seats.pending().failed.values().cloned().collect();
+            for entry in failed {
+                entry.apply(authority)?;
+                seats.pending().failed.remove(&entry.key());
+            }
+            if authority.needs_reconciliation() {
+                let occupied = switches.occupied();
+                {
+                    let pending = seats.pending();
+                    if !pending.writers.is_empty() || !pending.failed.is_empty() {
+                        return Err(SeatError::Uncertain);
+                    }
+                }
+                authority.resume_after_failure(&occupied)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Authority) -> Result<T, SeatError> + Send + 'static,
+    ) -> Result<T, SeatError> {
+        if self.managed() {
+            let authority = self.authority.clone();
+            spawn_blocking(move || operation(&authority))
+                .await
+                .map_err(|_| SeatError::Unavailable)?
+        } else {
+            operation(&self.authority)
+        }
+    }
+
+    /// A failed configuration can immediately start fallback. Await the
+    /// previous release or reconciliation for this player alone.
+    pub(super) async fn settled(&self, player: PlayerId) -> Result<(), ProxyError> {
+        loop {
+            let mut pending = {
+                let state = self.pending();
+                if state.failed.keys().any(|(id, _)| *id == player) {
+                    return Err(ProxyError::Backend);
+                }
+                let Some(writer) = state.writers.get(&player) else {
+                    return Ok(());
+                };
+                writer.subscribe()
+            };
+            let _ = pending.wait_for(|count| *count == 0).await;
+        }
+    }
+
+    pub(super) async fn reserve(
+        &self,
+        id: RequestId,
+        member: Member,
+        route: &RouteRequest,
+        backend: &Backend,
+        policy: Arc<CompiledPolicy>,
+        reclaim: bool,
+    ) -> Result<Seat, SeatError> {
+        let seats = self.clone();
+        let route = route.clone();
+        let replica = backend.candidate();
+        let includes_local = backend.includes_local;
+        self.run(move |authority| {
+            let claim = authority.reserve_routed(
+                id,
+                member,
+                &route,
+                Candidate {
+                    replica: &replica,
+                    includes_local,
+                    policy,
+                    reclaim,
+                },
+            )?;
+            Ok(Seat {
+                seats,
+                claim,
+                end: End::Release,
+            })
+        })
+        .await
+    }
+}
+
+impl Proxy {
+    /// Share a control-plane admission authority across listeners. The default
+    /// standalone authority serves a single listener with a static directory.
+    #[must_use]
+    pub fn with_authority(mut self, authority: Authority) -> Self {
+        self.seats = Seats::new(authority.with_metrics(self.metrics.seats.clone()));
+        self
+    }
+
+    pub(super) async fn check_authority(&self) -> Result<(), ProxyError> {
+        self.seats
+            .run(Authority::available)
+            .await
+            .map_err(|_| ProxyError::Backend)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Release,
+    Reconcile,
+    EdgeLost,
+}
+
+pub(super) struct Seat {
+    seats: Seats,
+    pub(super) claim: Claim,
+    end: End,
+}
+
+impl Seat {
+    pub(super) async fn redeem(&self) -> Result<(), ProxyError> {
+        let claim = self.claim.clone();
+        self.seats
+            .run(move |authority| authority.redeem(&claim))
+            .await
+            .map_err(|_| ProxyError::Backend)
+    }
+
+    /// From this point the destination may have attached the player. Loss
+    /// of the acknowledgement requires an ID lookup before another attempt.
+    pub(super) fn entering(&mut self) {
+        self.end = End::Reconcile;
+    }
+
+    pub(super) async fn confirm(&self, epoch: SessionEpoch) -> Result<(), ProxyError> {
+        let claim = self.claim.clone();
+        self.seats
+            .run(move |authority| authority.confirm(&claim, epoch))
+            .await
+            .map_err(|_| ProxyError::Backend)
+    }
+
+    pub(super) fn established(&mut self) {
+        self.end = End::EdgeLost;
+    }
+
+    /// A switch, a sanction or a backend failure is a known departure.
+    /// Only losing the client/edge can create a reconnect grant.
+    pub(super) fn departing(&mut self) {
+        if matches!(self.end, End::EdgeLost) {
+            self.end = End::Release;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Retirement {
+    claim: Claim,
+    end: End,
+    at: Timestamp,
+}
+
+impl Retirement {
+    fn key(&self) -> (PlayerId, ReservationId) {
+        (self.claim.member.player, self.claim.reservation)
+    }
+
+    fn apply(&self, authority: &Authority) -> Result<(), SeatError> {
+        let claim = &self.claim;
+        match self.end {
+            End::EdgeLost if authority.is_managed() => authority.edge_lost_at(claim, self.at),
+            End::EdgeLost => authority.edge_lost(claim),
+            End::Release => authority.release(claim),
+            End::Reconcile => {
+                // The server link and any unacknowledged runtime proof have
+                // closed. A lost commit reply may still have left an occupant.
+                if matches!(authority.status(claim)?, Status::Redeemed) {
+                    authority.uncertain(claim)?;
+                }
+                if authority.reconcile(claim, None)? == Status::Occupied {
+                    authority.release(claim)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let seats = self.seats.clone();
+        let retirement = Retirement {
+            claim: self.claim.clone(),
+            end: self.end,
+            at: Timestamp::now(),
+        };
+        let player = self.claim.member.player;
+        let cleanup = move || {
+            let result = retirement.apply(&seats.authority);
+            let mut pending = seats.pending();
+            if let Err(reason) = result {
+                pending.failed.insert(retirement.key(), retirement);
+                tracing::warn!(?reason, "Seat retirement requires reconciliation");
+            }
+            if let Some(sender) = pending.writers.get(&player) {
+                sender.send_modify(|count| *count -= 1);
+                if *sender.borrow() == 0 {
+                    pending.writers.remove(&player);
+                }
+            }
+        };
+        if !self.seats.managed() {
+            cleanup();
+            return;
+        }
+
+        self.seats
+            .pending()
+            .writers
+            .entry(player)
+            .or_insert_with(|| watch::channel(0).0)
+            .send_modify(|count| *count += 1);
+        spawn_blocking(cleanup);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_routing::seats::{Allocation, Ledger, Limits};
+    use atoll_store::{Storage, Store, Table, WriteTransaction};
+    use atoll_types::NetworkId;
+    use serde_json::Value;
+    use std::net::Ipv4Addr;
+    use uuid::Uuid;
+
+    /// A temporary unreadable row exercises the real store error path without
+    /// modifying the production store or guessing whether a write committed.
+    #[tokio::test]
+    async fn recovery_retries_failed_retirements_and_requires_the_live_inventory()
+    -> anyhow::Result<()> {
+        const ROW: Table<NetworkId, Value> = Table::new("control.seats", 1);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_owned();
+        let db = spawn_blocking(move || Store::open(path)).await??;
+        let network = NetworkId::generate();
+        let install = async |value: Value| -> anyhow::Result<()> {
+            let store = db.clone();
+            spawn_blocking(move || {
+                store.write(|tx| {
+                    tx.put(ROW, &network, &value, None)?;
+                    Ok(())
+                })
+            })
+            .await??;
+            Ok(())
+        };
+        let seats = Seats::new(Authority::managed(db.clone(), network));
+        let switches = SwitchHandle::default();
+        let now = Timestamp::now();
+        let replica =
+            Backend::ready("lobby", 1, (Ipv4Addr::LOCALHOST, 25566).into(), 2).candidate();
+        let mut ledger = Ledger::default();
+        let mut prepare = |id| -> anyhow::Result<Claim> {
+            let member = Member {
+                player: PlayerId(Uuid::from_u128(id)),
+                epoch: SessionEpoch::generate(),
+                reference: None,
+            };
+            let claim = ledger
+                .allocate(
+                    Allocation {
+                        members: &[member],
+                        route: &RouteRequest::default(),
+                        policy: &CompiledPolicy::default(),
+                        replica: &replica,
+                        includes_local: true,
+                        limits: Limits::default(),
+                    },
+                    std::iter::once((&replica, true)),
+                    now,
+                )?
+                .remove(0);
+            ledger.redeem(&claim, now)?;
+            Ok(claim)
+        };
+        let failed = prepare(1)?;
+        let other = prepare(2)?;
+        ledger.confirm(&other, other.member.epoch, now)?;
+        install(Value::Null).await?;
+        let player = failed.member.player;
+        drop(Seat {
+            seats: seats.clone(),
+            claim: failed,
+            end: End::Reconcile,
+        });
+        assert!(seats.settled(player).await.is_err());
+        assert_eq!(seats.pending().failed.len(), 1);
+        assert!(seats.authority.needs_reconciliation());
+        assert_eq!(
+            seats.refresh(switches.clone()).await,
+            Err(SeatError::Unavailable)
+        );
+        install(serde_json::to_value(ledger)?).await?;
+
+        // The uncertain claim is resolved by ID. The other player has not
+        // reported a departure and is absent from this listener's inventory.
+        assert_eq!(seats.refresh(switches.clone()).await, Err(SeatError::Stale));
+        seats.settled(player).await?;
+        let state = seats.run(Authority::inspect).await?;
+        assert_eq!((state.held, state.occupied), (0, 1));
+        assert!(seats.authority.needs_reconciliation());
+        seats
+            .run(move |authority| authority.release(&other))
+            .await?;
+        seats.refresh(switches.clone()).await?;
+        seats.run(Authority::available).await?;
+        assert!(!seats.authority.needs_reconciliation());
+
+        seats.run(Authority::suspend).await?;
+        seats.refresh(switches).await?;
+        assert_eq!(
+            seats.run(Authority::available).await,
+            Err(SeatError::Unavailable)
+        );
+        Ok(())
+    }
+}

@@ -5,6 +5,7 @@ mod arrival;
 mod capabilities;
 mod checkpoint;
 mod config;
+mod console;
 mod distro;
 mod instance;
 mod lighting;
@@ -46,6 +47,7 @@ pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
+pub use transport::{AdmissionGate, ManagedArrival};
 
 /// Configuration, initialization or shutdown failure.
 #[derive(Debug, thiserror::Error)]
@@ -104,7 +106,28 @@ impl Engine {
     ///
     /// Run on a Tokio runtime with I/O and timers enabled. Use a separate writable
     /// instance directory per engine. Conversion requires an explicit import.
-    pub async fn start(mut config: EngineConfig) -> Result<RunningEngine, EngineError> {
+    pub async fn start(config: EngineConfig) -> Result<RunningEngine, EngineError> {
+        Self::start_inner(config, None).await
+    }
+
+    /// Require a reservation on each trusted TCP connection before Velocity
+    /// login. The runtime host supplies the authenticated handoff protocol.
+    pub async fn start_managed(
+        config: EngineConfig,
+        gate: Arc<AdmissionGate>,
+    ) -> Result<RunningEngine, EngineError> {
+        if config.forwarding.is_none() {
+            return Err(EngineError::InvalidConfig(
+                "managed admission requires forwarding",
+            ));
+        }
+        Self::start_inner(config, Some(gate)).await
+    }
+
+    async fn start_inner(
+        mut config: EngineConfig,
+        gate: Option<Arc<AdmissionGate>>,
+    ) -> Result<RunningEngine, EngineError> {
         config.normalize_legacy();
         config.validate()?;
         let applied = settings::Applied::new(config.clone());
@@ -169,8 +192,13 @@ impl Engine {
         let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
             .await
             .map_err(setup_error)?;
-        pumpkin.tcp_listener = Some(listener);
-        pumpkin.trusted_velocity_proxies = trusted_proxies;
+        let managed = if let (Some(gate), Some(peers)) = (gate, trusted_proxies.as_ref()) {
+            Some((listener, peers.clone(), gate))
+        } else {
+            pumpkin.tcp_listener = Some(listener);
+            pumpkin.trusted_velocity_proxies = trusted_proxies;
+            None
+        };
 
         // A cancelled start drops the handle, signalling stop. The task retains
         // the directory lock until the ticker and storage have been shut down.
@@ -189,6 +217,15 @@ impl Engine {
             }
             if ready.send(()).is_err() {
                 pumpkin.server.stop();
+            }
+            if let Some((listener, peers, gate)) = managed {
+                drop(pumpkin.server.spawn_task(transport::listen(
+                    Arc::clone(&pumpkin.server),
+                    listener,
+                    peers,
+                    gate,
+                    Arc::clone(&local_clients),
+                )));
             }
             pumpkin
                 .serve()

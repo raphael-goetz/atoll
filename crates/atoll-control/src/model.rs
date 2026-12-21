@@ -136,6 +136,9 @@ pub struct Group {
     pub capacity: Capacity,
     /// Sole source of steady-state demand.
     pub policy: Policy,
+    /// Counter and schedule settings for the group ready buffer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<crate::scaling::CounterPolicy>,
     /// Optional time-bounded manual target.
     pub manual: Option<Override>,
 }

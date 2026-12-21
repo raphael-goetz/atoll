@@ -8,6 +8,7 @@ mod decision;
 mod metrics;
 mod model;
 mod policy;
+pub mod seats;
 
 pub use decision::*;
 pub use metrics::RoutingMetrics;

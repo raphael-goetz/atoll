@@ -299,8 +299,9 @@ pub(super) async fn provision(
     let node_id = local_node(registry, &setup, network_id, credential_id).await?;
     node_config(&node_dir, network_id, node_id)?;
     let group = lobby(registry, &setup, store, network_id).await?;
-    let Policy::Fixed { replicas } = group.policy else {
-        return Err(conflicting_installation());
+    let replicas = match group.policy {
+        Policy::Fixed { replicas } => replicas,
+        Policy::ReadyBuffer { ready, .. } => ready,
     };
     let mut principal = Principal::new("local-control", ["network.read", "network.scale"]);
     principal.scope = format!("network:{network_id}");
@@ -444,7 +445,7 @@ async fn lobby(
                     kind: GroupKind::Lobby,
                     template_id: template.id,
                     revision: 1,
-                    policy: Policy::Fixed { replicas: 1 },
+                    policy: Some(Policy::Fixed { replicas: 1 }),
                     capacity: None,
                 },
             )

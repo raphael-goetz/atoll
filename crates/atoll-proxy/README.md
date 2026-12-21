@@ -55,16 +55,17 @@ assertion that registration, reachability and engine readiness are satisfied.
 Use a new generation after replacement. Missing occupancy means unknown,
 so set `connections = 0` for an empty backend. Optional fields are
 `lease_until` (Unix seconds), `phase`, `release`, `capabilities` (strings),
-`participant_limit`, `participants`, `weight` and `pending`. For a managed
+`participant_limit`, `participants`, `spectator_limit`, `weight`, `pending`
+and `spectator_pending`. For a managed
 backend, supply the control directory's `group` and `instance` IDs together.
 The group ID is authoritative for both routing and network sanctions.
 A standalone backend without these IDs can use `routing_group` to name
 its group for routing.
 Lobby selection uses weighted utilization including pending seats. Game
 selection favors the fullest eligible waiting game that fits the request.
-The stable replica ID breaks ties. An active participant limit requires
-a known participant count. Report counts excluding this proxy's sessions,
-which it tracks locally from assignment through disconnect. Set
+The stable replica ID breaks ties. An active role limit requires a known
+participant count. The spectator count is total connections less participants.
+Static counts describe players and holds outside the admission authority. Set
 `draining = true` to refuse new connections while allowing current players
 to finish. The proxy also excludes the phase `draining`, unready or expired
 replicas, `online = false`, `blocked = true`, `failed = true`,
@@ -80,20 +81,65 @@ current policy revision. New decisions use the latest complete view.
 Established play continues across policy changes. The proxy rejects stale
 revisions and generations, rechecks eligibility and the selected generation
 before forwarding and suspends new assignments if the publisher disappears.
-Managed heartbeats include local sessions. For each occupancy count,
-the proxy uses the larger of that report and the current local connections.
-Pending local seats count in addition to the directory's pending seats.
-The standalone process loads a static list at startup. Local
-connection limits are per proxy. Shared reservations and cross-proxy ownership
-belong to later [roadmap steps](../../docs/ROADMAP.md).
+Managed heartbeats include established sessions. The authority combines
+them with confirmed occupancy and counts pending seats separately. The
+standalone process loads a static list at startup.
 
 The virtual host can match a rule but never supplies a network endpoint.
 `Proxy::with_routing_context` supplies effective permissions, player and party
 state, size, phase and release pins from a trusted local snapshot.
 Configured switch staff receive the `proxy.switch` routing permission.
 The listener classifies a return within 30 seconds of a confirmed disconnect
-as a reconnect, retaining at most 4,096 recent disconnects. That classification
-confers no rights. Login and every move still run the admission checks.
+as a reconnect, retaining at most 4,096 recent disconnects. A live grant
+from the authority also identifies a returning player on a different listener.
+Both paths require fresh admission checks.
+
+## Seat reservations
+
+`atoll up` injects the network's durable
+[admission authority](../atoll-control/src/admission.rs). Embedders can pass
+clones of one authority to several listeners with `Proxy::with_authority`.
+The standalone default has an in-memory authority for one listener. Independent
+standalone processes do not share capacity. `proxy.max_players` affects only
+the server list. `proxy.max_connections` also limits sockets still awaiting
+login. The [global and destination limits](../atoll-control/README.md) govern
+actual placements. A standalone embedder setting a global limit should call
+`Authority::publish_directory` with the full directory so that even external
+players on replicas the listener has yet to visit count toward that limit.
+
+The [admission path](src/routing.rs) checks sanctions, the current routing
+policy and any installed access policy before reserving. It ranks candidates
+using an overlay of occupied and held seats. If another edge claims the final
+seat after ranking, the proxy records the reason and tries the next eligible
+candidate with the same request ID. The trusted routing state `spectator`
+requires `network.spectate` and consumes a spectator seat and a connection.
+A party size alone cannot claim seats for unnamed players. Use
+`Authority::reserve_party` with the full verified roster and membership revision.
+
+For managed backends, [placement](src/placement.rs) presents the claim on
+the backend socket using the [authenticated handoff](../atoll-control/src/handoff.rs).
+The proxy redeems it before Java login. The [session](src/session.rs)
+relays play while awaiting the runtime's acknowledgement of the named
+player's world load. The proxy confirms the seat under the new session
+epoch, acknowledges the runtime and publishes the destination. A standalone
+Velocity backend has no managed callback. Its admission barrier is Join Game.
+The [seat guard](src/seats.rs) releases failed placements and reconciles a
+lost acknowledgement by reservation ID before retrying.
+
+On edge loss the authority protects a confirmed seat for the configured
+reconnect window. An authenticated return first attempts that generation.
+If the grant fails revalidation the proxy falls back to an eligible lobby
+or authorized limbo. A known kick, backend failure or switch releases its
+previous seat. An unavailable authority prevents new ownership and
+commitments. Existing play continues while the authority reconciles.
+After a store failure the listener retries departures by claim, preserving
+the original edge loss time. It resumes admission automatically only when
+its live inventory matches every confirmed attachment and no arrival is
+uncertain. Explicit suspension requires an explicit resume. For several
+listeners, a trusted control host can collect `SwitchHandle::occupied()`
+from each surviving listener and pass the combined inventory to
+`Authority::resume`. The claims include private identity bindings. Keep
+them out of logs and operator views.
 
 ## Network sanctions
 
@@ -258,6 +304,9 @@ revalidate the requester, session epochs, membership revision and visibility
 from current local data. The proxy checks the confirmed destination again
 before dialing and cutover. Hidden and absent leaders both return
 `Unavailable`. A changed destination invalidates a pending follow.
+For a retryable caller, `SwitchHandle::request_move_with_id` takes the
+same inputs and an explicit request ID. Reuse that ID if a reply is lost
+to prevent a second switch.
 
 The [session owner](src/session.rs) keeps the original connection playing
 through forwarding and the first valid configuration frame. A refusal or
@@ -366,6 +415,8 @@ for counts, bytes, failure categories and login latency. It also exposes
 `atoll_proxy_limbo_retries_total`. Routing exports
 `atoll_routing_decisions_total`, `atoll_routing_no_destination_total`
 and [fixed rejection counters](../atoll-routing/src/metrics.rs).
+[Seat metrics](../atoll-routing/src/seats/metrics.rs) include held seats,
+age of the oldest hold, failures by bounded reason and reconciliations.
 The binary uses
 `atoll-observe` tracing and opens no metrics port.
 

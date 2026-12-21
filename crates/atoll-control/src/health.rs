@@ -1,7 +1,10 @@
 //! Observations are independent of placement. A sample can neither create
 //! routable capacity nor advance the assignment cursor.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, Impact, InstanceId, NetworkId, NodeId, Timestamp};
@@ -17,6 +20,7 @@ use crate::{
 const SLOTS: i64 = 30;
 const SAMPLES: Table<(NetworkId, NodeId, i64), HealthSample> = Table::new("control.health", 1);
 const LAST_CURSOR: Table<(NetworkId, NodeId), u64> = Table::new("control.health_cursor", 1);
+const LATEST: Table<(NetworkId, NodeId), Timestamp> = Table::new("control.health_latest", 1);
 
 /// One supervised process, including any interval spent waiting for a retry.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -95,18 +99,60 @@ pub struct HealthSample {
     pub heartbeat: Heartbeat,
 }
 
+fn slot(at: Timestamp) -> i64 {
+    at.into_jiff().as_second().div_euclid(10).rem_euclid(SLOTS)
+}
+
 impl HealthSample {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         let h = &self.heartbeat;
-        let slot = self
-            .at
-            .into_jiff()
-            .as_second()
-            .div_euclid(10)
-            .rem_euclid(SLOTS);
-        tx.put(SAMPLES, &(h.network_id, h.node_id, slot), self, None)?;
-        tx.put(LAST_CURSOR, &(h.network_id, h.node_id), &h.generation, None)?;
+        let key = (h.network_id, h.node_id);
+        if tx
+            .get(LATEST, &key)?
+            .is_some_and(|head| self.at < head.value)
+        {
+            return Err(conflict("Health sample predates the latest observation"));
+        }
+        crate::scaling::record_idle(tx, self)?;
+        tx.put(
+            SAMPLES,
+            &(h.network_id, h.node_id, slot(self.at)),
+            self,
+            None,
+        )?;
+        tx.put(LAST_CURSOR, &key, &h.generation, None)?;
+        tx.put(LATEST, &key, &self.at, None)?;
         Ok(())
+    }
+}
+
+// Traverse the newest inventory once per node. A missing assignment must
+// never fall back to an older heartbeat, even if its lease would still fit.
+pub(crate) struct LatestSample {
+    at: Timestamp,
+    node_id: NodeId,
+    inventory: HashMap<InstanceId, InstanceHealth>,
+}
+
+impl LatestSample {
+    pub(crate) fn continuous(&self, health: &InstanceHealth, at: Timestamp) -> bool {
+        at.duration_since(self.at)
+            .is_some_and(|age| age < RUNTIME_LEASE)
+            && self
+                .inventory
+                .get(&health.instance_id)
+                .is_some_and(|old| old.generation == health.generation)
+    }
+
+    pub(crate) fn take(
+        &mut self,
+        instance: &Instance,
+        transition: &crate::Transition,
+    ) -> Option<(Timestamp, InstanceHealth)> {
+        let health = self.inventory.remove(&instance.assignment.id)?;
+        instance
+            .matches_health(transition, self.node_id, self.at, &health)
+            .then_some((self.at, health))
     }
 }
 
@@ -121,23 +167,23 @@ impl Instance {
     }
 
     // Keep lease evidence for explanations when the runtime itself has expired.
-    pub(crate) fn live_health<'a>(&self, latest: &'a HealthSample) -> Option<&'a InstanceHealth> {
+    fn matches_health(
+        &self,
+        transition: &crate::Transition,
+        node_id: NodeId,
+        at: Timestamp,
+        health: &InstanceHealth,
+    ) -> bool {
         let a = &self.assignment;
-        let transition = self.transitions.last()?;
-        if latest.heartbeat.node_id != a.node_id
-            || transition.generation != a.generation
-            || transition.node_id != a.node_id
-            || transition.phase != self.phase
-            || latest.at < transition.at
-            || self.phase.terminal()
-        {
-            return None;
-        }
-        latest
-            .heartbeat
-            .instances
-            .iter()
-            .find(|h| h.instance_id == a.id && h.generation == a.generation && h.live)
+        node_id == a.node_id
+            && transition.generation == a.generation
+            && transition.node_id == a.node_id
+            && transition.phase == self.phase
+            && at >= transition.at
+            && !self.phase.terminal()
+            && health.instance_id == a.id
+            && health.generation == a.generation
+            && health.live
     }
 
     fn current_runtime<'a>(
@@ -145,7 +191,15 @@ impl Instance {
         latest: &'a HealthSample,
         now: Timestamp,
     ) -> Option<&'a RuntimeReport> {
-        self.live_health(latest)?.current_runtime(latest.at, now)
+        let transition = self.transitions.last()?;
+        latest
+            .heartbeat
+            .instances
+            .iter()
+            .find(|health| {
+                self.matches_health(transition, latest.heartbeat.node_id, latest.at, health)
+            })?
+            .current_runtime(latest.at, now)
     }
 
     /// Look up this current assignment in the owner's newest health sample.
@@ -345,6 +399,37 @@ impl Query for NodeHealth {
 }
 
 impl NodeHealth {
+    pub(crate) fn latest(
+        &self,
+        tx: &impl ReadTransaction,
+    ) -> Result<Option<LatestSample>, ApiError> {
+        let key = (self.network_id, self.node_id);
+        let sample = if let Some(head) = tx.get(LATEST, &key)? {
+            tx.get(SAMPLES, &(self.network_id, self.node_id, slot(head.value)))?
+                .map(|row| row.value)
+                .filter(|value| value.at == head.value)
+                .ok_or_else(|| missing("Latest node health observation unavailable"))?
+        } else if tx.get(LAST_CURSOR, &key)?.is_some() {
+            // Before the latest-slot index existed an accepted heartbeat
+            // always wrote a cursor. The next heartbeat installs the index.
+            self.samples(tx)?
+                .pop()
+                .ok_or_else(|| missing("Missing node health history"))?
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(LatestSample {
+            at: sample.at,
+            node_id: sample.heartbeat.node_id,
+            inventory: sample
+                .heartbeat
+                .instances
+                .into_iter()
+                .map(|h| (h.instance_id, h))
+                .collect(),
+        }))
+    }
+
     // Callers inside control have already authorized the network or group.
     // A group query must return only the selected instances' runtime fields.
     pub(crate) fn samples(&self, tx: &impl ReadTransaction) -> Result<Vec<HealthSample>, ApiError> {
@@ -363,11 +448,17 @@ impl NodeHealth {
 mod tests {
     use std::time::Duration;
 
+    use atoll_routing::{
+        RouteRequest,
+        seats::{Member, RequestId},
+    };
     use atoll_store::Storage;
     use atoll_types::{GroupId, TemplateId};
 
     use super::*;
-    use crate::{Assignment, RuntimePhase, Transition};
+    use crate::{
+        Assignment, RuntimePhase, Transition, admission::Authority, queries::admission_directory,
+    };
 
     fn sample(network_id: NetworkId, node_id: NodeId, start: Timestamp) -> HealthSample {
         HealthSample {
@@ -392,12 +483,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn routing_requires_fresh_health_for_the_acknowledged_generation() {
-        let now = Timestamp::now();
-        let node_id = NodeId::generate();
-        let mut instance = Instance {
+    fn ready_instance(node_id: NodeId, now: Timestamp) -> Instance {
+        Instance {
             group_kind: Some(crate::GroupKind::Lobby),
+            spectator_limit: None,
             live_at: None,
             runtime: None,
             runtime_at: None,
@@ -421,10 +510,12 @@ mod tests {
                 reason: "runtime_ready".into(),
                 outcome: None,
             }],
-        };
-        let mut history = [sample(NetworkId::generate(), node_id, now)];
-        history[0].heartbeat.instances.push(InstanceHealth {
-            instance_id: instance.assignment.id,
+        }
+    }
+
+    fn live(instance_id: InstanceId) -> InstanceHealth {
+        InstanceHealth {
+            instance_id,
             generation: 1,
             live: true,
             ready: true,
@@ -435,7 +526,19 @@ mod tests {
             log_rotations: 0,
             log_error: false,
             runtime: None,
-        });
+        }
+    }
+
+    #[test]
+    fn routing_requires_fresh_health_for_the_acknowledged_generation() {
+        let now = Timestamp::now();
+        let node_id = NodeId::generate();
+        let mut instance = ready_instance(node_id, now);
+        let mut history = [sample(NetworkId::generate(), node_id, now)];
+        history[0]
+            .heartbeat
+            .instances
+            .push(live(instance.assignment.id));
         assert!(instance.routable_runtime(&history, now).is_none());
         let mut runtime = RuntimeReport {
             phase: RuntimePhase::Ready,
@@ -521,6 +624,431 @@ mod tests {
         assert!(instance.routing_replica(now).failed);
     }
 
+    fn lobby_directory(
+        store: &Store,
+        network_id: NetworkId,
+        now: Timestamp,
+        count: u16,
+    ) -> (HealthSample, Boundary) {
+        use atoll_types::TokenId;
+
+        use crate::{
+            Group, GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, Resources,
+            Template,
+        };
+
+        let group_id = GroupId::generate();
+        let template_id = TemplateId::generate();
+        let node_id = NodeId::generate();
+        let credential_id = TokenId::generate();
+        let budget = Resources {
+            cpu_millis: u32::from(count),
+            memory_mib: u32::from(count),
+        };
+        let mut state = Snapshot::create(
+            Network {
+                id: network_id,
+                name: "test".into(),
+                budget,
+                headroom: Default::default(),
+            },
+            0,
+        );
+        state.desired.nodes.insert(
+            node_id,
+            Node {
+                id: node_id,
+                name: "host".into(),
+                credential_id,
+                enrollment_id: None,
+                environment: None,
+                capacity: budget,
+                headroom: Default::default(),
+                ports: vec![PortRange {
+                    first: 30000,
+                    last: 30000 + count - 1,
+                }],
+                monthly_cost_cents: None,
+                cordoned: false,
+            },
+        );
+        let resources = Resources {
+            cpu_millis: 1,
+            memory_mib: 1,
+        };
+        let manifest: Manifest = serde_json::from_value(json!({
+            "runtime_digest": BlobId::digest(b"runtime"),
+            "configuration": BlobId::digest(b"config"),
+            "distro": "lobby", "protocol": JAVA_PROTOCOL,
+            "capacity": {"players": 10, "custom": {"participants": 8, "spectators": 2}},
+            "resources": {"startup": resources, "steady": resources}
+        }))
+        .unwrap();
+        state.desired.groups.insert(
+            group_id,
+            Group {
+                id: group_id,
+                name: "hub".into(),
+                environment: "dev".into(),
+                kind: GroupKind::Lobby,
+                template_id,
+                revision: 1,
+                capacity: manifest.capacity.clone(),
+                policy: Policy::Fixed {
+                    replicas: u32::from(count),
+                },
+                counter: None,
+                manual: None,
+            },
+        );
+        state.desired.templates.insert(
+            template_id,
+            Template {
+                id: template_id,
+                name: "hub".into(),
+                revisions: [(1, manifest)].into(),
+            },
+        );
+        let mut report = sample(network_id, node_id, now);
+        for i in 0..count {
+            let instance = ready_instance(node_id, now);
+            let assignment = Assignment {
+                group_id,
+                template_id,
+                port: 30000 + i,
+                ..instance.assignment
+            };
+            let id = assignment.id;
+            let ready = instance.transitions[0].clone();
+            state.record(
+                id,
+                Transition {
+                    phase: Phase::Starting,
+                    ..ready.clone()
+                },
+            );
+            state.record(id, ready);
+            state.desired.assignments.insert(id, assignment);
+            let mut runtime = RuntimeReport {
+                capabilities: ["java".into(), "velocity".into()].into(),
+                phase: RuntimePhase::Serving,
+                connection_limit: 10,
+                participant_limit: 8,
+                connections: Some(5),
+                participants: Some(4),
+                ..Default::default()
+            };
+            runtime.metrics.tick_count = 2;
+            runtime.metrics.players = 5;
+            runtime.metrics.participants = 4;
+            report.heartbeat.instances.push(InstanceHealth {
+                runtime: Some(runtime),
+                ..live(id)
+            });
+        }
+        let prepared = state.prepare((), Impact::default());
+        store
+            .write(|tx| {
+                prepared.commit(tx)?;
+                Ok(())
+            })
+            .unwrap();
+        let scope = Boundary::Node(network_id, credential_id);
+        store
+            .write(|tx| {
+                report
+                    .heartbeat
+                    .preview(tx, store, scope, now)?
+                    .commit(tx)?;
+                Ok(())
+            })
+            .unwrap();
+        (report, scope)
+    }
+
+    #[test]
+    fn admission_matches_the_public_directory_across_heartbeat_replacement_and_expiry() {
+        use crate::ListInstances;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network_id = NetworkId::generate();
+        let now = Timestamp::now();
+        let (mut report, _) = lobby_directory(&store, network_id, now, 2);
+        let compare = |now| {
+            store
+                .read(|tx| {
+                    let full = ListInstances {
+                        network_id,
+                        group_id: None,
+                    }
+                    .at(tx, Boundary::Installation, now)?;
+                    assert!(full.iter().all(|i| i.transitions.len() == 2));
+                    let fast = admission_directory(tx, network_id, now)?;
+                    assert_eq!(
+                        fast,
+                        full.iter()
+                            .map(|instance| instance.routing_replica(now))
+                            .collect::<Vec<_>>()
+                    );
+                    Ok(fast)
+                })
+                .unwrap()
+        };
+        assert!(compare(now).iter().all(|r| r.ready && !r.blocked));
+        report.at = now.checked_add(Duration::from_secs(10)).unwrap();
+        report.heartbeat.instances.truncate(1);
+        store.write(|tx| Ok(report.commit(tx)?)).unwrap();
+        let next = compare(report.at);
+        assert_eq!(next.iter().filter(|r| r.ready).count(), 1);
+        assert_eq!(next.iter().filter(|r| r.online).count(), 1);
+        let expired = report.at.checked_add(RUNTIME_LEASE).unwrap();
+        assert!(compare(expired).iter().all(|r| !r.ready));
+        report.heartbeat.instances[0].generation += 1;
+        store.write(|tx| Ok(report.commit(tx)?)).unwrap();
+        assert!(compare(report.at).iter().all(|r| !r.online));
+    }
+
+    fn connect_member(
+        tx: &mut WriteTx,
+        network_id: NetworkId,
+        now: Timestamp,
+    ) -> Result<Member, ApiError> {
+        use atoll_types::{
+            OperationId,
+            players::{PlayerRef, SessionEpoch},
+            social::SessionEvent,
+        };
+
+        let reference = PlayerRef::generate();
+        let epoch = SessionEpoch::generate();
+        atoll_social::session(
+            tx,
+            network_id,
+            reference,
+            SessionEvent::Connected {
+                epoch,
+                server: InstanceId::generate(),
+            },
+            now,
+        )?;
+        let raw: u128 = OperationId::generate().into_ulid().into();
+        Ok(Member {
+            player: format!("{raw:032x}").parse().unwrap(),
+            reference: Some(reference),
+            epoch,
+        })
+    }
+
+    #[test]
+    fn independent_managed_edges_race_for_the_last_global_place_across_lobbies() {
+        use std::{sync::Barrier, thread};
+
+        use atoll_routing::seats::{Limits, SeatError};
+
+        use crate::SetReservationLimits;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network_id = NetworkId::generate();
+        lobby_directory(&store, network_id, Timestamp::now(), 3);
+        let members = store
+            .write(|tx| {
+                let now = Timestamp::now();
+                SetReservationLimits {
+                    network_id,
+                    expected_revision: 0,
+                    limits: Limits {
+                        // Three serving lobbies already report five connections each.
+                        connections: 16,
+                        ..Limits::default()
+                    },
+                }
+                .preview(tx, &store, Boundary::Installation, now)?
+                .commit(tx)?;
+                let mut connect = || connect_member(tx, network_id, now);
+                Ok([connect()?, connect()?, connect()?])
+            })
+            .unwrap();
+        let directory = store
+            .read(|tx| Ok(admission_directory(tx, network_id, Timestamp::now())?))
+            .unwrap();
+        assert_eq!(directory.len(), 3);
+        let edges: [_; 3] = std::array::from_fn(|_| Authority::managed(store.clone(), network_id));
+        let start = &Barrier::new(edges.len());
+        let winner = thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for ((edge, member), target) in edges.iter().zip(members).zip(&directory) {
+                workers.push(scope.spawn(move || {
+                    let id = RequestId::generate();
+                    start.wait();
+                    edge.reserve(id, member, &RouteRequest::default(), target, true)
+                }));
+            }
+            let mut winner = None;
+            for worker in workers {
+                match worker.join().unwrap() {
+                    Ok(claim) => assert!(winner.replace(claim).is_none()),
+                    Err(error) => assert_eq!(error, SeatError::GlobalFull),
+                }
+            }
+            winner.unwrap()
+        });
+        assert_eq!(edges[0].inspect().unwrap().held, 1);
+        edges[1].redeem(&winner).unwrap();
+        edges[2].confirm(&winner, winner.member.epoch).unwrap();
+        for edge in &edges {
+            let view = edge.inspect().unwrap();
+            assert_eq!((view.held, view.occupied), (0, 1));
+            assert_eq!(view.reservations[0].reservation, winner.reservation);
+        }
+        drop(edges);
+        drop(store);
+        let restored = Authority::managed(Store::open(dir.path()).unwrap(), network_id);
+        assert_eq!(restored.inspect().unwrap().occupied, 1);
+    }
+
+    #[test]
+    fn managed_replays_are_fenced_inside_the_window_and_refused_after_it() {
+        use std::thread::sleep;
+
+        use atoll_routing::seats::{Limits, SeatError};
+        use ulid::Ulid;
+
+        use crate::SetReservationLimits;
+
+        let dir = tempfile::tempdir().unwrap();
+        let network_id = NetworkId::generate();
+        let store = Store::open(dir.path()).unwrap();
+        lobby_directory(&store, network_id, Timestamp::now(), 1);
+        let member = store
+            .write(|tx| {
+                let now = Timestamp::now();
+                SetReservationLimits {
+                    network_id,
+                    expected_revision: 0,
+                    limits: Limits {
+                        replay_seconds: 60,
+                        ..Limits::default()
+                    },
+                }
+                .preview(tx, &store, Boundary::Installation, now)?
+                .commit(tx)?;
+                Ok(connect_member(tx, network_id, now)?)
+            })
+            .unwrap();
+        let target = store
+            .read(|tx| Ok(admission_directory(tx, network_id, Timestamp::now())?))
+            .unwrap()
+            .remove(0);
+        let route = RouteRequest::default();
+        // A caller minted this ID 58 seconds ago, inside the 60 second window.
+        let minted = Timestamp::now()
+            .checked_sub(Duration::from_secs(58))
+            .unwrap();
+        let ms = u64::try_from(minted.into_jiff().as_millisecond()).unwrap();
+        let id = RequestId::from_ulid(Ulid::from_parts(ms, 7));
+        let authority = Authority::managed(store.clone(), network_id);
+        let claim = authority
+            .reserve(id, member, &route, &target, true)
+            .unwrap();
+        for _ in 0..100 {
+            assert_eq!(
+                authority.reserve(id, member, &route, &target, true),
+                Err(SeatError::Replay)
+            );
+        }
+        sleep(Duration::from_millis(2500));
+        assert_eq!(
+            authority.reserve(id, member, &route, &target, true),
+            Err(SeatError::RequestExpired)
+        );
+        drop(authority);
+        drop(store);
+        // The refusal does not depend on a surviving receipt or process state.
+        let restarted = Authority::managed(Store::open(dir.path()).unwrap(), network_id);
+        assert_eq!(
+            restarted.reserve(id, member, &route, &target, true),
+            Err(SeatError::RequestExpired)
+        );
+        assert_eq!(restarted.inspect().unwrap().held, 1);
+        restarted.release(&claim).unwrap();
+        restarted
+            .reserve(RequestId::generate(), member, &route, &target, true)
+            .unwrap();
+        assert_eq!(restarted.inspect().unwrap().held, 1);
+    }
+
+    /// Time one managed reserve through durable commit on a real-time clock.
+    /// Each operation rechecks a published policy and a live session against
+    /// one node with 1,000 serving replicas. Selection, heartbeat refreshes and
+    /// releases are outside the timed interval. Report nearest-rank percentiles.
+    #[test]
+    #[ignore = "explicit managed reservation latency measurement"]
+    fn managed_reservation_latency_1000_replicas() {
+        use std::time::Instant;
+
+        use atoll_routing::RuleSet;
+
+        use crate::PublishRoutingPolicy;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network_id = NetworkId::generate();
+        let (mut report, scope) = lobby_directory(&store, network_id, Timestamp::now(), 1000);
+        let member = store
+            .write(|tx| {
+                let now = Timestamp::now();
+                PublishRoutingPolicy {
+                    network_id,
+                    expected_revision: 0,
+                    policy: RuleSet::default(),
+                }
+                .preview(tx, &store, Boundary::Installation, now)?
+                .commit(tx)?;
+                Ok(connect_member(tx, network_id, now)?)
+            })
+            .unwrap();
+        let directory = store
+            .read(|tx| Ok(admission_directory(tx, network_id, Timestamp::now())?))
+            .unwrap();
+        assert_eq!(directory.len(), 1000);
+        assert!(directory.iter().all(|r| r.ready && !r.blocked));
+        let authority = Authority::managed(store.clone(), network_id);
+        let route = RouteRequest::default();
+        let target = directory.last().unwrap();
+        let mut samples = Vec::with_capacity(500);
+        for i in 0..520 {
+            let now = Timestamp::now();
+            if now.duration_since(report.at).unwrap_or_default() >= Duration::from_secs(10) {
+                report.at = store
+                    .write(|tx| {
+                        Ok(report
+                            .heartbeat
+                            .preview(tx, &store, scope, now)?
+                            .commit(tx)?)
+                    })
+                    .unwrap();
+            }
+            let id = RequestId::generate();
+            let start = Instant::now();
+            let claim = authority.reserve(id, member, &route, target, true).unwrap();
+            let elapsed = start.elapsed();
+            authority.release(&claim).unwrap();
+            if i >= 20 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        println!(
+            "Managed reserve (1,000 replicas, 1 node, 20 warm-ups, 500 samples, {} {}): p50 {:?}, p99 {:?}",
+            std::env::consts::ARCH,
+            std::env::consts::OS,
+            samples[249],
+            samples[494]
+        );
+    }
+
     #[test]
     fn new_samples_replace_the_same_bucket_and_wrap_after_thirty_slots() {
         let dir = tempfile::tempdir().unwrap();
@@ -529,11 +1057,17 @@ mod tests {
         let node_id = NodeId::generate();
         let start = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
         let mut sample = sample(network_id, node_id, start);
+        let latest = NodeHealth {
+            network_id,
+            node_id,
+        };
         store
             .write(|tx| {
+                assert!(latest.latest(tx)?.is_none());
                 for seconds in [0, 9, 10, 300] {
                     sample.at = start.checked_add(Duration::from_secs(seconds)).unwrap();
                     sample.commit(tx)?;
+                    assert_eq!(latest.latest(tx)?.unwrap().at, sample.at);
                     let slot = (seconds / 10) as i64 % SLOTS;
                     assert_eq!(
                         tx.get(SAMPLES, &(network_id, node_id, slot))?
@@ -557,6 +1091,14 @@ mod tests {
                     start.checked_add(Duration::from_secs(10)).unwrap()
                 );
                 assert!(tx.get(SAMPLES, &(network_id, node_id, 2))?.is_none());
+                // Legacy stores have cursors and samples but no latest-slot pointer.
+                tx.delete(LATEST, &(network_id, node_id), None)?;
+                assert_eq!(latest.latest(tx)?.unwrap().at, sample.at);
+                sample.commit(tx)?;
+                assert!(tx.get(LATEST, &(network_id, node_id))?.is_some());
+                // Never resurrect an older heartbeat after losing the current one.
+                tx.delete(SAMPLES, &(network_id, node_id, 0), None)?;
+                assert!(latest.latest(tx).is_err());
                 Ok(())
             })
             .unwrap();

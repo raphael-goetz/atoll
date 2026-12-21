@@ -12,7 +12,6 @@ use crate::{
     Resources, Revision, RuntimeOutcome, RuntimePhase, Template, Transition, WorldPolicy, child_id,
     conflict, forbidden, invalid, missing,
     planner::simulate,
-    reconcile,
     repository::{NETWORKS, Snapshot},
 };
 
@@ -447,7 +446,8 @@ pub struct CreateGroup {
     /// Published version to pin.
     pub revision: u64,
     /// One policy for this group.
-    pub policy: Policy,
+    #[serde(default)]
+    pub policy: Option<Policy>,
     /// Optional assertion, required to equal the template's limits.
     pub capacity: Option<Capacity>,
 }
@@ -480,14 +480,15 @@ impl Change for CreateGroup {
                 .capacity
                 .clone()
                 .unwrap_or_else(|| manifest.capacity.clone()),
-            policy: self.policy,
+            policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
+            counter: None,
             manual: None,
         };
         if s.desired.groups.insert(id, group).is_some() {
             return Err(conflict("Group already exists"));
         }
         s.dirty = true;
-        plan_group(s, tx, store, id, now)
+        plan_group(s, tx, store, id, now, crate::scaling::Mode::Reconcile)
     }
 }
 
@@ -544,7 +545,12 @@ impl Change for ScaleGroup {
             }
         }
         s.dirty = before != (group.policy, group.manual);
-        let mut prepared = plan_group(s, tx, store, self.group_id, now)?;
+        let mode = if self.expires_at.is_none() {
+            crate::scaling::Mode::FixedScale
+        } else {
+            crate::scaling::Mode::Reconcile
+        };
+        let mut prepared = plan_group(s, tx, store, self.group_id, now, mode)?;
         prepared.impact.recovery.push(
             "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
         );
@@ -564,16 +570,24 @@ impl Change for GroupRef {
     ) -> Result<Prepared<Group>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
         let s = Snapshot::load(tx, self.network_id)?;
-        plan_group(s, tx, store, self.group_id, now)
+        plan_group(
+            s,
+            tx,
+            store,
+            self.group_id,
+            now,
+            crate::scaling::Mode::Reconcile,
+        )
     }
 }
 
-fn plan_group(
+pub(crate) fn plan_group(
     mut s: Snapshot,
     tx: &impl ReadTransaction,
     store: &Store,
     id: GroupId,
     now: Timestamp,
+    mode: crate::scaling::Mode,
 ) -> Result<Prepared<Group>, ApiError> {
     let group = s
         .desired
@@ -585,7 +599,8 @@ fn plan_group(
         s.dirty = true;
     }
     let output = group.clone();
-    let plan = reconcile(&s.desired, &s.observed, id, now)?;
+    let (forecast, plan) = crate::scaling::evaluate(tx, &s, id, now, mode)?;
+    let scaling = crate::scaling::PendingEvents::from_plan(&plan);
     let starts = plan.actions.iter().filter_map(|action| match action {
         Action::Start(a) => Some(a),
         Action::Drain(_) | Action::Stop(_) => None,
@@ -593,7 +608,10 @@ fn plan_group(
     s.maps.reserve(tx, store, &s.desired, starts)?;
     let mut effects = stage(&mut s, plan, now)?;
     effects.changes["group"] = json!(output);
-    Ok(s.prepare(output, effects))
+    effects.changes["forecast"] = json!(forecast);
+    let mut result = s.prepare(output, effects);
+    result.scaling = scaling;
+    Ok(result)
 }
 
 /// One generation-specific shutdown instruction. The operation name selects
@@ -630,6 +648,7 @@ impl<const STOP: bool> Change for Shutdown<STOP> {
             self.group_id,
             now,
             Some((self.instance_id, self.generation, intent)),
+            None,
         )?;
         let mut effects = stage(&mut s, plan, now)?;
         effects.recovery.push(

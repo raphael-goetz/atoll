@@ -63,6 +63,7 @@ async fn change(client: &Client, name: &str, input: Value) -> Result<Value> {
 
 struct Host {
     owner: Client,
+    owner_origin: String,
     group: Value,
     root: PathBuf,
 }
@@ -279,6 +280,7 @@ async fn acceptance() -> Result {
     )
     .await?;
     let host = Host {
+        owner_origin: origin.clone(),
         owner,
         group: json!({"network_id":network, "group_id":group["id"]}),
         root: root.path().to_owned(),
@@ -325,6 +327,9 @@ async fn acceptance() -> Result {
     assert!(
         matches!(client(token)?.read::<String>("node.artifact",&foreign).await, Err(e) if e.code == ErrorCode::Forbidden)
     );
+
+    let reader = owner_token(&host, network).await?;
+    instance_access(&host, &mut agent, a, &reader).await?;
 
     // The monitors retain their original process handles and log pipes.
     drop(agent);
@@ -459,6 +464,8 @@ async fn acceptance() -> Result {
         .ok_or("replacement missing")?;
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    #[cfg(unix)]
+    lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
     host.until(&mut agent, |items| {
         items.iter().all(|i| i.phase == Phase::Stopped)
@@ -478,6 +485,98 @@ async fn acceptance() -> Result {
         matches!(agent.tick().await, Err(Error::Control(e)) if e.code == ErrorCode::Unauthorized)
     );
     service.abort();
+    Ok(())
+}
+
+// Send a signal to a live process. Without one, report whether it is alive.
+// Exited processes awaiting reaping hold no locks and do not count.
+#[cfg(unix)]
+fn signal(pid: u32, signal: Option<sysinfo::Signal>) -> Result<bool> {
+    use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().map_err(std::io::Error::other)?;
+    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+    let Some(process) = system
+        .process(pid)
+        .filter(|p| p.status() != ProcessStatus::Zombie)
+    else {
+        return Ok(false);
+    };
+    if let Some(signal) = signal
+        && process.kill_with(signal) != Some(true)
+    {
+        return Err("signal not delivered".into());
+    }
+    Ok(true)
+}
+
+// Kill a monitor while its server keeps running without it. The server holds
+// the lease it inherited, so the node must neither adopt nor replace it until
+// it exits. Suspending the server first would not work here: the monitor's
+// exit would orphan the server's process group, and the kernel then sends
+// SIGHUP and SIGCONT to its stopped members.
+#[cfg(unix)]
+async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Result {
+    let dir = host.dir(running);
+    let record = status(&dir)?;
+    let pid = |name: &str| -> Result<u32> {
+        Ok(u32::try_from(record[name].as_u64().ok_or("missing PID")?)?)
+    };
+    let (monitor, server) = (pid("monitor_pid")?, pid("pid")?);
+    fs::write(dir.join("survive"), [])?;
+    if !signal(monitor, Some(sysinfo::Signal::Kill))? {
+        return Err("monitor missing".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while signal(monitor, None)? {
+        if Instant::now() > deadline {
+            return Err("monitor survived SIGKILL".into());
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    for _ in 0..5 {
+        agent.tick().await?;
+        sleep(Duration::from_millis(100)).await;
+    }
+    let orphans = atoll_node::orphans(&host.root)?;
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].instance, running.assignment.id);
+    assert_eq!(orphans[0].generation, running.assignment.generation);
+    assert_eq!(orphans[0].pid, Some(server));
+    assert!(!orphans[0].suspended);
+    assert!(signal(server, None)?);
+    assert!(status(&dir)?["exit"].is_null());
+    let current = host.instances().await?;
+    assert!(
+        current
+            .iter()
+            .all(|i| i.assignment.id != running.assignment.id
+                || i.assignment.generation == running.assignment.generation)
+    );
+
+    if !signal(server, Some(sysinfo::Signal::Kill))? {
+        return Err("orphaned server missing".into());
+    }
+    let replaced = host
+        .until(agent, |items| {
+            items.iter().any(|i| {
+                i.assignment.id == running.assignment.id
+                    && i.assignment.generation > running.assignment.generation
+                    && i.phase == Phase::Ready
+            })
+        })
+        .await?;
+    assert_eq!(status(&dir)?["exit"], atoll_node::MONITOR_LOST);
+    let replacement = replaced
+        .iter()
+        .find(|i| i.assignment.id == running.assignment.id)
+        .ok_or("replacement missing")?;
+    assert!(replacement.transitions.iter().any(|t| {
+        t.generation == running.assignment.generation
+            && t.phase == Phase::Failed
+            && t.reason == atoll_node::MONITOR_LOST
+    }));
+    assert!(atoll_node::orphans(&host.root)?.is_empty());
     Ok(())
 }
 
@@ -540,6 +639,7 @@ async fn local_recovery(
     .await?;
     let host = Host {
         owner: owner.clone(),
+        owner_origin: String::new(),
         group: json!({"network_id":network,"group_id":group["id"]}),
         root: root.path().to_owned(),
     };
@@ -563,4 +663,170 @@ async fn local_recovery(
     assert_eq!(stopped[0].assignment.restarts, 1);
     agent.shutdown().await?;
     Ok(())
+}
+
+// A delegated token for staff automation without the console grant.
+async fn owner_token(host: &Host, network: NetworkId) -> Result<String> {
+    let token = change(
+        &host.owner,
+        "token.create",
+        json!({
+            "kind":"api", "label":"reader", "scope":Scope::Network(network),
+            "capabilities":["network.read", "instance.logs", "instance.files"],
+            "expires_at":Timestamp::now().checked_add(Duration::from_secs(600))
+        }),
+    )
+    .await?;
+    Ok(token["token"].as_str().ok_or("token missing")?.to_owned())
+}
+
+// Run one relayed call while the agent keeps exchanging with control.
+async fn relayed<T>(
+    agent: &mut Agent,
+    call: impl std::future::Future<Output = std::result::Result<T, atoll_types::ApiError>>,
+) -> Result<std::result::Result<T, atoll_types::ApiError>> {
+    tokio::pin!(call);
+    loop {
+        tokio::select! {
+            result = &mut call => return Ok(result),
+            () = sleep(Duration::from_millis(40)) => agent.access().await?,
+        }
+    }
+}
+
+// Step 71: follow a generation's log, send a console command and browse its
+// workspace through the control host, with redaction, limits and escapes.
+async fn instance_access(
+    host: &Host,
+    agent: &mut Agent,
+    instance: &Instance,
+    reader: &str,
+) -> Result {
+    use atoll_types::instances::{FileContent, FileListing, LogPage};
+
+    let mut target = host.group.clone();
+    target["instance_id"] = json!(instance.assignment.id);
+    let logs = |after: Option<Value>| {
+        let mut input = target.clone();
+        input["filter"] = json!({ "after": after });
+        input
+    };
+    let tail: LogPage = relayed(agent, host.owner.read("instance.logs", &logs(None)))
+        .await??
+        .output;
+    assert_eq!(tail.generation, instance.assignment.generation);
+    let mut command = target.clone();
+    command["generation"] = json!(instance.assignment.generation);
+    command["command"] = json!("/say hello from 203.0.113.9");
+    let receipt = change(&host.owner, "instance.console.send", command.clone()).await?;
+    assert_eq!(receipt["sequence"], 1);
+    // The command reaches the process through the node and shows in its log.
+    let mut cursor = serde_json::to_value(tail.next)?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let echoed = loop {
+        agent.tick().await?;
+        let page: LogPage = relayed(
+            agent,
+            host.owner
+                .read("instance.logs", &logs(Some(cursor.clone()))),
+        )
+        .await??
+        .output;
+        cursor = serde_json::to_value(page.next)?;
+        if let Some(line) = page.lines.iter().find(|l| l.text.contains("console:")) {
+            assert!(page.redacted);
+            break line.clone();
+        }
+        assert!(Instant::now() < deadline, "console command never echoed");
+    };
+    assert_eq!(echoed.text, "INFO console: say hello from [ip]");
+    // Five commands per ten seconds and instance.
+    for _ in 0..4 {
+        change(&host.owner, "instance.console.send", command.clone()).await?;
+    }
+    let limited = host.owner.plan("instance.console.send", &command).await;
+    assert!(matches!(limited, Err(e) if e.code == ErrorCode::RateLimited));
+    // A reader without the dedicated grant cannot send commands.
+    let network: NetworkId = serde_json::from_value(target["network_id"].clone())?;
+    let reader = Client::new(&host.owner_origin)?
+        .with_scope(Scope::Network(network))
+        .bearer(reader);
+    let denied = reader.plan("instance.console.send", &command).await;
+    assert!(
+        matches!(&denied, Err(e) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::NotFound)),
+        "{:?}",
+        denied.err()
+    );
+    // The workspace is the instance data directory, read-only and confined.
+    let data = host.dir(instance).with_file_name("data");
+    fs::write(
+        data.join("server.properties"),
+        "motd=hi\nrcon.password=hunter2\n",
+    )?;
+    fs::write(dir_outside(&host.root), "outside")?;
+    let mut file = target.clone();
+    file["path"] = json!("");
+    let listing: FileListing = relayed(agent, reader.read("instance.files.list", &file))
+        .await??
+        .output;
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|e| e.name == "server.properties")
+    );
+    file["path"] = json!("server.properties");
+    let content: FileContent = relayed(agent, reader.read("instance.files.read", &file))
+        .await??
+        .output;
+    assert_eq!(
+        content.text.as_deref(),
+        Some("motd=hi\nrcon.password=[redacted]\n")
+    );
+    assert!(content.redacted && !content.binary);
+    for escape in ["../0/launch.json", "/etc/passwd"] {
+        file["path"] = json!(escape);
+        assert!(matches!(
+            reader.read::<FileContent>("instance.files.read", &file).await,
+            Err(e) if e.code == ErrorCode::InvalidInput
+        ));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir_outside(&host.root), data.join("escape"))?;
+        file["path"] = json!("escape");
+        let linked = relayed(
+            agent,
+            reader.read::<FileContent>("instance.files.read", &file),
+        )
+        .await?;
+        assert!(matches!(linked, Err(e) if e.code == ErrorCode::Forbidden));
+    }
+    // Exchanges that carried pages, reads or console lines are audited.
+    // Idle ticks after them add no audit rows. A row carries its write time,
+    // so let the exchange that delivered the last answer finish first.
+    let audit =
+        |from: Option<Timestamp>| json!({"operation":"node.access", "limit":100, "from":from});
+    let carried: Value = host.owner.read("audit.query", &audit(None)).await?.output;
+    assert!(
+        carried["items"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    sleep(Duration::from_millis(500)).await;
+    let quiet = Timestamp::now();
+    for _ in 0..5 {
+        agent.access().await?;
+    }
+    let idle: Value = host
+        .owner
+        .read("audit.query", &audit(Some(quiet)))
+        .await?
+        .output;
+    assert_eq!(idle["items"].as_array().map(Vec::len), Some(0), "{idle}");
+    Ok(())
+}
+
+fn dir_outside(root: &Path) -> PathBuf {
+    root.join("outside.txt")
 }

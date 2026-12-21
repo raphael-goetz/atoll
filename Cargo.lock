@@ -468,15 +468,21 @@ dependencies = [
  "atoll-kraken",
  "atoll-observe",
  "atoll-routing",
+ "atoll-social",
  "atoll-store",
  "atoll-types",
  "atoll-world",
  "blake3",
+ "getrandom 0.4.4",
+ "hmac 0.13.0",
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "ulid",
 ]
 
 [[package]]
@@ -646,6 +652,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "getrandom 0.4.4",
+ "rustix",
  "serde",
  "serde_json",
  "subtle",
@@ -683,6 +690,7 @@ dependencies = [
  "atoll-mapgen",
  "atoll-moderation",
  "atoll-pack",
+ "atoll-routing",
  "atoll-social",
  "atoll-store",
  "atoll-types",
@@ -734,6 +742,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "atoll-auth",
+ "atoll-control",
  "atoll-moderation",
  "atoll-observe",
  "atoll-ops",
@@ -789,6 +798,7 @@ name = "atoll-routing"
 version = "0.0.0"
 dependencies = [
  "atoll-observe",
+ "atoll-types",
  "schemars",
  "serde",
  "tempfile",
@@ -890,11 +900,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "atoll-auth",
+ "atoll-control",
  "atoll-moderation",
  "atoll-observe",
  "atoll-ops",
  "atoll-proxy",
  "atoll-pumpkin",
+ "atoll-routing",
  "atoll-store",
  "atoll-types",
  "atoll-wire",
@@ -908,6 +920,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "ulid",
  "uuid",
 ]
 

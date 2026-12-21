@@ -1,0 +1,244 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_routing::Target;
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Action, HealthSample, NodeHealth, Policy, Reconciliation, RuntimePhase, RuntimeReport,
+    admission,
+    commands::plan_group,
+    repository::{NETWORKS, Snapshot},
+};
+
+// A missing sample or a lease gap starts the observation window from scratch.
+// The row is bounded to the current lifetime of one logical replica.
+#[derive(Serialize, Deserialize)]
+struct Idle {
+    generation: u64,
+    since: Timestamp,
+}
+
+const IDLE: Table<(NetworkId, InstanceId), Idle> = Table::new("control.idle", 1);
+const EVENTS: Table<(NetworkId, GroupId), ScaleEvents> = Table::new("control.scale_events", 1);
+
+pub(super) fn idle_runtime(runtime: &RuntimeReport) -> bool {
+    runtime.phase == RuntimePhase::Ready
+        && runtime.connections == Some(0)
+        && runtime.participants == Some(0)
+        && runtime.metrics.tick_count >= 2
+        && runtime
+            .game_phase
+            .as_deref()
+            .is_none_or(|phase| matches!(phase, "waiting" | "idle" | "empty"))
+}
+
+pub(crate) fn reset_idle(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    id: InstanceId,
+) -> atoll_store::Result<()> {
+    if tx.get(IDLE, &(network, id))?.is_some() {
+        tx.delete(IDLE, &(network, id), None)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn record_idle(tx: &mut WriteTx, sample: &HealthSample) -> Result<(), ApiError> {
+    let network = sample.heartbeat.network_id;
+    let previous = NodeHealth {
+        network_id: network,
+        node_id: sample.heartbeat.node_id,
+    }
+    .latest(tx)?;
+    let busy: BTreeSet<_> = admission::inspect(tx, network, sample.at)?
+        .reservations
+        .into_iter()
+        .map(|seat| seat.target)
+        .collect();
+    for health in &sample.heartbeat.instances {
+        let id = health.instance_id;
+        if !health.live
+            || !health.ready
+            || !health.runtime.as_ref().is_some_and(idle_runtime)
+            || busy.contains(&Target {
+                replica: id.to_string(),
+                generation: health.generation,
+            })
+        {
+            reset_idle(tx, network, id)?;
+            continue;
+        }
+        let key = (network, id);
+        if previous
+            .as_ref()
+            .is_some_and(|p| p.continuous(health, sample.at))
+            && tx
+                .get(IDLE, &key)?
+                .is_some_and(|old| old.value.generation == health.generation)
+        {
+            continue;
+        }
+        tx.put(
+            IDLE,
+            &key,
+            &Idle {
+                generation: health.generation,
+                since: sample.at,
+            },
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn stabilized(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    id: InstanceId,
+    generation: u64,
+    ready_at: Timestamp,
+    now: Timestamp,
+    seconds: u32,
+) -> Result<bool, ApiError> {
+    Ok(tx.get(IDLE, &(network, id))?.is_some_and(|row| {
+        let idle = row.value;
+        idle.generation == generation
+            && now
+                .duration_since(idle.since.max(ready_at))
+                .is_some_and(|age| age.as_secs() >= u64::from(seconds))
+    }))
+}
+
+/// Persisted counters per group. No labels are keyed by session or player.
+#[derive(Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ScaleEvents {
+    /// Generations requested through scaling.
+    pub starts: u64,
+    /// Graceful withdrawals.
+    pub drains: u64,
+    /// Cancelled starts.
+    pub cancellations: u64,
+}
+
+pub(super) fn events(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    group: GroupId,
+) -> Result<ScaleEvents, ApiError> {
+    Ok(tx
+        .get(EVENTS, &(network, group))?
+        .map(|row| row.value)
+        .unwrap_or_default())
+}
+
+pub(crate) struct PendingEvents {
+    group: GroupId,
+    target: u32,
+    delta: ScaleEvents,
+}
+
+impl PendingEvents {
+    pub(crate) fn from_plan(plan: &Reconciliation) -> Option<Self> {
+        let mut delta = ScaleEvents::default();
+        for action in &plan.actions {
+            match action {
+                Action::Start(_) => delta.starts += 1,
+                Action::Drain(_) => delta.drains += 1,
+                Action::Stop(_) => delta.cancellations += 1,
+            }
+        }
+        (!plan.actions.is_empty()).then_some(Self {
+            group: plan.group_id,
+            target: plan.target,
+            delta,
+        })
+    }
+
+    pub(crate) fn commit(&self, tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+        let mut total = events(tx, network, self.group)?;
+        total.starts = total.starts.saturating_add(self.delta.starts);
+        total.drains = total.drains.saturating_add(self.delta.drains);
+        total.cancellations = total.cancellations.saturating_add(self.delta.cancellations);
+        tx.put(EVENTS, &(network, self.group), &total, None)?;
+        tx.append(
+            "control.scaled",
+            serde_json::json!({
+                "network_id":network,"group_id":self.group,"target":self.target,"events":self.delta
+            }),
+        )?;
+        Ok(())
+    }
+}
+
+/// Run one controller pass on a blocking worker, returning per-group errors.
+/// The approved policy bounds unattended actions. Each placement, reservation
+/// recheck and generation fence shares the admission writer's transaction.
+pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiError>, ApiError> {
+    let mut errors = BTreeMap::new();
+    // An idle controller does not open a write transaction or generate an
+    // audit event. Recompute every candidate after obtaining the writer.
+    let groups = store.read(|tx| {
+        let mut groups = Vec::new();
+        if let Some(index) = tx.get(NETWORKS, &())? {
+            for &network in index.value.keys() {
+                let s = Snapshot::load(tx, network)?;
+                for group in s.desired.groups.values() {
+                    let id = group.id;
+                    if let Policy::Fixed { replicas } = group.policy
+                        && group.manual.is_none()
+                    {
+                        let mut running = s.desired.assignments.values().filter(|a| {
+                            a.group_id == id
+                                && a.intent == crate::Intent::Run
+                                && !a.phase(&s.observed).terminal()
+                        });
+                        if running.clone().count() == replicas as usize
+                            && running.all(|a| {
+                                matches!(
+                                    a.phase(&s.observed),
+                                    crate::Phase::Ready | crate::Phase::Allocated
+                                )
+                            })
+                        {
+                            continue;
+                        }
+                    }
+                    match super::evaluate(tx, &s, id, now, super::Mode::Automatic) {
+                        Ok((_, plan)) if !plan.blocked.is_empty() => {
+                            errors.insert(
+                                id,
+                                crate::conflict("Placement blocked. Review scaling plan"),
+                            );
+                        }
+                        Ok((_, plan))
+                            if !plan.actions.is_empty()
+                                || group.manual.is_some_and(|m| m.expires_at <= now) =>
+                        {
+                            groups.push((network, id));
+                        }
+                        Err(error) => {
+                            errors.insert(id, error);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(groups)
+    })?;
+    for (network, id) in groups {
+        let result = store.write(|tx| {
+            let s = Snapshot::load(tx, network)?;
+            let prepared = plan_group(s, tx, store, id, now, super::Mode::Automatic)?;
+            prepared.commit(tx)?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            errors.insert(id, error.into());
+        }
+    }
+    Ok(errors)
+}

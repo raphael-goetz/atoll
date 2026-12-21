@@ -94,6 +94,7 @@ pub(super) async fn server() -> io::Result<()> {
         participant_limit: link.requirements().participant_limit,
         connections: Some(0),
         participants: Some(0),
+        capabilities: [atoll_node::CONSOLE_CAPABILITY.to_owned()].into(),
         ..Default::default()
     };
     report.metrics.tick_count = 2;
@@ -125,7 +126,14 @@ pub(super) async fn server() -> io::Result<()> {
                     std::process::exit(42);
                 }
                 report.metrics.tick_count += 1;
-                link.report(&report).await?;
+                if let Err(error) = link.report(&report).await {
+                    // Outlive a lost monitor like a hung server, holding the
+                    // inherited lease until killed or the test directory goes.
+                    while Path::new("survive").try_exists()? && Path::new("launch.json").try_exists()? {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    return Err(error);
+                }
                 if link.draining() {
                     fs::File::create("term")?.sync_all()?;
                     report.phase = RuntimePhase::Draining;
@@ -143,6 +151,10 @@ pub(super) async fn server() -> io::Result<()> {
                     report.outcome = Some(RuntimeOutcome::Discarded);
                     link.report(&report).await?;
                     return Ok(());
+                }
+                // Answer console lines from the link in order, like a server console.
+                for command in link.take_commands() {
+                    writeln!(io::stdout().lock(), "INFO console: {command}")?;
                 }
                 if !flooded && Path::new("flood").try_exists()? {
                     let bytes = [b'x'; 16 * 1024];

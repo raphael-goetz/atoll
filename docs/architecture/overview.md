@@ -184,6 +184,8 @@ Requirement IDs above refer to the linked [network](../requirements/network.md),
 
 ## From one machine to many
 
+See [Replica scaling](autoscaling.md) for policy configuration, automatic placement and safe retirement.
+
 1. **Use one host first.** Run the lobby, proxy and local services together. Measure tick times, startup cost, memory, reservations and queue age with `atoll-testkit` before increasing capacity.
 2. **Fit more work on that host.** Select lean distros and share arena processes. Count occupied, reserved, queued and warm demand once each. Keep starting replicas out of routing. Let idle groups reach zero and use limbo while they restart.
 3. **Enroll another node.** Give its agent a scoped identity. Place work only where capacity, startup peaks, release compatibility and world ownership allow. Cache verified artifacts locally. Keep a single control authority and the same API.

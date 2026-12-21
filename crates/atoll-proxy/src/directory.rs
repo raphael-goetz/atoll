@@ -72,6 +72,11 @@ pub struct Backend {
     pub participant_limit: Option<u32>,
     /// Active players reported in the directory.
     pub participants: Option<u32>,
+    /// Optional maximum number of spectators, within the connection limit.
+    pub spectator_limit: Option<u32>,
+    /// Spectator holds reported by the directory.
+    #[serde(default)]
+    pub spectator_pending: u32,
     /// Unix time in seconds. Static entries can omit the lease.
     pub lease_until: Option<u64>,
     /// Gameplay phase reported by the runtime.
@@ -117,6 +122,8 @@ impl Backend {
             connections: Some(0),
             participant_limit: None,
             participants: None,
+            spectator_limit: None,
+            spectator_pending: 0,
             lease_until: None,
             phase: None,
             capabilities: Vec::new(),
@@ -148,6 +155,8 @@ impl Backend {
             connections: replica.connections,
             participant_limit: replica.participant_limit,
             participants: replica.participants,
+            spectator_limit: replica.spectator_limit,
+            spectator_pending: replica.spectator_pending,
             lease_until: replica.lease_until,
             phase: replica.phase,
             release: replica.release,
@@ -160,17 +169,9 @@ impl Backend {
             .map_or_else(|| self.routing_group.clone(), |id| id.to_string())
     }
 
-    pub(crate) fn candidate(&self, assigned: u32) -> Replica {
-        // A managed heartbeat already counts established local players.
-        // Static entries report external occupancy only. Neither can erase
-        // local pressure or turn unknown occupancy into a zero.
-        let occupied = |reported: u32| {
-            if self.includes_local {
-                reported.max(assigned)
-            } else {
-                reported.saturating_add(assigned)
-            }
-        };
+    /// Raw directory counts. Only the admission authority merges held and
+    /// confirmed seats, once for ranking and again during atomic allocation.
+    pub(crate) fn candidate(&self) -> Replica {
         Replica {
             replica: self.replica.clone(),
             group: self.effective_group(),
@@ -185,9 +186,11 @@ impl Backend {
             capacity: self.capacity,
             weight: self.weight,
             pending: self.pending,
-            connections: self.connections.map(occupied),
+            connections: self.connections,
             participant_limit: self.participant_limit,
-            participants: self.participants.map(occupied),
+            participants: self.participants,
+            spectator_limit: self.spectator_limit,
+            spectator_pending: self.spectator_pending,
             lease_until: self.lease_until,
             phase: self.phase.clone(),
             release: self.release.clone(),
@@ -358,26 +361,53 @@ mod tests {
     fn routing_and_sanctions_share_the_trusted_group() -> Result<(), ProxyError> {
         let mut backend = lobby();
         backend.routing_group = "standalone".into();
-        assert_eq!(backend.candidate(0).group, "standalone");
+        assert_eq!(backend.candidate().group, "standalone");
         let group = GroupId::generate();
         backend.group = Some(group);
         assert!(Snapshot::new(1, vec![backend.clone()]).is_err());
         backend.instance = Some(InstanceId::generate());
         let snapshot = Snapshot::new(1, vec![backend])?;
-        assert_eq!(snapshot.backends()[0].candidate(0).group, group.to_string());
+        assert_eq!(snapshot.backends()[0].candidate().group, group.to_string());
         Ok(())
     }
 
     #[test]
-    fn managed_occupancy_includes_the_listener_but_static_counts_are_external() {
+    fn managed_occupancy_includes_the_listener_but_static_counts_are_external()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atoll_control::admission::Authority;
+        use atoll_routing::seats::{Member, RequestId};
+        use atoll_types::{PlayerId, players::SessionEpoch};
+        use uuid::Uuid;
         let mut backend = lobby();
         backend.connections = Some(2);
         backend.pending = 1;
-        let replica = backend.candidate(0);
-        assert_eq!(backend.candidate(2).connections, Some(4));
+        backend.spectator_limit = Some(2);
+        backend.participants = Some(2);
+        let replica = backend.candidate();
+        let authority = Authority::standalone();
+        let member = Member {
+            player: PlayerId(Uuid::from_u128(1)),
+            epoch: SessionEpoch::generate(),
+            reference: None,
+        };
+        let claim = authority.reserve(
+            RequestId::generate(),
+            member,
+            &Default::default(),
+            &replica,
+            false,
+        )?;
+        authority.redeem(&claim)?;
+        authority.confirm(&claim, member.epoch)?;
+        let pressure = authority.pressure(PlayerId(Uuid::from_u128(2)))?;
+        let mut external = replica.clone();
+        pressure.apply(&mut external, backend.includes_local);
+        assert_eq!(external.connections, Some(3));
         let managed = Backend::from_replica(replica.clone(), backend.endpoint);
-        assert_eq!(managed.candidate(2), replica);
-        assert_eq!(managed.candidate(3).connections, Some(3));
+        let mut observed = managed.candidate();
+        pressure.apply(&mut observed, managed.includes_local);
+        assert_eq!(observed, replica);
+        Ok(())
     }
 
     #[test]
@@ -418,13 +448,15 @@ mod tests {
 
     #[test]
     fn readiness_counts_and_leases_are_independent() {
-        let available = |b: &Backend, assigned| {
+        let available = |b: &Backend, pending| {
+            let mut candidate = b.candidate();
+            candidate.pending = pending;
             let request = atoll_routing::RouteRequest {
                 protocol: atoll_wire::PROTOCOL_VERSION,
                 ..Default::default()
             };
             CompiledPolicy::default()
-                .evaluate(&request, &[b.candidate(assigned)], 1)
+                .evaluate(&request, &[candidate], 1)
                 .selected
                 .is_some()
         };

@@ -1,6 +1,13 @@
 //! A detached monitor owns the original Child handle, output pipes and exit
 //! status. The agent can reconnect without sending a signal to a recycled PID.
+//!
+//! Two locks prove liveness without trusting a PID alone. Only the monitor
+//! holds `monitor.lock`. The server inherits `server.lock` at spawn, so the OS
+//! keeps it locked until every process of the server tree has exited, even
+//! after the monitor dies. Records from monitors without that lease fall back
+//! to the recorded PID and process start time.
 
+mod console;
 mod limits;
 mod logs;
 
@@ -20,9 +27,25 @@ use atoll_types::InstanceId;
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
-use crate::runtime::MonitorLink;
+use crate::runtime::{CONSOLE_CAPABILITY, MonitorLink};
 use limits::Limits;
 use logs::Capture;
+
+/// Lease inherited by the server process tree. See the module documentation.
+const SERVER_LOCK: &str = "server.lock";
+
+/// Exit receipt for a generation whose monitor died, recorded once no process
+/// of that generation can still run.
+pub const MONITOR_LOST: &str = "monitor_lost";
+
+/// A process of a generation whose monitor died before recording an exit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Survivor {
+    /// The recorded server, if a live process matches its PID and start time.
+    pub pid: Option<u32>,
+    /// Stopped by a signal. Only `SIGKILL` or `SIGCONT` reaches it.
+    pub suspended: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Launch {
@@ -62,6 +85,9 @@ pub(crate) struct Status {
     pub limits_enforced: bool,
     pub log_rotations: u64,
     pub log_error: bool,
+    /// Set by [`status`] while a process may outlive a lost monitor.
+    #[serde(skip)]
+    pub orphan: Option<Survivor>,
 }
 
 impl Status {
@@ -84,6 +110,7 @@ impl Status {
             limits_enforced: false,
             log_rotations: 0,
             log_error: false,
+            orphan: None,
         }
     }
 
@@ -112,24 +139,81 @@ impl Status {
         let (Some(pid), Some(birth)) = (self.pid, self.started_at) else {
             return Ok(false);
         };
-        let pid = Pid::from_u32(pid);
-        let mut system = System::new().map_err(io::Error::other)?;
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        Ok(system.process(pid).is_some_and(|child| {
-            child.parent() == Some(Pid::from_u32(self.monitor_pid))
-                && child.start_time() == birth
-                && !matches!(child.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
-        }))
+        Ok(running(pid, Some(birth), Some(self.monitor_pid))?.is_some())
     }
+}
+
+/// The state of a live process with this PID. A recorded start time or parent
+/// must also match, so a recycled PID never does. An exited process that
+/// still awaits reaping cannot write and does not count.
+fn running(pid: u32, birth: Option<u64>, parent: Option<u32>) -> io::Result<Option<ProcessStatus>> {
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().map_err(io::Error::other)?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    Ok(system
+        .process(pid)
+        .filter(|process| {
+            birth.is_none_or(|birth| process.start_time() == birth)
+                && parent.is_none_or(|parent| process.parent() == Some(Pid::from_u32(parent)))
+                && !matches!(
+                    process.status(),
+                    ProcessStatus::Zombie | ProcessStatus::Dead
+                )
+        })
+        .map(|process| process.status()))
+}
+
+/// Decide, while holding the lock of a monitor that died without an exit
+/// receipt, whether a process of its generation may still run. `None`
+/// confirms that none can.
+fn survivor(directory: &Path, status: &Status) -> io::Result<Option<Survivor>> {
+    let lease = match File::options()
+        .write(true)
+        .open(directory.join(SERVER_LOCK))
+    {
+        Ok(lease) => Some(match lease.try_lock() {
+            Ok(()) => false,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(e)) => return Err(e),
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    // With a lease, only a matching start time identifies the recorded
+    // server. Without one, any process with its PID might be it.
+    let recorded = match status.pid {
+        Some(pid) if lease.is_none() || status.started_at.is_some() => {
+            running(pid, status.started_at, None)?.map(|state| (pid, state))
+        }
+        _ => None,
+    };
+    // Monitors before the lease recorded the PID right after the first
+    // sample. Without a lease or a PID, nothing can confirm the exit.
+    let held = lease.unwrap_or(status.pid.is_none());
+    Ok((held || recorded.is_some()).then(|| Survivor {
+        pid: recorded.map(|(pid, _)| pid),
+        suspended: recorded.is_some_and(|(_, state)| state == ProcessStatus::Stop),
+    }))
 }
 
 /// A live monitor holds the lock for the entire lifetime of its child. A
 /// missing monitor and ambiguous child ownership must never authorize a spawn.
+/// Once no process of a generation without its monitor can run, record the
+/// exit so the node can release the generation.
 pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
+    inspect(directory, true)
+}
+
+/// Report a process that outlived its monitor without changing any record.
+pub(crate) fn orphan(directory: &Path) -> io::Result<Option<Survivor>> {
+    Ok(inspect(directory, false)?.and_then(|status| status.orphan))
+}
+
+fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {
     let path = directory.join("status.json");
     let file = match File::open(&path) {
         Ok(file) => file,
@@ -166,13 +250,22 @@ pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
                 // The monitor may have published an exit just after our read.
                 snapshot = serde_json::from_reader(File::open(path)?)?;
                 if snapshot.exit.is_none() {
-                    // This claim remains reserved. Report the missing process
-                    // proof and keep supervising independently verified siblings.
-                    tracing::warn!(instance = %snapshot.instance, generation = snapshot.generation,
-                        "lost monitor, withholding readiness and replacement until exit is confirmed");
-                    snapshot.pid = None;
-                    snapshot.ready = false;
-                    snapshot.limits_enforced = false;
+                    // Holding this lock keeps every other reader from releasing
+                    // the claim concurrently. No monitor restarts in a claimed
+                    // directory, so a confirmed exit cannot be undone.
+                    let survivor = survivor(directory, &snapshot)?;
+                    if survivor.is_none() && release {
+                        tracing::warn!(instance = %snapshot.instance, generation = snapshot.generation,
+                            "lost monitor, every server process has exited, releasing the generation");
+                        snapshot.finish(directory, MONITOR_LOST)?;
+                    } else {
+                        // The claim remains reserved. Keep supervising
+                        // independently verified siblings.
+                        snapshot.orphan = survivor;
+                        snapshot.pid = None;
+                        snapshot.ready = false;
+                        snapshot.limits_enforced = false;
+                    }
                 }
             }
         }
@@ -263,6 +356,8 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     if directory.join("status.json").try_exists()? {
         return Ok(());
     }
+    // Created before the claim, so every claim of this version has a lease.
+    let server_lease = inheritable_lease(directory)?;
     let mut state = Status::new(&launch);
     fs::create_dir_all(directory.join("../data"))?;
     let mut system = System::new().map_err(io::Error::other)?;
@@ -285,6 +380,8 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     let Ok(mut child) = launch.spawn(directory) else {
         return state.finish(directory, "spawn_failed");
     };
+    // The child holds its inherited copy from the moment it exists.
+    drop(server_lease);
     state.pid = Some(child.id());
     state.limits_enforced = limits.is_some();
     let capture = Arc::new(Capture::default());
@@ -334,6 +431,38 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     state.finish(directory, reason)
 }
 
+/// Lock `server.lock` with a descriptor that the next spawned process
+/// inherits. Every process sharing it keeps the lock until it exits, so the
+/// OS releases it only after the whole server tree is gone, whatever happens
+/// to this monitor. Other platforms create no lease and fall back to the
+/// recorded PID and start time.
+fn inheritable_lease(directory: &Path) -> io::Result<Option<File>> {
+    #[cfg(unix)]
+    {
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+
+        let lease = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(SERVER_LOCK))?;
+        // Only an earlier server of this generation could still hold it.
+        lease.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => io::Error::other("server lease already held"),
+            TryLockError::Error(e) => e,
+        })?;
+        // This process starts no other child while the descriptor exists.
+        fcntl_setfd(&lease, fcntl_getfd(&lease)?.difference(FdFlags::CLOEXEC))?;
+        Ok(Some(lease))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        Ok(None)
+    }
+}
+
 fn start_logs(
     directory: &Path,
     child: &mut Child,
@@ -365,6 +494,7 @@ impl Watch<'_> {
         let mut last_healthy = None;
         let mut stopping = None;
         let mut requested = false;
+        let mut last_line = None;
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
@@ -379,13 +509,31 @@ impl Watch<'_> {
                 stopping.get_or_insert(now);
                 changed = true;
             }
+            // Offer spooled console lines only to a runtime that takes them.
+            let spooled = if stopping.is_none()
+                && self
+                    .state
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.capabilities.contains(CONSOLE_CAPABILITY))
+            {
+                console::pending(self.directory, last_line.as_deref())
+            } else {
+                Vec::new()
+            };
+            let mut outbox: Vec<String> = spooled.iter().map(|(_, line)| line.clone()).collect();
+            let offered = outbox.len();
             match link.poll(
                 self.launch,
                 self.state.runtime.as_ref(),
                 stopping.is_some(),
                 now,
+                &mut outbox,
             ) {
                 Ok(Some(report)) => {
+                    if let Some(last) = console::delivered(&spooled[..offered - outbox.len()]) {
+                        last_line = Some(last);
+                    }
                     changed |= self.state.runtime.as_ref().is_none_or(|old| {
                         old.phase != report.phase || old.metrics.players != report.metrics.players
                     });
@@ -511,8 +659,58 @@ pub(crate) mod tests {
         })
     }
 
+    fn start_time() -> io::Result<u64> {
+        let pid = Pid::from_u32(process::id());
+        let mut system = System::new().map_err(io::Error::other)?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+        Ok(system
+            .process(pid)
+            .ok_or(io::ErrorKind::NotFound)?
+            .start_time())
+    }
+
+    // A spawn on another test thread briefly shares every open file
+    // description, including just-closed locked ones, until the child execs.
+    static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SPAWNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Tolerate a lock that a concurrent spawn holds for a few microseconds.
+    fn held(dir: &Path) -> bool {
+        (0..50).any(|_| {
+            let held = status(dir).is_ok_and(|s| {
+                s.is_some_and(|s| {
+                    s.exit.is_none() && s.orphan.is_some() && !s.ready && s.pid.is_none()
+                })
+            });
+            if !held {
+                thread::sleep(Duration::from_millis(2));
+            }
+            held
+        })
+    }
+
+    fn orphan_pid(dir: &Path) -> Option<u32> {
+        (0..50).find_map(|_| {
+            let pid = orphan(dir).ok().flatten().and_then(|s| s.pid);
+            if pid.is_none() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            pid
+        })
+    }
+
     #[test]
     fn recycled_pid_and_abandoned_claim_cannot_be_adopted() -> io::Result<()> {
+        let _serial = serial();
         let directory = tempfile::tempdir()?;
         let dir = directory.path();
         let lease = File::create_new(dir.join("monitor.lock"))?;
@@ -522,11 +720,74 @@ pub(crate) mod tests {
         state.started_at = Some(1);
         state.ready = true;
         state.publish(dir)?;
-        assert!(status(dir)?.is_some_and(|s| !s.ready && s.pid.is_none()));
+        assert!(status(dir)?.is_some_and(|s| !s.ready && s.pid.is_none() && s.orphan.is_none()));
         drop(lease);
-        assert!(status(dir)?.is_some_and(|s| !s.ready && s.pid.is_none() && s.exit.is_none()));
-        state.finish(dir, "process_exit")?;
-        assert!(status(dir)?.is_some_and(|s| s.exit.is_some()));
+        // A record without a server lease predates it. A live process with
+        // the recorded PID and start time still owns the claim.
+        state.started_at = Some(start_time()?);
+        state.publish(dir)?;
+        assert!(held(dir));
+        assert_eq!(orphan_pid(dir), Some(process::id()));
+        // A recycled PID proves that the recorded server has exited.
+        state.started_at = Some(1);
+        state.publish(dir)?;
+        assert!(orphan(dir)?.is_none());
+        assert!(
+            serde_json::from_reader::<_, Status>(File::open(dir.join("status.json"))?)?
+                .exit
+                .is_none()
+        );
+        assert!(status(dir)?.is_some_and(|s| s.exit.as_deref() == Some(MONITOR_LOST) && !s.ready));
+        // The receipt is durable and later reads do not probe again.
+        assert!(
+            serde_json::from_reader::<_, Status>(File::open(dir.join("status.json"))?)?
+                .exit
+                .is_some_and(|exit| exit == MONITOR_LOST)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lost_monitor_waits_for_the_inherited_server_lease() -> io::Result<()> {
+        let _serial = serial();
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        File::create_new(dir.join("monitor.lock"))?;
+        // A separate open file description stands in for the server tree.
+        let server = File::create_new(dir.join(SERVER_LOCK))?;
+        server.lock()?;
+        let mut state = Status::new(&launch()?);
+        state.publish(dir)?;
+        // The monitor died before recording a PID. Only the lease can tell.
+        assert!(held(dir));
+        assert_eq!(orphan(dir)?, Some(Survivor::default()));
+        // A matching PID and start time keep the claim even without the lease.
+        state.pid = Some(process::id());
+        state.started_at = Some(start_time()?);
+        state.publish(dir)?;
+        drop(server);
+        assert!(held(dir));
+        // Without a start time, a PID alone cannot identify the server.
+        state.started_at = None;
+        state.publish(dir)?;
+        assert!(status(dir)?.is_some_and(|s| s.exit.as_deref() == Some(MONITOR_LOST)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_processes_inherit_the_server_lease() -> io::Result<()> {
+        let _serial = serial();
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let lease = inheritable_lease(dir)?.ok_or(io::ErrorKind::Unsupported)?;
+        let mut child = Command::new("sleep").arg("30").spawn()?;
+        drop(lease);
+        let probe = File::options().write(true).open(dir.join(SERVER_LOCK))?;
+        assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
+        child.kill()?;
+        child.wait()?;
+        probe.try_lock()?;
         Ok(())
     }
 

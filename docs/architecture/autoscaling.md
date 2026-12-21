@@ -1,0 +1,121 @@
+# Replica scaling
+
+The installation that owns the control store runs the replica controller in
+`atoll up` and `atoll api serve`. It evaluates demand every five seconds.
+An unchanged pass opens no writer. If work is due, a separate transaction for
+each group rechecks the policy, live reservations, placement budgets, maps and
+generation fences. A successful placement invalidates the admission directory
+in the same transaction. The node still owns startup, retry limits, drain and
+save. No scaling action can buy a host.
+
+## Choosing a policy
+
+A group has one policy. Omit `policy` on `group.create` to use these defaults.
+
+| Workload | Default |
+| --- | --- |
+| Lobby, proxy, limbo, survival | One fixed replica |
+| Build, development | Zero warm replicas and a ceiling of one |
+| Game, arena | Zero warm replicas and a ceiling of eight |
+
+The bundled proxy and limbo live in the control process independently of game
+replica counts. The initial local lobby uses one fixed replica.
+
+Inspect `group.scaling.plan` with the network and group IDs. The read requires
+`network.read`. The output includes the current policy and override, target
+and reasons, demand by state, healthy and warming counts, affected generations,
+capacity before and after placement, blockers and cumulative scale actions.
+The incremental cost estimate is zero for known fixed-price hosts and unknown
+if host pricing is missing. Freeing a process does not reduce a fixed bill.
+
+Use `group.scaling.set` to replace the policy and optional counter rules
+together. The following example keeps one idle replica, budgets twelve extra
+seats, and schedules at least four replicas for an event. Supply the two IDs
+from the installation. Windows use UTC instants with an inclusive start and
+exclusive end. Start the window early enough to cover boot time.
+
+```json
+{
+  "network_id": "<network>",
+  "group_id": "<group>",
+  "policy": {"ready_buffer": {"ready": 1, "max": 8}},
+  "counter": {
+    "unit": "players",
+    "minimum": 1,
+    "burst": 12,
+    "idle_seconds": 300,
+    "schedule": [
+      {"start": "2027-01-02T18:45:00Z", "end": "2027-01-02T22:00:00Z", "minimum": 4}
+    ]
+  }
+}
+```
+
+Choose one positive published counter, such as `players`, `matches`,
+`exclusive_rounds` or a custom unit. A plain ready buffer uses player seats.
+The controller adds occupied, reserved, queued and burst units and divides by
+the published per-process limit, rounding up. At least one replica is required
+for each busy generation, even when work is spread across partially filled
+processes. Add the warm pool, apply the larger of the ordinary and scheduled
+minimums and clamp to the ceiling. For example, 37 connections, three holds,
+eight queued players and twelve burst seats at twenty seats per process need
+three loaded replicas and one warm replica. Burst sizing is operator supplied.
+Automatic prediction from observed arrival rates and startup percentiles is
+future work.
+
+A fixed policy rejects counter rules. Use `group.scale` with a future
+`expires_at` for a temporary target, including zero. It takes precedence over
+the schedule and warm pool and cannot exceed the policy ceiling. After expiry
+the controller resumes policy evaluation. A permanent `group.scale` is the
+existing explicit operator action for a fixed group and can intentionally
+withdraw an occupied lobby. Automated reductions and temporary overrides
+respect the idle protections below. The writes require `network.scale`, a
+reviewed plan and the existing production approval where applicable.
+`group.reconcile` requests an immediate operator pass. The same operations
+are available over REST, the CLI and MCP.
+
+## Demand handoff
+
+Step 52 can grant seats only against a live destination. A sleeping group is
+woken by a queued ticket or a locked roster awaiting placement. A trusted
+queue or match allocator calls
+`atoll_control::scaling::replace_demand` with a write transaction, network,
+group and a complete map of reservation IDs to `DemandTicket` values. The
+function is internal to the control installation. Nodes and remote operators
+cannot submit demand. Publish changes in the queue transaction. Renew tickets
+before their exclusive expiry, omit a key to withdraw it and pass an empty map
+to withdraw all demand. Reusing an identical snapshot creates no new revision.
+
+A ticket has one stage, one capacity unit and a positive quantity that fits
+one process. A party needs its number of seats in player mode. Use one unit
+per match or exclusive round in those modes. Move the same ticket from
+`Queued` to `Reserved`. On successful admission, remove its queue entry or
+atomically replace its key with the actual seat reservation ID. For player
+counters, live seat rows then take precedence over a matching ticket.
+Confirmation replaces a hold with occupancy. The runtime sample supplies
+a lower bound on total connections. A non-player `Allocated` ticket names
+one running instance and generation and protects it even with zero players.
+The queue service and match allocator are separate roadmap steps.
+
+## Safe retirement and recovery
+
+Unfinished starts consume their port and startup budget and never contribute
+ready capacity. After 180 seconds without startup progress the controller
+requests cancellation and waits for confirmed exit before reusing a slot.
+Missing or stale runtime reports make a generation ineligible for automatic
+retirement. A normal failed generation requires operator reconciliation after
+the node exhausts its retry policy.
+
+Scale-down chooses only healthy ready generations with zero connections,
+zero participants, no active game or allocation and no held, uncertain,
+occupied or reconnect seats. The default window is five minutes. A reservation
+invalidates idle evidence in the admission transaction. A missing sample,
+lease gap, generation change or activity restarts the idle window. The
+controller requests a graceful drain. The runtime closes admissions, saves
+writable worlds and reports the verified checkpoint. The node must confirm
+exit before releasing resources. A missing or failed writable checkpoint
+blocks replacement pending recovery.
+
+The plan reports warm and healthy replicas, starts awaiting readiness and the
+target. Its event counters persist per group. Only committed changes append
+`control.scaled` to the outbox. The scaler stores no player identities.

@@ -102,14 +102,16 @@ A player row version alone cannot validate a cached view of other players.
 5. Trusted routing reads `roster`, never the viewer-filtered `PartyView`.
    Call `reservation_roster` inside the seat transaction with the reviewed
    membership revision. If it fails, keep the ticket and reserve nothing.
-   Check the entire roster's epochs, proposed destination generation,
-   sanctions, maintenance, access, capacity, queue and release compatibility
+   For each member, call `admission_allowed` with the current epoch, proposed
+   group and server, and the admission action. This rechecks the verified
+   session and effective sanctions against the proposed destination. Check
+   generation, maintenance, access, capacity, queue and release compatibility
    before reserving every seat together. Recheck follow eligibility at the
    final decision. Only routing and the destination can confirm arrival and
    report a `MoveOutcome`. See [ADR-0010](../../docs/adr/0010-proxy-and-admission.md).
 
-The proxy command handlers, runtime activity reporting, actual delivery and
-seat allocation are separate integration work. The core runs without a proxy
-or an external broker. Run `cargo test -p atoll-social` for transition, race,
-deadline and policy tests, and `cargo test -p atoll-ops --test social` for
-credential, audit, plan and retry checks.
+The [admission authority](../atoll-control/src/admission.rs) rechecks
+membership and sanctions while allocating party seats. The social core runs
+without a proxy or an external broker. Run `cargo test -p atoll-social` for
+transition, race, deadline and policy tests, and
+`cargo test -p atoll-ops --test social` for credential, audit, plan and retry checks.

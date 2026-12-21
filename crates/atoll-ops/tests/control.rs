@@ -1,15 +1,27 @@
 //! Exercise the same plan, commit, authorization and recovery path as a remote node.
 #![cfg(test)]
 
-use atoll_control::{Manifest, RuntimePhase, RuntimeReport, RuntimeRequirements};
+#[path = "control/scaling.rs"]
+mod scaling;
+
+use atoll_auth::{Authenticator, players::Subject};
+use atoll_control::{
+    Instance, Manifest, RuntimePhase, RuntimeReport, RuntimeRequirements, admission,
+};
 use atoll_kraken::{DraftEdit, Kraken, Schema};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices, control,
 };
+use atoll_routing::{
+    Purpose, Replica, RouteRequest,
+    seats::{Member, PartyRevision, SeatError},
+};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, NetworkId, NodeId, OperationId, ReleaseId, Timestamp, TokenId,
+    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, NodeId, OperationId, ReleaseId,
+    Timestamp, TokenId,
+    players::{Destination, Profile},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -73,6 +85,33 @@ impl Host {
         )
         .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
         self.client(principal)
+    }
+
+    fn login(&self, network: NetworkId, name: &str) -> Member {
+        let auth = Authenticator::new(self.store.clone());
+        let raw: u128 = OperationId::generate().into_ulid().into();
+        let player = format!("{raw:032x}").parse().unwrap();
+        let proxy = InstanceId::generate();
+        let session = auth
+            .player_login(
+                Subject { network, player },
+                Profile {
+                    name: name.into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy,
+                    backend: proxy,
+                    world: "atoll:holding".into(),
+                },
+            )
+            .unwrap();
+        let subject = &auth.player_context(&session).unwrap().principal.id;
+        Member {
+            player,
+            reference: Some(subject.parse().unwrap()),
+            epoch: session.session().epoch,
+        }
     }
 }
 
@@ -269,6 +308,10 @@ struct Fixture {
 
 impl Fixture {
     async fn create(host: &Host) -> Self {
+        Self::with_capacity(host, json!({"players":20})).await
+    }
+
+    async fn with_capacity(host: &Host, capacity: Value) -> Self {
         let op = host.operator();
         let created = op
             .change(
@@ -297,7 +340,7 @@ impl Fixture {
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
                 "configuration":host.store.blobs().put(b"config").unwrap(),
                 "content_release":release(&host.store, network),
-                "protocol":779,"distro":"lobby","capacity":{"players":20},
+                "protocol":779,"distro":"lobby","capacity":capacity,
                 "resources":{
                     "steady":{"cpu_millis":200,"memory_mib":256},
                     "startup":{"cpu_millis":300,"memory_mib":512}
@@ -325,6 +368,386 @@ impl Fixture {
         input["replicas"] = json!(replicas);
         input
     }
+
+    async fn ready_replica(&self, host: &Host) -> Replica {
+        let assignment = &self.node.poll(host).await["assignments"][0];
+        for phase in ["preparing", "starting", "ready"] {
+            self.node.report(host, assignment, phase).await;
+        }
+        let snapshot = self.node.poll(host).await;
+        self.node
+            .client(host)
+            .change(
+                control::NODE_HEARTBEAT,
+                self.node.ready_heartbeat(&snapshot),
+            )
+            .await;
+        let instances: Vec<Instance> = serde_json::from_value(
+            host.operator()
+                .read("instance.list", self.group.clone())
+                .await,
+        )
+        .unwrap();
+        instances[0].routing_replica(Timestamp::now())
+    }
+}
+
+#[tokio::test]
+async fn reservation_inspection_and_limits_share_network_scope_and_revision_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let reader = host.client(Principal::new("reader", ["network.read"]));
+    let mut outside = Principal::new("operator", ["network.read", "network.write"]);
+    outside.scope = format!("network:{}", NetworkId::generate());
+    let outside = host.client(outside);
+    let scope = json!({"network_id": f.network});
+    let inspect = "reservation.inspect";
+    let get = "reservation.limits.get";
+    let set = "reservation.limits.set";
+    for name in [inspect, get, set] {
+        let tool = host
+            .registry
+            .descriptor_by_tool(&name.replace('.', "_"))
+            .unwrap();
+        assert_eq!(tool.name, name);
+        assert_eq!(tool.supports_plan, name == set);
+        assert!(host.registry.mcp_allowed(name));
+    }
+    for name in [inspect, get] {
+        outside.denied(name, scope.clone()).await;
+        let missing = json!({"network_id": NetworkId::generate()});
+        assert_eq!(
+            reader.preview(name, missing).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+    let empty = reader.read(inspect, scope.clone()).await;
+    assert_eq!(empty["held"], 0);
+    assert_eq!(empty["occupied"], 0);
+    assert_eq!(empty["grants"], 0);
+    assert_eq!(empty["reservations"], json!([]));
+    let initial = reader.read(get, scope.clone()).await;
+    assert_eq!(initial["revision"], 0);
+    let input = json!({
+        "network_id": f.network, "expected_revision": 0,
+        "limits": {"participants": 8, "spectators": 4, "connections": 10,
+                   "hold_seconds": 12, "reconnect_seconds": 30, "replay_seconds": 3600}
+    });
+    reader.denied(set, input.clone()).await;
+    outside.denied(set, input.clone()).await;
+    for (field, value) in [("hold_seconds", 0), ("replay_seconds", 59)] {
+        let mut invalid = input.clone();
+        invalid["limits"][field] = json!(value);
+        assert_eq!(
+            op.preview(set, invalid).await.unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+    // Omitting the replay window selects the 24-hour default.
+    let mut defaulted = input.clone();
+    defaulted["limits"]
+        .as_object_mut()
+        .unwrap()
+        .remove("replay_seconds");
+    assert_eq!(
+        op.plan(set, &defaulted).await.impact.changes["next"]["limits"]["replay_seconds"],
+        86_400
+    );
+
+    let development = op.plan(set, &input).await;
+    op.change(
+        "environment.create",
+        json!({"network_id": f.network, "name": "prod"}),
+    )
+    .await;
+    assert_eq!(
+        op.apply(set, input.clone(), &development)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let plan = op.plan(set, &input).await;
+    assert!(
+        plan.impact
+            .approvals
+            .iter()
+            .any(|grant| grant == "ops.production")
+    );
+    assert_eq!(reader.read(get, scope.clone()).await, initial);
+    let ctx = op.ctx.fresh().with_approval(&plan, &op.ctx.principal);
+    let apply = || {
+        host.registry
+            .dispatch(&ctx, set, apply_call(input.clone(), &plan))
+    };
+    let saved = apply().await.unwrap();
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["limits"], input["limits"]);
+    assert_eq!(apply().await.unwrap(), saved);
+    let audit = host
+        .store
+        .read(|tx| tx.get(AUDIT, &ctx.request_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(audit.value, set);
+    assert_eq!(
+        op.preview(set, input).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(reader.read(inspect, scope.clone()).await, empty);
+    assert_eq!(reader.read(get, scope).await, saved);
+}
+
+#[tokio::test]
+async fn managed_requests_share_the_inspected_limits_and_survive_control_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = OperationId::generate();
+    let route = RouteRequest::default();
+    let inspect = "reservation.inspect";
+    let (network, replica, claim, other) = {
+        let host = Host::open(&dir);
+        let f = Fixture::create(&host).await;
+        let op = host.operator();
+        let network = f.network;
+        let scope = json!({"network_id": network});
+        op.change(
+            "reservation.limits.set",
+            json!({
+                "network_id": network, "expected_revision": 0,
+                "limits": {"participants": 20, "spectators": 20, "connections": 1,
+                           "hold_seconds": 30, "reconnect_seconds": 30}
+            }),
+        )
+        .await;
+        let replica = f.ready_replica(&host).await;
+        let first = host.login(network, "First");
+        let other = host.login(network, "Second");
+        let seats = admission::Authority::managed(host.store.clone(), network);
+        let claim = seats
+            .reserve(request, first, &route, &replica, true)
+            .unwrap();
+        let view = op.read(inspect, scope.clone()).await;
+        assert_eq!(view["held"], 1);
+        assert_eq!(
+            view["reservations"][0]["reservation"],
+            json!(claim.reservation)
+        );
+        let redacted = view.to_string();
+        for marker in [
+            request.to_string(),
+            first.reference.unwrap().to_string(),
+            first.player.to_string(),
+            first.epoch.to_string(),
+        ] {
+            assert!(!redacted.contains(&marker));
+        }
+        assert_eq!(
+            seats.reserve(OperationId::generate(), other, &route, &replica, true),
+            Err(SeatError::GlobalFull)
+        );
+        seats.redeem(&claim).unwrap();
+        seats.confirm(&claim, first.epoch).unwrap();
+        let arrived = op.read(inspect, scope).await;
+        assert_eq!(arrived["held"], 0);
+        assert_eq!(arrived["occupied"], 1);
+        (network, replica, claim, other)
+    };
+    let host = Host::open(&dir);
+    let seats = admission::Authority::managed(host.store.clone(), network);
+    let scope = json!({"network_id": network});
+    assert_eq!(
+        seats.reserve(request, other, &route, &replica, true),
+        Err(SeatError::Conflict)
+    );
+    for _ in 0..100 {
+        assert_eq!(
+            seats.reserve(request, claim.member, &route, &replica, true),
+            Err(SeatError::Replay)
+        );
+    }
+    let view = host.operator().read(inspect, scope.clone()).await;
+    assert_eq!(view["occupied"], 1);
+    assert_eq!(view["held"], 0);
+    seats.release(&claim).unwrap();
+    assert_eq!(host.operator().read(inspect, scope).await["occupied"], 0);
+    assert_eq!(
+        seats.reserve(request, claim.member, &route, &replica, true),
+        Err(SeatError::Replay)
+    );
+    seats
+        .reserve(OperationId::generate(), other, &route, &replica, true)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn managed_admission_refreshes_policy_and_drain_state_between_handoff_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    let replica = f.ready_replica(&host).await;
+    let member = host.login(f.network, "Visitor");
+    let seats = admission::Authority::managed(host.store.clone(), f.network);
+    // Keep using the same authority and stale edge snapshot throughout.
+    let reserve = || {
+        seats.reserve(
+            OperationId::generate(),
+            member,
+            &RouteRequest::default(),
+            &replica,
+            true,
+        )
+    };
+    let held = reserve().unwrap();
+    let publish = |revision, selection: &str| {
+        op.change(
+            "routing.policy.publish",
+            json!({
+                "network_id": f.network, "expected_revision": revision,
+                "policy": {"rules": [{"name": "entry", "selection": selection}]}
+            }),
+        )
+    };
+    publish(0, "deny").await;
+    assert_eq!(seats.redeem(&held), Err(SeatError::Stale));
+    seats.release(&held).unwrap();
+    assert_eq!(reserve(), Err(SeatError::Ineligible));
+
+    publish(1, "lobby").await;
+    let pending = reserve().unwrap();
+    seats.redeem(&pending).unwrap();
+    let mut drain = f.group;
+    drain["instance_id"] = json!(replica.replica);
+    drain["generation"] = json!(replica.generation);
+    op.change("instance.drain", drain).await;
+    assert_eq!(
+        seats.confirm(&pending, member.epoch),
+        Err(SeatError::Ineligible)
+    );
+    seats.release(&pending).unwrap();
+    assert_eq!(reserve(), Err(SeatError::Ineligible));
+    let view = seats.inspect().unwrap();
+    assert_eq!((view.held, view.occupied), (0, 0));
+}
+
+#[tokio::test]
+async fn party_seats_require_the_committed_roster_and_pinned_role_limits() {
+    use atoll_social::{Change, commit, overview};
+    use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let op = host.operator();
+    let f = Fixture::with_capacity(
+        &host,
+        json!({
+            "players": 3, "custom": {"participants": 2, "spectators": 1}
+        }),
+    )
+    .await;
+    let mut latest = f.template.clone();
+    latest["manifest"]["capacity"]["custom"]["spectators"] = json!(2);
+    op.change("template.publish", latest).await;
+    let replica = f.ready_replica(&host).await;
+    assert_eq!(replica.spectator_limit, Some(1));
+    let network = f.network;
+    let players = ["Leader", "Member"].map(|name| host.login(network, name));
+    let [leader, member] = players.map(|p| p.reference.unwrap());
+    let now = Timestamp::now();
+    let [old, current] = host
+        .store
+        .write(|tx| {
+            for (actor, target, action) in [
+                (leader, member, FriendAction::Request),
+                (member, leader, FriendAction::Accept),
+            ] {
+                commit(
+                    tx,
+                    network,
+                    actor,
+                    &Change::Friend(FriendChange { target, action }),
+                    now,
+                )?;
+            }
+            for action in [
+                PartyAction::Create,
+                PartyAction::Invite {
+                    request: InviteRequest { recipient: member },
+                },
+            ] {
+                commit(tx, network, leader, &Change::Party(action), now)?;
+            }
+            let before = overview(tx, network, leader, now)?.party.unwrap();
+            let offer = before.invites[0];
+            let accept = Change::Party(PartyAction::Accept {
+                party: offer.party,
+                invite: offer.id,
+            });
+            commit(tx, network, member, &accept, now)?;
+            let after = overview(tx, network, leader, now)?.party.unwrap();
+            Ok([before, after].map(|party| PartyRevision {
+                party: party.party,
+                revision: party.revision,
+            }))
+        })
+        .unwrap();
+    let scope = json!({"network_id": network});
+    let seats = admission::Authority::managed(host.store.clone(), network);
+    let route = RouteRequest {
+        purpose: Purpose::PartyMove,
+        party_size: 2,
+        ..Default::default()
+    };
+    let spectate = RouteRequest {
+        player_state: Some("spectator".into()),
+        permissions: vec!["network.spectate".into()],
+        ..route.clone()
+    };
+    let reserve = |party, route: &RouteRequest| {
+        seats.reserve_party(
+            OperationId::generate(),
+            party,
+            &players,
+            route,
+            &replica,
+            true,
+        )
+    };
+    assert_eq!(reserve(old, &route), Err(SeatError::Party));
+    assert_eq!(reserve(current, &spectate), Err(SeatError::Full));
+    assert_eq!(
+        op.read("reservation.inspect", scope.clone()).await["held"],
+        0
+    );
+    let claims = reserve(current, &route).unwrap();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].reservation, claims[1].reservation);
+    let simulated = op
+        .read(
+            "routing.simulate",
+            json!({"network_id": network, "request": {}}),
+        )
+        .await;
+    assert_eq!(simulated["rejected"][0]["reason"], "full");
+    assert_eq!(simulated["rejected"][0]["capacity"]["pending"], 2);
+    let spectator = host.login(network, "Viewer");
+    let spectate = RouteRequest {
+        party_size: 1,
+        purpose: Purpose::Join,
+        ..spectate
+    };
+    seats
+        .reserve(
+            OperationId::generate(),
+            spectator,
+            &spectate,
+            &replica,
+            true,
+        )
+        .unwrap();
+    assert_eq!(op.read("reservation.inspect", scope).await["held"], 3);
 }
 
 #[tokio::test]

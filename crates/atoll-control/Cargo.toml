@@ -11,17 +11,24 @@ publish.workspace = true
 atoll-kraken.workspace = true
 atoll-observe.workspace = true
 atoll-routing.workspace = true
+atoll-social.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 atoll-world.workspace = true
 blake3.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+ulid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

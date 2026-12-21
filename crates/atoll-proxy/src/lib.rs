@@ -15,12 +15,12 @@ mod metrics;
 mod placement;
 mod routing;
 pub mod sanctions;
+mod seats;
 mod session;
 mod transport;
 mod waiting;
 
 use std::{
-    collections::HashMap,
     future::Future,
     io,
     net::IpAddr,
@@ -32,6 +32,7 @@ use std::{
     time::Duration,
 };
 
+use atoll_control::admission::Authority;
 use atoll_observe::{MetricError, Registry};
 use atoll_routing::{Purpose, RouteRequest};
 use atoll_wire::{
@@ -55,7 +56,8 @@ pub use directory::{
     Backend, BackendDirectory, DirectoryPublisher, LiveDirectory, Snapshot, StaticDirectory,
 };
 use metrics::Metrics;
-use routing::{Assignment, LocalPressure};
+use routing::Assignment;
+use seats::Seats;
 use session::Session;
 use transport::{Link, Phase, Side};
 
@@ -140,8 +142,7 @@ pub struct Proxy {
     online: AtomicU32,
     switches: SwitchHandle,
     waiting: Mutex<Vec<Uuid>>,
-    // Local pressure only. Cross-proxy reservations belong to atoll-routing.
-    assigned: Mutex<HashMap<(String, u64), LocalPressure>>,
+    seats: Seats,
 }
 
 struct Online<'a>(&'a AtomicU32);
@@ -168,6 +169,8 @@ impl Proxy {
         } else {
             None
         };
+        let metrics = Metrics::new()?;
+        let seats = Seats::new(Authority::standalone().with_metrics(metrics.seats.clone()));
         Ok(Self {
             config,
             secret,
@@ -177,11 +180,11 @@ impl Proxy {
             policy: None,
             sanctions: None,
             rsa,
-            metrics: Metrics::new()?,
+            metrics,
             online: AtomicU32::new(0),
             switches: SwitchHandle::default(),
             waiting: Mutex::default(),
-            assigned: Mutex::default(),
+            seats,
         })
     }
 
@@ -217,9 +220,19 @@ impl Proxy {
         }
         let proxy = Arc::new(self);
         let mut sessions = JoinSet::new();
+        let refresh = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
+                    tracing::debug!(?reason, "Seat authority refresh or recovery deferred");
+                }
+            }
+        };
+        tokio::pin!(refresh);
         loop {
             tokio::select! {
                 biased;
+                () = &mut refresh => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }
@@ -313,6 +326,7 @@ impl Proxy {
             }
         };
         let prepared = async {
+            self.check_authority().await?;
             let mut registration = self.switches.register(&profile)?;
             if let Some(edge) = &self.sanctions {
                 registration.identity = Some(
@@ -320,16 +334,24 @@ impl Proxy {
                         .await?,
                 );
             }
-            let identity = registration.identity.as_ref();
-            // Routing recognizes only recent, confirmed sessions. The
-            // sanction edge independently chooses its login check.
-            let purpose = if registration.reconnect {
+            let member = registration.member()?;
+            self.seats.settled(member.player).await?;
+            let grant = self
+                .seats
+                .run(move |authority| authority.grant(member.player))
+                .await
+                .map_err(|_| ProxyError::Backend)?;
+            // A grant can come from a different edge. All returning players
+            // still need ordinary routing, destination and sanction checks.
+            let purpose = if registration.reconnect || grant.is_some() {
                 Purpose::Reconnect
             } else {
                 Purpose::Join
             };
             let route = self.route_request(profile.id, &host, purpose);
-            let target = self.initial(&profile, ip, identity, route).await?;
+            let target = self
+                .initial(&profile, ip, &registration, route, grant)
+                .await?;
             Ok::<_, ProxyError>((registration, target))
         }
         .await;

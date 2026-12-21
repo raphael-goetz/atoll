@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 atoll-auth.workspace = true
+atoll-control.workspace = true
 atoll-moderation.workspace = true
 atoll-observe.workspace = true
 atoll-routing.workspace = true

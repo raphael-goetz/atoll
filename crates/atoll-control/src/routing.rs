@@ -58,7 +58,7 @@ fn validation_error(prefix: &str, errors: ValidationErrors) -> ApiError {
     error
 }
 
-fn authorize(
+pub(crate) fn authorize(
     tx: &impl ReadTransaction,
     scope: Boundary,
     network: NetworkId,
@@ -277,9 +277,14 @@ impl Query for SimulateRoute {
             group_id: None,
         }
         .at(tx, scope, now)?;
+        let pressure = crate::admission::pressure(tx, network_id, now)?;
         let replicas: Vec<_> = directory
             .iter()
-            .map(|instance| instance.routing_replica(now))
+            .map(|instance| {
+                let mut replica = instance.routing_replica(now);
+                pressure.apply(&mut replica, true);
+                replica
+            })
             .collect();
         let seconds = u64::try_from(now.into_jiff().as_second())
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Invalid routing clock"))?;
@@ -333,6 +338,7 @@ impl Instance {
             connections: runtime.and_then(|report| report.connections),
             participant_limit: runtime.map(|report| report.participant_limit),
             participants: runtime.and_then(|report| report.participants),
+            spectator_limit: self.spectator_limit,
             ..Replica::default()
         }
     }

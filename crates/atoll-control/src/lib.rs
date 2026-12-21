@@ -4,8 +4,12 @@
 //! [reconcile] is pure. A [Change] prepares the corresponding transactional
 //! writes, which the registry commits alongside its receipt, audit and event.
 
+mod access;
+pub mod admission;
 mod commands;
+pub mod handoff;
 mod health;
+mod limits;
 mod manifest;
 mod maps;
 mod model;
@@ -14,9 +18,12 @@ mod queries;
 mod repository;
 mod routing;
 mod runtime;
+pub mod scaling;
 
+pub use access::*;
 pub use commands::*;
 pub use health::*;
+pub use limits::*;
 pub use manifest::*;
 pub use maps::*;
 pub use model::*;

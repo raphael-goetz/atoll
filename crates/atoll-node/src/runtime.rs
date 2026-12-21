@@ -1,7 +1,13 @@
 //! One local stream per generation. Only the monitor and its direct child
 //! receive the bootstrap. Never serialize it into an ownership or log file.
+//!
+//! The monitor answers each report with one instruction byte. A runtime that
+//! announces [CONSOLE_CAPABILITY] in its reports may also receive operator
+//! console lines, each as a `CONSOLE` byte, a big-endian `u16` length and the
+//! UTF-8 line, before that instruction byte.
 
 use std::{
+    collections::VecDeque,
     env,
     io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
@@ -9,7 +15,10 @@ use std::{
 };
 
 use atoll_control::{RuntimePhase, RuntimeReport, RuntimeRequirements};
-use atoll_types::InstanceId;
+use atoll_types::{
+    InstanceId,
+    instances::{MAX_COMMAND, console_command},
+};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -23,7 +32,21 @@ const VERSION: u8 = 1;
 const MAX_FRAME: usize = 8192;
 const RUN: u8 = 1;
 const DRAIN: u8 = 2;
+const CONSOLE: u8 = 3;
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Most console lines before one instruction byte.
+pub(crate) const CONSOLE_BATCH: usize = 8;
+/// Undrained console lines a runtime keeps. Older lines are dropped first.
+const CONSOLE_BUFFER: usize = 64;
+
+/// Runtime capability announcing that the process takes operator console
+/// lines from this link and drains them with [RuntimeLink::take_commands].
+pub const CONSOLE_CAPABILITY: &str = "console";
+
+// A console line as the control plane accepted it: normalized and printable.
+fn console_line(line: &str) -> bool {
+    console_command(line).is_ok_and(|normalized| normalized == line)
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +80,7 @@ pub struct RuntimeLink {
     assignment: (InstanceId, u64),
     requirements: RuntimeRequirements,
     draining: bool,
+    console: VecDeque<String>,
 }
 
 impl RuntimeLink {
@@ -91,6 +115,7 @@ impl RuntimeLink {
             assignment: (registration.instance, registration.generation),
             requirements: bootstrap.requirements,
             draining: false,
+            console: VecDeque::new(),
         };
         link.exchange(&registration).await?;
         Ok(Some(link))
@@ -117,6 +142,13 @@ impl RuntimeLink {
         self.exchange(report).await
     }
 
+    /// Operator console lines received since the last call, oldest first.
+    /// Only runtimes that report [CONSOLE_CAPABILITY] receive any. Run each
+    /// as the server console. Lines are normalized and contain no slash prefix.
+    pub fn take_commands(&mut self) -> Vec<String> {
+        self.console.drain(..).collect()
+    }
+
     async fn exchange(&mut self, value: &impl Serialize) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(value).map_err(|_| refused())?;
         if bytes.len() >= MAX_FRAME {
@@ -126,9 +158,27 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let command = timeout(TIMEOUT, async {
+        let (command, lines) = timeout(TIMEOUT, async {
             stream.write_all(&bytes).await?;
-            stream.read_u8().await
+            let mut lines = Vec::new();
+            loop {
+                match stream.read_u8().await? {
+                    CONSOLE if lines.len() < CONSOLE_BATCH => {
+                        let len = usize::from(stream.read_u16().await?);
+                        if len == 0 || len > MAX_COMMAND {
+                            return Err(refused());
+                        }
+                        let mut line = vec![0; len];
+                        stream.read_exact(&mut line).await?;
+                        let line = String::from_utf8(line).map_err(|_| refused())?;
+                        if !console_line(&line) {
+                            return Err(refused());
+                        }
+                        lines.push(line);
+                    }
+                    command => return Ok((command, lines)),
+                }
+            }
         })
         .await??;
         self.draining = match command {
@@ -136,6 +186,12 @@ impl RuntimeLink {
             DRAIN => true,
             _ => return Err(refused()),
         };
+        for line in lines {
+            if self.console.len() == CONSOLE_BUFFER {
+                self.console.pop_front();
+            }
+            self.console.push_back(line);
+        }
         self.stream = Some(stream);
         Ok(())
     }
@@ -212,12 +268,16 @@ impl MonitorLink {
                 .is_some_and(|t| now.duration_since(t) < TIMEOUT)
     }
 
+    /// Read at most one frame and answer it. Console lines are offered only
+    /// with an answer to a report that announces [CONSOLE_CAPABILITY] while
+    /// not draining. Lines written to the peer are removed from `console`.
     pub(crate) fn poll(
         &mut self,
         launch: &Launch,
         previous: Option<&RuntimeReport>,
         draining: bool,
         now: Instant,
+        console: &mut Vec<String>,
     ) -> io::Result<Option<RuntimeReport>> {
         if let Some(pending) = &self.pending {
             if now >= pending.expires {
@@ -285,14 +345,28 @@ impl MonitorLink {
             }
             report
         };
+        let mut reply = Vec::new();
+        let mut offered = 0;
+        if !draining && report.capabilities.contains(CONSOLE_CAPABILITY) {
+            for line in console
+                .iter()
+                .take(CONSOLE_BATCH)
+                .take_while(|line| console_line(line))
+            {
+                reply.push(CONSOLE);
+                reply.extend_from_slice(&(line.len() as u16).to_be_bytes());
+                reply.extend_from_slice(line.as_bytes());
+                offered += 1;
+            }
+        }
+        reply.push(if draining { DRAIN } else { RUN });
         // A broken reply path invalidates the link, not a report we already
         // verified. Keep its receipt and let the normal health or stop deadline
         // bound the child's exit, including any final checkpoint in progress.
-        if peer
-            .write_all(&[if draining { DRAIN } else { RUN }])
-            .is_err()
-        {
+        if peer.write_all(&reply).is_err() {
             self.peer = None;
+        } else {
+            console.drain(..offered);
         }
         Ok(Some(report))
     }
@@ -371,7 +445,10 @@ mod tests {
         ] {
             let mut peer = send(endpoint, &invalid)?;
             for _ in 0..100 {
-                assert!(link.poll(&launch, None, false, Instant::now())?.is_none());
+                assert!(
+                    link.poll(&launch, None, false, Instant::now(), &mut Vec::new())?
+                        .is_none()
+                );
                 if link.peer.is_none() {
                     break;
                 }
@@ -382,7 +459,9 @@ mod tests {
         }
         let mut peer = send(endpoint, &hello)?;
         let preparing = loop {
-            if let Some(report) = link.poll(&launch, None, false, Instant::now())? {
+            if let Some(report) =
+                link.poll(&launch, None, false, Instant::now(), &mut Vec::new())?
+            {
                 break report;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -402,14 +481,26 @@ mod tests {
         let mut bytes = serde_json::to_vec(&ready)?;
         peer.write_all(&bytes[..1])?;
         assert!(
-            link.poll(&launch, Some(&preparing), false, Instant::now())?
-                .is_none()
+            link.poll(
+                &launch,
+                Some(&preparing),
+                false,
+                Instant::now(),
+                &mut Vec::new()
+            )?
+            .is_none()
         );
         bytes.push(b'\n');
         peer.write_all(&bytes[1..])?;
         let start = Instant::now();
         loop {
-            if let Some(report) = link.poll(&launch, Some(&preparing), true, Instant::now())? {
+            if let Some(report) = link.poll(
+                &launch,
+                Some(&preparing),
+                true,
+                Instant::now(),
+                &mut Vec::new(),
+            )? {
                 assert_eq!(report, ready);
                 break;
             }
@@ -434,7 +525,9 @@ mod tests {
         peer.write_all(&bytes)?;
         let start = Instant::now();
         loop {
-            if let Some(report) = link.poll(&launch, Some(&ready), true, Instant::now())? {
+            if let Some(report) =
+                link.poll(&launch, Some(&ready), true, Instant::now(), &mut Vec::new())?
+            {
                 assert_eq!(report, failed);
                 break;
             }
@@ -448,6 +541,91 @@ mod tests {
         Ok(())
     }
 
+    // Drive the async runtime end and the polled monitor end on one thread.
+    async fn exchange(
+        runtime: &mut RuntimeLink,
+        link: &mut MonitorLink,
+        launch: &Launch,
+        report: &RuntimeReport,
+        draining: bool,
+        outbox: &mut Vec<String>,
+    ) -> io::Result<()> {
+        let previous = report.clone();
+        let sent = runtime.report(report);
+        tokio::pin!(sent);
+        loop {
+            tokio::select! {
+                result = &mut sent => return result,
+                () = tokio::time::sleep(Duration::from_millis(1)) => {
+                    link.poll(launch, Some(&previous), draining, Instant::now(), outbox)?;
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn console_lines_reach_only_runtimes_that_announce_them() -> io::Result<()> {
+        let mut launch = launch()?;
+        launch.startup_ms = 10_000;
+        let mut link = MonitorLink::bind(&launch)?;
+        let (endpoint, hello) = register(&launch, &link)?;
+        let mut peer = send(endpoint, &hello)?;
+        while link
+            .poll(&launch, None, false, Instant::now(), &mut Vec::new())?
+            .is_none()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut ack = [0];
+        peer.read_exact(&mut ack)?;
+        peer.set_nonblocking(true)?;
+        let mut runtime = RuntimeLink {
+            stream: Some(tokio::net::TcpStream::from_std(peer)?),
+            assignment: (launch.instance, launch.generation),
+            requirements: launch.requirements.clone().ok_or_else(refused)?,
+            draining: false,
+            console: VecDeque::new(),
+        };
+        let mut report = RuntimeReport {
+            phase: RuntimePhase::Ready,
+            ..Default::default()
+        };
+        report.metrics.tick_count = 2;
+        // Without the capability nothing is offered.
+        let mut outbox = vec!["say hi".to_owned(), "list".to_owned()];
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &report,
+            false,
+            &mut outbox,
+        )
+        .await?;
+        assert!(runtime.take_commands().is_empty());
+        assert_eq!(outbox.len(), 2);
+        report.capabilities.insert(CONSOLE_CAPABILITY.into());
+        report.metrics.tick_count += 1;
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &report,
+            false,
+            &mut outbox,
+        )
+        .await?;
+        assert_eq!(runtime.take_commands(), ["say hi", "list"]);
+        assert!(outbox.is_empty() && !runtime.draining());
+        // A draining runtime receives only its instruction.
+        outbox.push("list".into());
+        report.metrics.tick_count += 1;
+        exchange(&mut runtime, &mut link, &launch, &report, true, &mut outbox).await?;
+        assert!(runtime.take_commands().is_empty() && runtime.draining());
+        assert_eq!(outbox, ["list"]);
+        Ok(())
+    }
+
     #[test]
     fn correct_credential_at_expiry_is_refused() -> io::Result<()> {
         let launch = launch()?;
@@ -456,7 +634,7 @@ mod tests {
         let _peer = send(port, &registration)?;
         let deadline = link.pending.as_ref().unwrap().expires;
         assert_eq!(
-            link.poll(&launch, None, false, deadline)
+            link.poll(&launch, None, false, deadline, &mut Vec::new())
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::TimedOut

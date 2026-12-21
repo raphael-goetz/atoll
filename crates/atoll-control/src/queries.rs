@@ -65,7 +65,44 @@ macro_rules! network_list {
 network_list!(ListEnvironments, Environment, environments);
 network_list!(ListNodes, Node, nodes);
 network_list!(ListTemplates, Template, templates);
-network_list!(ListGroups, Group, groups);
+/// Group policy plus the controller target at the time of this read.
+#[derive(Serialize, JsonSchema)]
+pub struct ListedGroup {
+    /// Published group configuration.
+    #[serde(flatten)]
+    pub group: Group,
+    /// Current effective target including tickets and schedules.
+    pub target: u32,
+}
+
+/// List groups and effective targets in one network snapshot.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListGroups {
+    /// Owning network.
+    pub network_id: NetworkId,
+}
+
+impl Query for ListGroups {
+    type Output = Vec<ListedGroup>;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        scope.network(self.network_id)?;
+        let now = Timestamp::now();
+        let s = Snapshot::load(tx, self.network_id)?;
+        s.desired
+            .groups
+            .values()
+            .map(|group| {
+                let target = crate::scaling::current_target(tx, &s, group, now)?;
+                Ok(ListedGroup {
+                    group: group.clone(),
+                    target,
+                })
+            })
+            .collect()
+    }
+}
 
 /// Reference to an existing group.
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -98,6 +135,9 @@ pub struct Instance {
     /// Assigned workload role. Absent on older directory snapshots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_kind: Option<GroupKind>,
+    /// Spectator ceiling from this assignment's immutable template, within the connection cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectator_limit: Option<u32>,
     /// Latest matching observation.
     pub phase: Phase,
     /// Last matching live sample in the newest heartbeat, even if its lease has expired.
@@ -131,6 +171,20 @@ impl Query for ListInstances {
     }
 }
 
+/// Admission reads the current observations in the seat transaction.
+/// Only the management operation needs the per-instance history journals.
+pub(crate) fn admission_directory(
+    tx: &impl ReadTransaction,
+    network_id: NetworkId,
+    now: Timestamp,
+) -> Result<Vec<atoll_routing::Replica>, ApiError> {
+    ListInstances {
+        network_id,
+        group_id: None,
+    }
+    .project(tx, now, false, |instance| instance.routing_replica(now))
+}
+
 impl ListInstances {
     pub(crate) fn at(
         &self,
@@ -142,25 +196,55 @@ impl ListInstances {
             Some(id) => scope.group(self.network_id, id)?,
             None => scope.network(self.network_id)?,
         }
+        self.project(tx, now, true, std::convert::identity)
+    }
+
+    fn project<T>(
+        &self,
+        tx: &impl ReadTransaction,
+        now: Timestamp,
+        include_history: bool,
+        project: impl Fn(Instance) -> T,
+    ) -> Result<Vec<T>, ApiError> {
         let s = Snapshot::load(tx, self.network_id)?;
+        self.project_snapshot(tx, &s, now, include_history, project)
+    }
+
+    pub(crate) fn project_snapshot<T>(
+        &self,
+        tx: &impl ReadTransaction,
+        s: &Snapshot,
+        now: Timestamp,
+        include_history: bool,
+        project: impl Fn(Instance) -> T,
+    ) -> Result<Vec<T>, ApiError> {
         if let Some(id) = self.group_id {
             s.desired.group(id)?;
         }
-        let mut instances = Vec::new();
+        let mut instances = Vec::with_capacity(s.desired.assignments.len());
         let mut latest = BTreeMap::new();
-        for a in s.desired.assignments.into_values() {
+        for a in s.desired.assignments.values() {
             if self.group_id.is_none_or(|id| id == a.group_id) {
                 let mut instance = Instance {
                     group_kind: s.desired.groups.get(&a.group_id).map(|group| group.kind),
+                    spectator_limit: s
+                        .desired
+                        .templates
+                        .get(&a.template_id)
+                        .and_then(|template| template.revisions.get(&a.revision))
+                        .and_then(|manifest| manifest.capacity.custom.get("spectators").copied()),
                     phase: a.phase(&s.observed),
                     live_at: None,
                     runtime: None,
                     runtime_at: None,
-                    transitions: tx
-                        .get(HISTORY, &(self.network_id, a.id))?
-                        .map(|row| row.value)
-                        .unwrap_or_default(),
-                    assignment: a,
+                    transitions: if include_history {
+                        tx.get(HISTORY, &(self.network_id, a.id))?
+                            .map(|row| row.value)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    },
+                    assignment: a.clone(),
                 };
                 if !instance.phase.terminal() {
                     let node_id = instance.assignment.node_id;
@@ -171,21 +255,27 @@ impl ListInstances {
                                 network_id: self.network_id,
                                 node_id,
                             }
-                            .samples(tx)?
-                            .pop(),
+                            .latest(tx)?,
                         ),
                     };
-                    if let Some(sample) = sample.as_ref()
-                        && let Some(health) = instance.live_health(sample)
+                    // Snapshot::record commits this head with the history row.
+                    let transition = if include_history {
+                        instance.transitions.last()
+                    } else {
+                        s.observed.get(&instance.assignment.id)
+                    };
+                    if let Some(transition) = transition
+                        && let Some(sample) = sample.as_mut()
+                        && let Some((at, health)) = sample.take(&instance, transition)
                     {
-                        instance.live_at = Some(sample.at);
-                        if let Some(runtime) = health.current_runtime(sample.at, now) {
-                            instance.runtime = Some(runtime.clone());
-                            instance.runtime_at = Some(sample.at);
+                        instance.live_at = Some(at);
+                        if health.current_runtime(at, now).is_some() {
+                            instance.runtime = health.runtime;
+                            instance.runtime_at = Some(at);
                         }
                     }
                 }
-                instances.push(instance);
+                instances.push(project(instance));
             }
         }
         Ok(instances)
