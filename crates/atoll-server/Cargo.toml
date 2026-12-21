@@ -20,6 +20,7 @@ anyhow.workspace = true
 atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-kraken = { workspace = true, features = ["client"] }
+atoll-model.workspace = true
 atoll-node.workspace = true
 atoll-ops.workspace = true
 atoll-pack.workspace = true
@@ -46,6 +47,7 @@ atoll-testkit = { path = "../atoll-testkit", default-features = false }
 atoll-wire.workspace = true
 atoll-world.workspace = true
 axum = { workspace = true, features = ["tokio", "http1"] }
+png.workspace = true
 sysinfo.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
 uuid.workspace = true

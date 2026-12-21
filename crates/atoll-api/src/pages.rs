@@ -1,5 +1,8 @@
 //! Continuations are short-lived and bound to the credential, scope, query
 //! and result revision. Every page still goes through live authorization.
+//! List pages end at the item limit or before the next item would push the
+//! serialized page over the byte budget, whichever comes first. A page always
+//! holds at least one item, so a single oversized item is still returned.
 
 use std::{sync::LazyLock, time::Duration};
 
@@ -8,7 +11,11 @@ use atoll_types::{ApiError, Cursor, ErrorCode, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{internal, invalid};
+use crate::{Limits, internal, invalid};
+
+// The widest expiry a continuation can carry. Reserving its length keeps the
+// cut independent of the clock, so the same list always splits the same way.
+const LATEST_EXPIRY: &str = "9999-01-01T00:00:00.999999999Z";
 
 #[derive(Serialize, Deserialize)]
 enum Position {
@@ -26,6 +33,7 @@ pub(super) struct Pages {
     key: [u8; 32],
     position: Option<Position>,
     size: usize,
+    bytes: usize,
 }
 
 fn stale() -> ApiError {
@@ -41,7 +49,7 @@ impl Pages {
         name: &str,
         input: &Value,
         cursor: Option<&Cursor>,
-        size: usize,
+        limits: &Limits,
     ) -> Result<Self, ApiError> {
         static SECRET: LazyLock<Result<[u8; 32], getrandom::Error>> = LazyLock::new(|| {
             let mut secret = [0; 32];
@@ -77,7 +85,8 @@ impl Pages {
         Ok(Self {
             key,
             position,
-            size: size.max(1),
+            size: limits.page_size.max(1),
+            bytes: limits.page_bytes,
         })
     }
 
@@ -94,11 +103,35 @@ impl Pages {
         Ok(Cursor::new(format!("{mac}.{value}")))
     }
 
+    /// Serialized length of the longest continuation for `revision` at an
+    /// offset of at most `len`, including its JSON quotes.
+    fn cursor_reserve(&self, len: usize, revision: &str) -> Result<usize, ApiError> {
+        let expires = LATEST_EXPIRY.parse().map_err(|_| internal())?;
+        let widest = self.encode(&Continuation {
+            expires,
+            position: Position::List {
+                offset: len,
+                revision: revision.into(),
+            },
+        })?;
+        Ok(widest.as_str().len() + 2)
+    }
+
+    /// Cut `items` to the requested page. `envelope` counts the serialized
+    /// response bytes outside the list and its continuation.
     pub(super) fn slice<T: Serialize>(
         &self,
         items: &mut Vec<T>,
+        envelope: usize,
     ) -> Result<(Option<Cursor>, Option<String>), ApiError> {
-        if self.position.is_none() && items.len() <= self.size {
+        let sizes = items
+            .iter()
+            .map(|item| serde_json::to_vec(item).map(|bytes| bytes.len()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| internal())?;
+        // `[` + items joined by `,` + `]`, then `null` for the missing cursor.
+        let whole = envelope + sizes.iter().sum::<usize>() + sizes.len().max(1) + 1 + 4;
+        if self.position.is_none() && items.len() <= self.size && whole <= self.bytes {
             return Ok((None, None));
         }
         let revision = blake3::hash(&serde_json::to_vec(&items).map_err(|_| internal())?)
@@ -112,7 +145,20 @@ impl Pages {
             }) if *expected == revision && *offset < items.len() => *offset,
             _ => return Err(stale()),
         };
-        let end = offset.saturating_add(self.size).min(items.len());
+        let reserve = self.cursor_reserve(items.len(), &revision)?;
+        let limit = offset.saturating_add(self.size).min(items.len());
+        let mut end = offset;
+        // Bytes of `[`, the items taken so far with their separators, and `]`.
+        let mut array = 2;
+        while end < limit {
+            let grown = array + sizes[end] + usize::from(end > offset);
+            let tail = if end + 1 == items.len() { 4 } else { reserve };
+            if end > offset && envelope + grown + tail > self.bytes {
+                break;
+            }
+            array = grown;
+            end += 1;
+        }
         let next = if end < items.len() {
             Some(self.sign(Position::List {
                 offset: end,
@@ -147,7 +193,9 @@ impl Pages {
         output: &mut Value,
     ) -> Result<(Option<Cursor>, Option<String>), ApiError> {
         if let Some(items) = output.as_array_mut() {
-            return self.slice(items);
+            // The budget covers the result list and its continuation. The rest
+            // of the call envelope is small and bounded.
+            return self.slice(items, 0);
         }
         if domain_page(op)
             && let Some(raw) = output["next_cursor"].as_str()
@@ -173,14 +221,56 @@ mod tests {
     #[test]
     fn authenticated_but_expired_handles_are_rejected() {
         let principal = Principal::new("fixture", ["system.read"]);
-        let pages = Pages::new(&principal, "list", &Value::Null, None, 2).unwrap();
+        let limits = Limits {
+            page_size: 2,
+            ..Limits::default()
+        };
+        let pages = Pages::new(&principal, "list", &Value::Null, None, &limits).unwrap();
         let cursor = pages
             .encode(&Continuation {
                 position: Position::Domain(Cursor::new("position")),
                 expires: Timestamp::now(),
             })
             .unwrap();
-        let result = Pages::new(&principal, "list", &Value::Null, Some(&cursor), 2);
+        let result = Pages::new(&principal, "list", &Value::Null, Some(&cursor), &limits);
         assert!(matches!(result, Err(error) if error.code == ErrorCode::Conflict));
+    }
+
+    #[test]
+    fn list_pages_fill_the_byte_budget_without_exceeding_it() {
+        let principal = Principal::new("fixture", ["system.read"]);
+        let items: Vec<String> = (0..40).map(|i| "x".repeat(10 + i * 7)).collect();
+        let limits = Limits {
+            page_bytes: 1200,
+            ..Limits::default()
+        };
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        loop {
+            let pages =
+                Pages::new(&principal, "list", &Value::Null, cursor.as_ref(), &limits).unwrap();
+            let mut page = items.clone();
+            let (next, _) = pages.slice(&mut page, 0).unwrap();
+            assert!(!page.is_empty());
+            let bytes = serde_json::to_vec(&(&page, &next)).unwrap().len() - 3;
+            assert!(bytes <= limits.page_bytes, "{bytes} bytes");
+            seen.extend(page.iter().cloned());
+            let Some(next) = next else { break };
+            // One more item would not have fit with its continuation or `null`.
+            let grown = serde_json::to_vec(&items[seen.len() - page.len()..=seen.len()])
+                .unwrap()
+                .len();
+            let tail = if seen.len() + 1 == items.len() {
+                4
+            } else {
+                let revision = blake3::hash(&serde_json::to_vec(&items).unwrap()).to_hex();
+                pages
+                    .cursor_reserve(items.len(), revision.as_str())
+                    .unwrap()
+            };
+            assert!(grown + tail > limits.page_bytes);
+            cursor = Some(next);
+        }
+        assert_eq!(seen, items);
     }
 }

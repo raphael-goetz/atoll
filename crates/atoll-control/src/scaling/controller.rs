@@ -191,7 +191,12 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                 let s = Snapshot::load(tx, network)?;
                 for group in s.desired.groups.values() {
                     let id = group.id;
-                    if group.canary.is_some() {
+                    if group.canary.is_some()
+                        || group
+                            .rollout
+                            .as_ref()
+                            .is_some_and(crate::Rollout::pauses_scaling)
+                    {
                         continue;
                     }
                     if let Policy::Fixed { replicas } = group.policy

@@ -1,5 +1,8 @@
 //! Sanction decisions cross the registry, durable feed, proxy and Java socket.
 
+#[path = "sanctions/chat.rs"]
+mod chat;
+
 use std::{
     collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
@@ -55,6 +58,7 @@ use super::{
 };
 
 struct Control {
+    store: Store,
     listeners: Vec<InstanceId>,
     cluster: Option<ClusterHandle>,
     partition: Arc<AtomicBool>,
@@ -98,6 +102,7 @@ impl Control {
             ..NetworkPolicy::default()
         };
         store.write(|tx| Ok(configure(tx, network, &policy, 0)?))?;
+        let kept = store.clone();
         let registry = atoll_auth::registry()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
@@ -182,6 +187,7 @@ impl Control {
         });
         Ok((
             Self {
+                store: kept,
                 listeners,
                 cluster,
                 partition,
@@ -265,6 +271,7 @@ fn route(name: &str, engine: &RunningEngine) -> Backend {
 }
 
 struct Gateway {
+    chat: Option<atoll_proxy::ChatHandle>,
     seats: atoll_control::admission::Authority,
     addr: SocketAddr,
     progress: EdgeStatus,
@@ -294,7 +301,7 @@ impl Gateway {
         packs: Option<PackConfig>,
         cluster: bool,
     ) -> Result<Self> {
-        Self::build(config, key, routes, packs, cluster, None).await
+        Self::build(config, key, routes, packs, cluster, None, None).await
     }
 
     async fn build(
@@ -304,7 +311,9 @@ impl Gateway {
         packs: Option<PackConfig>,
         cluster: bool,
         online: Option<Arc<dyn atoll_proxy::SessionVerifier>>,
+        chat: Option<atoll_types::chat::Configuration>,
     ) -> Result<Self> {
+        let network = config.network;
         let mut settings = offline();
         settings.online_mode = online.is_some();
         settings.switch_staff.push(Profile::offline("Visitor").id);
@@ -331,11 +340,17 @@ impl Gateway {
             Some(packs) => proxy.with_packs(packs)?,
             None => proxy,
         };
+        let proxy = match chat {
+            Some(chat) => proxy.with_chat(network, chat)?,
+            None => proxy,
+        };
         let progress = proxy.sanctions().ok_or("missing edge status")?;
         let switches = proxy.switches();
         let metrics = proxy.metrics();
+        let proxy_chat = proxy.chat();
         let task = tokio::spawn(proxy.serve(listener));
         let edge = Self {
+            chat: proxy_chat,
             seats,
             addr,
             progress,
@@ -1169,8 +1184,8 @@ async fn planned_drain_transfers_an_encrypted_player_and_reoffers_the_pinned_rel
             Default::default(),
         ))
     };
-    let a = Gateway::build(a, &key, vec![], packs(), true, Some(left.clone())).await?;
-    let b = Gateway::build(b, &key, vec![], packs(), true, Some(right.clone())).await?;
+    let a = Gateway::build(a, &key, vec![], packs(), true, Some(left.clone()), None).await?;
+    let b = Gateway::build(b, &key, vec![], packs(), true, Some(right.clone()), None).await?;
     let options = || BotOptions {
         pack_responses: vec![vec![Response::Loaded]],
         ..BotOptions::named("Verified")

@@ -138,6 +138,9 @@ pub struct Instance {
     /// Running a lobby candidate that cannot receive admissions.
     #[serde(default)]
     pub canary: bool,
+    /// Replaced by a rollout and finishing its active match. Closed to new admissions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retiring: bool,
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
@@ -236,6 +239,12 @@ impl ListInstances {
                         .canary
                         .as_ref()
                         .is_some_and(|c| c.matches(a)),
+                    retiring: s
+                        .desired
+                        .group(a.group_id)?
+                        .rollout
+                        .as_ref()
+                        .is_some_and(|r| r.retiring(a)),
                     spectator_limit: s
                         .desired
                         .templates

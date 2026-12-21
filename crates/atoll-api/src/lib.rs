@@ -53,6 +53,10 @@ pub struct Limits {
     pub concurrent: usize,
     /// Maximum descriptors or top-level list items per response.
     pub page_size: usize,
+    /// Serialized byte budget for a discovery page, or for a top-level read
+    /// list with its continuation. A page ends before the next item would
+    /// exceed it but always holds at least one item.
+    pub page_bytes: usize,
     /// Maximum outstanding deliveries per subscriber.
     pub event_window: usize,
     /// Deadline to free space once the acknowledgement window fills.
@@ -66,6 +70,7 @@ impl Default for Limits {
             requests_per_minute: 240,
             concurrent: 16,
             page_size: 100,
+            page_bytes: 512 * 1024,
             event_window: 32,
             ack_timeout: Duration::from_secs(5),
         }
@@ -80,6 +85,7 @@ pub struct Api {
     origin: Option<String>,
     pack_base: Option<PublicBaseUrl>,
     pack_observations: Option<PackObservations>,
+    chat_history: Option<atoll_chat::evidence::History>,
     pack_limits: packs::PackLimits,
     mcp: Option<mcp::Listener>,
     limits: Limits,
@@ -97,6 +103,7 @@ impl Api {
             origin: None,
             pack_base: None,
             pack_observations: None,
+            chat_history: None,
             pack_limits: packs::PackLimits::default(),
             mcp: None,
             limits: Limits::default(),
@@ -131,7 +138,16 @@ impl Api {
         self
     }
 
-    fn pack_context(&self, mut ctx: Context) -> Context {
+    /// Share the local listener's network-bound history with audited operations.
+    pub fn with_chat_history(mut self, history: atoll_chat::evidence::History) -> Self {
+        self.chat_history = Some(history);
+        self
+    }
+
+    fn operation_context(&self, mut ctx: Context) -> Context {
+        if let Some(history) = &self.chat_history {
+            ctx = ctx.with_service(history.clone());
+        }
         if let Some(observations) = &self.pack_observations {
             ctx = ctx.with_service(observations.clone());
         }
@@ -207,14 +223,24 @@ async fn list(
             "",
             &Value::Null,
             query.cursor.as_ref(),
-            api.limits.page_size,
+            &api.limits,
         )?;
-        let (next_cursor, _) = pages.slice(&mut items)?;
+        let (next_cursor, _) = pages.slice(&mut items, discovery_envelope()?)?;
         Ok(Json(Page { items, next_cursor }).into_response())
     })
     .await
     .unwrap_or_else(|_| Err(internal()))
     .map_err(|e| Failure::new(trace, e))
+}
+
+/// Serialized bytes of a discovery page outside its list and continuation.
+fn discovery_envelope() -> Result<usize, ApiError> {
+    let empty = serde_json::to_vec(&Page::<()> {
+        items: Vec::new(),
+        next_cursor: None,
+    })
+    .map_err(|_| internal())?;
+    Ok(empty.len().saturating_sub("[]".len() + "null".len()))
 }
 
 async fn openapi(
@@ -295,7 +321,7 @@ async fn call(
         ctx.request_id = key;
     }
     let trace = ctx.request_id;
-    invoke(&api, api.pack_context(ctx), &name, &headers, request)
+    invoke(&api, api.operation_context(ctx), &name, &headers, request)
         .await
         .map_err(|e| Failure::new(trace, e))
 }
@@ -336,7 +362,7 @@ async fn invoke(
                     name,
                     input,
                     request.cursor.as_ref(),
-                    api.limits.page_size,
+                    &api.limits,
                 )?;
                 query.prepare(descriptor, input)?;
                 pages = Some(query);

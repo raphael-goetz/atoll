@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 atoll-auth.workspace = true
+atoll-chat.workspace = true
 atoll-mcp.workspace = true
 atoll-ops.workspace = true
 atoll-pack.workspace = true

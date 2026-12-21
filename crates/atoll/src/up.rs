@@ -146,7 +146,13 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
-    let router = service.router().merge(studio);
+    // The listener checks the committed head over HTTP before accepting Java.
+    let chat =
+        atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
+    let router = service
+        .with_chat_history(chat.history())
+        .router()
+        .merge(studio);
     let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
     let (authority, token) = local_authority(store.clone(), seed.network_id, proxy_id);
     let router = router
@@ -218,8 +224,9 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         result = signal => result,
         _ = &mut server => Err(unavailable("Management listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
-        result = async { proxy.with_sanctions(sanctions).await?.serve(java).await } => result.map_err(proxy_error),
+        result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
+        () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
     };
@@ -554,6 +561,7 @@ mod tests {
             },
             group_kind: Some(atoll_control::GroupKind::Lobby),
             canary: false,
+            retiring: false,
             spectator_limit: None,
             phase,
             live_at: None,

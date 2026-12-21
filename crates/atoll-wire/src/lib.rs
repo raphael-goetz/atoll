@@ -11,6 +11,7 @@ use std::{fmt::Display, io};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 
+pub mod chat;
 pub mod edge;
 pub mod exchange;
 mod frame;
@@ -28,7 +29,7 @@ pub mod switch;
 
 pub use frame::{ChunkCache, FrameReader, FrameWriter, RelayFrame, read_frame, write_frame};
 pub use join::{ConfigPacket, LoginPacket, decode_config, decode_login};
-pub use play::{PlayPacket, PositionSync, decode_play};
+pub use play::{DisplayData, PlayPacket, PositionSync, decode_play};
 pub use status::{
     Status, decode_status_response, ping, status_handshake, status_handshake_with_protocol,
     status_request,

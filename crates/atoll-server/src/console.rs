@@ -1,5 +1,7 @@
-//! Operator commands and typed grants share the authenticated, generation-
-//! fenced runtime link. Grants never pass through the text command dispatcher.
+//! Operator console lines relayed by the node monitor over the authenticated,
+//! generation-fenced runtime link (`instance.console.send`). Reserved item
+//! grants and actor operations are consumed here and never reach Pumpkin's
+//! text command dispatcher. Ordinary lines go to that dispatcher.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -7,11 +9,13 @@ use std::{
 };
 
 use atoll_control::{CONSOLE_RETAINED, RuntimeReport};
-use atoll_node::{CONSOLE_CAPABILITY, RuntimeLink};
+use atoll_node::CONSOLE_CAPABILITY;
 use atoll_ops::item_delivery::{DeliveryCommand, DeliveryLog, DeliveryStatus, PREFIX, RECEIPTS};
 use atoll_pumpkin::{RunningEngine, items::ItemError};
 use atoll_types::{InstanceId, OperationId};
 use tracing::warn;
+
+use crate::actors::Commands;
 
 /// Announce in every report that this runtime takes console lines.
 pub(crate) fn announce(capabilities: &mut BTreeSet<String>) {
@@ -31,15 +35,18 @@ impl Console {
         }
     }
 
-    /// Run the lines received with the last report, oldest first.
+    /// Run the lines received with the last report, oldest first. Item
+    /// grants come first, then actor operations, then ordinary commands.
     pub(crate) async fn run(
         &mut self,
         engine: &RunningEngine,
-        link: &mut RuntimeLink,
+        lines: Vec<String>,
         report: &RuntimeReport,
+        assignment: (InstanceId, u64),
+        actors: &mut Commands,
     ) {
         let mut changed = false;
-        for line in link.take_commands() {
+        for line in lines {
             if line.split_whitespace().next() == Some(PREFIX) {
                 let Some(command) = DeliveryCommand::parse(&line) else {
                     warn!("Rejected malformed item delivery");
@@ -47,11 +54,22 @@ impl Console {
                 };
                 self.deliver(engine, report, command).await;
                 changed = true;
-            } else if let Err(error) = engine.run_console_command(&line).await {
+                continue;
+            }
+            // The line itself stays out of the log; only its output is visible.
+            match actors.handle(&engine.actors(), &line).await {
+                Ok(true) => continue,
+                Err(error) => {
+                    warn!(%error, "actor command rejected");
+                    continue;
+                }
+                Ok(false) => {}
+            }
+            if let Err(error) = engine.run_console_command(&line).await {
                 warn!(%error, "console command did not complete");
             }
         }
-        if changed && self.publish(link.assignment()).await.is_err() {
+        if changed && self.publish(assignment).await.is_err() {
             warn!("Could not publish item delivery results");
         }
     }

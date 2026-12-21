@@ -33,6 +33,19 @@ impl Default for Tracking {
     }
 }
 
+impl Tracking {
+    /// Validate the radii and cadence before accepting a new actor.
+    pub fn validate(self) -> Result<(), RigError> {
+        if !(0.0..=self.range).contains(&self.near)
+            || !(self.range * self.range).is_finite()
+            || self.far_ticks == 0
+        {
+            return Err(RigError::Invalid("invalid tracking range or cadence"));
+        }
+        Ok(())
+    }
+}
+
 /// How much work the simulation still needs when visuals are not due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relevance {
@@ -125,6 +138,17 @@ impl RigInstance {
         }
     }
 
+    /// Check eligibility before sampling a cosmetic pose. Hosts must still
+    /// call [Self::plan_for] to release viewers that left on this tick.
+    pub fn has_viewer(&self, viewers: &ViewerIndex, ready: impl Fn(&Viewer) -> bool) -> bool {
+        self.rig.displays != 0
+            && self.tracking.validate().is_ok()
+            && self.transform.is_finite()
+            && viewers
+                .nearby(self.world, self.transform.translation, self.tracking.range)
+                .any(|(viewer, _)| self.audience.includes(viewer) && ready(viewer))
+    }
+
     /// Plan in strictly increasing tick order for a prefiltered viewer index.
     /// Use [`Self::plan_for`] for actor-specific readiness checks.
     pub fn plan(
@@ -156,14 +180,9 @@ impl RigInstance {
             range,
             far_ticks,
         } = self.tracking;
-        if !(0.0..=range).contains(&near)
-            || !(range * range).is_finite()
-            || far_ticks == 0
-            || !self.transform.is_finite()
-        {
-            return Err(RigError::Invalid(
-                "invalid tracking range, cadence or actor transform",
-            ));
+        self.tracking.validate()?;
+        if !self.transform.is_finite() {
+            return Err(RigError::Invalid("invalid actor transform"));
         }
         self.rig.validate_motion(motion)?;
         let mut visible = BTreeSet::new();

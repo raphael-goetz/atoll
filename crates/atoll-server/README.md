@@ -44,6 +44,33 @@ A server list ping needs no account or internet access.
 See [crates/atoll-server/src/lib.rs](src/lib.rs) and
 [crates/atoll-pumpkin/src/config.rs](../atoll-pumpkin/src/config.rs).
 
+## Standalone public chat
+
+Direct Java logins use one [public chat pipeline](../atoll-pumpkin/src/chat.rs)
+per running engine. Pumpkin validates each message first. The engine respects
+cancelled events, restricted recipients, hidden players, disabled chat and
+isolated match worlds. It sends approved text as unsigned chat and masks it
+for players who request text filtering. The [standard defaults](../../docs/architecture/chat.md)
+include duplicate detection, sender and channel quotas, and a 15-minute,
+64 MiB rolling public buffer. A trusted host can obtain the network and
+history with `RunningEngine::chat_history`.
+
+The optional table below replaces the empty rule list and retains the
+standard quotas. The first matching rule wins. Restart to apply changes.
+
+```toml
+[server.chat]
+rules = [{ matcher = { pattern = "spoiler" }, action = "mask" }]
+```
+
+The same table accepts `limits` and `public_window` using the
+[chat settings](../atoll-types/src/chat/mod.rs). The engine revision
+identifies the loaded rules. Player references, quotas and evidence last
+for the engine lifetime. Standalone dispatch covers public chat only.
+Commands remain with Pumpkin, and there is no network sanctions or social
+authority for direct logins. Forwarded servers reject a local chat table
+and leave dispatch to the proxy.
+
 ## Managed launch
 
 `atoll up` launches a fresh copy of the running executable for each lobby.
@@ -215,6 +242,26 @@ decisions. Use `RunningEngine::pack_gate` outside the ticker to inspect the
 latest proxy state. A player's gate cannot establish that the server has
 installed or verified a template's required pack artifacts.
 
+### Testing released actors
+
+The [managed actor handler](src/actors.rs) accepts `actor.spawn`, `actor.play`,
+`actor.stop` and `actor.remove` through the generation-scoped console queue.
+Each request names the instance, its generation and an operator-chosen numeric
+actor alias. Spawn adds the release, rig content ID and anchor in blocks.
+Play takes the exact imported clip name. Stop fades to the bind pose. Remove
+releases the alias. Aliases expire on restart. The receipt confirms queueing.
+Check the instance log for a rejected request.
+
+Provision the [verified Kraken cache](#managed-launch) with the default
+compatibility profile. In the release's `BuildOutput.artifacts`, bind
+`registry` to the private registry bytes of the published Java pack and each
+rig's namespaced model path to its original `.bbmodel` bytes. Grant the
+server both artifact names with `Grant::allow_artifact`. The
+[live test](src/actors/tests.rs) shows how to compile and provision a rig.
+The loader checks the release, registry digest, target, active rig definition
+and model digest before spawning. Only sessions with the matching usable
+base pack see the [actor's displays](../../docs/architecture/actor-runtime.md).
+
 ### Sanctions on managed sessions
 
 For network sanctions, require forwarding and admit traffic only from
@@ -224,12 +271,13 @@ logins has no network policy replica. The runtime can require the
 [`velocity` capability](src/runtime.rs) to reject a template that omits
 forwarding.
 
-The proxy checks player chat and commands before forwarding them, including
-signed commands and the [pinned aliases](../atoll-proxy/src/commands.rs).
+The managed proxy dispatches player chat itself and checks commands before
+forwarding them, including signed commands and the
+[pinned aliases](../atoll-proxy/src/commands.rs).
 Register custom chat commands and their aliases with the proxy before
 enabling them. The [engine adapter](../atoll-pumpkin/src/config.rs) disables
-plugins. This server starts [the engine](../atoll-pumpkin/src/lib.rs) without
-mutable plugin handlers and has no separate player chat dispatcher.
+external plugins. Forwarded sessions skip the
+[standalone chat handler](../atoll-pumpkin/src/chat.rs).
 [`TickContext::broadcast`](../atoll-pumpkin/src/tick.rs) is a trusted system
 announcement. Never use it to relay player text.
 

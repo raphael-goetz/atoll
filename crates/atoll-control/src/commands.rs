@@ -487,6 +487,7 @@ impl Change for CreateGroup {
             counter: None,
             placement: self.placement.clone(),
             canary: None,
+            rollout: None,
             manual: None,
         };
         if s.desired.groups.insert(id, group).is_some() {
@@ -602,6 +603,15 @@ pub(crate) fn plan_group(
     if group.canary.is_some() {
         return Err(conflict(
             "Promote or cancel the pending lobby canary before scaling",
+        ));
+    }
+    if group
+        .rollout
+        .as_ref()
+        .is_some_and(crate::Rollout::pauses_scaling)
+    {
+        return Err(conflict(
+            "Finish or roll back the group's rollout before scaling",
         ));
     }
     if group.manual.is_some_and(|m| m.expires_at <= now) {
@@ -835,8 +845,10 @@ impl Change for Report {
             return Err(conflict("Only a failed running assignment may restart"));
         }
         let trial = s.desired.group(a.group_id)?.canary.clone();
-        let candidate = trial.as_ref().is_some_and(|c| c.matches(a));
+        let candidate = trial.as_ref().is_some_and(|c| c.matches(a))
+            || crate::rollout::blocks_restart(s.desired.group(a.group_id)?, a);
         let canary_group = a.group_id;
+        let reported = a.clone();
         let mut replacement = if self.restart
             && !candidate
             && a.restarts < MAX_RESTARTS
@@ -945,6 +957,9 @@ impl Change for Report {
             effects.changes["canary_ended"] =
                 json!({"candidate":trial.candidate,"generation":trial.generation});
             s.dirty = true;
+        }
+        if let Some(rollback) = crate::rollout::check_report(&mut s, &reported, self.phase)? {
+            effects.changes["rollout_rolled_back"] = rollback;
         }
         let mut prepared = s.prepare(output, effects);
         prepared.observed = observed;

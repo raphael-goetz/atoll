@@ -1,0 +1,599 @@
+//! Reports and cases. Each change runs in one write transaction that checks the
+//! case revision, appends one timeline event and stores preserved evidence, so
+//! two staff members claiming at once leave exactly one assignee. Callers
+//! supply verified identities and live capability checks.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use atoll_store::{ReadTransaction, Table, WriteTransaction};
+use atoll_types::{
+    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp,
+    chat::{CaseSnapshot, MessageId, Outcome},
+    moderation::SanctionId,
+    players::PlayerRef,
+    sanctions::Explain,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub mod privacy;
+
+const CASES: Table<(NetworkId, CaseId), Case> = Table::new("moderation.cases", 1);
+// One open case per subject. Later reports about the same player join it.
+const OPEN: Table<(NetworkId, PlayerRef), CaseId> = Table::new("moderation.cases.open", 1);
+// Recent filing times per reporter, pruned on every report.
+const QUOTA: Table<(NetworkId, Reporter), Vec<Timestamp>> = Table::new("moderation.cases.quota", 1);
+
+/// Reports one reporter may file in [`REPORT_WINDOW`].
+pub const REPORT_LIMIT: usize = 5;
+/// Rolling window for [`REPORT_LIMIT`].
+pub const REPORT_WINDOW: Duration = Duration::from_secs(600);
+/// Maximum reason length in characters.
+pub const MAX_REASON: usize = 256;
+/// Maximum comment length in characters.
+pub const MAX_COMMENT: usize = 1024;
+/// Maximum preserved messages per report.
+pub const MAX_EVIDENCE: usize = 16;
+/// Maximum statements per case. Further reports are refused until resolution.
+pub const MAX_STATEMENTS: usize = 64;
+
+/// Who filed a statement. A player reference never reveals an account.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Reporter {
+    /// An authenticated player, in game or through a linked web session.
+    Player(PlayerRef),
+    /// A staff account.
+    Staff(AccountId),
+}
+
+/// Lifecycle state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Waiting for a staff member.
+    Open,
+    /// One staff member owns the case.
+    Claimed,
+    /// Closed with a recorded outcome.
+    Resolved,
+}
+
+/// Triage order. Report counts raise priority but never impose a sanction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    /// One or two independent reporters.
+    Normal,
+    /// Three or more independent reporters.
+    High,
+}
+
+/// Whether a report preserved any source context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceStatus {
+    /// At least one message was preserved.
+    Preserved,
+    /// No eligible source remained. Nothing was fabricated.
+    Unavailable,
+}
+
+/// How staff closed the case.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Resolution {
+    /// The reports did not justify action.
+    NoAction,
+    /// A sanction decided through the sanction registry.
+    Sanctioned(SanctionId),
+}
+
+/// One immutable timeline entry.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    /// A statement opened or joined the case.
+    Reported {
+        /// Binds preserved snapshots to this statement.
+        statement: CaseId,
+        /// Filing identity.
+        reporter: Reporter,
+        /// Literal reason. Render as plain text.
+        reason: String,
+        /// Whether the statement preserved context.
+        evidence: EvidenceStatus,
+    },
+    /// One message was preserved under a statement.
+    EvidenceAttached {
+        /// Source message.
+        message: MessageId,
+        /// Digest from the preservation.
+        digest: String,
+    },
+    /// Retention or an erasure removed every preserved snapshot. The
+    /// `evidence_attached` entries keep only message IDs and digests.
+    EvidenceErased {
+        /// Number of snapshots removed.
+        count: u32,
+    },
+    /// A staff member took ownership.
+    Claimed {
+        /// New assignee.
+        by: AccountId,
+    },
+    /// A staff note. Never shown to players.
+    Commented {
+        /// Author.
+        by: AccountId,
+        /// Literal text.
+        text: String,
+    },
+    /// The assignee closed the case.
+    Resolved {
+        /// Closing staff member.
+        by: AccountId,
+        /// Outcome.
+        resolution: Resolution,
+        /// Literal closing note.
+        note: String,
+    },
+}
+
+/// A timeline entry in revision order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Event {
+    /// Case revision this entry produced.
+    pub revision: u64,
+    /// Authority time.
+    pub at: Timestamp,
+    /// What happened.
+    pub kind: EventKind,
+}
+
+/// A durable case. Preserved snapshots survive chat buffer rotation.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Case {
+    /// Stable reference returned to the reporter.
+    pub id: CaseId,
+    /// Reported player.
+    pub subject: PlayerRef,
+    /// Optimistic concurrency token. Claims and edits must supply it.
+    pub revision: u64,
+    /// Lifecycle state.
+    pub status: Status,
+    /// Triage order.
+    pub priority: Priority,
+    /// Current owner.
+    pub assignee: Option<AccountId>,
+    /// Time of the first report.
+    pub created_at: Timestamp,
+    /// Preserved chat, bound to this case and referenced by its statements.
+    pub evidence: Vec<CaseSnapshot>,
+    /// Every change in revision order.
+    pub timeline: Vec<Event>,
+}
+
+/// A report statement prepared by a trusted adapter.
+pub struct Filing {
+    /// Fresh identity used when freezing the snapshots below.
+    pub statement: CaseId,
+    /// Authenticated reporter.
+    pub reporter: Reporter,
+    /// Reported player.
+    pub subject: PlayerRef,
+    /// Reason supplied by the reporter.
+    pub reason: String,
+    /// Snapshots frozen for `statement`. Empty records an unavailable status.
+    pub evidence: Vec<CaseSnapshot>,
+    /// Authority time.
+    pub at: Timestamp,
+}
+
+/// Reference returned to the reporter. It reveals no other statement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Filed {
+    /// Case holding the statement.
+    pub case_id: CaseId,
+    /// False when the statement joined an existing open case.
+    pub created: bool,
+    /// Whether this statement preserved context.
+    pub evidence: EvidenceStatus,
+}
+
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidInput, message)
+}
+
+fn missing() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "Case not found")
+}
+
+fn conflict() -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        "The case changed. Refresh it and retry with the current revision",
+    )
+}
+
+fn text(value: &str, max: usize) -> Result<String, ApiError> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
+        return Err(invalid("Supply a short plain-text reason"));
+    }
+    Ok(value.into())
+}
+
+/// Redacted case reference shared by registry and in-game audit records.
+pub fn audit_reference(id: CaseId) -> String {
+    blake3::hash(&id.into_ulid().to_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn digest(snapshot: &CaseSnapshot) -> Result<String, ApiError> {
+    serde_json::to_vec(&(snapshot.case_id, snapshot.frozen_at, &snapshot.evidence))
+        .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not seal chat evidence"))
+}
+
+/// Recompute a snapshot digest. False means the preserved copy was altered.
+pub fn verify(snapshot: &CaseSnapshot) -> bool {
+    digest(snapshot).is_ok_and(|value| value == snapshot.digest)
+}
+
+impl Case {
+    /// Verify the content, case binding and separately recorded attachment digest.
+    pub fn intact(&self, snapshot: &CaseSnapshot) -> bool {
+        snapshot.case_id == self.id
+            && snapshot.evidence.dispatch.record.sender == self.subject
+            && verify(snapshot)
+            && self.timeline.iter().any(|event| {
+                matches!(&event.kind, EventKind::EvidenceAttached { message, digest }
+                    if *message == snapshot.evidence.dispatch.record.id && *digest == snapshot.digest)
+            })
+    }
+
+    fn duplicate(&self, filing: &Filing, reason: &str) -> Option<EvidenceStatus> {
+        // Attachments follow the statement that cites them. A repeated reason
+        // with a new source is a new statement, even for the same reporter.
+        let mut previous = None;
+        let mut matching = false;
+        let mut sources = BTreeSet::new();
+        for event in &self.timeline {
+            match &event.kind {
+                EventKind::Reported {
+                    reporter,
+                    reason: other,
+                    evidence,
+                    ..
+                } => {
+                    matching = *reporter == filing.reporter && other == reason;
+                    if matching {
+                        previous = Some(*evidence);
+                    }
+                }
+                EventKind::EvidenceAttached { message, .. } if matching => {
+                    sources.insert(*message);
+                }
+                _ => {}
+            }
+        }
+        previous.filter(|_| {
+            filing
+                .evidence
+                .iter()
+                .all(|s| sources.contains(&s.evidence.dispatch.record.id))
+        })
+    }
+}
+
+fn eligible(filing: &Filing, snapshot: &CaseSnapshot) -> bool {
+    let Reporter::Player(reporter) = filing.reporter else {
+        return false;
+    };
+    let dispatch = &snapshot.evidence.dispatch;
+    let record = &dispatch.record;
+    snapshot.case_id == filing.statement
+        && record.sender == filing.subject
+        && record.channel == "public"
+        && record.at <= snapshot.frozen_at
+        && snapshot.evidence.held_text.is_none()
+        && record.outcomes.contains(&Outcome::Delivered)
+        && !record
+            .outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Outcome::Held | Outcome::Rejected(_)))
+        && dispatch
+            .displayed
+            .iter()
+            .map(|d| d.recipients.len())
+            .sum::<usize>()
+            == record.delivered as usize
+        && dispatch
+            .displayed
+            .iter()
+            .any(|d| d.recipients.contains(&reporter))
+        && verify(snapshot)
+}
+
+fn push(case: &mut Case, at: Timestamp, kind: EventKind) -> Result<(), ApiError> {
+    case.revision = case
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Case revision exhausted"))?;
+    case.timeline.push(Event {
+        revision: case.revision,
+        at,
+        kind,
+    });
+    Ok(())
+}
+
+fn charge(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    reporter: Reporter,
+    at: Timestamp,
+) -> Result<(), ApiError> {
+    let key = (network, reporter);
+    let row = tx.get(QUOTA, &key)?;
+    let version = row.as_ref().map_or(Some(0), |row| Some(row.version));
+    let mut recent: Vec<Timestamp> = row
+        .map(|row| row.value)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| at.duration_since(*t).is_some_and(|age| age < REPORT_WINDOW) || *t > at)
+        .collect();
+    if recent.len() >= REPORT_LIMIT {
+        return Err(ApiError::new(
+            ErrorCode::RateLimited,
+            "Too many reports. Try again later",
+        ));
+    }
+    recent.push(at);
+    tx.put(QUOTA, &key, &recent, version)?;
+    Ok(())
+}
+
+/// File one statement. A statement about a player with an open case joins
+/// that case. An identical repeat from the same reporter changes nothing.
+/// The snapshots must be frozen for `filing.statement` and verify intact.
+pub fn report(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    filing: Filing,
+) -> Result<Filed, ApiError> {
+    let reason = text(&filing.reason, MAX_REASON)?;
+    if filing.reporter == Reporter::Player(filing.subject) {
+        return Err(invalid("Players cannot report themselves"));
+    }
+    if filing.evidence.len() > MAX_EVIDENCE || filing.evidence.iter().any(|s| !eligible(&filing, s))
+    {
+        return Err(invalid("Evidence does not match this report"));
+    }
+    let open = tx.get(OPEN, &(network, filing.subject))?;
+    let existing = match &open {
+        Some(row) => Some(
+            tx.get(CASES, &(network, row.value))?
+                .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Open case index damaged"))?,
+        ),
+        None => None,
+    };
+    if let Some(row) = &existing
+        && let Some(evidence) = row.value.duplicate(&filing, &reason)
+    {
+        return Ok(Filed {
+            case_id: row.value.id,
+            created: false,
+            evidence,
+        });
+    }
+    charge(tx, network, filing.reporter, filing.at)?;
+    let (mut case, version) = match existing {
+        Some(row) => (row.value, Some(row.version)),
+        None => (
+            Case {
+                id: filing.statement,
+                subject: filing.subject,
+                revision: 0,
+                status: Status::Open,
+                priority: Priority::Normal,
+                assignee: None,
+                created_at: filing.at,
+                evidence: vec![],
+                timeline: vec![],
+            },
+            Some(0),
+        ),
+    };
+    let statements = case
+        .timeline
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Reported { .. }))
+        .count();
+    if statements >= MAX_STATEMENTS {
+        return Err(ApiError::new(
+            ErrorCode::RateLimited,
+            "This case already holds the maximum number of reports",
+        ));
+    }
+    let evidence = status(&filing.evidence);
+    push(
+        &mut case,
+        filing.at,
+        EventKind::Reported {
+            statement: filing.statement,
+            reporter: filing.reporter,
+            reason,
+            evidence,
+        },
+    )?;
+    let mut attached = BTreeSet::new();
+    for mut snapshot in filing.evidence {
+        let message = snapshot.evidence.dispatch.record.id;
+        if !attached.insert(message) {
+            continue;
+        }
+        // Keep one copy per source, with a timeline reference for each
+        // statement. The listener could only know the provisional id.
+        snapshot.case_id = case.id;
+        let digest = if let Some(existing) = case
+            .evidence
+            .iter()
+            .find(|s| s.evidence.dispatch.record.id == message)
+        {
+            snapshot.frozen_at = existing.frozen_at;
+            if !case.intact(existing) || digest(&snapshot)? != existing.digest {
+                return Err(invalid("The source differs from the preserved evidence"));
+            }
+            existing.digest.clone()
+        } else {
+            snapshot.digest = digest(&snapshot)?;
+            let value = snapshot.digest.clone();
+            case.evidence.push(snapshot);
+            value
+        };
+        push(
+            &mut case,
+            filing.at,
+            EventKind::EvidenceAttached { message, digest },
+        )?;
+    }
+    let mut reporters: Vec<Reporter> = case
+        .timeline
+        .iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Reported { reporter, .. } => Some(reporter),
+            _ => None,
+        })
+        .collect();
+    reporters.sort();
+    reporters.dedup();
+    if reporters.len() >= 3 {
+        case.priority = Priority::High;
+    }
+    let created = open.is_none();
+    if created {
+        tx.put(OPEN, &(network, case.subject), &case.id, Some(0))?;
+    }
+    tx.put(CASES, &(network, case.id), &case, version)?;
+    Ok(Filed {
+        case_id: case.id,
+        created,
+        evidence,
+    })
+}
+
+fn status(evidence: &[CaseSnapshot]) -> EvidenceStatus {
+    if evidence.is_empty() {
+        EvidenceStatus::Unavailable
+    } else {
+        EvidenceStatus::Preserved
+    }
+}
+
+/// Read one case.
+pub fn get(tx: &impl ReadTransaction, network: NetworkId, id: CaseId) -> Result<Case, ApiError> {
+    Ok(tx.get(CASES, &(network, id))?.ok_or_else(missing)?.value)
+}
+
+/// Newest cases first, optionally in one state. `limit` is 1 to 100.
+pub fn list(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    status: Option<Status>,
+    limit: u16,
+) -> Result<Vec<Case>, ApiError> {
+    if !(1..=100).contains(&limit) {
+        return Err(invalid("Supply a limit from 1 to 100"));
+    }
+    let mut cases = Vec::new();
+    tx.visit(CASES, |(owner, _), row| {
+        if owner == network && status.is_none_or(|s| s == row.value.status) {
+            cases.push(row.value);
+        }
+        Ok(())
+    })?;
+    cases.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    cases.truncate(usize::from(limit));
+    Ok(cases)
+}
+
+/// A staff change to one case.
+pub enum Edit {
+    /// Take ownership of an open case.
+    Claim,
+    /// Add a staff note.
+    Comment(String),
+    /// Close the case as its assignee.
+    Resolve(Resolution, String),
+}
+
+/// Apply a revision-checked edit. A stale revision returns a recoverable
+/// conflict. Retrying a successful claim returns the case unchanged.
+pub fn edit(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    id: CaseId,
+    expected_revision: u64,
+    staff: AccountId,
+    change: Edit,
+    at: Timestamp,
+) -> Result<Case, ApiError> {
+    let row = tx.get(CASES, &(network, id))?.ok_or_else(missing)?;
+    let mut case = row.value;
+    if matches!(change, Edit::Claim)
+        && case.status == Status::Claimed
+        && case.assignee == Some(staff)
+    {
+        return Ok(case);
+    }
+    if case.revision != expected_revision {
+        return Err(conflict());
+    }
+    match change {
+        Edit::Claim => {
+            if case.status != Status::Open {
+                return Err(conflict());
+            }
+            case.status = Status::Claimed;
+            case.assignee = Some(staff);
+            push(&mut case, at, EventKind::Claimed { by: staff })?;
+        }
+        Edit::Comment(text) => {
+            let text = self::text(&text, MAX_COMMENT)?;
+            push(&mut case, at, EventKind::Commented { by: staff, text })?;
+        }
+        Edit::Resolve(resolution, note) => {
+            if case.status != Status::Claimed || case.assignee != Some(staff) {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Claim the case before resolving it",
+                ));
+            }
+            if let Resolution::Sanctioned(id) = resolution {
+                let sanction = crate::decisions::explain(tx, network, Explain { id })?.sanction;
+                if sanction.case_id != case.id || sanction.original.subject != case.subject {
+                    return Err(invalid("The sanction does not belong to this case"));
+                }
+            }
+            let note = text(&note, MAX_COMMENT)?;
+            case.status = Status::Resolved;
+            push(
+                &mut case,
+                at,
+                EventKind::Resolved {
+                    by: staff,
+                    resolution,
+                    note,
+                },
+            )?;
+            tx.delete(OPEN, &(network, case.subject), None)?;
+        }
+    }
+    tx.put(CASES, &(network, id), &case, Some(row.version))?;
+    Ok(case)
+}

@@ -5,6 +5,7 @@
 //! The standalone binary uses [`StaticDirectory`] and [`MojangVerifier`].
 
 mod auth;
+mod chat;
 mod commands;
 mod config;
 mod configuration;
@@ -51,6 +52,7 @@ use uuid::Uuid;
 
 use auth::RsaKeys;
 pub use auth::{AuthError, MojangVerifier, Profile, Property, SessionVerifier, Verification};
+pub use chat::{ChatHandle, GLOBAL, STAFF, with_network_channels};
 pub use config::ProxyConfig;
 pub use control::{MoveResolver, ResolvedPlayers, SwitchError, SwitchHandle};
 pub use directory::{
@@ -148,6 +150,7 @@ pub struct Proxy {
     policy: Option<Arc<dyn AdmissionPolicy>>,
     packs: Option<Arc<packs::PackConfig>>,
     sanctions: Option<sanctions::Edge>,
+    chat: Option<Arc<chat::Hub>>,
     rsa: Option<RsaKeys>,
     metrics: Metrics,
     online: AtomicU32,
@@ -194,6 +197,7 @@ impl Proxy {
             policy: None,
             packs: None,
             sanctions: None,
+            chat: None,
             rsa,
             metrics,
             online: AtomicU32::new(0),
@@ -236,6 +240,7 @@ impl Proxy {
     /// Serve an already-bound TCP listener until cancelled or an accept error occurs.
     pub async fn serve(self, listener: TcpListener) -> Result<(), ProxyError> {
         self.config.validate(listener.local_addr()?)?;
+        self.refresh_chat(false).await?;
         if !self.config.online_mode {
             tracing::warn!(
                 "OFFLINE MODE: account ownership is not verified. Local development only"
@@ -252,6 +257,7 @@ impl Proxy {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 proxy.waiters.refresh(&proxy).await;
+                proxy.switches.evacuate(&proxy.directory.snapshot());
                 if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
                     tracing::debug!(?reason, "Seat authority refresh or recovery deferred");
                 }
@@ -260,11 +266,14 @@ impl Proxy {
         tokio::pin!(refresh);
         let social = sanctions::social::serve(&proxy);
         tokio::pin!(social);
+        let chat = proxy.watch_chat();
+        tokio::pin!(chat);
         loop {
             tokio::select! {
                 biased;
                 () = &mut refresh => return Err(ProxyError::Backend),
                 () = &mut social => return Err(ProxyError::Backend),
+                () = &mut chat => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }

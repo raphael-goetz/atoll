@@ -26,6 +26,8 @@ use crate::{
 };
 use atoll_auth::players::game::Follow;
 
+mod drain;
+
 /// Outcome of an attempt to move an authenticated session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SwitchError {
@@ -78,6 +80,7 @@ pub(crate) struct Migration {
 }
 
 pub(crate) struct Request {
+    drain_source: Option<Arc<Claim>>,
     pub(crate) migration: Option<Migration>,
     pub(crate) follow: Option<Follow>,
     pub(crate) id: RequestId,
@@ -113,6 +116,16 @@ impl Request {
         handle: &SwitchHandle,
         backend: Option<&Backend>,
     ) -> Result<(), SwitchError> {
+        // Check a queued evacuation as the socket begins handling it. The
+        // relay clears its source claim while preparing the destination.
+        if backend.is_none()
+            && let Some(source) = &self.drain_source
+            && handle
+                .destination(source.member.player.0)
+                .is_none_or(|current| !Arc::ptr_eq(&current, source))
+        {
+            return Err(SwitchError::Stale);
+        }
         if let Some(follow) = self.follow
             && backend.is_some_and(|b| b.instance != Some(follow.server))
         {
@@ -241,6 +254,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                drain_source: None,
                 migration: None,
                 follow: Some(follow),
                 id: RequestId::generate(),
@@ -361,6 +375,7 @@ impl SwitchHandle {
             entry
                 .send
                 .try_send(Request {
+                    drain_source: None,
                     migration: Some(Migration {
                         destination,
                         epoch,
@@ -449,6 +464,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                drain_source: None,
                 migration: None,
                 follow: None,
                 id,

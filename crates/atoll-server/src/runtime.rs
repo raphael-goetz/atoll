@@ -16,7 +16,7 @@ use atoll_pumpkin::{
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::{Args, Config, console::Console, content, items, log_auth};
+use crate::{Args, Config, actors, console::Console, content, items, log_auth};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -125,8 +125,7 @@ fn check_content_location(server: &EngineConfig) -> Result<()> {
     Ok(())
 }
 
-// Keep the runtime link responsive while the private export is being
-// written and while the engine validates the assigned entry points.
+// Keep the runtime link responsive while preparing maps or importing models.
 async fn preparing<T>(
     link: &mut RuntimeLink,
     report: &RuntimeReport,
@@ -177,6 +176,11 @@ async fn serve(
     )
     .await?;
     report.release = active.as_ref().map(|active| active.release);
+    let mut actors = actors::Commands::new(
+        active
+            .as_ref()
+            .map(|active| (active.view.clone(), active.release)),
+    );
     let revision = required.map;
     let writable = required.writable;
     let prepared = preparing(
@@ -248,6 +252,7 @@ async fn serve(
         signal,
         map.as_ref(),
         &mut console,
+        &mut actors,
     )
     .await;
     engine.close_admission();
@@ -264,7 +269,9 @@ async fn serve(
     // Include the acknowledgement round trip in the grace budget. Even an
     // empty server must acknowledge the closed gate before it starts saving.
     let started = time::Instant::now();
-    let mut connected = sample(&engine, link, report, &mut console).await.is_ok();
+    let mut connected = sample(&engine, link, report, &mut console, &mut actors)
+        .await
+        .is_ok();
     if connected {
         let leave = engine.wait_for_departures(grace.saturating_sub(started.elapsed()));
         tokio::pin!(leave);
@@ -272,7 +279,7 @@ async fn serve(
             tokio::select! {
                 () = &mut leave => break,
                 () = time::sleep(REPORT_INTERVAL) => {
-                    connected = sample(&engine, link, report, &mut console).await.is_ok();
+                    connected = sample(&engine, link, report, &mut console, &mut actors).await.is_ok();
                 }
             }
         }
@@ -310,6 +317,7 @@ async fn supervise(
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
     console: &mut Console,
+    actors: &mut actors::Commands,
 ) -> Result<()> {
     if let Some(map) = map {
         let template = match_template(Some(map), 0);
@@ -334,7 +342,7 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
-                sample(engine, link, report, console).await?;
+                sample(engine, link, report, console, actors).await?;
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
@@ -347,7 +355,7 @@ async fn supervise(
                     let result = loop {
                         tokio::select! {
                             result = &mut operation => break result,
-                            _ = interval.tick() => sample(engine, link, report, console).await?,
+                            _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
                     };
                     if let Some(arena) = &mut report.arena {
@@ -400,6 +408,7 @@ async fn sample(
     link: &mut RuntimeLink,
     report: &mut RuntimeReport,
     console: &mut Console,
+    actors: &mut actors::Commands,
 ) -> Result<()> {
     report.metrics = engine.sample_runtime_metrics().await?;
     let completed = report.arena.as_ref().and_then(|a| a.last_command);
@@ -419,7 +428,18 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
-    console.run(engine, link, report).await;
+    let lines = link.take_commands();
+    if !lines.is_empty() {
+        // A large model can take longer than a monitor heartbeat. Commands
+        // received during preparation stay queued until the next sample.
+        let assignment = link.assignment();
+        let report: &RuntimeReport = report;
+        preparing(link, report, async {
+            console.run(engine, lines, report, assignment, actors).await;
+            Ok(())
+        })
+        .await?;
+    }
     Ok(())
 }
 

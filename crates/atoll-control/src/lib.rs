@@ -19,6 +19,7 @@ mod planner;
 mod queries;
 pub mod queues;
 mod repository;
+mod rollout;
 mod routing;
 mod runtime;
 pub mod scaling;
@@ -35,6 +36,7 @@ pub use model::*;
 pub use planner::*;
 pub use queries::*;
 pub use repository::{Boundary, Change, Prepared, Query, retained_blobs};
+pub use rollout::*;
 pub use routing::*;
 pub use runtime::*;
 
