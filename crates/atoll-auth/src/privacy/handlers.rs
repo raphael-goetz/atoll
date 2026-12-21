@@ -137,6 +137,7 @@ pub(super) fn builtins() -> Vec<Source> {
         audit_source(),
         super::sanctions::source(),
         super::cases::source(),
+        super::appeals::source(),
         Source {
             name: "social",
             tables: atoll_social::privacy::TABLES,

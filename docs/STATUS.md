@@ -73,6 +73,12 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   leave exactly one owner. A report freezes the chat evidence it refers to.
   Evidence is erased after its retention period and the case after the audit
   period; open cases and holds defer both.
+- **Appeals (85)**. A sanctioned player appeals their own sanction with
+  `/appeal`, which works while muted or confined, or from a linked web
+  session while banned. The appeal reopens the sanction's [case](architecture/appeals.md).
+  The staff members who issued the sanction can never claim or decide it.
+  A reduction or lift is an ordinary sanction decision, so live sessions and
+  logins follow it at once. Appeal texts follow the privacy registry.
 - **Chat pipeline (83, proxy part)**. Chat on a proxy runs through one
   [pipeline](architecture/chat.md): channels, filters, rate limits, delivery
   outcomes and evidence buffers. The proxy drops chat signatures and delivers

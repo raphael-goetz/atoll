@@ -1,0 +1,495 @@
+//! Appeals: own-sanction filing, limits, separation of duties, outcomes on
+//! live enforcement, the case timeline and privacy, under a fixed clock.
+#![cfg(test)]
+
+use std::time::Duration;
+
+use atoll_moderation::{
+    appeals::{self, COOLDOWN, Decide, MAX_APPEALS, Outcome, Via, privacy},
+    cases::{self, Edit, EventKind, Filing, Reporter, Resolution, Status},
+    decisions::{Change, Confirmation, NetworkPolicy, RoleLimits, commit, configure, preview},
+};
+use atoll_store::{Storage, Store};
+use atoll_types::{
+    AccountId, ApiError, CaseId, ErrorCode, NetworkId, PlayerId, Timestamp,
+    moderation::{Check, CheckContext, Explanation, SanctionId, SanctionKind, SanctionScope},
+    players::PlayerRef,
+    sanctions::{Issue, PreviewPolicy},
+};
+
+fn after(start: Timestamp, seconds: u64) -> Timestamp {
+    start.checked_add(Duration::from_secs(seconds)).unwrap()
+}
+
+struct Net {
+    store: Store,
+    network: NetworkId,
+    issuer: AccountId,
+    reviewer: AccountId,
+    other: AccountId,
+    now: Timestamp,
+    _dir: tempfile::TempDir,
+}
+
+impl Net {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let (issuer, reviewer, other) = (
+            AccountId::generate(),
+            AccountId::generate(),
+            AccountId::generate(),
+        );
+        let day = 24 * 3600;
+        let policy = NetworkPolicy {
+            staff: [
+                (issuer, RoleLimits::network(2, 90 * day)),
+                (reviewer, RoleLimits::network(2, 90 * day)),
+                (other, RoleLimits::network(2, 90 * day)),
+            ]
+            .into(),
+            bindings: Default::default(),
+        };
+        store
+            .write(|tx| Ok(configure(tx, network, &policy, 0)?))
+            .unwrap();
+        Self {
+            store,
+            network,
+            issuer,
+            reviewer,
+            other,
+            now: Timestamp::now(),
+            _dir: dir,
+        }
+    }
+
+    fn sanction(&self, subject: PlayerRef, kind: SanctionKind, case_id: CaseId) -> SanctionId {
+        let issue = Issue {
+            subject,
+            expected_revision: self.revision(subject),
+            case_id,
+            reason: "Synthetic violation".into(),
+            address: None,
+            kind,
+            scope: SanctionScope::Network,
+            explanation: Explanation::plain("Restricted"),
+            starts_at: self.now,
+            expires_at: Some(after(self.now, 30 * 24 * 3600)),
+        };
+        let confirmation = Confirmation {
+            requester: self.issuer,
+            reviewer: self.issuer,
+            permanent: false,
+        };
+        self.store
+            .write(|tx| {
+                Ok(commit(
+                    tx,
+                    self.network,
+                    confirmation,
+                    Change::Issue(&issue),
+                    self.now,
+                )?)
+            })
+            .unwrap()
+            .id
+    }
+
+    fn revision(&self, subject: PlayerRef) -> u64 {
+        self.store
+            .read(|tx| {
+                Ok(atoll_moderation::decisions::list(
+                    tx,
+                    self.network,
+                    atoll_types::sanctions::List { subject, after: 0 },
+                )?)
+            })
+            .unwrap()
+            .subject_revision
+            .unwrap_or(0)
+    }
+
+    fn file(
+        &self,
+        subject: PlayerRef,
+        sanction: SanctionId,
+        at: Timestamp,
+    ) -> Result<appeals::PlayerAppeal, ApiError> {
+        self.store
+            .write(|tx| {
+                Ok(appeals::file(
+                    tx,
+                    self.network,
+                    subject,
+                    sanction,
+                    "I did not do this",
+                    Via::Web,
+                    at,
+                )?)
+            })
+            .map_err(Into::into)
+    }
+
+    fn case(&self, id: CaseId) -> cases::Case {
+        self.store
+            .read(|tx| Ok(cases::get(tx, self.network, id)?))
+            .unwrap()
+    }
+
+    fn claim(&self, case: CaseId, by: AccountId, at: Timestamp) -> Result<cases::Case, ApiError> {
+        let revision = self.case(case).revision;
+        self.store
+            .write(|tx| {
+                Ok(cases::edit(
+                    tx,
+                    self.network,
+                    case,
+                    revision,
+                    by,
+                    Edit::Claim,
+                    at,
+                )?)
+            })
+            .map_err(Into::into)
+    }
+
+    fn decide(
+        &self,
+        appeal: appeals::PlayerAppeal,
+        requester: AccountId,
+        reviewer: AccountId,
+        outcome: Outcome,
+        at: Timestamp,
+    ) -> Result<appeals::Decided, ApiError> {
+        let case_id = self
+            .store
+            .read(|tx| Ok(appeals::get(tx, self.network, appeal.id)?))
+            .unwrap()
+            .case_id;
+        let input = Decide {
+            id: appeal.id,
+            expected_revision: self.case(case_id).revision,
+            outcome,
+            reason: "Reviewed on appeal".into(),
+            response: "We checked the logs".into(),
+        };
+        let confirmation = Confirmation {
+            requester,
+            reviewer,
+            permanent: false,
+        };
+        self.store
+            .write(|tx| Ok(appeals::decide(tx, self.network, confirmation, &input, at)?))
+            .map_err(Into::into)
+    }
+
+    fn allowed(&self, subject: PlayerRef, check: Check, at: Timestamp) -> bool {
+        let query = PreviewPolicy {
+            context: CheckContext::new(subject, check),
+            at: Some(at),
+        };
+        self.store
+            .read(|tx| Ok(preview(tx, self.network, query)?))
+            .unwrap()
+            .allowed
+    }
+}
+
+fn code<T>(result: Result<T, ApiError>) -> Option<ErrorCode> {
+    result.err().map(|e| e.code)
+}
+
+#[test]
+fn only_the_sanctioned_player_appeals_within_the_limits() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let case_id = CaseId::generate();
+    let ban = net.sanction(player, SanctionKind::Ban, case_id);
+    // Another player cannot appeal or even confirm the sanction exists.
+    assert_eq!(
+        code(net.file(PlayerRef::generate(), ban, net.now)),
+        Some(ErrorCode::NotFound)
+    );
+    assert_eq!(
+        code(net.file(player, SanctionId::generate(), net.now)),
+        Some(ErrorCode::NotFound)
+    );
+    let appeal = net.file(player, ban, net.now).unwrap();
+    assert!(appeal.outcome.is_none());
+    // One pending appeal per sanction.
+    assert_eq!(
+        code(net.file(player, ban, net.now)),
+        Some(ErrorCode::Conflict)
+    );
+    // A sanction without a reported case still gets a case for its appeal.
+    let case = net.case(case_id);
+    assert_eq!(case.status, Status::Open);
+    assert!(
+        matches!(case.timeline[0].kind, EventKind::AppealFiled { appeal: id, sanction } if id == appeal.id && sanction == ban)
+    );
+
+    net.claim(case_id, net.reviewer, net.now).unwrap();
+    net.decide(appeal, net.reviewer, net.reviewer, Outcome::Uphold, net.now)
+        .unwrap();
+    // A decision starts the cooldown.
+    let soon = after(net.now, 3600);
+    assert_eq!(
+        code(net.file(player, ban, soon)),
+        Some(ErrorCode::RateLimited)
+    );
+    let mut at = net.now;
+    for _ in 1..MAX_APPEALS {
+        at = at.checked_add(COOLDOWN).unwrap();
+        let appeal = net.file(player, ban, at).unwrap();
+        net.claim(case_id, net.other, at).unwrap();
+        net.decide(appeal, net.other, net.other, Outcome::Uphold, at)
+            .unwrap();
+    }
+    let later = at.checked_add(COOLDOWN).unwrap();
+    assert_eq!(
+        code(net.file(player, ban, later)),
+        Some(ErrorCode::RateLimited)
+    );
+    let standing = net
+        .store
+        .read(|tx| Ok(appeals::standing(tx, net.network, player, later)?))
+        .unwrap();
+    assert_eq!(standing.len(), 1);
+    assert_eq!(standing[0].appeals.len(), MAX_APPEALS);
+    assert!(!standing[0].appealable);
+    assert_eq!(
+        standing[0].appeals[0].response.as_deref(),
+        Some("We checked the logs")
+    );
+}
+
+#[test]
+fn the_issuer_can_never_claim_or_decide_the_appeal() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let case_id = CaseId::generate();
+    let ban = net.sanction(player, SanctionKind::Ban, case_id);
+    let appeal = net.file(player, ban, net.now).unwrap();
+    assert_eq!(
+        code(net.claim(case_id, net.issuer, net.now)),
+        Some(ErrorCode::Forbidden)
+    );
+    // An unclaimed appeal cannot be decided, even by an independent reviewer.
+    assert_eq!(
+        code(net.decide(
+            appeal.clone(),
+            net.reviewer,
+            net.reviewer,
+            Outcome::Lift,
+            net.now
+        )),
+        Some(ErrorCode::Forbidden)
+    );
+    net.claim(case_id, net.reviewer, net.now).unwrap();
+    // Neither as requester nor as confirming reviewer, whatever the outcome.
+    for outcome in [Outcome::Uphold, Outcome::Lift] {
+        assert_eq!(
+            code(net.decide(appeal.clone(), net.reviewer, net.issuer, outcome, net.now)),
+            Some(ErrorCode::Forbidden)
+        );
+    }
+    assert_eq!(
+        code(net.decide(
+            appeal.clone(),
+            net.issuer,
+            net.reviewer,
+            Outcome::Lift,
+            net.now
+        )),
+        Some(ErrorCode::Forbidden)
+    );
+    // The ordinary case resolution cannot bypass the pending appeal.
+    let revision = net.case(case_id).revision;
+    let resolve = net.store.write(|tx| {
+        Ok(cases::edit(
+            tx,
+            net.network,
+            case_id,
+            revision,
+            net.reviewer,
+            Edit::Resolve(Resolution::NoAction, "closing".into()),
+            net.now,
+        )?)
+    });
+    assert_eq!(
+        code(resolve.map_err(ApiError::from)),
+        Some(ErrorCode::Conflict)
+    );
+    assert!(!net.allowed(player, Check::Login, net.now));
+    net.decide(appeal, net.reviewer, net.reviewer, Outcome::Lift, net.now)
+        .unwrap();
+    assert!(net.allowed(player, Check::Login, net.now));
+}
+
+#[test]
+fn an_issuer_claim_is_released_when_the_appeal_reopens_a_case() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let filed = net
+        .store
+        .write(|tx| {
+            Ok(cases::report(
+                tx,
+                net.network,
+                Filing {
+                    statement: CaseId::generate(),
+                    reporter: Reporter::Player(PlayerRef::generate()),
+                    subject: player,
+                    reason: "griefing".into(),
+                    evidence: vec![],
+                    at: net.now,
+                },
+            )?)
+        })
+        .unwrap();
+    net.claim(filed.case_id, net.issuer, net.now).unwrap();
+    let ban = net.sanction(player, SanctionKind::Ban, filed.case_id);
+    net.file(player, ban, net.now).unwrap();
+    let case = net.case(filed.case_id);
+    assert_eq!(case.status, Status::Open);
+    assert_eq!(case.assignee, None);
+}
+
+#[test]
+fn reduce_and_lift_change_live_enforcement_and_the_timeline() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let case_id = CaseId::generate();
+    let mute = net.sanction(
+        player,
+        SanctionKind::Mute {
+            channels: ["public".to_string()].into(),
+        },
+        case_id,
+    );
+    let chat = || Check::Chat {
+        channel: "public".into(),
+    };
+    let hour = after(net.now, 3600);
+    assert!(!net.allowed(player, chat(), hour));
+    let appeal = net.file(player, mute, net.now).unwrap();
+    net.claim(case_id, net.reviewer, net.now).unwrap();
+    let end = after(net.now, 60);
+    let decided = net
+        .decide(
+            appeal,
+            net.reviewer,
+            net.reviewer,
+            Outcome::Reduce { expires_at: end },
+            net.now,
+        )
+        .unwrap();
+    let (_, receipt) = decided.amendment.unwrap();
+    assert_eq!(receipt.id, mute);
+    assert!(!net.allowed(player, chat(), net.now));
+    assert!(net.allowed(player, chat(), hour));
+    assert_eq!(decided.case.status, Status::Resolved);
+    let kinds: Vec<_> = decided.case.timeline.iter().map(|e| e.revision).collect();
+    assert_eq!(kinds, vec![1, 2, 3]);
+    assert!(matches!(
+        decided.case.timeline[2].kind,
+        EventKind::AppealDecided { by, outcome: Outcome::Reduce { .. }, .. } if by == net.reviewer
+    ));
+
+    // A lifted ban admits the player again from the next check on.
+    let other = PlayerRef::generate();
+    let ban_case = CaseId::generate();
+    let ban = net.sanction(other, SanctionKind::Ban, ban_case);
+    let later = after(net.now, 10);
+    assert!(!net.allowed(other, Check::Login, later));
+    let appeal = net.file(other, ban, net.now).unwrap();
+    net.claim(ban_case, net.other, net.now).unwrap();
+    net.decide(appeal, net.other, net.reviewer, Outcome::Lift, net.now)
+        .unwrap();
+    assert!(net.allowed(other, Check::Login, later));
+    // A lifted sanction cannot be appealed again.
+    let far = net.now.checked_add(COOLDOWN).unwrap();
+    assert_eq!(
+        code(net.file(other, ban, far)),
+        Some(ErrorCode::InvalidInput)
+    );
+}
+
+#[test]
+fn appeal_texts_follow_retention_and_erasure() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let case_id = CaseId::generate();
+    let ban = net.sanction(player, SanctionKind::Ban, case_id);
+    let appeal = net.file(player, ban, net.now).unwrap();
+    let who = privacy::Subject {
+        network: net.network,
+        player: "00000000-0000-0000-0000-000000000000"
+            .parse::<PlayerId>()
+            .unwrap(),
+        reference: player,
+        account: None,
+    };
+    let ordinary = |_| Ok(privacy::Protection::Ordinary);
+    let rows = net.store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+    assert_eq!(rows[0]["statement"], "I did not do this");
+    // A pending appeal is deferred and survives retention.
+    let outcome = net
+        .store
+        .write(|tx| Ok(privacy::erase(tx, who, ordinary)?))
+        .unwrap();
+    assert_eq!(outcome.deferred.len(), 1);
+    let far = after(net.now, 365 * 24 * 3600);
+    let swept = net
+        .store
+        .write(|tx| Ok(privacy::retain(tx, far, ordinary)?))
+        .unwrap();
+    assert!(swept.is_empty());
+
+    net.claim(case_id, net.reviewer, net.now).unwrap();
+    net.decide(appeal, net.reviewer, net.reviewer, Outcome::Uphold, net.now)
+        .unwrap();
+    // The reviewer's identity is replaced; the decided appeal goes on erasure.
+    let staff = privacy::Subject {
+        account: Some(net.reviewer),
+        reference: PlayerRef::generate(),
+        ..who
+    };
+    assert!(
+        net.store
+            .read(|tx| Ok(privacy::discover(tx, staff)?))
+            .unwrap()
+    );
+    net.store
+        .write(|tx| Ok(privacy::erase(tx, staff, ordinary)?))
+        .unwrap();
+    assert!(
+        !net.store
+            .read(|tx| Ok(privacy::discover(tx, staff)?))
+            .unwrap()
+    );
+    let before = net.now;
+    assert_eq!(
+        net.store
+            .read(|tx| Ok(privacy::preview(tx, before, ordinary)?))
+            .unwrap(),
+        1
+    );
+    let removed = net
+        .store
+        .write(|tx| Ok(privacy::erase(tx, who, ordinary)?))
+        .unwrap();
+    assert_eq!(removed.removed.len(), 1);
+    assert!(
+        !net.store
+            .read(|tx| Ok(privacy::discover(tx, who)?))
+            .unwrap()
+    );
+    let standing = net
+        .store
+        .read(|tx| Ok(appeals::standing(tx, net.network, player, net.now)?))
+        .unwrap();
+    assert!(standing[0].appeals.is_empty());
+}
