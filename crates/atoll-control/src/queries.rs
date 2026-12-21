@@ -135,6 +135,9 @@ pub struct Instance {
     /// Assigned workload role. Absent on older directory snapshots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_kind: Option<GroupKind>,
+    /// Running a lobby candidate that cannot receive admissions.
+    #[serde(default)]
+    pub canary: bool,
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
@@ -227,6 +230,12 @@ impl ListInstances {
             if self.group_id.is_none_or(|id| id == a.group_id) {
                 let mut instance = Instance {
                     group_kind: s.desired.groups.get(&a.group_id).map(|group| group.kind),
+                    canary: s
+                        .desired
+                        .group(a.group_id)?
+                        .canary
+                        .as_ref()
+                        .is_some_and(|c| c.matches(a)),
                     spectator_limit: s
                         .desired
                         .templates

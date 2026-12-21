@@ -350,10 +350,17 @@ pub(crate) fn evaluate(
 ) -> Result<(Forecast, Reconciliation), ApiError> {
     let Assessment {
         forecast: mut f,
-        limits,
+        mut limits,
         quarantine,
         unfinished_save,
     } = assess(tx, s, id, now)?;
+    let paused = s.desired.group(id)?.canary.is_some();
+    if paused {
+        // Keep the read-only scaling view useful during a deployment.
+        // Changes are fenced separately in plan_group and run_once.
+        limits.retire.clear();
+        limits.expired.clear();
+    }
     // Explicit fixed scaling may withdraw a live lobby. Even an empty arena
     // can own a round, so use the same retirement guard as automatic scaling.
     let group = s.desired.group(id)?;
@@ -377,6 +384,11 @@ pub(crate) fn evaluate(
             .latest_sample(tx)
         },
     )?;
+    if paused {
+        plan.blocked
+            .push("Scaling paused during a lobby canary. Inspect group.get".into());
+        return Ok((f, plan));
+    }
     if guarded && plan.after.replicas > plan.target {
         f.reasons.push(
             "Scale-down deferred until idle and unreserved for the stabilization window".into(),
@@ -394,4 +406,49 @@ pub(crate) fn evaluate(
         }
     }
     Ok((f, plan))
+}
+
+pub(crate) fn verify_candidate_idle(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    id: GroupId,
+    now: Timestamp,
+    candidate: InstanceId,
+) -> Result<(), ApiError> {
+    let a = s
+        .desired
+        .assignments
+        .get(&candidate)
+        .ok_or_else(|| crate::missing("Unknown candidate"))?;
+    if matches!(a.phase(&s.observed), Phase::Ready | Phase::Allocated)
+        && a.intent == Intent::Run
+        && !assess(tx, s, id, now)?.limits.ready.contains(&candidate)
+    {
+        return Err(crate::conflict(
+            "Wait for a live, empty candidate before cancellation",
+        ));
+    }
+    Ok(())
+}
+
+/// Use the same seat, ticket and live-runtime evidence as normal retirement.
+/// Both lobby generations must be empty in the admission writer's snapshot.
+pub(crate) fn verify_cutover(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    id: GroupId,
+    now: Timestamp,
+    pair: [InstanceId; 2],
+) -> Result<(), ApiError> {
+    let a = assess(tx, s, id, now)?;
+    if a.forecast.reserved != 0
+        || a.forecast.queued != 0
+        || pair.iter().any(|id| !a.limits.ready.contains(id))
+        || admission::inspect(tx, s.desired.network.id, now)?.suspended
+    {
+        return Err(crate::conflict(
+            "Wait for both lobbies to be healthy and idle, with no reservations or pending work",
+        ));
+    }
+    Ok(())
 }

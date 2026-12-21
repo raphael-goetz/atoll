@@ -304,6 +304,16 @@ fn backend(instance: &Instance, started: Timestamp, now: Timestamp) -> Backend {
     backend
 }
 
+fn lobby_ready(group: GroupId, backend: &Backend) -> bool {
+    backend.group == Some(group)
+        && backend.lobby
+        && backend.online
+        && backend.ready
+        && !backend.blocked
+        && !backend.draining
+        && !backend.failed
+}
+
 async fn publication(registry: &Registry, seed: &Seed) -> Result<RoutingPublication, ApiError> {
     seed::read(
         registry,
@@ -379,10 +389,7 @@ async fn supervise(
         let now = Timestamp::now();
         let backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
         // Startup and local status still describe the provisioned lobby only.
-        let ready = list
-            .iter()
-            .zip(&backends)
-            .any(|(i, b)| i.assignment.group_id == seed.group_id && b.ready);
+        let ready = backends.iter().any(|b| lobby_ready(seed.group_id, b));
         list.retain(|i| i.assignment.group_id == seed.group_id);
         revision += 1;
         publisher
@@ -397,6 +404,15 @@ async fn supervise(
             if ready || seed.desired == 0 {
                 status.announce(seed)?;
                 announced = true;
+            } else if list.iter().any(|i| {
+                i.assignment.intent != Intent::Run
+                    && !matches!(i.phase, Phase::Failed | Phase::Stopped)
+            }) {
+                // A failed serving generation can have a trial process
+                // still closing. Keep the retry until its reservation clears.
+                if startup.elapsed() > Duration::from_secs(90) {
+                    return Err(unavailable("Lobby exit confirmation timed out"));
+                }
             } else if let Some(failed) = list
                 .iter()
                 .find(|i| i.phase == Phase::Failed && i.assignment.intent == Intent::Run)
@@ -504,6 +520,20 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_or_draining_lobby_cannot_announce_startup() {
+        let group = GroupId::generate();
+        let mut b = Backend::ready("trial", 1, (Ipv4Addr::LOCALHOST, 25566).into(), 20);
+        b.group = Some(group);
+        b.blocked = true;
+        assert!(!lobby_ready(group, &b));
+        b.blocked = false;
+        b.draining = true;
+        assert!(!lobby_ready(group, &b));
+        b.draining = false;
+        assert!(lobby_ready(group, &b));
+    }
 
     #[tokio::test]
     async fn insecure_listeners_are_rejected_before_provisioning() -> anyhow::Result<()> {

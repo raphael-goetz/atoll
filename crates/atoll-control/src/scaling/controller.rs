@@ -191,6 +191,9 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                 let s = Snapshot::load(tx, network)?;
                 for group in s.desired.groups.values() {
                     let id = group.id;
+                    if group.canary.is_some() {
+                        continue;
+                    }
                     if let Policy::Fixed { replicas } = group.policy
                         && group.manual.is_none()
                     {

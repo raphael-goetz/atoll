@@ -386,6 +386,11 @@ impl<'a> Reservations<'a> {
         ))
     }
 
+    // Keep every network reservation, but limit the candidate host set.
+    pub(super) fn restrict_to(&mut self, node: NodeId) {
+        self.nodes.retain(|id, _| *id == node);
+    }
+
     pub(super) fn place(
         &mut self,
         ceiling: Resources,

@@ -407,6 +407,15 @@ pub(crate) fn require_ready(
     Ok(())
 }
 
+pub(crate) fn has_binding(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    template: TemplateId,
+    revision: u64,
+) -> Result<bool, ApiError> {
+    Ok(tx.get(BINDINGS, &(network, template, revision))?.is_some())
+}
+
 pub(crate) fn assigned_manifest(
     tx: &impl ReadTransaction,
     desired: &Desired,
