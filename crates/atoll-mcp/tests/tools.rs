@@ -184,25 +184,25 @@ async fn read(client: &RunningService<RoleClient, ()>, uri: &str) -> Value {
 async fn resource_visibility_and_prompts_cannot_expand_authority() {
     let (server, client) = connect(Context::local()).await;
     let resources = client.list_all_resources().await.unwrap();
-    assert_eq!(resources.len(), 4);
+    assert_eq!(resources.len(), 7);
     for resource in &resources {
+        if resource.uri == "atoll://v1/docs/guide" {
+            continue;
+        }
         let body = read(&client, &resource.uri).await;
         match resource.uri.as_str() {
             "atoll://v1/limits" => assert_eq!(body["max_items"], 32),
             "atoll://v1/project" => assert_eq!(body["scope"], "local"),
+            "atoll://v1/operations" => assert_eq!(body["items"][0]["tool"], "system_info"),
+            "atoll://v1/reads/system.info" => assert!(body["version"].is_string()),
             "atoll://v1/schemas/system.info" => assert!(body["input_schema"].is_object()),
             "atoll://v1/operations/system.info" => assert_eq!(body["tool"], "system_info"),
             _ => panic!("unexpected resource"),
         }
     }
-    assert!(
-        client
-            .list_resource_templates(None)
-            .await
-            .unwrap()
-            .resource_templates
-            .is_empty()
-    );
+    // Only the generic read template applies to a session without domain reads.
+    let templates = client.list_resource_templates(None).await.unwrap();
+    assert_eq!(templates.resource_templates.len(), 1);
     assert!(
         client
             .read_resource(ReadResourceRequestParams::new(
@@ -342,7 +342,8 @@ async fn kraken_resources_reuse_scoped_reads_and_signed_continuations() {
             .any(|r| r.uri == schemas)
     );
     let templates = client.list_resource_templates(None).await.unwrap();
-    assert_eq!(templates.resource_templates.len(), 4);
+    // Four Kraken objects, content releases by environment and generic reads.
+    assert_eq!(templates.resource_templates.len(), 6);
     let registry = Registry::standard().unwrap();
     for (path, operation, input) in [
         (
@@ -542,7 +543,10 @@ async fn applying_twice_returns_one_job_with_private_resource_access() {
         .unwrap()
         .structured_content
         .unwrap();
-    let apply = request(json!({"input": {}, "mode":"apply", "plan_id": plan["plan_id"]}));
+    let apply = request(json!({
+        "input": {}, "mode":"apply", "plan_id": plan["plan_id"],
+        "approval_token": plan["approval_token"],
+    }));
     let receipt = client
         .call_tool(apply.clone())
         .await
@@ -599,7 +603,7 @@ async fn plan_and_job_resources_use_the_registry_and_never_approve() {
             .unwrap()
             .resource_templates
             .len(),
-        2
+        3
     );
     let request = CallToolRequestParams::new("fixture_deploy");
     let plan = client
@@ -621,6 +625,7 @@ async fn plan_and_job_resources_use_the_registry_and_never_approve() {
         .call_tool(request.with_arguments(JsonObject::from_iter([
             ("mode".into(), json!("apply")),
             ("plan_id".into(), plan["plan_id"].clone()),
+            ("approval_token".into(), plan["approval_token"].clone()),
         ])))
         .await
         .unwrap();

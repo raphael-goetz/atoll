@@ -397,6 +397,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                             plan_id: stage.plan_id,
                             digest: &stage.digest,
                             timestamp: Timestamp::now(),
+                            request: None,
                         },
                     )?;
                     record.job.result_ref = result.map(|hash| format!("blake3:{hash}"));

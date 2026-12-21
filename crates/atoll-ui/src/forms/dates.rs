@@ -520,7 +520,7 @@ pub(super) const CSS: &str = r#"
 .ui-cal-nav { position:absolute; inset-block-start:var(--space-3); inset-inline-end:var(--space-3); z-index:1 }
 .ui-cal-nav[data-back=true] { inset-inline:auto; inset-inline-start:var(--space-3) }
 .ui-cal-nav[data-back=true] .ui-icon { rotate:180deg }
-.ui-cal-month [role=grid] { overflow:auto; padding:var(--space-1); margin:calc(-1 * var(--space-1)) }
+.ui-cal-month [role=grid] { overflow:auto; position:relative; padding:var(--space-1); margin:calc(-1 * var(--space-1)) }
 /* At enlarged text sizes, keep both digits within the day button. Any
    extra width scrolls inside this grid, including in an inline dialog. */
 .ui-cal-month [role=row] { display:grid;
@@ -545,7 +545,7 @@ pub(super) const CSS: &str = r#"
 .ui-date-entry .ui-field-box { flex:1 1 8.5rem }
 .ui-date-entry > .ui-date-trigger { --control-height:inherit }
 .ui dialog.ui-date-dialog { padding:var(--space-4); inline-size:min(25rem,100% - var(--space-3)); gap:var(--space-3) }
-.ui dialog.ui-date-dialog[open]:not(:modal) { position:static; flex:1 0 100%; max-block-size:none; max-inline-size:100%; margin:0 }
+.ui dialog.ui-date-dialog[open]:not(:modal) { position:relative; flex:1 0 100%; max-block-size:none; max-inline-size:100%; margin:0 }
 @supports (position-area: bottom) {
     .ui-date-trigger[aria-expanded=true] { anchor-name:--ui-date-open }
     .ui dialog.ui-date-dialog:modal { position-anchor:--ui-date-open; inset:auto; margin:var(--space-2);
