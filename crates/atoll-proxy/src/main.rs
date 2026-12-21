@@ -76,6 +76,8 @@ impl Packs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sanctions {
+    #[serde(default)]
+    cluster: bool,
     network: NetworkId,
     endpoint: String,
     data_dir: PathBuf,
@@ -190,6 +192,7 @@ async fn main() -> Result<()> {
         .take(4099)
         .read_to_string(&mut secret)
         .context("reading forwarding key")?;
+    let cluster = config.sanctions.as_ref().is_some_and(|s| s.cluster);
     let sanctions = config
         .sanctions
         .map(|settings| settings.load(&config.backends, &secret))
@@ -208,6 +211,12 @@ async fn main() -> Result<()> {
             .with_sanctions(settings)
             .await
             .context("starting sanctions enforcement")?;
+        if cluster {
+            proxy = proxy
+                .with_cluster()
+                .await
+                .context("opening shared admission directory")?;
+        }
         if let Some(progress) = proxy.sanctions() {
             tracing::info!(
                 status = ?progress.status(),

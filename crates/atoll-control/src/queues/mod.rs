@@ -144,15 +144,24 @@ impl QueuePolicy {
 }
 
 /// Opaque handle bound to a single connection, separate from the durable ticket.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub(crate) player: atoll_types::PlayerId,
     pub(crate) owner: atoll_types::players::SessionEpoch,
 }
 
+impl Attachment {
+    /// Subject for trusted ownership checks. Only the exact opaque handle
+    /// can change the associated ticket.
+    pub fn player(&self) -> atoll_types::PlayerId {
+        self.player
+    }
+}
+
 /// A position comes from the last shared ranking. None means a new ticket
 /// has not yet been included in a ranking pass.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     /// Last server-verified reason to keep waiting.
     pub deferred: Option<atoll_routing::matchmaking::Deferred>,
@@ -171,6 +180,7 @@ pub struct Position {
 }
 
 /// A listener's batch of positions and network-wide metrics at the same instant.
+#[derive(Serialize, Deserialize)]
 pub struct QueuePulse {
     /// Replies in the same order as the connection handles.
     pub positions: Vec<Result<Position, atoll_routing::seats::SeatError>>,

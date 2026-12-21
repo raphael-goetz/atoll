@@ -140,6 +140,11 @@ impl Authority {
         matches!(&*self.source, Source::Managed(..))
     }
 
+    /// Verify a trusted coordinator was given the same installation and network.
+    pub fn belongs_to(&self, store: &Store, network: NetworkId) -> bool {
+        matches!(&*self.source, Source::Managed(db,id) if *id==network && db.data_dir()==store.data_dir())
+    }
+
     /// Emit fixed-cardinality measurements into the host's registry.
     #[must_use]
     pub fn with_metrics(mut self, metrics: SeatMetrics) -> Self {
@@ -366,6 +371,17 @@ impl Authority {
     /// Inspect live charges without exposing identity material.
     pub fn inspect(&self) -> ResultSeat<Inspection> {
         self.read(|ledger, now| Ok(ledger.inspect(now)))
+    }
+
+    /// Trusted coordinator recovery only. These claims carry private
+    /// session bindings. Never publish them to the directory or to players.
+    pub fn active_claims(&self) -> ResultSeat<Vec<(Claim, Status)>> {
+        self.read(|ledger, now| {
+            Ok(ledger
+                .claims(now)
+                .map(|(claim, state)| (claim.clone(), state))
+                .collect())
+        })
     }
 
     /// Look up a possible reconnect destination before policy evaluation.

@@ -8,7 +8,7 @@ use std::{
 
 use atoll_routing::{CompiledPolicy, Replica};
 use atoll_types::{GroupId, InstanceId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::ProxyError;
@@ -16,7 +16,7 @@ use crate::ProxyError;
 /// A single replica lifetime. Unknown occupancy is distinct from zero.
 /// Static entries explicitly attest readiness. Managed publishers must only set
 /// it after authenticated registration, reachability and engine readiness.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
     /// Trusted routing group. Required for moderated placements.

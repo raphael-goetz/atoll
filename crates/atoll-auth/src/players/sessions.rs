@@ -32,6 +32,30 @@ impl PlayerSession {
     }
 }
 
+/// Restore a trusted coordinator's player handles at startup. Requires the
+/// installation store itself. The caller must fence all restored handles
+/// pending proof of their current socket and exact backend reservation.
+pub fn recover_edge_sessions(
+    store: &atoll_store::Store,
+    network: atoll_types::NetworkId,
+) -> Result<Vec<PlayerSession>, ApiError> {
+    store
+        .read(|tx| {
+            let mut sessions = Vec::new();
+            tx.visit(LIVE, |subject, row| {
+                if subject.network == network {
+                    sessions.push(PlayerSession {
+                        subject,
+                        session: row.value,
+                    });
+                }
+                Ok(())
+            })?;
+            Ok(sessions)
+        })
+        .map_err(Into::into)
+}
+
 /// The part of the current route observed by a trusted presence reporter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresenceComponent {

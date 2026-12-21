@@ -1,0 +1,652 @@
+//! Single serialized owner and seat writer, shared by independent listeners.
+//! Missing heartbeats fence admission. They never prove a socket closed.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use atoll_auth::players::{PlayerSession, recover_edge_sessions};
+use atoll_control::{
+    admission::{Authority, Candidate},
+    queues::Attachment,
+};
+use atoll_routing::{
+    RouteRequest, RuleSet, Target,
+    matchmaking::Facts,
+    seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
+};
+use atoll_store::Store;
+use atoll_types::{InstanceId, NetworkId, PlayerId, Timestamp, TokenId, players::SessionEpoch};
+use axum::{Router, http::StatusCode, response::Response};
+use serde::{Deserialize, Serialize};
+
+use super::{Host, UNAVAILABLE, encode, owner};
+use crate::{
+    Backend, BackendDirectory, ProxyError,
+    seats::{End, Retirement},
+};
+
+const LEASE: Duration = Duration::from_secs(12);
+// Login can wait for Java configuration, a required pack and the load proof.
+const PREPARING: Duration = Duration::from_secs(150);
+pub(crate) const BATCH: usize = 64;
+
+/// Aggregate presence contains no player or backend identifiers. Counts include
+/// fenced attachments until the authority learns the definitive outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    /// Authenticated connections preparing a destination.
+    pub connecting: u32,
+    /// Confirmed limbo connections.
+    pub queued: u32,
+    /// Confirmed occupants.
+    pub playing: u32,
+    /// Subset of the above whose expired lease must be reconciled.
+    pub fenced: u32,
+}
+impl Counts {
+    /// Unique active accounts across all listeners.
+    pub fn total(self) -> u32 {
+        self.connecting
+            .saturating_add(self.queued)
+            .saturating_add(self.playing)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Directory {
+    pub revision: u64,
+    pub policy: u64,
+    pub rules: RuleSet,
+    pub backends: Vec<(Backend, bool)>,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Survey {
+    pub counts: Counts,
+    pub managed: bool,
+    pub directory: Option<Directory>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Inventory {
+    pub player: PlayerId,
+    pub epoch: SessionEpoch,
+    pub occupied: Option<ReservationId>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Operation {
+    Survey {
+        after: Option<u64>,
+    },
+    Renew {
+        records: Vec<Inventory>,
+    },
+    Available,
+    Grant(Member),
+    Pressure(Member),
+    Reserve {
+        id: RequestId,
+        member: Member,
+        route: Box<RouteRequest>,
+        target: Target,
+        reclaim: bool,
+        budget: Duration,
+    },
+    Redeem(Claim),
+    Confirm {
+        claim: Claim,
+        epoch: SessionEpoch,
+    },
+    Retire(Retirement),
+    Enqueue {
+        member: Member,
+        host: String,
+        permissions: Vec<String>,
+        facts: Facts,
+    },
+    Positions(Vec<(Attachment, bool)>),
+    Leave {
+        key: Attachment,
+        retain: bool,
+    },
+}
+
+struct Lease {
+    proxy: InstanceId,
+    epoch: SessionEpoch,
+    until: Timestamp,
+    occupied: Option<Claim>,
+    pending: Option<Claim>,
+    queued: bool,
+}
+
+impl Lease {
+    fn new(session: &PlayerSession, until: Timestamp) -> Self {
+        Self {
+            proxy: session.session().destination.proxy,
+            epoch: session.session().epoch,
+            until,
+            occupied: None,
+            pending: None,
+            queued: false,
+        }
+    }
+    fn owns(&self, proxy: InstanceId, epoch: SessionEpoch) -> bool {
+        self.proxy == proxy && self.epoch == epoch
+    }
+}
+
+#[derive(Default)]
+struct State {
+    owners: BTreeMap<PlayerId, Lease>,
+    revoked: std::collections::BTreeSet<InstanceId>,
+}
+
+impl State {
+    fn counts(&self, now: Timestamp) -> Counts {
+        let mut result = Counts::default();
+        for lease in self.owners.values() {
+            if lease.until <= now {
+                result.fenced += 1;
+            }
+            if lease.pending.is_some() {
+                result.connecting += 1;
+            } else if lease.occupied.is_some() {
+                result.playing += 1;
+            } else if lease.queued {
+                result.queued += 1;
+            } else {
+                result.connecting += 1;
+            }
+        }
+        result
+    }
+
+    fn current(
+        &mut self,
+        proxy: InstanceId,
+        player: PlayerId,
+        epoch: SessionEpoch,
+    ) -> Result<&mut Lease, SeatError> {
+        self.owners
+            .get_mut(&player)
+            .filter(|lease| lease.owns(proxy, epoch))
+            .ok_or(SeatError::Stale)
+    }
+}
+
+pub(super) struct Cluster {
+    seats: Authority,
+    directory: Arc<dyn BackendDirectory>,
+    state: Mutex<State>,
+}
+
+/// Operator handle retained by the control process. Never give this to a proxy.
+#[derive(Clone)]
+pub struct ClusterHandle(Arc<Host>);
+
+impl ClusterHandle {
+    /// Read network-wide confirmed, queued and preparing counts.
+    pub fn counts(&self) -> Result<Counts, SeatError> {
+        let cluster = self.0.cluster.as_ref().ok_or(SeatError::Unavailable)?;
+        Ok(cluster.lock()?.counts(Timestamp::now()))
+    }
+
+    /// After independently confirming the entire listener has terminated,
+    /// fence its credential binding and retire its exact remaining claims.
+    /// A timeout or failed ping is insufficient evidence of termination.
+    pub fn retire_listener(&self, proxy: InstanceId) -> Result<(), SeatError> {
+        let host = &self.0;
+        let cluster = host.cluster.as_ref().ok_or(SeatError::Unavailable)?;
+        let mut sessions = host.sessions.lock().map_err(|_| SeatError::Unavailable)?;
+        let mut state = cluster.lock()?;
+        state.revoked.insert(proxy);
+        let players: Vec<_> = state
+            .owners
+            .iter()
+            .filter(|(_, l)| l.proxy == proxy)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in players {
+            let session = sessions.get(&id).ok_or(SeatError::Stale)?;
+            let lease = state.owners.get(&id).ok_or(SeatError::Stale)?;
+            cluster.release(lease)?;
+            host.auth
+                .player_disconnect(session.subject(), lease.epoch)
+                .map_err(|_| SeatError::Unavailable)?;
+            sessions.remove(&id);
+            state.owners.remove(&id);
+        }
+        Ok(())
+    }
+}
+
+/// Mount one authenticated network authority for independent proxy processes.
+/// Pass the network's durable seat authority and its trusted, ordered replica
+/// directory. Standalone seats are supported for isolated test deployments.
+/// Run construction on a blocking worker, including startup inventory reads.
+pub fn cluster_authority(
+    store: Store,
+    network: NetworkId,
+    proxies: BTreeMap<TokenId, InstanceId>,
+    seats: Authority,
+    directory: Arc<dyn BackendDirectory>,
+) -> Result<(Router, ClusterHandle), ProxyError> {
+    if seats.is_managed() && !seats.belongs_to(&store, network) {
+        return Err(ProxyError::Config(
+            "cluster admission store or network mismatch",
+        ));
+    }
+    let mut host = Host::new(store, network, proxies);
+    let mut state = State::default();
+    let now = Timestamp::now();
+    for session in recover_edge_sessions(&host.store, network).map_err(|_| ProxyError::Cache)? {
+        let id = session.subject().player;
+        state.owners.insert(id, Lease::new(&session, now));
+        host.sessions
+            .get_mut()
+            .map_err(|_| ProxyError::Cache)?
+            .insert(id, session);
+    }
+    for (claim, status) in seats.active_claims().map_err(|_| ProxyError::Cache)? {
+        if status == Status::Grant {
+            continue;
+        }
+        if let Some(lease) = state.owners.get_mut(&claim.member.player) {
+            match status {
+                Status::Occupied => lease.occupied = Some(claim),
+                Status::Held | Status::Redeemed | Status::Uncertain => lease.pending = Some(claim),
+                _ => {}
+            }
+        } else if status != Status::Held {
+            return Err(ProxyError::Cache);
+        }
+    }
+    host.cluster = Some(Cluster {
+        seats,
+        directory,
+        state: Mutex::new(state),
+    });
+    let host = Arc::new(host);
+    Ok((super::shared_router(host.clone()), ClusterHandle(host)))
+}
+
+fn answer<T: Serialize>(result: Result<T, SeatError>) -> Result<Response, StatusCode> {
+    encode(result)
+}
+
+impl Cluster {
+    fn lock(&self) -> Result<MutexGuard<'_, State>, SeatError> {
+        self.state.lock().map_err(|_| SeatError::Unavailable)
+    }
+
+    fn available(&self, state: &State, proxy: InstanceId) -> Result<(), SeatError> {
+        if state.revoked.contains(&proxy) || state.counts(Timestamp::now()).fenced > 0 {
+            return Err(SeatError::Unavailable);
+        }
+        self.seats.available()
+    }
+
+    pub(super) fn check(
+        &self,
+        proxy: InstanceId,
+        player: PlayerId,
+        epoch: SessionEpoch,
+    ) -> Result<(), StatusCode> {
+        self.lock()
+            .map_err(|_| UNAVAILABLE)?
+            .current(proxy, player, epoch)
+            .map_err(|_| StatusCode::CONFLICT)
+            .and_then(|lease| {
+                if lease.until > Timestamp::now() {
+                    Ok(())
+                } else {
+                    Err(UNAVAILABLE)
+                }
+            })
+    }
+
+    pub(super) fn login(
+        &self,
+        proxy: InstanceId,
+        player: PlayerId,
+        previous: Option<(SessionEpoch, InstanceId)>,
+    ) -> Result<(), StatusCode> {
+        let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        self.available(&state, proxy).map_err(|_| UNAVAILABLE)?;
+        if let Some((epoch, server)) = previous {
+            let lease = state
+                .current(proxy, player, epoch)
+                .map_err(|_| StatusCode::CONFLICT)?;
+            // Limbo lives on the owning proxy. No destination epoch may be
+            // minted from an unverified server name or a superseded claim.
+            if server != proxy {
+                let claim = lease
+                    .pending
+                    .as_ref()
+                    .filter(|claim| claim.member.epoch == epoch)
+                    .ok_or(StatusCode::CONFLICT)?;
+                if self.seats.status(claim).map_err(|_| UNAVAILABLE)? != Status::Redeemed
+                    || !self.directory.snapshot().backends().iter().any(|backend| {
+                        backend.instance == Some(server)
+                            && backend.replica == claim.target.replica
+                            && backend.generation == claim.target.generation
+                            && backend.ready
+                            && backend.online
+                            && !backend.blocked
+                            && !backend.failed
+                            && !backend.draining
+                    })
+                {
+                    return Err(StatusCode::CONFLICT);
+                }
+            }
+        } else if state.owners.contains_key(&player) {
+            return Err(StatusCode::CONFLICT);
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind(&self, session: &PlayerSession) -> Result<(), StatusCode> {
+        let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        let until = Timestamp::now().checked_add(PREPARING).ok_or(UNAVAILABLE)?;
+        let lease = state
+            .owners
+            .entry(session.subject().player)
+            .or_insert_with(|| Lease::new(session, until));
+        lease.epoch = session.session().epoch;
+        lease.until = until;
+        Ok(())
+    }
+
+    fn release(&self, lease: &Lease) -> Result<(), SeatError> {
+        if let Some(claim) = &lease.pending {
+            Retirement {
+                claim: claim.clone(),
+                end: End::Reconcile,
+                at: Timestamp::now(),
+            }
+            .apply(&self.seats)?;
+        }
+        if let Some(claim) = &lease.occupied {
+            self.seats
+                .edge_lost_at(claim, lease.until.min(Timestamp::now()))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn disconnect(
+        &self,
+        player: PlayerId,
+        proxy: InstanceId,
+        epoch: SessionEpoch,
+    ) -> Result<(), StatusCode> {
+        let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        let lease = state
+            .current(proxy, player, epoch)
+            .map_err(|_| StatusCode::CONFLICT)?;
+        self.release(lease).map_err(|_| UNAVAILABLE)?;
+        state.owners.remove(&player);
+        Ok(())
+    }
+
+    fn renew(
+        &self,
+        state: &mut State,
+        proxy: InstanceId,
+        records: Vec<Inventory>,
+    ) -> Result<Vec<(PlayerId, SessionEpoch)>, SeatError> {
+        if records.len() > BATCH {
+            return Err(SeatError::Ineligible);
+        }
+        let now = Timestamp::now();
+        let until = now.checked_add(LEASE).ok_or(SeatError::Unavailable)?;
+        let mut stale = Vec::new();
+        for record in records {
+            let Ok(lease) = state.current(proxy, record.player, record.epoch) else {
+                stale.push((record.player, record.epoch));
+                continue;
+            };
+            if record.occupied != lease.occupied.as_ref().map(|c| c.reservation) {
+                continue;
+            }
+            if lease.until <= now
+                && let Some(claim) = &lease.occupied
+                && self.seats.status(claim)? != Status::Occupied
+            {
+                continue;
+            }
+            lease.queued = record.occupied.is_none();
+            lease.until = until;
+        }
+        if self.seats.needs_reconciliation() && state.counts(now).fenced == 0 {
+            let claims: Vec<_> = state
+                .owners
+                .values()
+                .filter_map(|lease| lease.occupied.clone())
+                .collect();
+            self.seats.resume_after_failure(&claims)?;
+        }
+        Ok(stale)
+    }
+
+    pub(super) fn dispatch(
+        &self,
+        host: &Host,
+        proxy: InstanceId,
+        op: Operation,
+    ) -> Result<Response, StatusCode> {
+        // Match attach's lock order. No socket I/O while either lock is held.
+        let sessions = host.sessions.lock().map_err(|_| UNAVAILABLE)?;
+        let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        answer(self.execute(host, &sessions, &mut state, proxy, op))
+    }
+
+    fn execute(
+        &self,
+        host: &Host,
+        sessions: &BTreeMap<PlayerId, PlayerSession>,
+        state: &mut State,
+        proxy: InstanceId,
+        op: Operation,
+    ) -> Result<serde_json::Value, SeatError> {
+        fn result(value: impl Serialize) -> Result<serde_json::Value, SeatError> {
+            serde_json::to_value(value).map_err(|_| SeatError::Unavailable)
+        }
+        let member_ok = |member: Member| -> Result<(), SeatError> {
+            let handle = owner(sessions.get(&member.player), proxy, member.epoch)
+                .map_err(|_| SeatError::Stale)?;
+            let ctx = host
+                .auth
+                .player_context(handle)
+                .map_err(|_| SeatError::Stale)?;
+            if member.reference.is_none() || ctx.principal.id.parse().ok() != member.reference {
+                return Err(SeatError::Stale);
+            }
+            Ok(())
+        };
+        let seats = &self.seats;
+        if state.revoked.contains(&proxy) {
+            return Err(SeatError::Stale);
+        }
+        if !matches!(
+            op,
+            Operation::Survey { .. }
+                | Operation::Renew { .. }
+                | Operation::Retire(_)
+                | Operation::Leave { .. }
+        ) {
+            self.available(state, proxy)?;
+        }
+        match op {
+            Operation::Survey { after } => {
+                let view = self.directory.snapshot();
+                let counts = state.counts(Timestamp::now());
+                if counts.fenced == 0 && !seats.needs_reconciliation() {
+                    seats.refresh()?;
+                }
+                result(Survey {
+                    counts,
+                    managed: seats.is_managed(),
+                    directory: (after != Some(view.revision())).then(|| Directory {
+                        revision: view.revision(),
+                        policy: view.policy_revision(),
+                        rules: view.policy.rules(),
+                        backends: view
+                            .backends()
+                            .iter()
+                            .map(|b| (b.clone(), b.includes_local))
+                            .collect(),
+                    }),
+                })
+            }
+            Operation::Renew { records } => result(self.renew(state, proxy, records)?),
+            Operation::Available => result(()),
+            Operation::Grant(member) => {
+                member_ok(member)?;
+                result(seats.grant(member.player)?)
+            }
+            Operation::Pressure(member) => {
+                member_ok(member)?;
+                result(seats.pressure(member.player)?)
+            }
+            Operation::Reserve {
+                id,
+                member,
+                route,
+                target,
+                reclaim,
+                budget,
+            } => {
+                member_ok(member)?;
+                let lease = state.current(proxy, member.player, member.epoch)?;
+                let view = self.directory.snapshot();
+                let backend = view
+                    .backends()
+                    .iter()
+                    .find(|b| b.replica == target.replica && b.generation == target.generation)
+                    .ok_or(SeatError::Stale)?;
+                let claim = seats.reserve_routed_with_packs(
+                    id,
+                    member,
+                    &route,
+                    Candidate {
+                        replica: &backend.candidate(),
+                        includes_local: backend.includes_local,
+                        policy: view.policy.clone(),
+                        reclaim,
+                    },
+                    budget,
+                )?;
+                lease.until = Timestamp::now()
+                    .checked_add(PREPARING)
+                    .ok_or(SeatError::Unavailable)?;
+                lease.pending = Some(claim.clone());
+                result(claim)
+            }
+            Operation::Redeem(claim) => {
+                let lease = state.current(proxy, claim.member.player, claim.member.epoch)?;
+                if lease.pending.as_ref() != Some(&claim) {
+                    return Err(SeatError::Stale);
+                }
+                seats.redeem(&claim)?;
+                result(())
+            }
+            Operation::Confirm { claim, epoch } => {
+                let lease = state.current(proxy, claim.member.player, epoch)?;
+                if lease.pending.as_ref() != Some(&claim) && lease.occupied.as_ref() != Some(&claim)
+                {
+                    return Err(SeatError::Stale);
+                }
+                let session = owner(sessions.get(&claim.member.player), proxy, epoch)
+                    .map_err(|_| SeatError::Stale)?;
+                let view = self.directory.snapshot();
+                if !view.backends().iter().any(|b| {
+                    b.replica == claim.target.replica
+                        && b.generation == claim.target.generation
+                        && b.instance == Some(session.session().destination.backend)
+                }) {
+                    return Err(SeatError::Stale);
+                }
+                if let Some(old) = lease.occupied.as_ref().filter(|old| **old != claim) {
+                    // The client has crossed the cutover barrier. An earlier
+                    // asynchronous release may still be in flight.
+                    seats.release(old)?;
+                }
+                seats.confirm(&claim, epoch)?;
+                lease.occupied = Some(claim);
+                lease.pending = None;
+                lease.queued = false;
+                lease.until = Timestamp::now()
+                    .checked_add(LEASE)
+                    .ok_or(SeatError::Unavailable)?;
+                result(())
+            }
+            Operation::Retire(retirement) => {
+                let claim = &retirement.claim;
+                let Some(lease) = state
+                    .owners
+                    .get_mut(&claim.member.player)
+                    .filter(|l| l.proxy == proxy)
+                else {
+                    return result(());
+                };
+                if lease.pending.as_ref() == Some(claim) {
+                    retirement.apply(seats)?;
+                    lease.pending = None;
+                } else if lease.occupied.as_ref() == Some(claim) {
+                    retirement.apply(seats)?;
+                    lease.occupied = None;
+                }
+                result(())
+            }
+            Operation::Enqueue {
+                member,
+                host,
+                permissions,
+                facts,
+            } => {
+                member_ok(member)?;
+                let lease = state.current(proxy, member.player, member.epoch)?;
+                let ticket = seats.enqueue_for_match(member, &host, &permissions, facts)?;
+                lease.queued = true;
+                lease.until = Timestamp::now()
+                    .checked_add(LEASE)
+                    .ok_or(SeatError::Unavailable)?;
+                result(ticket)
+            }
+            Operation::Positions(keys) => {
+                if keys.len() > BATCH
+                    || keys.iter().any(|(key, _)| {
+                        state
+                            .owners
+                            .get(&key.player())
+                            .is_none_or(|l| l.proxy != proxy)
+                    })
+                {
+                    return Err(SeatError::Stale);
+                }
+                result(seats.queue_positions(&keys)?)
+            }
+            Operation::Leave { key, retain } => {
+                if state
+                    .owners
+                    .get(&key.player())
+                    .is_some_and(|l| l.proxy != proxy)
+                {
+                    return Err(SeatError::Stale);
+                }
+                seats.leave_queue(key, retain)?;
+                result(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,6 +21,7 @@ use crate::{Backend, Profile, ProxyError, commands, control::Registration};
 type Binding = (PlayerRef, SessionEpoch, InstanceId);
 
 pub(crate) struct Identity {
+    pub(crate) seats: Option<crate::seats::Seats>,
     live: watch::Sender<CheckContext>,
     shared: Arc<Shared>,
     player: PlayerId,
@@ -46,6 +47,7 @@ impl Edge {
         let result = shared
             .remote
             .request::<Binding>(Request::Login {
+                shared: self.shared_seats,
                 player,
                 name: profile.name.clone(),
                 addresses: addresses.clone(),
@@ -85,6 +87,7 @@ impl Edge {
         context.epoch = Some(epoch);
         context.addresses = addresses;
         let identity = Identity {
+            seats: None,
             live: watch::channel(context.clone()).0,
             shared: shared.clone(),
             player,
@@ -193,7 +196,15 @@ impl Drop for Identity {
         if let Some(epoch) = self.context.epoch {
             let remote = self.shared.remote.clone();
             let player = self.player;
+            let seats = self.seats.take();
             tokio::spawn(async move {
+                if let Some(seats) = seats
+                    && let Some(network) = &seats.network
+                {
+                    let _ = seats.settled(player).await;
+                    network.close(player, epoch).await;
+                    return;
+                }
                 if remote
                     .request::<()>(Request::Disconnect { player, epoch })
                     .await

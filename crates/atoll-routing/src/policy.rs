@@ -293,6 +293,17 @@ impl CompiledPolicy {
         self.revision
     }
 
+    /// Capture the validated routing rules for a trusted directory replica.
+    pub fn rules(&self) -> RuleSet {
+        RuleSet {
+            rules: self
+                .clauses
+                .iter()
+                .map(|clause| clause.rule.clone())
+                .collect(),
+        }
+    }
+
     pub(crate) fn matched(&self, request: &RouteRequest) -> Option<&Rule> {
         let host = request
             .host

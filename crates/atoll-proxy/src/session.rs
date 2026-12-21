@@ -161,9 +161,11 @@ impl<'a> Session<'a> {
         let (sender, receiver) = mpsc::channel(32);
         self.play.warnings = Some(receiver);
         let monitor = identity.monitor(sender);
+        let mut stale = self.registration.stale.clone();
         let (reason, issued) = tokio::select! {
             biased;
             result = monitor => result?,
+            _=stale.wait_for(|fenced|*fenced)=>("Session ownership changed".into(),None),
             result = self.process() => return result,
         };
         if let Some(waiting) = &mut self.play.waiting {

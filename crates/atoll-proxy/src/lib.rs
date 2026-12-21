@@ -340,7 +340,8 @@ impl Proxy {
                     .send(edge::status_response(
                         &packet,
                         &self.config.motd,
-                        self.online.load(Relaxed),
+                        self.cluster_counts()
+                            .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total),
                         self.config.max_players,
                     )?)
                     .await?;
@@ -370,16 +371,22 @@ impl Proxy {
             self.check_authority().await?;
             let mut registration = self.switches.register(&profile)?;
             if let Some(edge) = &self.sanctions {
-                registration.identity = Some(
-                    edge.login(&profile, ip, matches!(intent, Intent::Transfer(_)))
-                        .await?,
-                );
+                let mut identity = edge
+                    .login(&profile, ip, matches!(intent, Intent::Transfer(_)))
+                    .await?;
+                if self.seats.network.is_some() {
+                    identity.seats = Some(self.seats.clone());
+                }
+                registration.identity = Some(identity);
             }
             let member = registration.member()?;
             self.seats.settled(member.player).await?;
             let grant = self
                 .seats
-                .run(move |authority| authority.grant(member.player))
+                .request(
+                    || sanctions::Operation::Grant(member),
+                    move |authority| authority.grant(member.player),
+                )
                 .await
                 .map_err(|_| ProxyError::Backend)?;
             // A grant can come from a different edge. All returning players

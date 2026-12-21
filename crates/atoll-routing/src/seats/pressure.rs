@@ -29,7 +29,7 @@ impl Counts {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Load {
     occupied: Counts,
     held: Counts,
@@ -40,7 +40,7 @@ struct Load {
 /// A read-only directory overlay. Managed observations already include local
 /// connections. Static backends report external occupancy only. Held seats
 /// always count in addition to observed occupancy.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Pressure(BTreeMap<String, BTreeMap<u64, Load>>);
 
 impl Pressure {

@@ -180,7 +180,10 @@ impl Proxy {
         let mut denial = None;
         let pressure = self
             .seats
-            .run(move |authority| authority.pressure(member.player))
+            .request(
+                || crate::sanctions::Operation::Pressure(member),
+                move |authority| authority.pressure(member.player),
+            )
             .await
             .map_err(|_| ProxyError::Backend)?;
         let candidates: Vec<_> = admitted

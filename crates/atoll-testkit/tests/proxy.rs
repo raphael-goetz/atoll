@@ -889,7 +889,7 @@ async fn priority_reconnect_and_a_failed_dial_preserve_the_same_ticket() -> Resu
 async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters() -> Result {
     use atoll_pumpkin::{Distro, ManagedArrival, MatchTemplate};
     use atoll_types::{PlayerId, Timestamp};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
     let dir = tempfile::tempdir()?;
     let key = secret()?;
@@ -906,12 +906,20 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
     // login, world placement, load acknowledgement and reset are all real.
     let slot = Arc::new(AtomicU32::new(0));
     let selected = slot.clone();
+    let resets = Arc::new(AtomicU64::new(0));
+    let offered_resets = resets.clone();
+    let (observed, mut offers) = tokio::sync::mpsc::channel(3);
     let gate: Arc<atoll_pumpkin::AdmissionGate> = Arc::new(move |_, _| {
         let loaded = loaded.clone();
         let id = atoll_pumpkin::MatchId(selected.load(Ordering::Acquire));
+        let counter = offered_resets.load(Ordering::Acquire);
+        let observed = observed.clone();
         Box::pin(async move {
+            observed
+                .try_send((id, counter))
+                .map_err(std::io::Error::other)?;
             Ok(ManagedArrival {
-                slot: Some((id, 0)),
+                slot: Some((id, counter)),
                 player: PlayerId(Profile::offline("Entrant").id),
                 spectator: false,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
@@ -932,6 +940,7 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
     slot.store(target.0, Ordering::Release);
     let edge = start(server.local_addr(), key, offline(), Arc::default()).await?;
     let first = Bot::connect(edge.addr, BotOptions::named("Entrant")).await?;
+    assert_eq!(timeout(WAIT, offers.recv()).await?, Some((target, 0)));
     assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
     assert_eq!(server.match_info(target)?.players, 1);
     assert_eq!(server.match_info(other)?.players, 0);
@@ -953,17 +962,31 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
         }
     })
     .await?;
-    server.reset_match(target).await?;
-    let mut stale = Bot::connect(edge.addr, BotOptions::named("Entrant")).await?;
-    stale
-        .wait_for(
-            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
-            WAIT,
-        )
-        .await?;
+    let (replacement, _) = server.reset_match(target).await?;
+    assert_eq!(replacement.resets, 1);
+    // Stale placement closes the backend before its Velocity query. A missing
+    // forwarding challenge fails login, even when a waiting room is available.
+    let stale = Bot::connect(edge.addr, BotOptions::named("Entrant")).await;
+    assert_eq!(timeout(WAIT, offers.recv()).await?, Some((target, 0)));
+    assert!(
+        matches!(stale, Err(BotError::Disconnected(reason)) if reason == "Backend unavailable")
+    );
     assert!(server.online_players().is_empty());
+    assert_eq!(server.match_info(target)?.placed, 0);
     assert!(confirmations.try_recv().is_err());
-    stale.disconnect().await?;
+
+    // A current offer for the very same player and slot still enters the
+    // replacement world. A blanket rejection cannot satisfy this regression.
+    resets.store(replacement.resets, Ordering::Release);
+    let current = Bot::connect(edge.addr, BotOptions::named("Entrant")).await?;
+    assert_eq!(
+        timeout(WAIT, offers.recv()).await?,
+        Some((target, replacement.resets))
+    );
+    assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
+    assert_eq!(server.match_info(target)?.players, 1);
+    assert_eq!(server.match_info(other)?.players, 0);
+    current.disconnect().await?;
     timeout(Duration::from_secs(10), server.shutdown()).await??;
     Ok(())
 }
