@@ -87,12 +87,12 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 51 | Routing rules | Compiled rules by host, group, player state and version, with explanations and a simulation operation | 18 | ✅ |
 | 52 | Reservations | Authoritative seat reservations across lobbies and replicas, global limits, reconnect grants | 51 | ✅ |
-| 53 | Queues | Network admission queue and per-mode waiting rooms in the proxy limbo, with position display | 52 | ⬜ |
+| 53 | Queues | Network admission queue and per-mode waiting rooms in the proxy limbo, with position display | 52 | ✅ |
 | 54 | Matchmaking | Party-aware modes and team sizes, optional rating, dense arena packing, allocation | 52, 25 | ⬜ |
 | 55 | Social core | Friends, parties, blocks, presence, cross-server invites | 17 | 🔄 |
 | 56 | Multi-proxy | Shared presence and session ownership, global counts, consistent routing | 52 | ⬜ |
 | 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ⬜ |
-| 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ⬜ |
+| 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ✅ |
 | 59 | Multi-node scheduling | Bin-packing with resource accounting, affinity, node failure handling | 58 | ⬜ |
 | 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | ⬜ |
 
@@ -124,7 +124,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ✅ |
 | 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | ✅ |
-| 80 | Map diffs | Revision comparison overlays, thumbnails, share links | 79 | ⬜ |
+| 80 | Map diffs | Revision comparison overlays, thumbnails, share links | 79 | ✅ |
 
 ## Phase 9: Moderation, support, community (M9 "safe and supported")
 
