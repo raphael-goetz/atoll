@@ -7,6 +7,57 @@ part B own validation, command handling, connection state and actual transport.
 The boundaries follow [MD-016–023](../requirements/moderation.md),
 [NW-010 and NW-052](../requirements/network.md) and [RT-015](../requirements/runtime.md).
 
+## Listener dispatch
+
+Step 83B dispatches chat on the proxy. Enable it with `Proxy::with_chat` on a
+listener that has the [sanctions edge](../../crates/atoll-proxy/README.md#network-sanctions).
+One [hub](../../crates/atoll-proxy/src/chat.rs) per listener owns the pipeline,
+so quotas and evidence survive backend switches. The synchronized edge cache
+supplies final enforcement under its lock. Each attempt adds a delivery record
+without text to a 256-entry ring, which `ChatHandle::records` returns.
+
+| Input | Channel key | Audience |
+| --- | --- | --- |
+| Plain chat | `public` | Players on the sender's current backend |
+| `/g`, `/global` | `global` | Every player on the listener |
+| `/pc`, `/partychat`, `/party chat` | `party` | Members of the sender's party, read from the social authority |
+| `/sc`, `/staffchat` | `staff` | Listener staff in `switch_staff` |
+
+`with_network_channels` registers `global` and `staff` as custom channels
+when a configuration lacks them. Custom channels use private retention with
+capture off by default, so the public buffer and reports cover server chat.
+Recipients see
+`<Name> text`, with a `[Global]`, `[Party]` or `[Staff]` prefix outside the
+approved body. Sender feedback names neither recipients nor hidden causes.
+Other commands, including `/msg`, still reach the backend.
+
+### Secure chat across switches
+
+The proxy terminates secure chat. It consumes every public chat packet and
+never forwards a client signature to a backend or another client, so no
+forwarded signature can stop verifying after a switch. Approved text goes out
+as unsigned disguised chat with the engine's raw chat type. The backends
+already run with chat reports disabled. The client's acknowledgement offset
+goes to the current backend as a chat acknowledgement, which keeps its
+last-seen window in step. On a switch the listener sends Reset Chat during
+configuration and replays the latest unexpired chat session to the new
+backend after Join Game. Chat typed during the configuration handoff is
+refused with a notice instead of reaching the old backend.
+
+Stock clients therefore keep chatting across switches, but recipients see
+the messages as not secure. Forwarding verified signatures requires message
+signature verification and last-seen tracking on the listener. That work and
+the open items below remain:
+
+- Party chat reaches party members on the same listener only.
+- Blocks, party mutes and disguises are not replicated to the listener yet.
+  The hub treats every recipient as visible and unblocked.
+- The listener starts from the supplied configuration. It does not yet
+  install committed `chat.config.update` revisions.
+- Servers without a proxy still dispatch chat in the engine.
+- Consumed signed commands such as `/g` do not relay their acknowledgement
+  offset yet.
+
 ## Part B integration
 
 1. Bind one `Pipeline` to an authenticated network. Initialize it from

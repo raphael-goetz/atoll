@@ -429,8 +429,8 @@ leave commands to the backend. Use verified online accounts in production.
 
 A sender and recipient must be mutually visible. Invitations and automatic
 following default to friends. Refusals give the same answer for a missing,
-blocked or concealed contact. Party chat dispatch remains the responsibility
-of its existing channel handler. See the [social policy](../atoll-social/README.md)
+blocked or concealed contact. With [chat dispatch](#chat-channels-and-reports)
+the listener also routes party chat. See the [social policy](../atoll-social/README.md)
 for invitation expiry, capacity and reconnect grace.
 
 The listener checks inboxes in batches of at most 64 confirmed sessions once
@@ -442,6 +442,26 @@ spectators and active matches are left in place. The proxy attempts one move
 per leader epoch, with ordinary policy and seat reservation checks. A failed
 preparation leaves the original socket in play. A stale party or leader after
 configuration starts fences the final transfer.
+
+## Chat channels and reports
+
+Call `Proxy::with_chat(network, configuration)` after `with_sanctions` to
+dispatch chat on the listener. Every public chat packet and the commands below
+pass the live moderation check, then the [chat pipeline](../../docs/architecture/chat.md#listener-dispatch)
+with its filters, quotas and delivery records. Backends never receive them.
+
+| Command | Effect |
+| --- | --- |
+| Plain chat | Players on the same backend |
+| `/g <text>`, `/global <text>` | Every player on this listener |
+| `/pc <text>`, `/partychat <text>`, `/party chat <text>` | The sender's party members on this listener |
+| `/sc <text>`, `/staffchat <text>` | Staff listed in `switch_staff` |
+| `/report <player> <reason>` | Open or join a [case](../../docs/architecture/cases.md) with preserved public messages |
+
+The listener drops client signatures and delivers unsigned chat, so chat keeps
+working across switches without forwarding a signature that no longer
+verifies. `Proxy::chat` returns a handle with recent delivery records and the
+evidence buffers for the audited registry.
 
 ## Switching and recovery
 

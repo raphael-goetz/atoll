@@ -98,6 +98,18 @@ pub(super) enum Request {
         player: PlayerId,
         epoch: SessionEpoch,
     },
+    Party {
+        player: PlayerId,
+        epoch: SessionEpoch,
+    },
+    Report {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        subject: PlayerRef,
+        reason: String,
+        statement: atoll_types::CaseId,
+        evidence: Vec<atoll_types::chat::CaseSnapshot>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -149,7 +161,7 @@ fn router(host: Host) -> Router {
 fn shared_router(host: Arc<Host>) -> Router {
     Router::new()
         .route("/sanctions", post(handle))
-        .layer(DefaultBodyLimit::max(32 * 1024))
+        .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(host)
 }
 
@@ -367,6 +379,46 @@ impl Host {
                     .map_err(|_| StatusCode::FORBIDDEN)?;
                 encode(message)?
             }
+            Request::Party { player, epoch } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                let me = self.reference(&session)?;
+                let view = self
+                    .store
+                    .read(|tx| {
+                        Ok(atoll_social::overview(
+                            tx,
+                            self.network,
+                            me,
+                            Timestamp::now(),
+                        )?)
+                    })
+                    .map_err(|e| status(e.into()))?;
+                encode(view.party.map(|party| (party.party, party.members)))?
+            }
+            Request::Report {
+                player,
+                epoch,
+                subject,
+                reason,
+                statement,
+                evidence,
+            } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                let reporter = self.reference(&session)?;
+                let filing = atoll_moderation::cases::Filing {
+                    statement,
+                    reporter: atoll_moderation::cases::Reporter::Player(reporter),
+                    subject,
+                    reason,
+                    evidence,
+                    at: Timestamp::now(),
+                };
+                let filed = self
+                    .store
+                    .write(|tx| Ok(atoll_moderation::cases::report(tx, self.network, filing)?))
+                    .map_err(|e| status(e.into()))?;
+                encode(filed)?
+            }
             Request::Follow {
                 player,
                 epoch,
@@ -451,6 +503,15 @@ impl Host {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(response)
+    }
+
+    fn reference(&self, session: &PlayerSession) -> Result<PlayerRef, StatusCode> {
+        let context = self.auth.player_context(session).map_err(status)?;
+        context
+            .principal
+            .id
+            .parse()
+            .map_err(|_| StatusCode::FORBIDDEN)
     }
 
     fn session(

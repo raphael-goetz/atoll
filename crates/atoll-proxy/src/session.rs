@@ -1,6 +1,7 @@
 //! One owner serializes all client writes. Destination preparation can run
 //! alongside play, but only this owner commits a change of packet tables.
 
+mod chat;
 mod social;
 
 use std::{
@@ -48,6 +49,7 @@ pub(super) struct Session<'a> {
 }
 
 struct Play<'a> {
+    chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
     proxy: &'a Proxy,
@@ -110,10 +112,12 @@ impl<'a> Session<'a> {
             state: ClientState::default(),
             limit: proxy.deadline(),
             online_mode: proxy.config.online_mode,
+            owned_chat: false,
         };
         let mut session = Self {
             migrating: false,
             play: Play {
+                chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
                 proxy,
@@ -130,6 +134,9 @@ impl<'a> Session<'a> {
             recent: Vec::new(),
             since: Instant::now(),
         };
+        session
+            .play
+            .join_chat(&session.registration, &session.profile);
         match session
             .play
             .enter(&mut session.registration, &session.host)
@@ -605,6 +612,7 @@ impl<'a> Session<'a> {
             .as_ref()
             .map(|server| &server.assignment.seat.claim);
         self.registration.confirm(destination);
+        self.play.located();
     }
 
     fn remember(&mut self, key: (String, u64)) {
@@ -838,6 +846,7 @@ impl Play<'_> {
                 .map(|w| w.pulse);
             tokio::select! {
                 Some(notice)=self.notices.recv(), if mode==Relay::Playing => self.notify(notice).await?,
+                Some(packet) = crate::chat::Seat::recv(&mut self.chat), if mode != Relay::AwaitingProof => self.client.link.send(packet).await?,
                 Some(message) = async {
                     match &mut self.warnings {
                         Some(inbox) => inbox.recv().await,
@@ -923,6 +932,9 @@ impl Play<'_> {
             .await?
         {
             return self.client.link.send(limbo::status(&reason)?).await;
+        }
+        if self.chat_input(kind, &packet).await? {
+            return Ok(());
         }
         match kind {
             ClientPacket::PackResponse { uuid, status } => {

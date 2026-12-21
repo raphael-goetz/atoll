@@ -147,3 +147,12 @@ The step 82A run of the test in [src/feed.rs](src/feed.rs) produced 3,200
 acknowledgements. With the default test profile and all stores on the same
 machine, the slowest subscriber per change took 54.2 ms at p50, 103.7 ms at
 p99 and 127.2 ms at maximum. Rerun on the intended host before sizing it.
+
+## Reports and cases
+
+[`cases`](src/cases.rs) stores reports, case timelines and preserved chat
+snapshots. `cases::report` rate limits reporters, joins reports about a player
+with an open case and verifies every snapshot digest. `cases::edit` claims,
+comments on or resolves a case against its current revision, so one of two
+concurrent claims wins and the other gets a recoverable conflict. Staff use the
+`moderation.case.*` registry operations. See [reports and cases](../../docs/architecture/cases.md).

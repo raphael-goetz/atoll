@@ -28,6 +28,8 @@ pub(super) struct Client {
     pub(super) state: ClientState,
     pub(super) limit: Duration,
     pub(super) online_mode: bool,
+    // The listener dispatches public chat. Never hand it to a backend.
+    pub(super) owned_chat: bool,
 }
 
 impl Client {
@@ -59,6 +61,11 @@ impl Client {
                     | ClientPacket::ChatSession => {
                         if let Some(reason) = gate.blocked(kind, self.state.locale()).await? {
                             self.pending_notice = Some(reason);
+                            continue;
+                        }
+                        if self.owned_chat && kind == ClientPacket::Chat {
+                            self.pending_notice =
+                                Some("Message not delivered. Send it again.".into());
                             continue;
                         }
                         if let Some(server) = &mut old

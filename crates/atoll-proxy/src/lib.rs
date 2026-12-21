@@ -5,6 +5,7 @@
 //! The standalone binary uses [`StaticDirectory`] and [`MojangVerifier`].
 
 mod auth;
+mod chat;
 mod commands;
 mod config;
 mod configuration;
@@ -51,6 +52,7 @@ use uuid::Uuid;
 
 use auth::RsaKeys;
 pub use auth::{AuthError, MojangVerifier, Profile, Property, SessionVerifier, Verification};
+pub use chat::{ChatHandle, GLOBAL, STAFF, with_network_channels};
 pub use config::ProxyConfig;
 pub use control::{MoveResolver, ResolvedPlayers, SwitchError, SwitchHandle};
 pub use directory::{
@@ -148,6 +150,7 @@ pub struct Proxy {
     policy: Option<Arc<dyn AdmissionPolicy>>,
     packs: Option<Arc<packs::PackConfig>>,
     sanctions: Option<sanctions::Edge>,
+    chat: Option<Arc<chat::Hub>>,
     rsa: Option<RsaKeys>,
     metrics: Metrics,
     online: AtomicU32,
@@ -194,6 +197,7 @@ impl Proxy {
             policy: None,
             packs: None,
             sanctions: None,
+            chat: None,
             rsa,
             metrics,
             online: AtomicU32::new(0),
