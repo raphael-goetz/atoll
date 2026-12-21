@@ -10511,6 +10511,22 @@ impl World {
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
+    /// Keep dimension autosaves and region writers out of host publication.
+    /// Match the dimension snapshot's lock order (metadata before regions).
+    pub(crate) async fn freeze_storage(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::MutexGuard<'_, ()>,
+            tokio::sync::RwLockWriteGuard<'_, ()>,
+        ),
+        String,
+    > {
+        let metadata = self.dimension_data_save_lock.lock().await;
+        let regions = self.level.freeze_regions().await?;
+        Ok((metadata, regions))
+    }
+
     pub async fn save(&self) -> Result<(), String> {
         // A persisted raid, dragon fight or POI index must not refer to
         // terrain or entities the host has chosen to discard.
