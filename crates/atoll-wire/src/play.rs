@@ -56,9 +56,9 @@ pub struct DisplayData {
     pub translation: Option<[f32; 3]>,
     /// Scale per axis.
     pub scale: Option<[f32; 3]>,
-    /// Rotation applied before scaling, as an XYZW quaternion.
-    pub left_rotation: Option<[f32; 4]>,
     /// Rotation applied after scaling, as an XYZW quaternion.
+    pub left_rotation: Option<[f32; 4]>,
+    /// Rotation applied before scaling, as an XYZW quaternion.
     pub right_rotation: Option<[f32; 4]>,
     /// Packed block and sky light override.
     pub brightness: Option<i32>,

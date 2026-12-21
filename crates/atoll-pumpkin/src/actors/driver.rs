@@ -79,6 +79,14 @@ impl Program {
             transitions.push(edge(&clip.name, trigger));
             states.insert(clip.name.clone(), State::Clip(clip.name.clone()));
         }
+        for name in events.keys().chain(easing.keys()) {
+            if name == REST || !states.contains_key(name) {
+                return Err(AnimationError::Invalid {
+                    object: format!("clip {name}"),
+                    reason: "annotation targets an unknown clip",
+                });
+            }
+        }
         clips.push(AnimationClip {
             name: REST.into(),
             length: 0.,
@@ -101,8 +109,6 @@ impl Program {
                 ..Layer::new(LAYER, REST, states)
             }],
         };
-        // Validate every clip, marker and reference before any actor exists.
-        program.machine()?;
         Ok(program)
     }
 
@@ -159,12 +165,12 @@ impl From<&FiredEvent<'_>> for Fired {
     }
 }
 
-/// Advance the clock by one step after applying a batch of inputs.
+/// Advance the clock by one step after applying the latest destination.
 pub(crate) struct Request {
     pub delta: Duration,
     /// Sample the local pose, or only advance clocks and markers.
     pub sample: bool,
-    pub inputs: Vec<(String, Parameter)>,
+    pub input: Option<(String, Parameter)>,
 }
 
 /// Owned output of one step.
@@ -216,8 +222,8 @@ impl Future for Next<'_> {
 }
 
 fn serve(player: &mut Player<'_>, request: Request) -> Result<Reply, AnimationError> {
-    for (name, value) in &request.inputs {
-        player.set(name, *value)?;
+    if let Some((name, value)) = request.input {
+        player.set(&name, value)?;
     }
     let mut reply = Reply::default();
     if request.sample {
@@ -241,18 +247,18 @@ fn serve(player: &mut Player<'_>, request: Request) -> Result<Reply, AnimationEr
 /// A live player that owns its program.
 pub(crate) struct Driver {
     slot: Arc<Mutex<Exchange>>,
-    clock: Pin<Box<dyn Future<Output = ()> + Send>>,
+    clock: Pin<Box<dyn Future<Output = AnimationError> + Send>>,
 }
 
 impl Driver {
-    /// Start a paused-at-zero, playing clock in the bind pose.
-    pub(crate) fn new(program: Arc<Program>) -> Self {
+    /// Validate and build the machine once, before the first tick.
+    pub(crate) fn new(program: Arc<Program>) -> Result<Self, AnimationError> {
         let slot = Arc::new(Mutex::new(Exchange::default()));
         let inbox = Arc::clone(&slot);
-        let clock = Box::pin(async move {
-            // Program::new already built this graph once, so this cannot fail.
-            let Ok(machine) = program.machine() else {
-                return;
+        let mut clock = Box::pin(async move {
+            let machine = match program.machine() {
+                Ok(machine) => machine,
+                Err(error) => return error,
             };
             let mut player = machine.actor();
             player.play();
@@ -262,7 +268,10 @@ impl Driver {
                 lock(&inbox).reply = Some(reply);
             }
         });
-        Self { slot, clock }
+        if let Poll::Ready(error) = clock.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return Err(error);
+        }
+        Ok(Self { slot, clock })
     }
 
     /// Run one step to completion on the calling thread.
@@ -331,12 +340,12 @@ mod tests {
         }
     }
 
-    fn step(driver: &mut Driver, inputs: Vec<(String, Parameter)>) -> Reply {
+    fn step(driver: &mut Driver, input: Option<(String, Parameter)>) -> Reply {
         driver
             .step(Request {
                 delta: Duration::from_millis(250),
                 sample: true,
-                inputs,
+                input,
             })
             .unwrap()
     }
@@ -356,24 +365,24 @@ mod tests {
         )
         .unwrap();
         assert!(program.has_clip("swing") && !program.has_clip(REST));
-        let mut driver = Driver::new(Arc::new(program));
-        let rest = step(&mut driver, vec![]);
+        let mut driver = Driver::new(Arc::new(program)).unwrap();
+        let rest = step(&mut driver, None);
         assert_eq!(rest.state, REST);
         assert_eq!(rest.locals[0], LocalPose::default());
-        let play = step(&mut driver, vec![Program::input(Some("swing"))]);
+        let play = step(&mut driver, Some(Program::input(Some("swing"))));
         assert_eq!(play.state, "swing");
         let mut markers = 0;
         let mut angles = vec![play.locals[0].rotation[0]];
         for _ in 0..8 {
-            let reply = step(&mut driver, vec![]);
+            let reply = step(&mut driver, None);
             markers += reply.events.len();
             angles.push(reply.locals[0].rotation[0]);
         }
-        // The trigger applies at the cursor, so the clip starts a step late.
+        // The trigger applies at the cursor, before the first advance.
         // Two more seconds of a one-second loop cross the marker twice.
         assert_eq!(markers, 2);
         assert_eq!(angles[..5], [22.5, 45., 67.5, 0., 22.5]);
-        let stop = step(&mut driver, vec![Program::input(None)]);
+        let stop = step(&mut driver, Some(Program::input(None)));
         assert_eq!(stop.state, REST);
         assert_eq!(stop.locals[0], LocalPose::default());
     }
@@ -392,6 +401,18 @@ mod tests {
             )
             .is_err()
         );
+        for name in ["missing", REST] {
+            assert!(
+                Program::new(
+                    rig(),
+                    vec![swing()],
+                    BTreeMap::new(),
+                    BTreeMap::from([(name.into(), vec![])]),
+                    Duration::ZERO,
+                )
+                .is_err()
+            );
+        }
         let late = TimedEvent {
             time: 5.,
             payload: EventPayload::Particle("test:dust".parse().unwrap()),
@@ -404,6 +425,7 @@ mod tests {
                 BTreeMap::from([("swing".into(), vec![late])]),
                 Duration::ZERO,
             )
+            .and_then(|program| Driver::new(Arc::new(program)))
             .is_err()
         );
     }

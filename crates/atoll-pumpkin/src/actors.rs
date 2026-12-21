@@ -261,15 +261,14 @@ struct Actor {
     instance: RigInstance,
     clock: Driver,
     program: Arc<Program>,
-    world: WorldId,
     chunk: Vector2<i32>,
     release: Option<ReleaseId>,
     /// Entity ID and UUID per display node, shared by all viewers.
     entities: BTreeMap<usize, (i32, Uuid)>,
     /// Displays currently paired across viewers.
     paired: u64,
-    /// Inputs for the next step, in call order.
-    pending: Vec<(String, Parameter)>,
+    /// Only the last requested destination before the tick takes effect.
+    pending: Option<(String, Parameter)>,
     /// Destination state on the base layer after the last step.
     state: String,
     removing: bool,
@@ -338,6 +337,7 @@ impl Actors {
 
     /// Place an actor in the bind pose. Viewers pair on the next tick.
     pub fn spawn(&self, spec: ActorSpec) -> Result<ActorId, ActorError> {
+        spec.tracking.validate()?;
         if !spec.position.iter().all(|v| v.is_finite()) || !spec.yaw.is_finite() {
             return Err(ActorError::Invalid("non-finite position or facing"));
         }
@@ -373,6 +373,11 @@ impl Actors {
             .first()
             .map(|world| world.uuid)
             .ok_or(ActorError::Stopped)?;
+        let clock = Driver::new(Arc::clone(&program))?;
+        let mut state = lock(&self.inner.state);
+        if state.actors.len() >= MAX_ACTORS {
+            return Err(ActorError::Full);
+        }
         let count =
             i32::try_from(nodes.len()).map_err(|_| ActorError::Invalid("too many bones"))?;
         // Engine entities draw from the same counter, so IDs never collide.
@@ -382,10 +387,6 @@ impl Actors {
             .zip(first..)
             .map(|(&node, id)| (node, (id, Uuid::new_v4())))
             .collect();
-        let mut state = lock(&self.inner.state);
-        if state.actors.values().filter(|a| !a.removing).count() >= MAX_ACTORS {
-            return Err(ActorError::Full);
-        }
         state.next += 1;
         let id = ActorId(state.next);
         let world = state.world(world);
@@ -400,14 +401,13 @@ impl Actors {
             id,
             Actor {
                 instance,
-                clock: Driver::new(Arc::clone(&program)),
+                clock,
                 program,
-                world,
                 chunk,
                 release: spec.release,
                 entities,
                 paired: 0,
-                pending: Vec::new(),
+                pending: None,
                 state: driver::REST.into(),
                 removing: false,
             },
@@ -439,7 +439,7 @@ impl Actors {
         if clip.is_some_and(|name| !actor.program.has_clip(name)) {
             return Err(ActorError::UnknownClip);
         }
-        actor.pending.push(Program::input(clip));
+        actor.pending = Some(Program::input(clip));
         Ok(())
     }
 
@@ -554,11 +554,13 @@ impl EventRwHandler<ServerTickEndEvent> for TickEnd {
 struct Queue {
     removed: Vec<i32>,
     packets: Vec<Bytes>,
+    spawns: u64,
+    updates: u64,
 }
 
 struct Session {
     player: Arc<Player>,
-    id: PlayerId,
+    base: Option<ReleaseId>,
 }
 
 impl Inner {
@@ -574,7 +576,6 @@ impl Inner {
             let tick = state.tick;
             let (index, sessions) = viewers(server, &mut state);
             let step = Step {
-                server,
                 tick,
                 index: &index,
                 sessions: &sessions,
@@ -600,8 +601,11 @@ impl Inner {
                             payload: event.payload,
                         }));
                     }
-                    // Pairing baselines stay intact and the next tick retries.
-                    Err(error) => tracing::warn!(actor = id.0, %error, "Actor step failed"),
+                    Err(error) => {
+                        tracing::warn!(actor = id.0, %error, "Actor step failed");
+                        let plan = actor.instance.clear();
+                        self.deliver(actor, &plan, &mut queues);
+                    }
                 }
             }
             for id in finished {
@@ -667,13 +671,12 @@ impl Inner {
             let viewers = batch.viewers.len() as u64;
             let gone = removed.len() as u64;
             actor.paired = (actor.paired + spawns * viewers).saturating_sub(gone * viewers);
-            self.metrics.add(Total::DisplaySpawns, spawns * viewers);
-            self.metrics.add(Total::Updates, updates * viewers);
-            self.metrics.add(Total::Removals, gone * viewers);
             for viewer in &batch.viewers {
                 let queue = queues.entry(*viewer).or_default();
                 queue.removed.extend(&removed);
                 queue.packets.extend(packets.iter().cloned());
+                queue.spawns += spawns;
+                queue.updates += updates;
             }
         }
     }
@@ -683,37 +686,42 @@ impl Inner {
             return;
         };
         let (mut packets, mut bundles) = (0, 0);
-        for (viewer, queue) in queues {
+        'viewers: for (viewer, queue) in queues {
             // A departed or reconfiguring connection has nothing left to remove.
             let Some(java) = sessions
                 .get(&viewer)
                 .and_then(|session| session.player.client.java())
+                .filter(|java| {
+                    !java.is_closed() && java.connection_state.load() == ConnectionState::Play
+                })
             else {
                 continue;
             };
             let mut all = Vec::with_capacity(queue.packets.len() + 1);
-            if !queue.removed.is_empty()
-                && let Some(removal) = wire::remove(&queue.removed)
-            {
-                all.push(removal);
+            for ids in queue.removed.chunks(wire::MAX_BUNDLE) {
+                if let Some(removal) = wire::remove(ids) {
+                    all.push(removal);
+                }
             }
             all.extend(queue.packets);
             for part in all.chunks(wire::MAX_BUNDLE) {
                 let bundled = part.len() > 1;
-                let mut send = |packet: &Bytes| {
+                let edge = bundled.then_some(&delimiter);
+                for packet in edge.into_iter().chain(part).chain(edge) {
                     // A full queue closes the connection, which unpairs it next tick.
-                    java.try_enqueue_packet_data(packet.clone());
+                    if !java.try_enqueue_packet_data(packet.clone()) {
+                        continue 'viewers;
+                    }
                     packets += 1;
-                };
-                if bundled {
-                    send(&delimiter);
                 }
-                part.iter().for_each(&mut send);
                 if bundled {
-                    send(&delimiter);
                     bundles += 1;
                 }
             }
+            self.metrics.add(Total::DisplaySpawns, queue.spawns);
+            self.metrics.add(Total::Updates, queue.updates);
+            self.metrics
+                .add(Total::Removals, queue.removed.len() as u64);
         }
         self.metrics.add(Total::Packets, packets);
         self.metrics.add(Total::Bundles, bundles);
@@ -721,7 +729,6 @@ impl Inner {
 }
 
 struct Step<'a> {
-    server: &'a Server,
     tick: u64,
     index: &'a ViewerIndex,
     sessions: &'a BTreeMap<ViewerId, Session>,
@@ -729,29 +736,41 @@ struct Step<'a> {
 
 impl Step<'_> {
     fn run(&self, actor: &mut Actor) -> Result<(TickPlan, Vec<driver::Fired>), ActorError> {
-        let anchor = actor.instance.transform.translation;
-        // Skip pose sampling while nobody is in range. Clocks and markers run on.
-        let sample = self
-            .index
-            .any_within(actor.world, anchor, actor.instance.tracking.range);
+        let (chunk, release) = (actor.chunk, actor.release);
+        let ready = |viewer: &Viewer| {
+            self.sessions.get(&viewer.id).is_some_and(|session| {
+                release.is_none_or(|id| session.base == Some(id))
+                    && session.player.has_client_loaded()
+                    && session
+                        .player
+                        .chunk_sender
+                        .lock()
+                        .is_ok_and(|sender| sender.is_chunk_ready(&chunk))
+            })
+        };
+        // Even a private actor with no eligible viewers must advance markers.
+        let sample = actor.instance.has_viewer(self.index, ready);
         let reply = actor.clock.step(Request {
             delta: TICK,
             sample,
-            inputs: std::mem::take(&mut actor.pending),
+            input: actor.pending.take(),
         })?;
         actor.state.clone_from(&reply.state);
-        let (chunk, release) = (actor.chunk, actor.release);
-        let plan = actor.instance.plan_for(
-            self.tick,
-            reply.motion(),
-            self.index,
-            Relevance::Cosmetic,
-            |viewer: &Viewer| {
-                self.sessions
-                    .get(&viewer.id)
-                    .is_some_and(|session| ready(self.server, session, chunk, release))
-            },
-        )?;
+        let plan = actor
+            .instance
+            .plan_for(
+                self.tick,
+                reply.motion(),
+                self.index,
+                Relevance::Cosmetic,
+                |viewer| sample && ready(viewer),
+            )
+            .unwrap_or_else(|error| {
+                // The clock already advanced. Preserve its crossings and withdraw
+                // stale visuals until we can deliver another complete pose.
+                tracing::warn!(%error, "Actor display planning failed");
+                actor.instance.clear()
+            });
         Ok((plan, reply.events))
     }
 }
@@ -781,35 +800,21 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
                 position: [position.x, position.y, position.z],
             };
             if index.insert(viewer).is_ok() {
+                let gate = java.pack_state.load();
+                let base = gate
+                    .as_deref()
+                    .and_then(|state| state.downcast_ref::<crate::PackGate>())
+                    .filter(|gate| gate.base_usable(gate.release))
+                    .map(|gate| gate.release);
                 sessions.insert(
                     id,
                     Session {
                         player: Arc::clone(player),
-                        id: viewer.player,
+                        base,
                     },
                 );
             }
         }
     }
     (index, sessions)
-}
-
-// The client must hold the actor's chunk, and pack-dependent models need the
-// release's packs applied on this connection.
-fn ready(
-    server: &Server,
-    session: &Session,
-    chunk: Vector2<i32>,
-    release: Option<ReleaseId>,
-) -> bool {
-    let holds_chunk = session
-        .player
-        .chunk_sender
-        .lock()
-        .is_ok_and(|sender| sender.is_chunk_ready(&chunk));
-    holds_chunk
-        && release.is_none_or(|release| {
-            crate::packs::current(server, session.id)
-                .is_some_and(|gate| gate.active() == Some(release))
-        })
 }

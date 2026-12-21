@@ -143,6 +143,26 @@ decisions. Use `RunningEngine::pack_gate` outside the ticker to inspect the
 latest proxy state. A player's gate cannot establish that the server has
 installed or verified a template's required pack artifacts.
 
+### Testing released actors
+
+The [managed actor handler](src/actors.rs) accepts `actor.spawn`, `actor.play`,
+`actor.stop` and `actor.remove` through the generation-scoped console queue.
+Each request names the instance, its generation and an operator-chosen numeric
+actor alias. Spawn adds the release, rig content ID and anchor in blocks.
+Play takes the exact imported clip name. Stop fades to the bind pose. Remove
+releases the alias. Aliases expire on restart. The receipt confirms queueing.
+Check the instance log for a rejected request.
+
+Provision the [verified Kraken cache](#managed-launch) with the default
+compatibility profile. In the release's `BuildOutput.artifacts`, bind
+`registry` to the private registry bytes of the published Java pack and each
+rig's namespaced model path to its original `.bbmodel` bytes. Grant the
+server both artifact names with `Grant::allow_artifact`. The
+[live test](src/actors/tests.rs) shows how to compile and provision a rig.
+The loader checks the release, registry digest, target, active rig definition
+and model digest before spawning. Only sessions with the matching usable
+base pack see the [actor's displays](../../docs/architecture/actor-runtime.md).
+
 ### Sanctions on managed sessions
 
 For network sanctions, require forwarding and admit traffic only from

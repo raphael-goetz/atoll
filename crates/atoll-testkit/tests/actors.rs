@@ -12,13 +12,14 @@ use atoll_model::{
     AnimationClip, BoneAnimator, Interpolation, Keyframe, LoopMode, RigNode, RuntimeDisplay,
     RuntimeRig,
     animation::{EventPayload, TimedEvent},
-    rig::{Affine, DisplayOptions, Motion, Rig, Tracking},
+    rig::{Affine, Audience, DisplayOptions, Motion, Rig, Tracking},
 };
 use atoll_pumpkin::{
     RunningEngine,
     actors::{ActorEvent, ActorSpec},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
+use atoll_types::PlayerId;
 use atoll_wire::DisplayData;
 use tokio::time::{sleep, timeout};
 
@@ -146,6 +147,9 @@ async fn actors_pair_by_range_send_changed_bones_and_fire_markers() -> Result {
 async fn scenario(server: &RunningEngine) -> Result {
     let mut near = Bot::connect_embedded(server, BotOptions::named("Near")).await?;
     let mut far = Bot::connect_embedded(server, BotOptions::named("Far")).await?;
+    // The scenario world is void. Both viewers need to stay airborne
+    // throughout several passes without triggering a flight disconnect.
+    server.run_console_command("gamemode spectator @a").await?;
     let start = near.position();
     // The far bot leaves the range before the actor exists.
     far.move_to(start[0] + 10., start[1], start[2]).await?;
@@ -269,10 +273,45 @@ async fn scenario(server: &RunningEngine) -> Result {
     assert!(metrics.contains("atoll_actors_spawned_total 1\n"));
     assert!(metrics.contains("atoll_actor_display_spawns_total 4\n"));
 
-    // The out-of-range bot never received a display.
-    while let Ok(event) = far.events().try_recv() {
-        assert!(!is_display(&event), "out-of-range bot saw {event:?}");
-    }
+    // Both bots now share a position, but only the owner can see a private clip.
+    far.move_to(start[0], start[1], start[2]).await?;
+    settle(server, "Far", start[0]).await?;
+    let mut private = ActorSpec::new(rig, vec![wave()], anchor);
+    private.audience = Audience::Player(PlayerId(near.uuid()));
+    let private_id = actors.spawn(private)?;
+    let private_entities = actors.display_entities(private_id)?;
+    let personal = paired(&mut near, 2).await?;
+    assert!(private_entities.iter().all(|id| personal.contains_key(id)));
+    actors.play(private_id, "wave")?;
+    let update = near.wait_for(is_display, WAIT).await?;
+    assert!(
+        matches!(update, BotEvent::DisplayData { entity_id, .. } if entity_id == private_entities[1])
+    );
+    assert!(actors.remove(private_id));
+    removed(&mut near, &private_entities).await?;
+
+    // A later packet on the same connection proves we checked all earlier
+    // traffic, including the out-of-range phase. A lagged reader fails.
+    server
+        .commands()
+        .try_enqueue(|ctx| ctx.broadcast("actors cleared"))?
+        .wait()
+        .await?;
+    let next = far
+        .wait_for(
+            |event| {
+                is_display(event)
+                    || matches!(event, BotEvent::EntitiesRemoved(gone)
+                if gone.iter().any(|id| entities.contains(id) || private_entities.contains(id)))
+                    || matches!(event, BotEvent::SystemMessage(text) if text == "actors cleared")
+            },
+            WAIT,
+        )
+        .await?;
+    assert!(
+        matches!(next, BotEvent::SystemMessage(_)),
+        "unexpected actor traffic"
+    );
     near.disconnect().await?;
     far.disconnect().await?;
     Ok(())

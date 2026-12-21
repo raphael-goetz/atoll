@@ -1,13 +1,14 @@
 //! Operator console lines relayed by the node monitor over the runtime link
-//! (`instance.console.send`). Each line runs through Pumpkin's normal
-//! dispatcher as the server console. Its feedback goes to standard output,
-//! which the node keeps as the instance log.
+//! (`instance.console.send`). Consume reserved actor operations here before
+//! passing ordinary lines to Pumpkin's console dispatcher.
 
 use std::collections::BTreeSet;
 
-use atoll_node::{CONSOLE_CAPABILITY, RuntimeLink};
+use atoll_node::CONSOLE_CAPABILITY;
 use atoll_pumpkin::RunningEngine;
 use tracing::warn;
+
+use crate::actors::Commands;
 
 /// Announce in every report that this runtime takes console lines.
 pub(crate) fn announce(capabilities: &mut BTreeSet<String>) {
@@ -15,9 +16,17 @@ pub(crate) fn announce(capabilities: &mut BTreeSet<String>) {
 }
 
 /// Run the lines received with the last report, oldest first.
-pub(crate) async fn run(engine: &RunningEngine, link: &mut RuntimeLink) {
-    for line in link.take_commands() {
+pub(crate) async fn run(engine: &RunningEngine, lines: Vec<String>, actors: &mut Commands) {
+    for line in lines {
         // The line itself stays out of the log; only its output is visible.
+        match actors.handle(&engine.actors(), &line).await {
+            Ok(true) => continue,
+            Err(error) => {
+                warn!(%error, "actor command rejected");
+                continue;
+            }
+            Ok(false) => {}
+        }
         if let Err(error) = engine.run_console_command(&line).await {
             warn!(%error, "console command did not complete");
         }
