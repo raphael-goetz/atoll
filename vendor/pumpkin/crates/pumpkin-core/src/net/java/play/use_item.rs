@@ -23,6 +23,13 @@ impl JavaClient {
         self.update_sequence(use_item.sequence.0);
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        // The host can start a cooldown for this very action. Only a
+        // pre-existing cooldown should prevent its first equipment swap.
+        let group = item_in_hand
+            .get_use_cooldown()
+            .and_then(|c| c.cooldown_group.clone())
+            .unwrap_or_else(|| item_in_hand.item.registry_key.to_string());
+        let cooling_down = player.is_on_cooldown(&group);
         if !crate::item::hooks::allow(
             player,
             &crate::item::hooks::ItemAction::Use(hand),
@@ -86,7 +93,9 @@ impl JavaClient {
         } else {
             player.rotation()
         };
-        Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
+        if !cooling_down {
+            Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
+        }
 
         if !Self::should_continue_use_after_fish_event(server, player, hand, item_for_use) {
             return;
@@ -105,14 +114,6 @@ impl JavaClient {
 
     fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {
         let inventory = player.inventory();
-
-        let group = held
-            .get_use_cooldown()
-            .and_then(|c| c.cooldown_group.clone())
-            .unwrap_or_else(|| held.item.registry_key.to_string());
-        if player.is_on_cooldown(&group) {
-            return;
-        }
 
         if held.get_data_component::<ConsumableImpl>().is_some()
             || held.get_data_component::<BlocksAttacksImpl>().is_some()

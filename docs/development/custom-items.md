@@ -2,7 +2,8 @@
 
 This is the step 35A contract for CT-002, CT-003, CT-012, CT-022–024 and the
 item side of RT-019. The [registry](../../crates/atoll-content/src/items/registry.rs)
-is pure Rust. Part B owns Java encoding, inventory transactions and delivery.
+is pure Rust. See the [item runtime](../architecture/items.md) for the engine
+implementation, its current limits and the managed delivery operations.
 
 ## Author a definition
 
@@ -37,6 +38,7 @@ with the BLAKE3 of the imported model.
     "enchantment_glint_override": true
   },
   "tags": ["port:currency"],
+  "permission": "port:item.token",
   "fallback": {"material": "minecraft:gold_nugget", "label": "Harbor token"}
 }
 ```
@@ -50,7 +52,9 @@ the language, then the packaged name and lore together. It resolves font IDs
 to pack resource keys and preserves client translation components.
 Custom font and equip sound references require registered `atoll.font` and
 `atoll.sound` families with the matching content payloads. Tags remain on
-the server.
+the server. Omit `permission` for unrestricted interactions. Otherwise use a
+lowercase namespace and one or more dot-separated segments, up to 128 bytes.
+Wildcards and empty segments are invalid.
 
 The [material snapshot test](../../crates/atoll-content/tests/materials.rs)
 compares the offline profile with `vendor/pumpkin/assets/items.json`.
@@ -95,7 +99,7 @@ Review schema changes separately with
 
 ## RT-019 pre-write contract
 
-The adapter calls `registry.validate(&incoming, locale)` **before** a creative
+The full contract requires `registry.validate(&incoming, locale)` **before** a creative
 slot write, inventory move, craft, drop, pickup or same-release restore.
 For a release change use the storage procedure below. This check is synchronous
 and needs no store, network or engine access.
@@ -106,7 +110,7 @@ and needs no store, network or engine access.
    keep the appearance. Ordinary vanilla stacks stay on the vanilla path.
 2. Decode the complete stack without loss. Bind `custom_data` to
    `minecraft:custom_data` with `atoll:id` and `atoll:schema_version`.
-   Match material and count, `minecraft:item_model`, `minecraft:item_name`,
+   Match material and count, `minecraft:item_model`, `minecraft:custom_name`,
    `minecraft:lore` and the entire typed patch. Reject duplicate components,
    removals, unknown fields, unsupported subfields and extra custom data before
    conversion. Never discard an unsupported component to make a stack match.

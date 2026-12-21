@@ -275,6 +275,19 @@ unchanged and issues no execution credential. The engine must authorize
 delivery separately and verify the active release, recipient and inventory.
 See the [item definition and pre-write contract](../development/custom-items.md).
 
+### Managed item grants
+
+Supply `network_id`, `group_id`, `instance_id`, `generation` and `release`
+to `item.engine.list` or add `id` for `item.engine.get`. Both require
+`content.read` and a live server reporting the exact published Java build.
+
+With `content.write`, add `id`, `player` and `count` to that same target
+and plan and apply `item.deliver`. The response contains a queue receipt
+and a `request` ID. For `item.delivery.get` use the same target with
+`request` in place of `release`. Only `delivered` confirms insertion.
+See [server setup and outcomes](../../crates/atoll-server/README.md#custom-items)
+before retrying a request.
+
 ## Inspect custom blocks
 
 The [block operations](../../crates/atoll-ops/src/blocks.rs) require
