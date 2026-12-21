@@ -6,7 +6,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
     },
     time::{Duration, Instant},
 };
@@ -21,7 +21,7 @@ use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
 use atoll_proxy::{
     Backend, Profile, Proxy, ProxyError, StaticDirectory, SwitchError, SwitchHandle,
     packs::{Change, PackConfig},
-    sanctions::{EdgeConfig, EdgeStatus, authority},
+    sanctions::{ClusterHandle, EdgeConfig, EdgeStatus, authority, cluster_authority},
 };
 use atoll_pumpkin::RunningEngine;
 use atoll_store::{Storage, Store};
@@ -55,6 +55,8 @@ use super::{
 };
 
 struct Control {
+    cluster: Option<ClusterHandle>,
+    partition: Arc<AtomicBool>,
     registry: Registry,
     staff: Context,
     shutdown: oneshot::Sender<()>,
@@ -64,6 +66,13 @@ struct Control {
 
 impl Control {
     async fn start<const N: usize>(root: &Path) -> Result<(Self, [EdgeConfig; N])> {
+        Self::open(root, None).await
+    }
+
+    async fn open<const N: usize>(
+        root: &Path,
+        shared: Option<Arc<dyn atoll_proxy::BackendDirectory>>,
+    ) -> Result<(Self, [EdgeConfig; N])> {
         let network = NetworkId::generate();
         let store = Store::open(root.join("control"))?;
         let auth = Authenticator::new(store.clone());
@@ -121,27 +130,44 @@ impl Control {
         // reports. Rebuilding the entire cache would otherwise pass on restart.
         let first_cursor = Arc::new(AtomicU64::new(u64::MAX));
         let cursor = first_cursor.clone();
-        let router = authority(store, network, bindings).layer(from_fn(
-            move |request: Request, next: Next| {
-                let cursor = cursor.clone();
-                async move {
-                    if cursor.load(SeqCst) != u64::MAX || request.uri().path() != "/sanctions" {
-                        return next.run(request).await;
-                    }
-                    let (parts, body) = request.into_parts();
-                    let Ok(bytes) = to_bytes(body, 65536).await else {
-                        return StatusCode::BAD_REQUEST.into_response();
-                    };
-                    if let Ok(input) = serde_json::from_slice::<Value>(&bytes)
-                        && let Some(after) = input["read"]["after"].as_u64()
-                    {
-                        let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
-                    }
-                    next.run(Request::from_parts(parts, Body::from(bytes)))
-                        .await
+        let (router, cluster) = match shared {
+            Some(directory) => {
+                let (router, cluster) = cluster_authority(
+                    store,
+                    network,
+                    bindings,
+                    atoll_control::admission::Authority::standalone(),
+                    directory,
+                )?;
+                (router, Some(cluster))
+            }
+            None => (authority(store, network, bindings), None),
+        };
+        let partition = Arc::new(AtomicBool::new(false));
+        let lost = partition.clone();
+        let router = router.layer(from_fn(move |request: Request, next: Next| {
+            let cursor = cursor.clone();
+            let unavailable = lost.load(SeqCst);
+            async move {
+                if unavailable {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
-            },
-        ));
+                if cursor.load(SeqCst) != u64::MAX || request.uri().path() != "/sanctions" {
+                    return next.run(request).await;
+                }
+                let (parts, body) = request.into_parts();
+                let Ok(bytes) = to_bytes(body, 65536).await else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if let Ok(input) = serde_json::from_slice::<Value>(&bytes)
+                    && let Some(after) = input["read"]["after"].as_u64()
+                {
+                    let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
+                }
+                next.run(Request::from_parts(parts, Body::from(bytes)))
+                    .await
+            }
+        }));
         let (shutdown, stop) = oneshot::channel();
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
@@ -152,6 +178,8 @@ impl Control {
         });
         Ok((
             Self {
+                cluster,
+                partition,
                 registry,
                 staff,
                 shutdown,
@@ -251,6 +279,16 @@ impl Gateway {
         routes: Vec<Backend>,
         packs: Option<PackConfig>,
     ) -> Result<Self> {
+        Self::open(config, key, routes, packs, false).await
+    }
+
+    async fn open(
+        config: EdgeConfig,
+        key: &str,
+        routes: Vec<Backend>,
+        packs: Option<PackConfig>,
+        cluster: bool,
+    ) -> Result<Self> {
         let mut settings = offline();
         settings.switch_staff.push(Profile::offline("Visitor").id);
         let listener = TcpListener::bind(settings.listen).await?;
@@ -267,6 +305,11 @@ impl Gateway {
         .with_authority(seats.clone())
         .with_sanctions(config)
         .await?;
+        let proxy = if cluster {
+            proxy.with_cluster().await?
+        } else {
+            proxy
+        };
         let proxy = match packs {
             Some(packs) => proxy.with_packs(packs)?,
             None => proxy,
@@ -957,5 +1000,84 @@ async fn cross_proxy_commands_deliver_an_exact_offer_and_follow_a_confirmed_move
     control.stop().await?;
     first.shutdown().await?;
     second.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn remote_edges_share_a_directory_and_survive_control_loss_without_duplicate_ownership()
+-> Result {
+    use atoll_proxy::{DirectoryPublisher, Snapshot};
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let first = forwarded_engine(&dir.path().join("first"), &key, trusted).await?;
+    let next = forwarded_engine(&dir.path().join("next"), &key, trusted).await?;
+    let lobby = route("first", &first);
+    let another = route("next", &next);
+    let (mut publisher, reader) = DirectoryPublisher::new(Snapshot::new(1, vec![lobby.clone()])?);
+    let (control, [a, b]) = Control::open::<2>(dir.path(), Some(Arc::new(reader))).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    // Each listener starts with an empty directory and an independent local
+    // ledger. Only the authenticated HTTP path can lead to this backend.
+    let a = Gateway::open(a, &key, vec![], None, true).await?;
+    let b = Gateway::open(b, &key, vec![], None, true).await?;
+    let (left, right) = tokio::join!(a.connect("Visitor"), b.connect("Visitor"));
+    let (mut visitor, owner, other) = match (left, right) {
+        (Ok(bot), Err(BotError::Disconnected(_))) => (bot, &a, &b),
+        (Err(BotError::Disconnected(_)), Ok(bot)) => (bot, &b, &a),
+        _ => return Err("duplicate login did not yield exactly one owner".into()),
+    };
+    // Join Game may reach the bot just before the seat receipt is stored.
+    async fn wait_for_players(cluster: &ClusterHandle, players: u32) -> Result {
+        timeout(WAIT, async {
+            while !cluster
+                .counts()
+                .is_ok_and(|counts| counts.playing == players && counts.total() == players)
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+    wait_for_players(cluster, 1).await?;
+    let mut guest = other.connect("Guest").await?;
+    wait_for_players(cluster, 2).await?;
+    control.partition.store(true, SeqCst);
+    other.rejected("Visitor", "Backend unavailable").await;
+    other.rejected("Newcomer", "Backend unavailable").await;
+    chat_echo(&mut visitor, "present during partition").await?;
+    chat_echo(&mut guest, "other proxy remains live").await?;
+    // Skip an entire revision while the control transport is unavailable.
+    publisher.replace(Snapshot::new(3, vec![lobby, another])?)?;
+    assert!(
+        timeout(WAIT, owner.switches.quick_join(visitor.uuid(), "next"))
+            .await?
+            .is_err()
+    );
+    assert_eq!(cluster.counts()?.playing, 2);
+    control.partition.store(false, SeqCst);
+    let switches = owner.switches.clone();
+    let id = visitor.uuid();
+    let attempt = async {
+        timeout(WAIT, async {
+            while switches.quick_join(id, "next").await.is_err() {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+    };
+    let (moved, proof) = tokio::join!(attempt, switched(&mut visitor, &next));
+    moved?;
+    proof?;
+    assert_eq!(cluster.counts()?.playing, 2);
+    assert_eq!(first.online_players().len(), 1);
+    drop((visitor, guest));
+    wait_for_players(cluster, 0).await?;
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    first.shutdown().await?;
+    next.shutdown().await?;
     Ok(())
 }

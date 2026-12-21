@@ -17,8 +17,15 @@ use tokio::{sync::watch, task::JoinSet};
 
 use crate::{Proxy, ProxyError, commands};
 use authority::Request;
-pub use authority::{authority, local_authority};
+pub(crate) use authority::cluster::{BATCH, Inventory, Operation, Survey};
+pub use authority::{
+    authority,
+    cluster::{ClusterHandle, Counts, cluster_authority},
+    local_authority,
+};
+mod network;
 pub(crate) use gate::{Gate, Identity};
+pub(crate) use network::Network;
 use replica::Shared;
 
 /// Connection settings for a single authorized network. Never log the token
@@ -87,6 +94,7 @@ impl EdgeStatus {
 }
 
 pub(crate) struct Edge {
+    shared_seats: bool,
     shared: Arc<Shared>,
     status: EdgeStatus,
     // Cancellation must also stop polling when serve() is dropped.
@@ -119,6 +127,7 @@ impl Proxy {
         let mut workers = JoinSet::new();
         let status = shared.start(&mut workers).await;
         self.sanctions = Some(Edge {
+            shared_seats: false,
             shared,
             status,
             _workers: workers,

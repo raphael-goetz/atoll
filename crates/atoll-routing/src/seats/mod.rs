@@ -162,7 +162,7 @@ pub enum Status {
 }
 
 /// Fixed-cardinality refusal reasons. No request or identity data is exposed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, Serialize, Deserialize)]
 pub enum SeatError {
     /// Destination role or total limit.
     #[error("destination full")]

@@ -40,7 +40,7 @@ and restarting. The default example stores runtime state under `data/`.
 | Setting | Meaning |
 | --- | --- |
 | `proxy.listen` | Numeric socket address or `localhost:PORT` for IPv4 loopback. Only online mode with the pinned exchange can listen publicly. |
-| `proxy.motd`, `proxy.max_players` | Plain display text and advertised maximum. Online count includes local sessions that finished configuration. |
+| `proxy.motd`, `proxy.max_players` | Plain display text and advertised maximum. Standalone status counts local sessions that finished configuration. Cluster status uses the last confirmed global aggregate. |
 | `proxy.online_mode` | Defaults to true. False accepts unverified names on loopback, derives offline UUIDs, skips encryption and emits a warning. Use only for local development. |
 | `proxy.compression_threshold` | Byte threshold on the client link. The default is 256. Zero compresses every packet. Use -1 to disable. |
 | `proxy.backend_compression` | Request the client threshold from compatible Atoll backends during v4 forwarding. Defaults to false. |
@@ -343,6 +343,66 @@ completed. Each row uses the 50th and 99th ordered samples.
 Both intervals must stay below one second at p99. The second includes
 operation execution and polling for the last durable cursor. Rerun under
 the intended network latency and concurrent load before sizing a deployment.
+
+## Multiple proxy processes
+
+Use one [cluster authority](src/sanctions/authority/cluster.rs) per network.
+Each independent listener uses its own edge credential, cache directory and
+proxy instance ID. The control process owns the only writable store. The
+listeners share the directory, routing policy, player registry, queues, seat
+ledger and replay receipts through authenticated HTTP. They can run on separate
+hosts. Use loopback or TLS and the same trusted forwarding configuration as
+for [network sanctions](#network-sanctions).
+
+1. Build the [managed seat authority](../atoll-control/src/admission.rs)
+   from the same store and network. Feed a `LiveDirectory` from trusted
+   control snapshots. Include each replica's group, instance, endpoint,
+   generation, occupancy and lease. Advance the directory revision on every
+   policy or replica change.
+2. On a blocking worker, call
+   `sanctions::cluster_authority(store, network, bindings, seats, directory)`.
+   Mount the returned router at the control root, replacing the plain
+   sanctions router. Hold onto its `ClusterHandle`. Enroll a separate
+   network-scoped server credential per listener as described above.
+3. Set `cluster = true` in the proxy's `[sanctions]` section. Omit
+   `[[backends]]`. An embedding can call `Proxy::with_cluster().await`
+   after `with_sanctions`. The first full snapshot is required before
+   serving clients. Mismatched listener and authority modes refuse login.
+4. Read `ClusterHandle::counts()` on the control host to distinguish
+   connecting, queued and playing accounts. One player counts once during
+   a move. The fenced count is a subset of those states. Java status shows
+   the last synchronized total, including queued and connecting players.
+   The advertised maximum is still configured on each listener.
+
+The control host serializes ownership and seat operations. A duplicate
+login cannot displace an existing owner. The lease binds the proxy, player
+and session epoch. A transfer changes the epoch. Delayed commands, renewals
+and disconnects cannot change its replacement. The trusted edge supplies
+verified routing permissions and matchmaking facts. The host resolves
+candidate identity and capacity in its own directory, applies its current
+policy and checks managed sanctions and session ownership at the writer.
+
+Each listener normally reports confirmed inventory once per second in
+batches of 64. Admission stops locally after a failed authority exchange.
+After 12 seconds without renewal the authority fences new commitments
+network-wide, retaining established sockets and their seats. An initial
+configuration can take up to 150 seconds before its first confirmed report.
+Reconnection requires the same credential, epoch and occupied reservation.
+A directory revision gap installs the next complete snapshot. Older
+revisions and generations cannot replace the current view.
+
+A coordinator restart restores live handles and managed claims from the
+store in a fenced state. A timeout alone cannot release an isolated
+player. If an edge has permanently stopped, independently verify all of
+its sockets have closed, revoke its server token, then invoke
+`ClusterHandle::retire_listener(proxy)` to retire the exact remaining
+claims. Provision a replacement with a new binding. Never use the
+single-listener `recover_local_edge` shortcut on a shared installation.
+A standalone admission authority is useful in tests and does not persist
+seat history across a coordinator process restart.
+
+See the [ownership and recovery tests](src/sanctions/authority/cluster/tests.rs)
+and [two-listener Java test](../atoll-testkit/tests/proxy/sanctions.rs).
 
 ## Player social commands
 

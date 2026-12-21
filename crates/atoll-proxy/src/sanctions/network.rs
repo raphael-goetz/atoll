@@ -1,0 +1,225 @@
+//! Remote listener transport. A failed operation closes the local admission
+//! gate. Only a fresh inventory and directory refresh reopen it.
+
+use super::{BATCH, Counts, Failure, Inventory, Operation, Remote, Request, Survey};
+use crate::{DirectoryPublisher, Proxy, ProxyError, Snapshot, SwitchHandle};
+use atoll_routing::{CompiledPolicy, seats::SeatError};
+use atoll_types::{PlayerId, players::SessionEpoch};
+use serde::de::DeserializeOwned;
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+#[derive(Clone)]
+pub(crate) struct Network(Arc<Inner>);
+struct Inner {
+    remote: Remote,
+    managed: bool,
+    failed: AtomicU64,
+    directory: Mutex<(u64, DirectoryPublisher)>,
+    counts: Mutex<Counts>,
+    closing: Mutex<BTreeSet<(PlayerId, SessionEpoch)>>,
+}
+
+impl super::authority::cluster::Directory {
+    fn compile(self) -> Result<Snapshot, ProxyError> {
+        let backends: Vec<_> = self
+            .backends
+            .into_iter()
+            .map(|(mut backend, includes_local)| {
+                backend.includes_local = includes_local;
+                backend
+            })
+            .collect();
+        if backends
+            .iter()
+            .any(|b| b.group.is_none() || b.instance.is_none())
+        {
+            return Err(ProxyError::Config("missing shared backend identity"));
+        }
+        let policy = CompiledPolicy::compile(self.policy, &self.rules)
+            .map_err(|_| ProxyError::Config("invalid cluster policy"))?;
+        Ok(Snapshot::new(self.revision, backends)?.with_policy(Arc::new(policy)))
+    }
+}
+
+impl Proxy {
+    /// Use one control-host directory, reservation ledger, queue and session
+    /// directory over the authenticated edge connection. Install after
+    /// `with_sanctions`. A standalone local seat authority cannot be substituted
+    /// after enabling this mode.
+    pub async fn with_cluster(mut self) -> Result<Self, ProxyError> {
+        let edge = self
+            .sanctions
+            .as_mut()
+            .filter(|e| !e.shared_seats)
+            .ok_or(ProxyError::Config("cluster requires an enrolled proxy"))?;
+        let remote = edge.shared.remote.clone();
+        let initial = remote
+            .request::<Result<Survey, SeatError>>(Request::Cluster(Box::new(Operation::Survey {
+                after: None,
+            })))
+            .await
+            .map_err(|_| ProxyError::Backend)?
+            .map_err(|_| ProxyError::Backend)?;
+        let snapshot = initial.directory.ok_or(ProxyError::Backend)?.compile()?;
+        let revision = snapshot.revision();
+        let (publisher, reader) = DirectoryPublisher::new(snapshot);
+        self.directory = Arc::new(reader);
+        let network = Network(Arc::new(Inner {
+            remote,
+            managed: initial.managed,
+            failed: AtomicU64::default(),
+            directory: Mutex::new((revision, publisher)),
+            counts: Mutex::new(initial.counts),
+            closing: Mutex::default(),
+        }));
+        self.seats.network = Some(network);
+        edge.shared_seats = true;
+        Ok(self)
+    }
+
+    /// Last verified global aggregate, absent on a standalone listener.
+    pub fn cluster_counts(&self) -> Option<Counts> {
+        self.seats
+            .network
+            .as_ref()?
+            .0
+            .counts
+            .lock()
+            .ok()
+            .map(|counts| *counts)
+    }
+}
+
+impl Network {
+    pub(crate) fn managed(&self) -> bool {
+        self.0.managed
+    }
+    fn failed(&self) {
+        self.0.failed.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) async fn call<T: DeserializeOwned>(&self, op: Operation) -> Result<T, SeatError> {
+        if self.0.failed.load(Ordering::Acquire) != 0
+            && !matches!(
+                op,
+                Operation::Survey { .. }
+                    | Operation::Renew { .. }
+                    | Operation::Retire(_)
+                    | Operation::Leave { .. }
+            )
+        {
+            return Err(SeatError::Unavailable);
+        }
+        let result = self
+            .0
+            .remote
+            .request::<Result<T, SeatError>>(Request::Cluster(Box::new(op)))
+            .await
+            .unwrap_or(Err(SeatError::Unavailable));
+        if matches!(result, Err(SeatError::Unavailable)) {
+            self.failed();
+        }
+        result
+    }
+
+    pub(crate) async fn close(&self, player: PlayerId, epoch: SessionEpoch) {
+        let sent = self
+            .0
+            .remote
+            .request::<()>(Request::Disconnect { player, epoch })
+            .await;
+        let mut pending = self
+            .0
+            .closing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(sent, Err(Failure::Unavailable)) {
+            pending.insert((player, epoch));
+            self.failed();
+        } else {
+            pending.remove(&(player, epoch));
+        }
+    }
+
+    pub(crate) async fn refresh(&self, switches: &SwitchHandle) -> Result<(), SeatError> {
+        let failures = self.0.failed.load(Ordering::Acquire);
+        let pending: Vec<_> = self
+            .0
+            .closing
+            .lock()
+            .map_err(|_| SeatError::Unavailable)?
+            .iter()
+            .copied()
+            .collect();
+        for (player, epoch) in pending {
+            self.close(player, epoch).await;
+        }
+        let mut records = Vec::with_capacity(BATCH);
+        for entry in switches
+            .social_sessions()
+            .into_iter()
+            .filter(|entry| entry.confirmed)
+        {
+            records.push(Inventory {
+                player: entry.player,
+                epoch: entry.epoch,
+                occupied: entry.claim.as_ref().map(|c| c.reservation),
+            });
+            if records.len() == BATCH {
+                self.renew(switches, std::mem::take(&mut records)).await?;
+            }
+        }
+        if !records.is_empty() {
+            self.renew(switches, records).await?;
+        }
+        let after = self
+            .0
+            .directory
+            .lock()
+            .map_err(|_| SeatError::Unavailable)?
+            .0;
+        let survey: Survey = self.call(Operation::Survey { after: Some(after) }).await?;
+        if survey.managed != self.0.managed {
+            self.failed();
+            return Err(SeatError::Unavailable);
+        }
+        if let Some(directory) = survey.directory {
+            let revision = directory.revision;
+            let mut slot = self
+                .0
+                .directory
+                .lock()
+                .map_err(|_| SeatError::Unavailable)?;
+            let replace = directory.compile().and_then(|next| slot.1.replace(next));
+            if replace.is_err() {
+                self.failed();
+                return Err(SeatError::Stale);
+            }
+            slot.0 = revision;
+        }
+        *self.0.counts.lock().map_err(|_| SeatError::Unavailable)? = survey.counts;
+        self.0
+            .failed
+            .compare_exchange(failures, 0, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| SeatError::Unavailable)?;
+        Ok(())
+    }
+
+    async fn renew(
+        &self,
+        switches: &SwitchHandle,
+        records: Vec<Inventory>,
+    ) -> Result<(), SeatError> {
+        let stale: Vec<(PlayerId, SessionEpoch)> = self.call(Operation::Renew { records }).await?;
+        for (player, epoch) in stale {
+            switches.fence(player, epoch);
+        }
+        Ok(())
+    }
+}

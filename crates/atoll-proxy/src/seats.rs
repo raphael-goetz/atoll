@@ -15,7 +15,10 @@ use atoll_routing::{
 use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
 use tokio::{sync::watch, task::spawn_blocking};
 
-use crate::{Backend, Proxy, ProxyError, SwitchHandle};
+use crate::{
+    Backend, Proxy, ProxyError, SwitchHandle,
+    sanctions::{Network, Operation},
+};
 
 #[derive(Default)]
 struct Retirements {
@@ -27,6 +30,7 @@ struct Retirements {
 
 #[derive(Clone)]
 pub(super) struct Seats {
+    pub(crate) network: Option<Network>,
     authority: Authority,
     pending: Arc<Mutex<Retirements>>,
 }
@@ -34,12 +38,25 @@ pub(super) struct Seats {
 impl Seats {
     pub(super) fn new(authority: Authority) -> Self {
         Self {
+            network: None,
             authority,
             pending: Arc::default(),
         }
     }
 
     pub(super) fn detach(&self, key: atoll_control::queues::Attachment, retain: bool) {
+        if let Some(network) = self.network.clone() {
+            tokio::spawn(async move {
+                if network
+                    .call::<()>(Operation::Leave { key, retain })
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!("Queue leave deferred");
+                }
+            });
+            return;
+        }
         let authority = self.authority.clone();
         let detach = move || {
             if let Err(reason) = authority.leave_queue(key, retain) {
@@ -54,7 +71,9 @@ impl Seats {
     }
 
     pub(super) fn managed(&self) -> bool {
-        self.authority.is_managed()
+        self.network
+            .as_ref()
+            .map_or_else(|| self.authority.is_managed(), Network::managed)
     }
 
     fn pending(&self) -> MutexGuard<'_, Retirements> {
@@ -68,6 +87,15 @@ impl Seats {
     /// An incomplete inventory keeps a shared authority fenced.
     pub(super) async fn refresh(&self, switches: SwitchHandle) -> Result<(), SeatError> {
         let seats = self.clone();
+        if let Some(network) = &self.network {
+            let failed: Vec<_> = self.pending().failed.values().cloned().collect();
+            for entry in failed {
+                let key = entry.key();
+                network.call::<()>(Operation::Retire(entry)).await?;
+                self.pending().failed.remove(&key);
+            }
+            return network.refresh(&switches).await;
+        }
         self.run(move |authority| {
             authority.refresh()?;
             let failed: Vec<_> = seats.pending().failed.values().cloned().collect();
@@ -88,6 +116,17 @@ impl Seats {
             Ok(())
         })
         .await
+    }
+
+    pub(super) async fn request<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        remote: impl FnOnce() -> Operation,
+        local: impl FnOnce(&Authority) -> Result<T, SeatError> + Send + 'static,
+    ) -> Result<T, SeatError> {
+        if let Some(network) = &self.network {
+            return network.call(remote()).await;
+        }
+        self.run(local).await
     }
 
     pub(super) async fn run<T: Send + 'static>(
@@ -139,6 +178,26 @@ impl Proxy {
             .as_ref()
             .filter(|_| backend.release.is_some())
             .map_or(std::time::Duration::ZERO, |packs| packs.timeout);
+        if let Some(network) = &seats.network {
+            let claim: Claim = network
+                .call(Operation::Reserve {
+                    id,
+                    member,
+                    route: Box::new(route.clone()),
+                    target: backend.candidate().target(),
+                    reclaim,
+                    budget,
+                })
+                .await?;
+            if claim.member != member || claim.target != backend.candidate().target() {
+                return Err(SeatError::Stale);
+            }
+            return Ok(Seat {
+                seats,
+                claim,
+                end: End::Release,
+            });
+        }
         let route = route.clone();
         let replica = backend.candidate();
         let includes_local = backend.includes_local;
@@ -169,20 +228,22 @@ impl Proxy {
     /// standalone authority serves a single listener with a static directory.
     #[must_use]
     pub fn with_authority(mut self, authority: Authority) -> Self {
-        self.seats = Seats::new(authority.with_metrics(self.metrics.seats.clone()));
+        if self.seats.network.is_none() {
+            self.seats = Seats::new(authority.with_metrics(self.metrics.seats.clone()));
+        }
         self
     }
 
     pub(super) async fn check_authority(&self) -> Result<(), ProxyError> {
         self.seats
-            .run(Authority::available)
+            .request(|| Operation::Available, Authority::available)
             .await
             .map_err(|_| ProxyError::Backend)
     }
 }
 
-#[derive(Clone, Copy)]
-enum End {
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum End {
     Release,
     Reconcile,
     EdgeLost,
@@ -204,7 +265,10 @@ impl Seat {
     pub(super) async fn redeem(&self) -> Result<(), ProxyError> {
         let claim = self.claim.clone();
         self.seats
-            .run(move |authority| authority.redeem(&claim))
+            .request(
+                || Operation::Redeem(self.claim.clone()),
+                move |authority| authority.redeem(&claim),
+            )
             .await
             .map_err(|_| ProxyError::Backend)
     }
@@ -218,7 +282,13 @@ impl Seat {
     pub(super) async fn confirm(&self, epoch: SessionEpoch) -> Result<(), ProxyError> {
         let claim = self.claim.clone();
         self.seats
-            .run(move |authority| authority.confirm(&claim, epoch))
+            .request(
+                || Operation::Confirm {
+                    claim: self.claim.clone(),
+                    epoch,
+                },
+                move |authority| authority.confirm(&claim, epoch),
+            )
             .await
             .map_err(|_| ProxyError::Backend)
     }
@@ -236,11 +306,11 @@ impl Seat {
     }
 }
 
-#[derive(Clone)]
-struct Retirement {
-    claim: Claim,
-    end: End,
-    at: Timestamp,
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Retirement {
+    pub(crate) claim: Claim,
+    pub(crate) end: End,
+    pub(crate) at: Timestamp,
 }
 
 impl Retirement {
@@ -248,7 +318,7 @@ impl Retirement {
         (self.claim.member.player, self.claim.reservation)
     }
 
-    fn apply(&self, authority: &Authority) -> Result<(), SeatError> {
+    pub(crate) fn apply(&self, authority: &Authority) -> Result<(), SeatError> {
         let claim = &self.claim;
         match self.end {
             End::EdgeLost if authority.is_managed() => authority.edge_lost_at(claim, self.at),
@@ -278,8 +348,10 @@ impl Drop for Seat {
             at: Timestamp::now(),
         };
         let player = self.claim.member.player;
-        let cleanup = move || {
-            let result = retirement.apply(&seats.authority);
+        let remote = seats.network.clone();
+        let local = seats.authority.clone();
+        let job = retirement.clone();
+        let cleanup = move |result: Result<(), SeatError>| {
             let mut pending = seats.pending();
             if let Err(reason) = result {
                 pending.failed.insert(retirement.key(), retirement);
@@ -292,8 +364,8 @@ impl Drop for Seat {
                 }
             }
         };
-        if !self.seats.managed() {
-            cleanup();
+        if !self.seats.managed() && remote.is_none() {
+            cleanup(job.apply(&local));
             return;
         }
 
@@ -303,7 +375,13 @@ impl Drop for Seat {
             .entry(player)
             .or_insert_with(|| watch::channel(0).0)
             .send_modify(|count| *count += 1);
-        spawn_blocking(cleanup);
+        if let Some(network) = remote {
+            tokio::spawn(async move {
+                cleanup(network.call(Operation::Retire(job)).await);
+            });
+        } else {
+            spawn_blocking(move || cleanup(job.apply(&local)));
+        }
     }
 }
 

@@ -1,0 +1,379 @@
+use super::super::{READ, Request};
+use super::*;
+use crate::StaticDirectory;
+use atoll_moderation::policy::address_tokens;
+use atoll_ops::Principal;
+use atoll_types::GroupId;
+use std::net::Ipv4Addr;
+use uuid::Uuid;
+
+fn login(host: &Host, edge: InstanceId, player: PlayerId) -> Result<(), StatusCode> {
+    let request = Request::Login {
+        shared: true,
+        player,
+        name: format!("Fixture{}", player.0.as_u128()),
+        addresses: address_tokens(&[7; 32], host.network, Ipv4Addr::LOCALHOST.into()),
+    };
+    host.respond(Principal::new("fixture", [READ]), edge, request, None)
+        .map(|_| ())
+}
+
+fn member(host: &Host, player: PlayerId) -> Member {
+    let sessions = host.sessions.lock().unwrap();
+    let session = &sessions[&player];
+    let ctx = host.auth.player_context(session).unwrap();
+    Member {
+        player,
+        epoch: session.session().epoch,
+        reference: Some(ctx.principal.id.parse().unwrap()),
+    }
+}
+
+fn run(host: &Host, edge: InstanceId, op: Operation) -> Result<serde_json::Value, SeatError> {
+    // Exercise both halves of the serde boundary as well as dispatch.
+    let op = serde_json::from_slice(&serde_json::to_vec(&op).unwrap()).unwrap();
+    let sessions = host.sessions.lock().unwrap();
+    let cluster = host.cluster.as_ref().unwrap();
+    let mut state = cluster.lock()?;
+    cluster.execute(host, &sessions, &mut state, edge, op)
+}
+
+fn startup<const N: usize>(
+    store: Store,
+    network: NetworkId,
+    edges: [InstanceId; N],
+    authority: Authority,
+    backend: Backend,
+) -> ClusterHandle {
+    let bindings = edges
+        .into_iter()
+        .map(|edge| (TokenId::generate(), edge))
+        .collect();
+    cluster_authority(
+        store,
+        network,
+        bindings,
+        authority,
+        Arc::new(StaticDirectory::new(vec![backend]).unwrap()),
+    )
+    .unwrap()
+    .1
+}
+
+#[test]
+fn simultaneous_login_has_one_winner_and_rejects_late_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let network = NetworkId::generate();
+    let backend = Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2);
+    let handle = startup(store, network, edges, Authority::standalone(), backend);
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let results = std::thread::scope(|scope| {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let jobs = edges.map(|edge| {
+            let barrier = barrier.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                login(host, edge, player)
+            })
+        });
+        jobs.map(|job| job.join().unwrap())
+    });
+    let (active, other) = match results {
+        [Ok(()), Err(StatusCode::CONFLICT)] => (edges[0], edges[1]),
+        [Err(StatusCode::CONFLICT), Ok(())] => (edges[1], edges[0]),
+        _ => panic!("more or fewer than one login"),
+    };
+    assert_eq!(handle.counts().unwrap().connecting, 1);
+    let old = member(host, player);
+    let disconnect = || Request::Disconnect {
+        player,
+        epoch: old.epoch,
+    };
+    let report =
+        |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
+    assert!(matches!(
+        report(other, disconnect()),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(
+        run(host, other, Operation::Pressure(old)),
+        Err(SeatError::Stale)
+    );
+    report(active, disconnect()).unwrap();
+    login(host, other, player).unwrap();
+    let new = member(host, player);
+    assert_ne!(old.epoch, new.epoch);
+    assert!(matches!(
+        report(active, disconnect()),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert!(matches!(
+        report(
+            active,
+            Request::Command {
+                player,
+                epoch: old.epoch,
+                command: atoll_auth::players::game::Command::Create
+            }
+        ),
+        Err(StatusCode::CONFLICT)
+    ));
+    let late = run(
+        host,
+        active,
+        Operation::Renew {
+            records: vec![Inventory {
+                player,
+                epoch: old.epoch,
+                occupied: None,
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(late, serde_json::json!([[player, old.epoch]]));
+    assert_eq!(handle.counts().unwrap().total(), 1);
+    assert_eq!(member(host, player), new);
+}
+
+#[test]
+fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let seats = Authority::standalone();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let network = NetworkId::generate();
+    let server = InstanceId::generate();
+    let backend = Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(server),
+        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
+    };
+    let handle = startup(
+        store.clone(),
+        network,
+        edges,
+        seats.clone(),
+        backend.clone(),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let edge = edges[0];
+    login(host, edge, player).unwrap();
+    let original = member(host, player);
+    let id = RequestId::generate();
+    let reserve = || Operation::Reserve {
+        id,
+        member: original,
+        route: Box::default(),
+        target: backend.candidate().target(),
+        reclaim: false,
+        budget: Duration::ZERO,
+    };
+    let claim: Claim = serde_json::from_value(run(host, edge, reserve()).unwrap()).unwrap();
+    assert_eq!(run(host, edge, reserve()), Err(SeatError::Replay));
+    let transfer = |server| {
+        host.respond(
+            Principal::new("fixture", [READ]),
+            edge,
+            Request::Transfer {
+                player,
+                epoch: original.epoch,
+                server,
+                follow: None,
+                addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+            },
+            None,
+        )
+    };
+    assert!(matches!(transfer(server), Err(StatusCode::CONFLICT)));
+    run(host, edge, Operation::Redeem(claim.clone())).unwrap();
+    assert!(matches!(
+        transfer(InstanceId::generate()),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(member(host, player), original);
+    transfer(server).unwrap();
+    let current = member(host, player);
+    run(
+        host,
+        edge,
+        Operation::Confirm {
+            claim: claim.clone(),
+            epoch: current.epoch,
+        },
+    )
+    .unwrap();
+    assert_eq!(handle.counts().unwrap().playing, 1);
+    drop(handle);
+    let restored = startup(store, network, edges, seats, backend);
+    assert_eq!(restored.counts().unwrap().fenced, 1);
+    let host = &restored.0;
+    let renew = |epoch, occupied| Operation::Renew {
+        records: vec![Inventory {
+            player,
+            epoch,
+            occupied,
+        }],
+    };
+    let check = || run(host, edges[1], Operation::Available);
+    let reservation = Some(claim.reservation);
+    for (proxy, report) in [
+        (edge, renew(current.epoch, None)),
+        (edges[1], renew(current.epoch, reservation)),
+        (edge, renew(original.epoch, reservation)),
+    ] {
+        run(host, proxy, report).unwrap();
+        assert_eq!(check(), Err(SeatError::Unavailable));
+    }
+    run(host, edge, renew(current.epoch, reservation)).unwrap();
+    check().unwrap();
+    assert_eq!(
+        restored.counts().unwrap(),
+        Counts {
+            playing: 1,
+            ..Default::default()
+        }
+    );
+    restored.retire_listener(edge).unwrap();
+    assert_eq!(restored.counts().unwrap().total(), 0);
+    assert!(login(host, edge, player).is_err());
+    login(host, edges[1], player).unwrap();
+    assert!(
+        run(host, edges[1], Operation::Grant(member(host, player)))
+            .unwrap()
+            .is_object()
+    );
+}
+
+#[test]
+fn a_queue_lease_cannot_be_cancelled_or_renewed_by_another_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let handle = startup(
+        store,
+        network,
+        edges,
+        Authority::standalone(),
+        Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    login(host, edges[0], player).unwrap();
+    let enqueue = || Operation::Enqueue {
+        member: member(host, player),
+        host: "local".into(),
+        permissions: Vec::new(),
+        facts: Facts::default(),
+    };
+    assert_eq!(run(host, edges[1], enqueue()), Err(SeatError::Stale));
+    let (key, _): (Attachment, atoll_control::queues::Position) =
+        serde_json::from_value(run(host, edges[0], enqueue()).unwrap()).unwrap();
+    assert_eq!(
+        handle.counts().unwrap(),
+        Counts {
+            queued: 1,
+            ..Default::default()
+        }
+    );
+    let poll = || Operation::Positions(vec![(key, true)]);
+    assert_eq!(run(host, edges[1], poll()), Err(SeatError::Stale));
+    assert_eq!(
+        run(host, edges[1], Operation::Leave { key, retain: false }),
+        Err(SeatError::Stale)
+    );
+    let pulse: atoll_control::queues::QueuePulse =
+        serde_json::from_value(run(host, edges[0], poll()).unwrap()).unwrap();
+    assert_eq!(pulse.queued, 1);
+    assert!(matches!(pulse.positions.as_slice(), [Ok(_)]));
+    run(host, edges[0], Operation::Leave { key, retain: false }).unwrap();
+    let pulse: atoll_control::queues::QueuePulse =
+        serde_json::from_value(run(host, edges[0], poll()).unwrap()).unwrap();
+    assert_eq!(pulse.queued, 0);
+}
+
+#[test]
+fn three_edges_contend_for_the_last_two_destination_or_one_global_seat() {
+    use atoll_routing::seats::Limits;
+    for (connections, expected) in [(60, 2), (59, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let edges = [
+            InstanceId::generate(),
+            InstanceId::generate(),
+            InstanceId::generate(),
+        ];
+        let backend = Backend {
+            connections: Some(58),
+            participants: Some(58),
+            group: Some(GroupId::generate()),
+            instance: Some(InstanceId::generate()),
+            ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 60)
+        };
+        let seats = Authority::local(
+            Limits {
+                connections,
+                ..Default::default()
+            },
+            Timestamp::now,
+        );
+        seats
+            .publish_directory(vec![backend.candidate()], false)
+            .unwrap();
+        let handle = startup(store, network, edges, seats.clone(), backend.clone());
+        let target = backend.candidate().target();
+        let host = &handle.0;
+        let mut batches: [Vec<Member>; 3] = Default::default();
+        for index in 0..40 {
+            let player = PlayerId(Uuid::from_u128(index as u128 + 1));
+            login(host, edges[index % 3], player).unwrap();
+            batches[index % 3].push(member(host, player));
+        }
+        let accepted = std::thread::scope(|scope| {
+            let barrier = Arc::new(std::sync::Barrier::new(3));
+            let jobs: Vec<_> = edges
+                .into_iter()
+                .zip(batches)
+                .map(|(edge, batch)| {
+                    let target = target.clone();
+                    let barrier = barrier.clone();
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let mut count = 0;
+                        for member in batch {
+                            let outcome = run(
+                                host,
+                                edge,
+                                Operation::Reserve {
+                                    id: RequestId::generate(),
+                                    member,
+                                    route: Box::default(),
+                                    target: target.clone(),
+                                    reclaim: false,
+                                    budget: Duration::ZERO,
+                                },
+                            );
+                            match outcome {
+                                Ok(_) => count += 1,
+                                Err(SeatError::Full | SeatError::GlobalFull) => {}
+                                Err(other) => panic!("unexpected refusal: {other:?}"),
+                            }
+                        }
+                        count
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .sum::<usize>()
+        });
+        assert_eq!(accepted, expected);
+        assert_eq!(seats.active_claims().unwrap().len(), expected);
+        assert_eq!(handle.counts().unwrap().total(), 40);
+    }
+}

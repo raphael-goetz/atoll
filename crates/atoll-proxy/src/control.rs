@@ -160,6 +160,7 @@ impl Request {
 }
 
 struct Entry {
+    fence: tokio::sync::watch::Sender<bool>,
     inbox: mpsc::Sender<Notification>,
     confirmed: bool,
     identity: Option<(PlayerRef, SessionEpoch)>,
@@ -186,6 +187,14 @@ impl SwitchHandle {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn fence(&self, player: PlayerId, epoch: SessionEpoch) {
+        if let Some(entry) = self.sessions().active.get(&player.0)
+            && entry.identity.is_some_and(|(_, current)| current == epoch)
+        {
+            entry.fence.send_replace(true);
+        }
     }
 
     pub(crate) fn social_sessions(&self) -> Vec<Recipient> {
@@ -435,6 +444,7 @@ impl SwitchHandle {
     }
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
+        let (fence, stale) = tokio::sync::watch::channel(false);
         let (send, requests) = mpsc::channel(1);
         let (inbox, notifications) = mpsc::channel(1);
         let mut sessions = self.sessions();
@@ -455,6 +465,7 @@ impl SwitchHandle {
         sessions.active.insert(
             profile.id,
             Entry {
+                fence,
                 inbox,
                 confirmed: false,
                 identity: None,
@@ -464,6 +475,7 @@ impl SwitchHandle {
             },
         );
         Ok(Registration {
+            stale,
             notifications: Some(notifications),
             identity: None,
             standalone_epoch: SessionEpoch::generate(),
@@ -477,6 +489,7 @@ impl SwitchHandle {
 }
 
 pub(crate) struct Registration {
+    pub(crate) stale: tokio::sync::watch::Receiver<bool>,
     pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
     pub(crate) identity: Option<crate::sanctions::Identity>,
     standalone_epoch: SessionEpoch,

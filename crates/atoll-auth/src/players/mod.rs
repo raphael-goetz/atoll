@@ -60,7 +60,7 @@ use crate::{Authenticator, audit, conflict, invalid};
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
 pub(super) use operations::register;
-pub use sessions::{PlayerSession, PresenceComponent, with_current_session};
+pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -17,7 +17,11 @@ use atoll_wire::{WireError, limbo};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::{Proxy, ProxyError, transport::Peer};
+use crate::{
+    Proxy, ProxyError,
+    sanctions::{BATCH, Operation},
+    transport::Peer,
+};
 
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
@@ -51,31 +55,36 @@ impl Waiters {
             proxy.metrics.queue_age.set(0.0);
             return;
         }
-        let result = proxy
-            .seats
-            .run(move |authority| {
-                let pulse = authority.queue_positions(&keys)?;
-                Ok((keys, pulse))
-            })
-            .await;
-        let mut entries = self.lock();
-        match result {
-            Ok((keys, pulse)) => {
-                proxy.metrics.queue_length.set(f64::from(pulse.queued));
-                proxy
-                    .metrics
-                    .queue_connecting
-                    .set(f64::from(pulse.connecting));
-                proxy.metrics.queue_age.set(pulse.oldest_seconds as f64);
-                for ((key, _), reply) in keys.into_iter().zip(pulse.positions) {
-                    if let Some(entry) = entries.get_mut(&key) {
-                        entry.position = Some(reply);
+        for batch in keys.chunks(BATCH) {
+            let keys = batch.to_vec();
+            let result = proxy
+                .seats
+                .request(
+                    || Operation::Positions(batch.to_vec()),
+                    move |authority| authority.queue_positions(&keys),
+                )
+                .await;
+            let mut entries = self.lock();
+            match result {
+                Ok(pulse) => {
+                    proxy.metrics.queue_length.set(f64::from(pulse.queued));
+                    proxy
+                        .metrics
+                        .queue_connecting
+                        .set(f64::from(pulse.connecting));
+                    proxy.metrics.queue_age.set(pulse.oldest_seconds as f64);
+                    for ((key, _), reply) in batch.iter().copied().zip(pulse.positions) {
+                        if let Some(entry) = entries.get_mut(&key) {
+                            entry.position = Some(reply);
+                        }
                     }
                 }
-            }
-            Err(_) => {
-                for entry in entries.values_mut() {
-                    entry.position = None;
+                Err(_) => {
+                    for (key, _) in batch {
+                        if let Some(entry) = entries.get_mut(key) {
+                            entry.position = None;
+                        }
+                    }
                 }
             }
         }
@@ -107,7 +116,8 @@ impl<'a> Waiting<'a> {
             None
         } else {
             let route = proxy.route_request(id, host, Purpose::Join);
-            let host = host.to_owned();
+            let owned_host = host.to_owned();
+            let permissions = route.permissions.clone();
             let facts = proxy
                 .match_context
                 .as_ref()
@@ -116,9 +126,22 @@ impl<'a> Waiting<'a> {
             Some(
                 proxy
                     .seats
-                    .run(move |authority| {
-                        authority.enqueue_for_match(member, &host, &route.permissions, facts)
-                    })
+                    .request(
+                        || Operation::Enqueue {
+                            member,
+                            host: host.to_owned(),
+                            permissions,
+                            facts,
+                        },
+                        move |authority| {
+                            authority.enqueue_for_match(
+                                member,
+                                &owned_host,
+                                &route.permissions,
+                                facts,
+                            )
+                        },
+                    )
                     .await
                     .map_err(|error| match error {
                         SeatError::Full => ProxyError::Full,
@@ -258,7 +281,10 @@ impl<'a> Waiting<'a> {
         if let Some(key) = self.ticket {
             self.proxy
                 .seats
-                .run(move |a| a.leave_queue(key, false))
+                .request(
+                    || Operation::Leave { key, retain: false },
+                    move |a| a.leave_queue(key, false),
+                )
                 .await
                 .map_err(|_| ProxyError::Denied)?;
             self.proxy.waiters.lock().remove(&key);

@@ -40,6 +40,7 @@ use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
 use super::social::Query;
+pub(crate) mod cluster;
 
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
@@ -47,12 +48,15 @@ const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    Cluster(Box<cluster::Operation>),
     Read {
         after: u64,
         wait_ms: u64,
     },
     Snapshot,
     Login {
+        #[serde(default)]
+        shared: bool,
         player: PlayerId,
         name: String,
         addresses: BTreeSet<AddressRange>,
@@ -96,6 +100,7 @@ pub(super) struct Delivery<T> {
 }
 
 struct Host {
+    cluster: Option<cluster::Cluster>,
     auth: Authenticator,
     feed: Feed,
     store: Store,
@@ -132,10 +137,13 @@ pub fn local_authority(store: Store, network: NetworkId, proxy: InstanceId) -> (
 }
 
 fn router(host: Host) -> Router {
+    shared_router(Arc::new(host))
+}
+fn shared_router(host: Arc<Host>) -> Router {
     Router::new()
         .route("/sanctions", post(handle))
         .layer(DefaultBodyLimit::max(32 * 1024))
-        .with_state(Arc::new(host))
+        .with_state(host)
 }
 
 fn status(error: ApiError) -> StatusCode {
@@ -197,6 +205,7 @@ async fn handle(
 impl Host {
     fn new(store: Store, network: NetworkId, proxies: BTreeMap<TokenId, InstanceId>) -> Self {
         Self {
+            cluster: None,
             auth: Authenticator::new(store.clone()),
             feed: Feed::new(store.clone(), network),
             store,
@@ -251,7 +260,15 @@ impl Host {
         request: Request,
         page: Option<Page>,
     ) -> Result<Response, StatusCode> {
+        if !principal.allows(READ) {
+            return Err(StatusCode::FORBIDDEN);
+        }
         let response = match request {
+            Request::Cluster(op) => self
+                .cluster
+                .as_ref()
+                .ok_or(StatusCode::FORBIDDEN)?
+                .dispatch(self, proxy, *op)?,
             Request::Read { after, .. } => {
                 let view = match page {
                     Some(page) => page,
@@ -274,15 +291,25 @@ impl Host {
                     let sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
                     owner(sessions.get(&player), proxy, epoch)?.clone()
                 };
+                if let Some(cluster) = &self.cluster {
+                    cluster.check(proxy, player, epoch)?;
+                }
                 self.auth.player_context(&session).map_err(status)?;
                 encode(self.feed.deltas(after).map_err(status)?.head)?
             }
             Request::Login {
+                shared,
                 player,
                 name,
                 addresses,
             } => {
+                if shared != self.cluster.is_some() {
+                    return Err(StatusCode::FORBIDDEN);
+                }
                 return self.attach(&principal, proxy, player, addresses, |_| {
+                    if let Some(cluster) = &self.cluster {
+                        cluster.login(proxy, player, None)?;
+                    }
                     self.auth
                         .player_login(
                             Subject {
@@ -355,6 +382,9 @@ impl Host {
                 addresses,
             } => {
                 return self.attach(&principal, proxy, player, addresses, |session| {
+                    if let Some(cluster) = &self.cluster {
+                        cluster.login(proxy, player, Some((epoch, server)))?;
+                    }
                     let session = owner(session, proxy, epoch)?;
                     let route = destination(proxy, server);
                     match follow {
@@ -369,6 +399,9 @@ impl Host {
                 let session = owner(sessions.get(&player), proxy, epoch)?;
                 if !principal.allows(READ) {
                     return Err(StatusCode::FORBIDDEN);
+                }
+                if let Some(cluster) = &self.cluster {
+                    cluster.disconnect(player, proxy, epoch)?;
                 }
                 self.auth
                     .player_disconnect(session.subject(), epoch)
@@ -394,6 +427,9 @@ impl Host {
         let sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
         if !principal.allows(READ) {
             return Err(StatusCode::FORBIDDEN);
+        }
+        if let Some(cluster) = &self.cluster {
+            cluster.check(proxy, player, epoch)?;
         }
         Ok(owner(sessions.get(&player), proxy, epoch)?.clone())
     }
@@ -469,6 +505,9 @@ impl Host {
             });
         match binding {
             Ok(reference) => {
+                if let Some(cluster) = &self.cluster {
+                    cluster.bind(&session)?;
+                }
                 sessions.insert(player, session);
                 encode((reference, epoch, proxy))
             }
@@ -615,6 +654,7 @@ mod tests {
             |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
         let current = || host.sessions.lock().unwrap()[&player].session().epoch;
         let login = Request::Login {
+            shared: false,
             player,
             name: "Synthetic".into(),
             addresses: addresses.clone(),
