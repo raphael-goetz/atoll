@@ -162,13 +162,16 @@ pub(super) fn Report(data: Rc<Check>, source: Source, on_open: EventHandler<View
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(in crate::kraken) fn render_draft(result: &Value, id: &str) -> (String, Option<View>) {
+pub(in crate::kraken) fn render_draft(
+    result: &Value,
+    id: &str,
+) -> serde_json::Result<(String, Option<View>)> {
     let source = Source {
         id: id.into(),
         label: String::new(),
         draft: true,
     };
-    let data: Check = serde_json::from_value(result.clone()).unwrap();
+    let data: Check = serde_json::from_value(result.clone())?;
     let destination = data
         .diagnostics
         .first()
@@ -178,5 +181,5 @@ pub(in crate::kraken) fn render_draft(result: &Value, id: &str) -> (String, Opti
         rsx! { Report { data, source, on_open: move |_| {} } }
     }
     let html = dioxus::ssr::render_element(rsx! { Preview { data: Rc::new(data), source } });
-    (html, destination)
+    Ok((html, destination))
 }

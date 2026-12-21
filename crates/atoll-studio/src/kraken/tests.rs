@@ -438,7 +438,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     assert!(broken["summary"].is_null());
     assert_eq!(broken["diagnostics"][0]["entry"], id, "{broken}");
-    let (rendered, link) = super::packs::render_draft(&broken, draft);
+    let (rendered, link) = super::packs::render_draft(&broken, draft).unwrap();
     assert!(rendered.contains("Fix draft entry"));
     let fix = View::Entry {
         schema: "atoll.font".into(),
@@ -466,7 +466,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .unwrap()
         .output;
     assert!(checked["summary"]["bytes"].as_u64().unwrap() > 0);
-    let (rendered, link) = super::packs::render_draft(&checked, draft);
+    let (rendered, link) = super::packs::render_draft(&checked, draft).unwrap();
     assert!(link.is_none() && rendered.contains("Verified preview"));
     assert_eq!(checked["edit_version"], 2);
     assert_eq!(checked["pinned"], false);
@@ -582,7 +582,8 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .await
         .unwrap()
         .output;
-    let (rendered, _) = super::packs::render_draft(&after, next["draft_id"].as_str().unwrap());
+    let (rendered, _) =
+        super::packs::render_draft(&after, next["draft_id"].as_str().unwrap()).unwrap();
     assert!(rendered.contains("Compared with") && rendered.contains("Modified"));
     assert_eq!(after["summary"]["diff"]["base"], release);
     assert!(after["summary"]["diff"]["modified"].as_u64().unwrap() > 0);
