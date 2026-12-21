@@ -1,7 +1,7 @@
 //! Exercise the router in memory, including request extraction and error mapping.
 #![cfg(test)]
 
-use atoll_api::Api;
+use atoll_api::{Api, Limits};
 use atoll_auth::Authenticator;
 use atoll_ops::{Registry, SystemInfoOutput};
 use atoll_store::Store;
@@ -24,13 +24,20 @@ const MAX_TEST_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DISCOVERY_PAGE_BUDGET: usize = 512 * 1024;
 
 fn fixture(registry: Registry) -> (tempfile::TempDir, Router, String) {
+    fixture_with(registry, Limits::default())
+}
+
+fn fixture_with(registry: Registry, limits: Limits) -> (tempfile::TempDir, Router, String) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let auth = Authenticator::new(store.clone());
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();
     let session = auth.login("owner", &password, "test").unwrap();
-    let app = Api::new(registry, store).with_origin(SITE.into()).router();
+    let app = Api::new(registry, store)
+        .with_origin(SITE.into())
+        .with_limits(limits)
+        .router();
     (dir, app, session.token)
 }
 
@@ -72,20 +79,29 @@ async fn send(app: Router, session: &str, request: Request<Body>, status: Status
     value
 }
 
-async fn discover(app: &Router, session: &str) -> (Vec<OperationDescriptor>, Vec<usize>) {
+/// Follow discovery cursors and return each page with its serialized size.
+async fn discovery_pages(app: &Router, session: &str) -> Vec<(usize, Vec<OperationDescriptor>)> {
     let mut path = LIST.to_owned();
-    let mut items = Vec::new();
-    let mut sizes = Vec::new();
+    let mut pages = Vec::new();
     loop {
         let request = Request::get(path).body(Body::empty()).unwrap();
         let (bytes, _) = send_bytes(app.clone(), session, request, StatusCode::OK).await;
         let page: Page<OperationDescriptor> = serde_json::from_slice(&bytes).unwrap();
-        sizes.push(bytes.len());
-        items.extend(page.items);
+        pages.push((bytes.len(), page.items));
         let Some(cursor) = page.next_cursor else {
             break;
         };
         path = format!("{LIST}?cursor={}", cursor.as_str());
+    }
+    pages
+}
+
+async fn discover(app: &Router, session: &str) -> (Vec<OperationDescriptor>, Vec<usize>) {
+    let mut items = Vec::new();
+    let mut sizes = Vec::new();
+    for (bytes, page) in discovery_pages(app, session).await {
+        sizes.push(bytes);
+        items.extend(page);
     }
     let schema_bytes = |schema: fn(&OperationDescriptor) -> &Value| {
         items
@@ -147,6 +163,80 @@ async fn discovery_pages_stay_under_budget() {
             index + 1
         );
     }
+}
+
+fn names(items: &[OperationDescriptor]) -> Vec<String> {
+    items.iter().map(|op| op.name.to_string()).collect()
+}
+
+async fn unpaged(registry: Registry) -> Vec<String> {
+    let limits = Limits {
+        page_size: usize::MAX,
+        page_bytes: usize::MAX,
+        ..Limits::default()
+    };
+    let (_dir, app, cookie) = fixture_with(registry, limits);
+    let pages = discovery_pages(&app, &cookie).await;
+    assert_eq!(pages.len(), 1);
+    names(&pages[0].1)
+}
+
+#[tokio::test]
+async fn discovery_cuts_pages_by_bytes() {
+    let all = unpaged(Registry::standard().unwrap()).await;
+    let budget = 16 * 1024;
+    let limits = Limits {
+        page_bytes: budget,
+        ..Limits::default()
+    };
+    let (_dir, app, cookie) = fixture_with(Registry::standard().unwrap(), limits);
+    let pages = discovery_pages(&app, &cookie).await;
+    assert!(pages.len() > 1, "expected a byte cut, got one page");
+    for (index, (bytes, items)) in pages.iter().enumerate() {
+        assert!(!items.is_empty(), "discovery page {} is empty", index + 1);
+        assert!(
+            *bytes <= budget || items.len() == 1,
+            "discovery page {} used {bytes} bytes for {} items, budget is {budget} bytes",
+            index + 1,
+            items.len(),
+        );
+    }
+    let paged: Vec<_> = pages.iter().flat_map(|(_, items)| names(items)).collect();
+    assert_eq!(paged, all);
+    // The same catalog splits the same way on every walk.
+    let again = discovery_pages(&app, &cookie).await;
+    let sizes = |pages: &[(usize, Vec<OperationDescriptor>)]| -> Vec<usize> {
+        pages.iter().map(|(_, items)| items.len()).collect()
+    };
+    assert_eq!(sizes(&again), sizes(&pages));
+}
+
+#[tokio::test]
+async fn an_oversized_descriptor_gets_a_page_of_its_own() {
+    let all = unpaged(Registry::standard().unwrap()).await;
+    let (_dir, app, cookie) = fixture(Registry::standard().unwrap());
+    let (items, _) = discover(&app, &cookie).await;
+    let size = |op: &OperationDescriptor| serde_json::to_vec(op).unwrap().len();
+    let largest = items.iter().max_by_key(|op| size(op)).unwrap();
+    let budget = size(largest) - 1;
+    let limits = Limits {
+        page_bytes: budget,
+        ..Limits::default()
+    };
+    let (_dir, app, cookie) = fixture_with(Registry::standard().unwrap(), limits);
+    let pages = discovery_pages(&app, &cookie).await;
+    let (bytes, alone) = pages
+        .iter()
+        .find(|(_, page)| page.iter().any(|op| op.name == largest.name))
+        .unwrap();
+    assert_eq!(alone.len(), 1);
+    assert!(*bytes > budget);
+    for (bytes, page) in &pages {
+        assert!(!page.is_empty());
+        assert!(*bytes <= budget || page.len() == 1);
+    }
+    let paged: Vec<_> = pages.iter().flat_map(|(_, items)| names(items)).collect();
+    assert_eq!(paged, all);
 }
 
 #[tokio::test]
