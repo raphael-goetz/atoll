@@ -185,6 +185,19 @@ they are inclusive, so they overlap. Proxy: 27,928 such samples; direct server:
 | 9 | Server: natural spawning in a world without mobs to spawn. `vendor/pumpkin/crates/pumpkin-core/src/world/natural_spawner.rs` | 4.0 % direct, 12.7 % in the proxied lobby |
 | 10 | Server: allocation and registry lookups. System allocator, `Item::from_registry_key` | `malloc` and `free` 6.9 %; registry lookup 2.4 % in the lobby |
 
+## Implementation status
+
+The following changes came after the reference run. They have deterministic
+work-count and protocol tests. The tables above still describe the earlier
+build, and no new CPU or latency figures are claimed.
+
+| Priority | Implementation | Verification |
+|---|---|---|
+| 1 | The play relay writes each ready group in order, flushing at a 64 KiB target. Control packets end the group. | [Wire test](../../crates/atoll-wire/tests/relay.rs) checks 1,024 small encrypted frames in 16 writer calls. These counts describe the fixture, independent of OS packet coalescing. |
+| 2 | Each connection reuses its framing buffer. The reader sends up to 64 frames per channel handoff and preserves a partial next read while the previous group is consumed. | [Transport test](../../crates/atoll-proxy/src/transport.rs) splits a length prefix between bursts. [Writer tests](../../crates/atoll-wire/src/frame.rs) exercise a blocked socket. |
+| 3 | Compression and inflation run inline through 64 KiB of input and declared output. Larger zlib operations and cipher work over 4 KiB use the bounded worker pool. | [Round trips](../../crates/atoll-wire/src/frame.rs) cover threshold changes, framing limits and continuous encryption. |
+| 4 | An opt-in [backend compression request](../../crates/atoll-proxy/README.md#backend-compression) enables the server's shared chunk frames. The proxy preserves validated zlib bodies and caches repeated chunks. | [Wire test](../../crates/atoll-wire/tests/relay.rs) checks byte-identical delivery, zero additional compressions and one inflation for four identical chunks. The first occurrence still requires full validation. |
+
 ## Ranked CPU improvements
 
 Each item names the counter that proves it. Measure before and after with the
@@ -281,8 +294,7 @@ adds 13.5 to 15.4 cores per 1,000 players at 1,550 to 1,750 packets per
 player-second, more than its two backends together (6.7 to 7.3). In the
 proxied scenario every process's CPU is divided by the seconds of all
 connected players, so the rows add up to the total of 20.3 to 22.8. Velocity in front
-of Paper is prepared (`--scenarios velocity`) but not yet measured. Until
-improvement 1 lands, the proxy, not the game servers, decides most of the CPU
+of Paper is prepared (`--scenarios velocity`) but not yet measured. Before batching, the proxy consumed most of the CPU
 in a proxied Atoll network. These figures are provisional and come from a
 noisy machine.
 

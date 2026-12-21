@@ -684,19 +684,41 @@ impl Play<'_> {
                 }
                 packet = async {
                     match &mut self.target.server {
-                        Some(server) => server.link.receive().await,
+                        Some(server) => server.link.receive_batch().await,
                         None => pending().await,
                     }
                 } => {
-                    let packet = packet.map_err(|_| ProxyError::Backend)?;
-                    match switch::backend(&packet, true).map_err(|_| ProxyError::Backend)? {
-                        BackendPacket::Disconnect { recoverable } => self.client.kick(packet, recoverable).await?,
-                        BackendPacket::Login | BackendPacket::ResourcePack => return Err(ProxyError::Backend),
-                        _ => self.client.link.send(packet).await?,
-                    }
+                    self.relay_backend(packet.map_err(|_| ProxyError::Backend)?).await?;
                 }
             }
         }
+    }
+
+    // Inspect every packet under the current table. Flush the valid prefix
+    // of a batch before handling a disconnect, transport error or kick.
+    async fn relay_backend(&mut self, batch: crate::transport::Batch) -> Result<(), ProxyError> {
+        let mut ready = Vec::with_capacity(batch.len());
+        for packet in batch {
+            let frame = match packet {
+                Ok(frame) => frame,
+                Err(_) => {
+                    self.client.link.send_batch(ready).await?;
+                    return Err(ProxyError::Backend);
+                }
+            };
+            match switch::backend(frame.packet(), true) {
+                Ok(BackendPacket::Disconnect { recoverable }) => {
+                    self.client.link.send_batch(ready).await?;
+                    return self.client.kick(frame.into_packet(), recoverable).await;
+                }
+                Ok(BackendPacket::Login | BackendPacket::ResourcePack) | Err(_) => {
+                    self.client.link.send_batch(ready).await?;
+                    return Err(ProxyError::Backend);
+                }
+                Ok(_) => ready.push(frame),
+            }
+        }
+        self.client.link.send_batch(ready).await
     }
 
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {

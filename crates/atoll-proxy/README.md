@@ -43,6 +43,7 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.motd`, `proxy.max_players` | Plain display text and advertised maximum. Online count includes local sessions that finished configuration. |
 | `proxy.online_mode` | Defaults to true. False accepts unverified names on loopback, derives offline UUIDs, skips encryption and emits a warning. Use only for local development. |
 | `proxy.compression_threshold` | Byte threshold on the client link. The default is 256. Zero compresses every packet. Use -1 to disable. |
+| `proxy.backend_compression` | Request the client threshold from compatible Atoll backends during v4 forwarding. Defaults to false. |
 | `proxy.login_timeout_ms` | Deadline for handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. With packs enabled, admitted clients get the additional pack budget during configuration. |
 | `proxy.max_connections` | Hard concurrent socket session limit including incomplete logins and status. Default 512, range 1–65536. |
 | `proxy.switch_staff` | List of UUID strings authorized for `/server` and `/send`. Empty by default. Offline loopback identities are unverified and suitable only for tests. |
@@ -454,13 +455,37 @@ Velocity signs the profile separately from the query ID. It does not encrypt
 the backend link or authenticate the backend to the proxy. Use loopback or
 a protected private transport. Never expose the backend publicly.
 
+## Backend compression
+
+Set `backend_compression = true` in `[proxy]` for a network whose backends
+support [P029](../../vendor/PATCHES.md). With client compression enabled,
+the proxy appends `atoll:zlib/v1`, a zero byte and a big-endian unsigned
+32-bit threshold to the signed v4 forwarding payload. The default and v1
+payloads remain unchanged. After verification, a compatible server with
+Java compression enabled can answer with the standard Set Compression
+packet. The proxy follows the actual negotiation on each link. The
+`atoll_proxy_compressed_backend_logins_total` counter records compressed
+backend logins.
+
+The proxy validates decoded size, zlib completion and the packet table
+before forwarding. A matching client can reuse the compressed body, with
+its own encryption. A listener caches up to 256 decoded chunk packets
+and their original compressed bodies, at most 64 KiB combined per slot.
+A cache hit requires an exact byte match and the negotiated size checks.
+Every other compressed frame goes through full inflation. The proxy still
+checks disconnects, pack offers, phase changes and admission.
+
 ## Limits and diagnostics
 
 [Frame readers](../atoll-wire/src/frame.rs) cap the wire body below 2 MiB
 and decoded data at 8 MiB. Before configuration, the client cap is 4 KiB
-and the backend cap is 128 KiB. Each post-login socket has a one-frame reader queue and
-a 15-second write deadline. Slow writers apply TCP backpressure. Zlib and
-large cipher jobs share four blocking-worker permits. In a one-second window,
+and the backend cap is 128 KiB. Each post-login socket has a single-batch reader
+queue and a 15-second write deadline. A batch closes after 64 frames or
+64 KiB of retained data. The final complete frame can cross the byte
+target. When the next frame is incomplete, the reader immediately delivers
+the ready prefix and retains its partial read. Slow writers apply TCP
+backpressure. Zlib work above 64 KiB and cipher jobs above 4 KiB share
+four blocking-worker permits. In a one-second window,
 a client can send up to 2048 packets and 8 MiB decoded, and a backend up to
 16384 packets and 64 MiB decoded. Exceeding either limit closes that session.
 

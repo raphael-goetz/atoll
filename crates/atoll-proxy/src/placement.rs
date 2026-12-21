@@ -251,7 +251,10 @@ impl Proxy {
         // A missing or malformed forwarding query fails closed. Transport
         // failure after a valid query is a recoverable placement failure.
         assignment.gate.verify().await?;
-        let answer = forwarding::answer(&query, profile, ip, self.secret.as_bytes())?;
+        let compression = u32::try_from(self.config.compression_threshold)
+            .ok()
+            .filter(|_| self.config.backend_compression);
+        let answer = forwarding::answer(&query, profile, ip, self.secret.as_bytes(), compression)?;
         backend
             .send(answer)
             .await
@@ -272,9 +275,12 @@ impl Proxy {
             self.config.compression_threshold >= 0,
         )?;
         let mut link = backend
-            .acknowledge(compression)
+            .acknowledge(compression, Some(self.chunks.clone()))
             .await
             .map_err(|_| ProxyError::Backend)?;
+        if compression.is_some() {
+            self.metrics.compressed_backends.increment(1);
+        }
         // Never trigger client reconfiguration on LoginSuccess alone. Hold
         // exactly one validated opener. Subsequent frames get TCP backpressure.
         let first = link.receive().await.map_err(|_| ProxyError::Backend)?;

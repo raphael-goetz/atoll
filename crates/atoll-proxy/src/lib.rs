@@ -151,6 +151,7 @@ pub struct Proxy {
     switches: SwitchHandle,
     waiting: Mutex<waiting::Occupants>,
     seats: Seats,
+    chunks: atoll_wire::ChunkCache,
 }
 
 struct Online<'a>(&'a AtomicU32);
@@ -194,6 +195,7 @@ impl Proxy {
             switches: SwitchHandle::default(),
             waiting: Mutex::default(),
             seats,
+            chunks: atoll_wire::ChunkCache::default(),
         })
     }
 
@@ -394,7 +396,7 @@ impl Proxy {
                     client.send(edge::set_compression(threshold)?).await?;
                 }
                 client.send(success).await?;
-                client.acknowledge(usize::try_from(threshold).ok()).await
+                client.acknowledge(usize::try_from(threshold).ok(), None).await
             } => result?,
         };
         Ok(Some(Session::start(

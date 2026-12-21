@@ -5,6 +5,8 @@ motd = "Atoll | Lobby"
 max_players = 20
 online_mode = true
 compression_threshold = 256
+# Enable for an all-Atoll network with compatible Java backends.
+backend_compression = false
 login_timeout_ms = 10000
 max_connections = 512
 secret_file = "data/forwarding.secret"

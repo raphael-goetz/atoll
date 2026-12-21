@@ -24,7 +24,7 @@ pub mod stats;
 mod status;
 pub mod switch;
 
-pub use frame::{FrameReader, FrameWriter, read_frame, write_frame};
+pub use frame::{ChunkCache, FrameReader, FrameWriter, RelayFrame, read_frame, write_frame};
 pub use join::{ConfigPacket, LoginPacket, decode_config, decode_login};
 pub use play::{PlayPacket, PositionSync, decode_play};
 pub use status::{
