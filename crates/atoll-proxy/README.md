@@ -344,6 +344,39 @@ Both intervals must stay below one second at p99. The second includes
 operation execution and polling for the last durable cursor. Rerun under
 the intended network latency and concurrent load before sizing a deployment.
 
+## Player social commands
+
+Listeners with the [authenticated edge](#network-sanctions) consume these
+unsigned commands after the live moderation check. The built-in proxy uses
+its private loopback authority. Standalone listeners without that authority
+leave commands to the backend. Use verified online accounts in production.
+
+| Command | Effect |
+| --- | --- |
+| `/friend list` | Show visible contacts, pending requests and the player's own blocks. |
+| `/friend lookup <name>` | Show coarse presence when the player is visible. |
+| `/friend <request\|accept\|refuse\|remove\|block\|unblock> <name>` | Change a relationship. Remove can withdraw an outgoing request. |
+| `/party create`, `/party list`, `/party leave`, `/party disband` | Manage membership and inspect the filtered roster and outstanding offers. |
+| `/party <invite\|kick\|transfer\|mute\|unmute> <name>` | As leader, manage invitations, membership and party-local mutes. |
+| `/party <accept\|decline\|revoke> <invitation>` | Use the exact ID shown in the notice or party list. Only the leader can revoke. |
+| `/privacy <presence\|requests\|invites\|messages\|follow> <everyone\|friends\|nobody>` | Change one visibility setting. Follow controls who may follow this leader. |
+
+A sender and recipient must be mutually visible. Invitations and automatic
+following default to friends. Refusals give the same answer for a missing,
+blocked or concealed contact. Party chat dispatch remains the responsibility
+of its existing channel handler. See the [social policy](../atoll-social/README.md)
+for invitation expiry, capacity and reconnect grace.
+
+The listener checks inboxes in batches of at most 64 confirmed sessions once
+per second. An unchanged network revision skips projection work. A periodic
+full refresh handles timed policy changes. Notices are private and deduplicated
+on the connection. A follower can move only from a hub or waiting game to
+another eligible destination listed by this listener. Queue tickets,
+spectators and active matches are left in place. The proxy attempts one move
+per leader epoch, with ordinary policy and seat reservation checks. A failed
+preparation leaves the original socket in play. A stale party or leader after
+configuration starts fences the final transfer.
+
 ## Switching and recovery
 
 Authorized staff can use `/server <replica>` for themselves or

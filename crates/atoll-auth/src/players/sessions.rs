@@ -187,10 +187,33 @@ impl Authenticator {
         previous: &PlayerSession,
         destination: Destination,
     ) -> Result<PlayerSession, ApiError> {
+        self.transfer(previous, destination, None)
+    }
+
+    /// Commit a follow only while both sessions, reviewed party and destination
+    /// are still eligible under the same writer that rotates the epoch.
+    pub fn player_follow(
+        &self,
+        previous: &PlayerSession,
+        destination: Destination,
+        follow: atoll_types::social::FollowRequest,
+    ) -> Result<PlayerSession, ApiError> {
+        self.transfer(previous, destination, Some(follow))
+    }
+
+    fn transfer(
+        &self,
+        previous: &PlayerSession,
+        destination: Destination,
+        follow: Option<atoll_types::social::FollowRequest>,
+    ) -> Result<PlayerSession, ApiError> {
         let subject = previous.subject;
         self.store
             .write(|tx| {
                 let active = current(tx, subject, previous.session.epoch)?;
+                if let Some(request) = follow {
+                    super::game::check_follow(tx, previous, request, destination.backend)?;
+                }
                 let session = start(tx, subject, Some(active), destination, Timestamp::now())?;
                 record(tx, subject, "player.transfer")?;
                 Ok(session)

@@ -1,6 +1,8 @@
 //! One owner serializes all client writes. Destination preparation can run
 //! alongside play, but only this owner commits a change of packet tables.
 
+mod social;
+
 use std::{
     future::{Future, pending},
     net::IpAddr,
@@ -45,6 +47,7 @@ pub(super) struct Session<'a> {
 }
 
 struct Play<'a> {
+    notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
     proxy: &'a Proxy,
     id: Uuid,
@@ -95,7 +98,7 @@ impl<'a> Session<'a> {
         link: Peer,
         profile: Profile,
         ip: IpAddr,
-        registration: Registration,
+        mut registration: Registration,
         target: Target<'a>,
         host: String,
     ) -> Result<Self, ProxyError> {
@@ -109,6 +112,7 @@ impl<'a> Session<'a> {
         };
         let mut session = Self {
             play: Play {
+                notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
                 proxy,
                 id: profile.id,
@@ -337,6 +341,16 @@ impl<'a> Session<'a> {
             failed,
             grant: None,
         };
+        let follow = request.as_ref().and_then(|r| r.follow);
+        if let Some(offer) = follow
+            && !self
+                .play
+                .allowed_follow(offer, route.instance.as_deref())
+                .await
+        {
+            Self::report(request, Err(SwitchError::Stale));
+            return Ok(());
+        }
         let assignment = match self.play.relay(proxy.assign(route, attempt)).await {
             Ok(Ok(assignment)) => assignment,
             Ok(Err(error)) => {
@@ -388,7 +402,7 @@ impl<'a> Session<'a> {
                 return Err(error);
             }
         };
-        let target = match result {
+        let mut target = match result {
             Ok(target) => target,
             Err(error) => {
                 self.confirm();
@@ -405,6 +419,17 @@ impl<'a> Session<'a> {
             self.confirm();
             Self::report(request, Err(failure));
             return Ok(());
+        }
+        if let Some(offer) = follow {
+            let replica = target
+                .server
+                .as_ref()
+                .map(|s| s.assignment.backend.replica.as_str());
+            if !self.play.allowed_follow(offer, replica).await || !target.gate.bind_follow(offer) {
+                self.confirm();
+                Self::report(request, Err(SwitchError::Stale));
+                return Ok(());
+            }
         }
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
@@ -709,6 +734,7 @@ impl Play<'_> {
                 .filter(|_| self.target.server.is_none())
                 .map(|w| w.pulse);
             tokio::select! {
+                Some(notice)=self.notices.recv(), if mode==Relay::Playing => self.notify(notice).await?,
                 Some(message) = async {
                     match &mut self.warnings {
                         Some(inbox) => inbox.recv().await,
@@ -818,6 +844,9 @@ impl Play<'_> {
                         .client
                         .kick(limbo::disconnect("Cancelled")?, false)
                         .await;
+                }
+                if let Some(message) = self.social_command(command).await {
+                    return self.client.link.send(limbo::status(&message)?).await;
                 }
                 let staff = self.proxy.config.switch_staff.contains(&self.id);
                 if let Some(message) = self.proxy.switches.command(self.id, staff, command) {

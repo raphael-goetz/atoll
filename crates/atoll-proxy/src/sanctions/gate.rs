@@ -207,6 +207,8 @@ impl Drop for Identity {
 }
 
 struct Route {
+    player: PlayerId,
+    follow: Option<atoll_types::social::FollowRequest>,
     shared: Arc<Shared>,
     context: CheckContext,
     live: watch::Sender<CheckContext>,
@@ -232,6 +234,8 @@ impl Gate {
                 ),
             };
             Route {
+                player: identity.player,
+                follow: None,
                 shared: identity.shared.clone(),
                 context,
                 live: identity.live.clone(),
@@ -266,6 +270,7 @@ impl Gate {
                 .shared
                 .remote
                 .request::<Binding>(Request::Transfer {
+                    follow: route.follow,
                     player: identity.player,
                     epoch: identity.context.epoch.ok_or_else(unavailable)?,
                     server,
@@ -284,6 +289,84 @@ impl Gate {
         verify(&route.shared, context).await?;
         registration.publish(context.subject, context.epoch.ok_or_else(unavailable)?);
         Ok(())
+    }
+
+    pub(crate) fn epoch(&self) -> Option<SessionEpoch> {
+        self.0.as_ref()?.context.epoch
+    }
+
+    pub(crate) fn bind_follow(&mut self, follow: atoll_auth::players::game::Follow) -> bool {
+        let Some(route) = &mut self.0 else {
+            return false;
+        };
+        if route.context.epoch != Some(follow.request.follower_epoch)
+            || route.context.server != Some(follow.server)
+        {
+            return false;
+        }
+        route.follow = Some(follow.request);
+        true
+    }
+
+    pub(crate) async fn check_follow(&self, follow: atoll_auth::players::game::Follow) -> bool {
+        let Some(route) = &self.0 else {
+            return false;
+        };
+        let epoch = follow.request.follower_epoch;
+        self.epoch() == Some(epoch)
+            && route
+                .shared
+                .remote
+                .request::<()>(Request::Follow {
+                    player: route.player,
+                    epoch,
+                    follow,
+                })
+                .await
+                .is_ok()
+    }
+
+    /// Only newly visible contacts need this extra round trip. A batch can
+    /// wait in the relay while a block, expiry or revocation invalidates it.
+    pub(crate) async fn current_inbox(&self) -> Option<atoll_auth::players::game::Inbox> {
+        let route = self.0.as_ref()?;
+        let epoch = self.epoch()?;
+        let query = super::social::Query {
+            player: route.player,
+            epoch,
+            activity: None,
+            after: None,
+        };
+        let result = route
+            .shared
+            .remote
+            .request::<super::social::Reports>(Request::Inbox {
+                queries: vec![query],
+            })
+            .await
+            .ok()?;
+        result
+            .into_iter()
+            .find(|(player, current, _, _)| *player == route.player && *current == epoch)?
+            .3
+    }
+
+    pub(crate) async fn social(
+        &self,
+        command: atoll_auth::players::game::Command,
+    ) -> Option<String> {
+        let route = self.0.as_ref()?;
+        let epoch = self.epoch()?;
+        route
+            .shared
+            .remote
+            .request(Request::Command {
+                player: route.player,
+                epoch,
+                command,
+            })
+            .await
+            .ok()
     }
 
     /// Keep the viewer language current even when settings change in play.

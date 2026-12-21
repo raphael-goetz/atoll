@@ -275,6 +275,12 @@ impl Draft {
     }
 }
 
+/// Monotonic invalidation token for a network's social projections.
+/// No audience, grant or ownership decision can be derived from this value.
+pub fn revision(tx: &impl ReadTransaction, network: NetworkId) -> Result<u64, ApiError> {
+    Ok(tx.get(HEAD, &network)?.map_or(0, |row| row.value))
+}
+
 /// Subscribe after the cursor read with the initial snapshot. Bind the network
 /// to the authorized edge before calling. The cursor is the global outbox
 /// sequence, not the per-network revision. Recheck visibility on every refresh.

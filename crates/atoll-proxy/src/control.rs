@@ -20,7 +20,11 @@ use atoll_types::{
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::{Backend, Profile, ProxyError};
+use crate::{
+    Backend, Profile, ProxyError,
+    sanctions::social::{Notification, Recipient},
+};
+use atoll_auth::players::game::Follow;
 
 /// Outcome of an attempt to move an authenticated session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -67,6 +71,7 @@ struct Guard {
 }
 
 pub(crate) struct Request {
+    pub(crate) follow: Option<Follow>,
     pub(crate) id: RequestId,
     action: Check,
     instance: Option<String>,
@@ -100,6 +105,11 @@ impl Request {
         handle: &SwitchHandle,
         backend: Option<&Backend>,
     ) -> Result<(), SwitchError> {
+        if let Some(follow) = self.follow
+            && backend.is_some_and(|b| b.instance != Some(follow.server))
+        {
+            return Err(SwitchError::Stale);
+        }
         let Some(guard) = &self.guard else {
             return Ok(());
         };
@@ -150,6 +160,8 @@ impl Request {
 }
 
 struct Entry {
+    inbox: mpsc::Sender<Notification>,
+    confirmed: bool,
     identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
@@ -174,6 +186,52 @@ impl SwitchHandle {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn social_sessions(&self) -> Vec<Recipient> {
+        self.sessions()
+            .active
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let (_, epoch) = entry.identity?;
+                Some(Recipient {
+                    confirmed: entry.confirmed,
+                    player: PlayerId(id),
+                    epoch,
+                    claim: entry.destination.clone(),
+                    inbox: entry.inbox.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Enqueue against the socket and confirmed epoch observed for this offer.
+    /// The caller is the same relay that will receive it. Do not await it.
+    pub(crate) fn follow_offer(&self, player: Uuid, replica: &str, follow: Follow) -> bool {
+        let sessions = self.sessions();
+        let Some(entry) = sessions.active.get(&player) else {
+            return false;
+        };
+        if !entry.confirmed
+            || entry.destination.is_none()
+            || entry
+                .identity
+                .is_none_or(|(_, epoch)| epoch != follow.request.follower_epoch)
+        {
+            return false;
+        }
+        entry
+            .send
+            .try_send(Request {
+                follow: Some(follow),
+                id: RequestId::generate(),
+                action: Check::Follow,
+                instance: Some(replica.into()),
+                group: None,
+                guard: None,
+                reply: oneshot::channel().0,
+            })
+            .is_ok()
     }
 
     fn destination(&self, player: Uuid) -> Option<Arc<Claim>> {
@@ -322,6 +380,7 @@ impl SwitchHandle {
         entry
             .send
             .try_send(Request {
+                follow: None,
                 id,
                 action,
                 instance,
@@ -377,6 +436,7 @@ impl SwitchHandle {
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
         let (send, requests) = mpsc::channel(1);
+        let (inbox, notifications) = mpsc::channel(1);
         let mut sessions = self.sessions();
         if sessions.active.contains_key(&profile.id) {
             return Err(ProxyError::Denied);
@@ -395,6 +455,8 @@ impl SwitchHandle {
         sessions.active.insert(
             profile.id,
             Entry {
+                inbox,
+                confirmed: false,
                 identity: None,
                 name: profile.name.clone(),
                 send,
@@ -402,6 +464,7 @@ impl SwitchHandle {
             },
         );
         Ok(Registration {
+            notifications: Some(notifications),
             identity: None,
             standalone_epoch: SessionEpoch::generate(),
             owner: self.clone(),
@@ -414,6 +477,7 @@ impl SwitchHandle {
 }
 
 pub(crate) struct Registration {
+    pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
     pub(crate) identity: Option<crate::sanctions::Identity>,
     standalone_epoch: SessionEpoch,
     owner: SwitchHandle,
@@ -437,6 +501,7 @@ impl Registration {
 
     pub(crate) fn moving(&self) {
         if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
+            entry.confirmed = false;
             entry.destination = None;
         }
     }
@@ -444,6 +509,7 @@ impl Registration {
     pub(crate) fn confirm(&mut self, claim: Option<&Claim>) {
         self.confirmed = true;
         if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
+            entry.confirmed = true;
             entry.destination = claim.cloned().map(Arc::new);
         }
     }

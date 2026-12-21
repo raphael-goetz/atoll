@@ -36,6 +36,7 @@
 //! its handlers with [privacy::PrivacyRegistry]. The host privacy job owns
 //! requester verification, retention cutoffs and the surrounding audited write.
 
+pub mod game;
 mod links;
 mod operations;
 pub mod privacy;
