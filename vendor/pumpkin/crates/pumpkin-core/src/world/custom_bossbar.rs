@@ -24,12 +24,15 @@ pub struct CustomBossbar {
     pub value: i32,
     pub visible: bool,
     pub players: Vec<Uuid>,
+    /// While worlds are isolated, only listed players in this world see the
+    /// bar. A bar without a world reaches its listed players in every world.
+    pub world: Option<Uuid>,
 }
 
 impl CustomBossbar {
     #[deny(clippy::new_without_default)]
     #[must_use]
-    pub const fn new(namespace: String, bossbar_data: Bossbar) -> Self {
+    pub const fn new(namespace: String, bossbar_data: Bossbar, world: Option<Uuid>) -> Self {
         Self {
             namespace,
             bossbar_data,
@@ -37,7 +40,16 @@ impl CustomBossbar {
             value: 0,
             visible: true,
             players: vec![],
+            world,
         }
+    }
+
+    /// Whether `player` is listed and, while worlds are isolated, in the bar's world.
+    #[must_use]
+    pub fn reaches(&self, server: &Server, player: &Player) -> bool {
+        self.players.contains(&player.gameprofile.id)
+            && (!server.worlds_isolated()
+                || self.world.is_none_or(|world| player.world().uuid == world))
     }
 }
 
@@ -60,10 +72,10 @@ impl CustomBossbars {
     }
 
     #[must_use]
-    pub fn get_player_bars(&self, uuid: &Uuid) -> Option<Vec<&Bossbar>> {
+    pub fn get_player_bars(&self, server: &Server, player: &Player) -> Option<Vec<&Bossbar>> {
         let mut player_bars: Vec<&Bossbar> = Vec::new();
         for bossbar in &self.custom_bossbars {
-            if bossbar.1.visible && bossbar.1.players.contains(uuid) {
+            if bossbar.1.visible && bossbar.1.reaches(server, player) {
                 player_bars.push(&bossbar.1.bossbar_data);
             }
         }
@@ -73,10 +85,16 @@ impl CustomBossbars {
         None
     }
 
-    pub fn create_bossbar(&mut self, namespace: String, bossbar_data: Bossbar) {
+    /// `world` scopes the bar while worlds are isolated, see [`CustomBossbar::world`].
+    pub fn create_bossbar(
+        &mut self,
+        namespace: String,
+        bossbar_data: Bossbar,
+        world: Option<Uuid>,
+    ) {
         self.custom_bossbars.insert(
             namespace.clone(),
-            CustomBossbar::new(namespace, bossbar_data),
+            CustomBossbar::new(namespace, bossbar_data, world),
         );
     }
 
@@ -120,7 +138,7 @@ impl CustomBossbars {
 
             let online_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
 
             if bossbar.visible {
                 for player in online_players {
@@ -171,7 +189,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let matching_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
             for player in matching_players {
                 player
                     .update_bossbar_health(&bossbar.bossbar_data.uuid, bossbar.bossbar_data.health);
@@ -215,7 +233,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let matching_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
             for player in matching_players {
                 player
                     .update_bossbar_health(&bossbar.bossbar_data.uuid, bossbar.bossbar_data.health);
@@ -262,7 +280,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let matching_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
             for player in matching_players {
                 player
                     .update_bossbar_health(&bossbar.bossbar_data.uuid, bossbar.bossbar_data.health);
@@ -296,7 +314,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let online_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
 
             for player in online_players {
                 if bossbar.visible {
@@ -326,7 +344,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let online_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
 
             if bossbar.visible {
                 for player in online_players {
@@ -354,7 +372,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let online_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
 
             if bossbar.visible {
                 for player in online_players {
@@ -386,7 +404,7 @@ impl CustomBossbars {
             let players: Vec<Arc<Player>> = server.get_all_players();
             let online_players = players
                 .iter()
-                .filter(|player| bossbar.players.contains(&player.gameprofile.id));
+                .filter(|player| bossbar.reaches(server, player));
 
             if bossbar.visible {
                 for player in online_players {
@@ -436,8 +454,9 @@ impl CustomBossbars {
                     let Some(player) = server.get_player_by_uuid(uuid) else {
                         continue;
                     };
-
-                    player.remove_bossbar(bossbar.bossbar_data.uuid);
+                    if bossbar.reaches(server, &player) {
+                        player.remove_bossbar(bossbar.bossbar_data.uuid);
+                    }
                 }
             }
 
@@ -451,8 +470,9 @@ impl CustomBossbars {
                 let Some(player) = server.get_player_by_uuid(uuid) else {
                     continue;
                 };
-
-                player.send_bossbar(&bossbar.bossbar_data);
+                if bossbar.reaches(server, &player) {
+                    player.send_bossbar(&bossbar.bossbar_data);
+                }
             }
 
             return Ok(());

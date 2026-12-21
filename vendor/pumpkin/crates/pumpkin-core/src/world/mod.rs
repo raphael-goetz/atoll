@@ -346,8 +346,9 @@ pub struct World {
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     pub(crate) random: std::sync::Mutex<LegacyRand>,
-    /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
-    /// returns the server's.
+    /// Shared across dimensions except when world isolation is enabled.
+    pub bossbars: Arc<std::sync::Mutex<custom_bossbar::CustomBossbars>>,
+    /// Shared across dimensions except when world isolation is enabled.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
@@ -572,9 +573,13 @@ impl World {
             NbtCompound::new()
         };
 
-        let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
+        let (scoreboard, bossbars) = server.upgrade().map_or_else(Default::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
-            server.scoreboard.clone()
+            if server.worlds_isolated() {
+                Default::default()
+            } else {
+                (server.scoreboard.clone(), server.bossbars.clone())
+            }
         });
 
         let dimension_folder = &folder.dim_folder;
@@ -604,6 +609,7 @@ impl World {
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
+            bossbars,
             worldborder: std::sync::Mutex::new(border),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
@@ -4985,7 +4991,7 @@ impl World {
             &actor_data,
         );
 
-        let players = server.player_list();
+        let players = server.audience_for(&player);
         for existing in players.iter().filter(|p| {
             p.gameprofile.id != gameprofile.id && p.tab_list_listed.load(Ordering::Relaxed)
         }) {
@@ -5016,12 +5022,13 @@ impl World {
         event = server.plugin_manager.fire(server, event).await;
 
         if !event.cancelled {
-            server.broadcast_editioned(
+            Self::broadcast_editioned_to(
                 &CSystemChatMessage::new(&event.join_message, false),
                 &Self::component_to_bedrock_text(
                     &event.join_message,
                     pumpkin_util::translation::Locale::EnUs,
                 ),
+                server.audience_for(player).iter(),
             );
             info!("{}", event.join_message.to_pretty_console());
         }
@@ -5107,7 +5114,7 @@ impl World {
         // so this must precede entity tracking and the first chunks.
         self.broadcast_new_player(player, None);
 
-        let mut players = server.player_list();
+        let mut players = server.audience_for(player);
         players.retain(|p| p.gameprofile.id != player.gameprofile.id);
         Self::enqueue_java_player_list_snapshot(
             server,
@@ -5364,11 +5371,11 @@ impl World {
                 .await;
         }
 
-        let player_bossbars = server
+        let player_bossbars = self
             .bossbars
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_player_bars(&player.gameprofile.id)
+            .get_player_bars(&server, player)
             .map(|bars| bars.into_iter().cloned().collect::<Vec<_>>());
         if let Some(bossbars) = player_bossbars {
             for bossbar in &bossbars {
@@ -5638,8 +5645,10 @@ impl World {
         let data_kept = u8::from(alive);
 
         let server = self.server.upgrade();
+        // An isolated world is its own spawn world. Respawn within it.
         let default_world = server
             .as_ref()
+            .filter(|s| !s.worlds_isolated())
             .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
 
         // Copy spawn info from default world level_info to avoid holding lock across await
@@ -6609,7 +6618,7 @@ impl World {
         }];
         let java = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry);
         if let Some(server) = self.server.upgrade() {
-            let players = server.player_list();
+            let players = server.audience_for(player);
             let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
             Self::broadcast_java_players(&java, recipients.clone());
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
@@ -6633,7 +6642,11 @@ impl World {
 
     pub(crate) fn broadcast_bedrock_tab_list_visibility(&self, player: &Player) {
         if let Some(server) = self.server.upgrade() {
-            Self::send_bedrock_tab_list_visibility(&server, player, server.player_list().iter());
+            Self::send_bedrock_tab_list_visibility(
+                &server,
+                player,
+                server.audience_for(player).iter(),
+            );
         } else {
             self.broadcast_bedrock_all(&player.bedrock_tab_list_update());
         }
@@ -6742,7 +6755,7 @@ impl World {
 
                     if !event.cancelled {
                         for recipient in server
-                            .player_list()
+                            .audience_for(player)
                             .iter()
                             .filter(|p| p.gameprofile.id != uuid)
                         {
@@ -6888,7 +6901,7 @@ impl World {
         let java = CRemovePlayerInfo::new(&ids);
         let bedrock = player.bedrock_player_list_removal();
         if let Some(server) = server {
-            let recipients = server.player_list();
+            let recipients = server.audience_for(player);
             if recipients
                 .iter()
                 .any(|recipient| recipient.gameprofile.id == ids[0])

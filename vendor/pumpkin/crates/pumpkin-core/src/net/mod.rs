@@ -563,8 +563,15 @@ pub async fn can_not_join(
         });
     }
 
+    if !server.has_placement(profile.id) {
+        return Some(TextComponent::text(UNPLACED_LOGIN));
+    }
+
     None
 }
+
+/// Refusal for a login that the host has not placed in an isolated world.
+pub(crate) const UNPLACED_LOGIN: &str = "No match on this server is available to you.";
 
 #[derive(Error, Debug)]
 pub enum EncryptionError {

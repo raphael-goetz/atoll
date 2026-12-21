@@ -112,6 +112,9 @@ impl Default for SimulatedPlayerOptions {
     }
 }
 
+/// Maps a player UUID to the UUID of the loaded world that admits the login.
+pub type WorldSelector = Box<dyn Fn(uuid::Uuid) -> Option<uuid::Uuid> + Send + Sync>;
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
@@ -168,8 +171,8 @@ pub struct Server {
     /// Pulled from Mojang API on startup
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
     /// The server's custom bossbars
-    pub bossbars: std::sync::Mutex<CustomBossbars>,
-    /// The scoreboard of the whole server. Every world holds this one.
+    pub bossbars: Arc<std::sync::Mutex<CustomBossbars>>,
+    /// Default shared board. Isolated worlds have private boards.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
@@ -224,6 +227,9 @@ pub struct Server {
     pub stop_token: CancellationToken,
     /// Set once shutdown closes admission, so the shutdown kick pass sees every admitted player.
     admission_closed: std::sync::RwLock<bool>,
+    /// Host placement for isolated match worlds. Once set, every login needs a
+    /// target world, and chat and tab lists stay within the sender's world.
+    world_selector: std::sync::OnceLock<WorldSelector>,
     /// Stores the latest available Pumpkin release if the startup update checker found a newer version.
     pub available_update: std::sync::OnceLock<crate::update_checker::GitHubRelease>,
 
@@ -475,7 +481,7 @@ impl Server {
             bedrock_oidc_keys: Arc::new(OnceCell::new()),
             listing,
             branding: CachedBranding::new(),
-            bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            bossbars: Arc::default(),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
@@ -500,6 +506,7 @@ impl Server {
             tasks: TaskTracker::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),
+            world_selector: std::sync::OnceLock::new(),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
             compute_pool,
@@ -1270,6 +1277,16 @@ impl Server {
         if self.worlds.load().is_empty() {
             return None;
         }
+        if let Some(select) = self.world_selector.get() {
+            // Isolated worlds hold no player data. A login without a target is refused.
+            let target = select(*id)?;
+            return self
+                .worlds
+                .load()
+                .iter()
+                .find(|world| world.uuid == target)
+                .map(|world| (Arc::clone(world), None));
+        }
         let respawn_world = self.find_respawn_dimension();
         if self.level_options.static_world.is_some() {
             return Some((respawn_world, None));
@@ -1299,7 +1316,14 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
+            // The placement can disappear after the login check, for example on a reset.
+            client.try_kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text(crate::net::UNPLACED_LOGIN),
+            );
+            return None;
+        };
 
         let mut player = Player::new(
             client,
@@ -1367,7 +1391,9 @@ impl Server {
                     return None;
                 }
                 Some({
+                    // Match hosts keep no durable player records.
                     if self.level_options.static_world.is_none()
+                        && !self.worlds_isolated()
                         && player.client.should_persist_player_data()
                     {
                         let mut user_cache = self
@@ -1570,7 +1596,12 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        !*closed
+            && self.world_selector.get().is_none_or(|select| {
+                select(player.gameprofile.id) == Some(world.uuid)
+                    && self.worlds.load().iter().any(|w| w.uuid == world.uuid)
+            })
+            && world.add_player(player).is_ok()
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
@@ -1582,7 +1613,8 @@ impl Server {
 
     /// Enqueues the first scoreboard snapshot once the client can receive play packets.
     pub(crate) fn initialize_scoreboard(&self, player: &Arc<Player>) {
-        let shared = self
+        let world = player.world();
+        let shared = world
             .scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1719,8 +1751,8 @@ impl Server {
         }
     }
 
-    pub(crate) fn broadcast_player_info(&self, packet: &CPlayerInfoUpdate<'_>) {
-        World::broadcast_java_players(packet, self.player_list().iter());
+    pub(crate) fn broadcast_player_info(&self, subject: &Player, packet: &CPlayerInfoUpdate<'_>) {
+        World::broadcast_java_players(packet, self.audience_for(subject).iter());
     }
 
     pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
@@ -1783,8 +1815,10 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
+        let recipients =
+            sender_player.map_or_else(|| self.player_list(), |sender| self.audience_for(sender));
         World::send_chat_message_to(
-            self.player_list().iter(),
+            recipients.iter(),
             message,
             is_filtered,
             sender_player,
@@ -1920,6 +1954,36 @@ impl Server {
         players.extend(self.players.load().iter().cloned());
         players.retain(|player| !player.client.closed() && seen.insert(player.gameprofile.id));
         players
+    }
+
+    /// Recipients of a player's tab list entry, join and leave messages and chat.
+    /// With isolated worlds, only players in the same world.
+    pub(crate) fn audience_for(&self, player: &Player) -> Vec<Arc<Player>> {
+        let mut players = self.player_list();
+        if self.world_selector.get().is_some() {
+            let world = player.world().uuid;
+            players.retain(|other| other.world().uuid == world);
+        }
+        players
+    }
+
+    /// Isolates worlds from each other and places each login with `select`,
+    /// which maps a player UUID to the UUID of a loaded world. A login without
+    /// a loaded target world is refused. Returns false if already isolated.
+    pub fn isolate_worlds(&self, select: WorldSelector) -> bool {
+        self.world_selector.set(select).is_ok()
+    }
+
+    /// Whether [`Self::isolate_worlds`] is in effect.
+    pub fn worlds_isolated(&self) -> bool {
+        self.world_selector.get().is_some()
+    }
+
+    /// False only when worlds are isolated and the host has not placed this player.
+    pub(crate) fn has_placement(&self, player: uuid::Uuid) -> bool {
+        self.world_selector
+            .get()
+            .is_none_or(|select| select(player).is_some())
     }
 
     /// Opens a disposable overworld for one match beside the loaded worlds.

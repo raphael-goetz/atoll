@@ -632,18 +632,21 @@ mod view_tests {
 
         let sender_id = sender.gameprofile.id;
         let session_id = Uuid::new_v4();
-        server.broadcast_player_info(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::INITIALIZE_CHAT.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: sender_id,
-                actions: &[PlayerAction::InitializeChat(Some(InitChat {
-                    session_id,
-                    expires_at: i64::MAX,
-                    public_key: Box::from([4; 1]),
-                    signature: Box::from([5; 1]),
-                }))],
-            }],
-        ));
+        server.broadcast_player_info(
+            &sender,
+            &CPlayerInfoUpdate::new(
+                PlayerInfoFlags::INITIALIZE_CHAT.bits(),
+                &[pumpkin_protocol::java::client::play::Player {
+                    uuid: sender_id,
+                    actions: &[PlayerAction::InitializeChat(Some(InitChat {
+                        session_id,
+                        expires_at: i64::MAX,
+                        public_key: Box::from([4; 1]),
+                        signature: Box::from([5; 1]),
+                    }))],
+                }],
+            ),
+        );
 
         let message = PlayerChatMessage::new(
             SignedMessageLink::new(0, sender_id, session_id),

@@ -41,17 +41,34 @@ pub trait ScoreboardTarget: Send + Sync {
     fn send_bedrock<B: BClientPacket + Sync>(&self, be_packet: &B);
 }
 
-/// A world's scoreboard is the server's, so its changes go to the players of every world.
+/// Deliver board updates across dimensions unless this is an isolated world.
 impl ScoreboardTarget for World {
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         if let Some(server) = self.server.upgrade() {
-            server.send_je(je_packet);
+            if server.worlds_isolated() {
+                World::broadcast_java_players(
+                    je_packet,
+                    server.players.load().iter().filter(|player| {
+                        player.world().uuid == self.uuid && player.uses_shared_java_scoreboard()
+                    }),
+                );
+            } else {
+                server.send_je(je_packet);
+            }
         }
     }
 
     fn send_bedrock<B: BClientPacket + Sync>(&self, be_packet: &B) {
         if let Some(server) = self.server.upgrade() {
-            server.send_bedrock(be_packet);
+            if server.worlds_isolated() {
+                for player in server.players.load().iter().filter(|player| {
+                    player.world().uuid == self.uuid && player.uses_shared_bedrock_scoreboard()
+                }) {
+                    player.send_bedrock(be_packet);
+                }
+            } else {
+                server.send_bedrock(be_packet);
+            }
         }
     }
 }

@@ -1431,7 +1431,7 @@ impl Player {
         let packet = CPlayerInfoUpdate::new(flag.bits(), &entries);
         let world = self.world();
         if let Some(server) = world.server.upgrade() {
-            server.broadcast_player_info(&packet);
+            server.broadcast_player_info(self, &packet);
         } else {
             world.broadcast_packet_all(&packet);
         }

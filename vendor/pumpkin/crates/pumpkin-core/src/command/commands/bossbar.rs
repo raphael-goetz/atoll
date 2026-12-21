@@ -58,7 +58,7 @@ impl ArgumentType<CommandSource> for BossbarIdArgumentType {
         context: &CommandContext,
         builder: SuggestionsBuilder,
     ) -> Suggestions {
-        let bossbars = context.source.server().bossbars.lock().unwrap();
+        let bossbars = context.source.world().bossbars.lock().unwrap();
         builder
             .filter_and_suggest_iter(bossbars.custom_bossbars.keys().cloned())
             .build()
@@ -154,18 +154,18 @@ struct AddExecutor;
 
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let bars = &context.source.world().bossbars;
         let namespace = IdentifierArgumentType::get(context, "id")?.to_string();
         let text_component = ComponentArgumentType::get(context, "name")?;
-        let server = context.source.server();
-
-        if server.bossbars.lock().unwrap().has_bossbar(&namespace) {
+        let mut bossbars = bars.lock().unwrap();
+        if bossbars.has_bossbar(&namespace) {
             return Err(ERROR_CREATE_FAILED.create_without_context(TextComponent::text(namespace)));
         }
 
         let bossbar = Bossbar::new(text_component);
-        let mut bossbars = server.bossbars.lock().unwrap();
 
-        bossbars.create_bossbar(namespace.clone(), bossbar.clone());
+        let world = Some(context.source.world().uuid);
+        bossbars.create_bossbar(namespace.clone(), bossbar.clone(), world);
         let new_size = bossbars.get_bossbars_len();
         drop(bossbars);
 
@@ -186,10 +186,11 @@ struct GetExecutor(CommandValueGet);
 
 impl CommandExecutor for GetExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let bars = &context.source.world().bossbars;
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
+        let Some(bossbar) = bars.lock().unwrap().get_bossbar(&namespace) else {
             return Err(handle_bossbar_error(
                 BossbarUpdateError::InvalidResourceLocation(namespace),
             ));
@@ -214,7 +215,7 @@ impl CommandExecutor for GetExecutor {
                 let online_players: Vec<String> = server
                     .get_all_players()
                     .iter()
-                    .filter(|player| bossbar.players.contains(&player.gameprofile.id))
+                    .filter(|player| bossbar.reaches(server, player))
                     .map(|player| player.gameprofile.name.clone())
                     .collect();
                 let count = online_players.len() as i32;
@@ -295,8 +296,8 @@ struct ListExecutor;
 
 impl CommandExecutor for ListExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let server = context.source.server();
-        let bossbars = server.bossbars.lock().unwrap().get_all_bossbars();
+        let bars = &context.source.world().bossbars;
+        let bossbars = bars.lock().unwrap().get_all_bossbars();
 
         if bossbars.is_empty() {
             context.source.send_feedback(
@@ -346,10 +347,11 @@ struct RemoveExecutor;
 
 impl CommandExecutor for RemoveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let bars = &context.source.world().bossbars;
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
+        let Some(bossbar) = bars.lock().unwrap().get_bossbar(&namespace) else {
             return Err(handle_bossbar_error(
                 BossbarUpdateError::InvalidResourceLocation(namespace),
             ));
@@ -367,13 +369,9 @@ impl CommandExecutor for RemoveExecutor {
             true,
         );
 
-        let res = server
-            .bossbars
-            .lock()
-            .unwrap()
-            .remove_bossbar(server, namespace);
+        let res = bars.lock().unwrap().remove_bossbar(server, namespace);
         match res {
-            Ok(()) => Ok(server.bossbars.lock().unwrap().get_bossbars_len() as i32),
+            Ok(()) => Ok(bars.lock().unwrap().get_bossbars_len() as i32),
             Err(error) => Err(handle_bossbar_error(error)),
         }
     }
@@ -384,10 +382,11 @@ struct SetExecutor(CommandValueSet);
 impl CommandExecutor for SetExecutor {
     #[allow(clippy::too_many_lines)]
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let bars = &context.source.world().bossbars;
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
+        let Some(bossbar) = bars.lock().unwrap().get_bossbar(&namespace) else {
             return Err(handle_bossbar_error(
                 BossbarUpdateError::InvalidResourceLocation(namespace),
             ));
@@ -395,9 +394,7 @@ impl CommandExecutor for SetExecutor {
 
         match self.0 {
             CommandValueSet::Color(color) => {
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .update_color(server, &namespace, color)
                     .map_err(handle_bossbar_error)?;
@@ -416,9 +413,7 @@ impl CommandExecutor for SetExecutor {
             CommandValueSet::Max => {
                 let max_value = IntegerArgumentType::get(context, "max")?;
 
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .update_max(server, namespace.clone(), max_value)
                     .map_err(handle_bossbar_error)?;
@@ -439,9 +434,7 @@ impl CommandExecutor for SetExecutor {
             }
             CommandValueSet::Name => {
                 let name = ComponentArgumentType::get(context, "name")?;
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .update_name(server, &namespace, &name)
                     .map_err(handle_bossbar_error)?;
@@ -459,9 +452,7 @@ impl CommandExecutor for SetExecutor {
             }
             CommandValueSet::Players(has_players) => {
                 if !has_players {
-                    server
-                        .bossbars
-                        .lock()
+                    bars.lock()
                         .unwrap()
                         .set_players(server, namespace.clone(), vec![])
                         .map_err(handle_bossbar_error)?;
@@ -478,14 +469,15 @@ impl CommandExecutor for SetExecutor {
                     return Ok(0);
                 }
 
-                let targets = EntityArgumentType::get_players(context, "targets")?;
+                let mut targets = EntityArgumentType::get_players(context, "targets")?;
+                if server.worlds_isolated() {
+                    targets.retain(|p| p.world().uuid == context.source.world().uuid);
+                }
                 let players: Vec<Uuid> =
                     targets.iter().map(|player| player.gameprofile.id).collect();
                 let count = players.len();
 
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .set_players(server, namespace.clone(), players)
                     .map_err(handle_bossbar_error)?;
@@ -512,9 +504,7 @@ impl CommandExecutor for SetExecutor {
                 Ok(count as i32)
             }
             CommandValueSet::Style(style) => {
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .update_style(server, &namespace, style)
                     .map_err(handle_bossbar_error)?;
@@ -532,9 +522,7 @@ impl CommandExecutor for SetExecutor {
             CommandValueSet::Value => {
                 let value = IntegerArgumentType::get(context, "value")?;
 
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .update_value(server, namespace.clone(), value)
                     .map_err(handle_bossbar_error)?;
@@ -556,9 +544,7 @@ impl CommandExecutor for SetExecutor {
             CommandValueSet::Visible => {
                 let visibility = BoolArgumentType::get(context, "visible")?;
 
-                server
-                    .bossbars
-                    .lock()
+                bars.lock()
                     .unwrap()
                     .update_visibility(server, namespace.clone(), visibility)
                     .map_err(handle_bossbar_error)?;
