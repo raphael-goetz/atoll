@@ -405,6 +405,43 @@ impl MapStore {
         Ok(())
     }
 
+    pub(crate) fn pinned_profile(
+        &self,
+        instance: InstanceId,
+        generation: u64,
+        revision: BlobId,
+    ) -> Result<crate::ValidationProfile> {
+        let (pin, record) = self.store.read(|tx| {
+            let pin = Self::instance_pin(tx, instance, generation)?.ok_or(WorldError::NotFound)?;
+            let record = release::release(tx, &pin.scope, pin.map, pin.release)?;
+            Ok((pin, record))
+        })?;
+        if pin.revision != revision || record.candidate.revision != revision {
+            return Err(WorldError::Conflict);
+        }
+        Ok(record.profile.profile)
+    }
+
+    /// Commit authenticated remote preparation in the same transaction as
+    /// the owning generation's Ready transition.
+    pub fn confirm_arena(
+        tx: &mut WriteTx,
+        instance: InstanceId,
+        generation: u64,
+        revision: BlobId,
+    ) -> Result<()> {
+        let key = (instance, generation);
+        let mut row = tx.get(INSTANCES, &key)?.ok_or(WorldError::Conflict)?;
+        if row.value.revision != revision {
+            return Err(WorldError::Conflict);
+        }
+        if !row.value.ready {
+            row.value.ready = true;
+            tx.put(INSTANCES, &key, &row.value, Some(row.version))?;
+        }
+        Ok(())
+    }
+
     /// Verify every object and finish private initialization before reporting
     /// readiness. A concurrent exit or replacement fences the completion.
     pub fn prepare_instance(

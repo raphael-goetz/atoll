@@ -407,6 +407,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     );
     let mut runtime = RuntimeReport {
         phase: RuntimePhase::Ready,
+        map: Some(first),
         connection_limit: 4,
         participant_limit: 4,
         capabilities: first_work.manifest.required_capabilities.clone(),
@@ -439,6 +440,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
                 generation,
                 phase,
                 reason: "test".into(),
+                map: None,
                 capacity: None,
                 outcome: (phase == Phase::Failed).then_some(RuntimeOutcome::EngineFailed),
                 restart,
@@ -454,6 +456,49 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     assert_eq!(
         report(Phase::Ready, false).unwrap_err().code,
         ErrorCode::Conflict
+    );
+    for (generation, map) in [(generation, second), (generation + 1, first)] {
+        let request = FetchArtifact {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            digest: map,
+        };
+        assert_eq!(
+            request.arena_objects(store, node).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        let receipt = Report {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            phase: Phase::Ready,
+            reason: "runtime_ready".into(),
+            capacity: None,
+            outcome: None,
+            map: Some(map),
+            restart: false,
+        };
+        assert_eq!(
+            apply(store, node, receipt).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+    }
+    // The test fixture is Anvil and only admissible to the memory adapter.
+    assert_eq!(
+        FetchArtifact {
+            network_id,
+            node_id,
+            instance_id,
+            generation,
+            digest: first
+        }
+        .arena_objects(store, node)
+        .unwrap_err()
+        .code,
+        ErrorCode::NotFound
     );
     maps.prepare_instance(instance_id, generation, &mut MemoryRuntime::default())
         .unwrap();

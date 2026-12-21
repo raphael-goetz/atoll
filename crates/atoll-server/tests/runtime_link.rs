@@ -1,5 +1,8 @@
 //! Exercise the real child process, detached monitor and enrolled node over the control API.
 
+#[cfg(feature = "arena")]
+#[path = "support/native_map.rs"]
+mod native_map;
 mod support;
 
 use std::{
@@ -459,7 +462,29 @@ async fn acceptance() -> Result<()> {
             .is_file()
     );
     #[cfg(feature = "arena")]
-    managed_arena(&mut host, data, &store, network, runtime, budget).await?;
+    {
+        managed_arena(
+            &mut host,
+            data,
+            &store,
+            network,
+            runtime,
+            budget.clone(),
+            None,
+        )
+        .await?;
+        let native = native_map::publish(&store, runtime, &checkpoint)?;
+        managed_arena(
+            &mut host,
+            data,
+            &store,
+            network,
+            runtime,
+            budget,
+            Some(native),
+        )
+        .await?;
+    }
     service.abort();
     Ok(())
 }
@@ -472,7 +497,9 @@ async fn managed_arena(
     network: NetworkId,
     runtime: atoll_store::BlobId,
     budget: Value,
+    map: Option<native_map::Published>,
 ) -> Result<()> {
+    let name = if map.is_some() { "published" } else { "duels" };
     // Reuse the same enrolled node and port, but launch a fresh arena process.
     let config = store.blobs().put(
         br#"
@@ -489,21 +516,36 @@ async fn managed_arena(
         &host.owner,
         "template.create",
         json!({
-            "network_id":network,"name":"duels"
+            "network_id":network,"name":name
         }),
     )
     .await?;
-    apply(&host.owner, "template.publish", json!({
+    let template_input = json!({
         "network_id":network, "template_id":template["id"],
         "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":PROTOCOL_VERSION,
             "distro":"arena", "capacity":{"players":8,"matches":1},
             "resources":{"steady":budget, "startup":budget}}
-    })).await?;
+    });
+    let pin = map.as_ref().map(|m| m.revision);
+    if let Some(map) = map {
+        apply(
+            &host.owner,
+            "map.template.publish",
+            json!({
+                "template": template_input,
+                "sources":[{"map":map.id, "selector":{"release":map.release}}],
+                "roster":{"players":4}
+            }),
+        )
+        .await?;
+    } else {
+        apply(&host.owner, "template.publish", template_input).await?;
+    }
     let group = apply(
         &host.owner,
         "group.create",
         json!({
-            "network_id":network, "name":"duels", "environment":"dev", "kind":"arena",
+            "network_id":network, "name":name, "environment":"dev", "kind":"arena",
             "template_id":template["id"], "revision":1, "policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -517,6 +559,7 @@ async fn managed_arena(
     );
     let ready = host.until(Phase::Ready).await?;
     let initial = host.health(&ready, RuntimePhase::Ready).await?;
+    ensure!(initial.map == pin);
     ensure!(initial.arena.is_some_and(|a| a.free_slots() == 1));
     let mut input = host.group.clone();
     input["instance_id"] = json!(assignment.id);
@@ -549,7 +592,10 @@ async fn managed_arena(
             ensure!(arena.matches.len() == 1 && arena.free_slots() == 0);
             let m = &arena.matches[0];
             ensure!(
-                m.id == 1 && m.map == "empty" && m.state == "ready" && m.resets == sequence - 1
+                m.id == 1
+                    && m.map == pin.map_or_else(|| "empty".to_owned(), |digest| digest.to_string())
+                    && m.state == "ready"
+                    && m.resets == sequence - 1
             );
             if sequence == 1 {
                 ensure!(host.owner.plan("arena.match.create", &input).await.is_err());

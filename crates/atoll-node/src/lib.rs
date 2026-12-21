@@ -5,7 +5,9 @@
 //! See the [operator guide](../README.md) for provisioning and host limits.
 
 mod access;
+mod arena_map;
 mod artifacts;
+pub use arena_map::ArenaMap;
 mod inventory;
 mod local;
 mod monitor;
@@ -346,7 +348,7 @@ impl Agent {
             other => other?.output,
         };
         self.enrollment = None;
-        let snapshot = if latest.unchanged {
+        let mut snapshot = if latest.unchanged {
             if latest.generation != after || !latest.assignments.is_empty() {
                 return Err(Error::Assignment);
             }
@@ -370,7 +372,7 @@ impl Agent {
         }
         for work in snapshot
             .assignments
-            .iter()
+            .iter_mut()
             .filter(|w| w.assignment.intent == Intent::Run)
         {
             changed |= self.run_instance(work).await?;
@@ -600,7 +602,7 @@ impl Agent {
             .await
     }
 
-    async fn run_instance(&mut self, work: &Work) -> Result<bool, Error> {
+    async fn run_instance(&mut self, work: &mut Work) -> Result<bool, Error> {
         let a = &work.assignment;
         if work.phase == Phase::Assigned {
             let elapsed = Timestamp::now()
@@ -640,7 +642,9 @@ impl Agent {
                     .await;
             }
             let runtime = status.runtime.as_ref().map(|r| r.phase);
-            let ready = status.ready && runtime.is_some_and(RuntimePhase::accepting);
+            let ready = status.ready
+                && runtime.is_some_and(RuntimePhase::accepting)
+                && status.runtime.as_ref().and_then(|report| report.map) == work.manifest.map;
             let ack = status
                 .runtime
                 .as_ref()
@@ -663,7 +667,11 @@ impl Agent {
                 }
                 (Phase::Starting, _) if ready => {
                     self.report(work, Phase::Ready, "runtime_ready", false, None)
-                        .await
+                        .await?;
+                    // The pin and Ready transition committed atomically. A
+                    // heartbeat can run before the next assignment poll.
+                    work.phase = Phase::Ready;
+                    Ok(true)
                 }
                 (Phase::Ready, Some(RuntimePhase::Serving)) if ready => {
                     self.report(work, Phase::Allocated, "runtime_serving", false, None)
@@ -772,6 +780,25 @@ impl Agent {
                 return Err(Error::Assignment);
             }
         }
+        if let Some(digest) = work.manifest.map
+            && work.manifest.distro == "arena"
+        {
+            let request = FetchArtifact {
+                network_id: self.config.network_id,
+                node_id: self.config.node_id,
+                instance_id: work.assignment.id,
+                generation: work.assignment.generation,
+                digest,
+            };
+            let objects = self
+                .client
+                .read::<Vec<String>>(atoll_ops::control::NODE_MAP, &request)
+                .await?
+                .output;
+            let directory = self.processes.directory(work);
+            fs::create_dir_all(&directory)?;
+            arena_map::stage(&directory, objects)?;
+        }
         Ok(())
     }
 
@@ -790,6 +817,11 @@ impl Agent {
             instance_id: a.id,
             generation: a.generation,
             phase,
+            map: if phase == Phase::Ready {
+                work.manifest.map
+            } else {
+                None
+            },
             reason: reason.into(),
             capacity: matches!(phase, Phase::Ready | Phase::Allocated)
                 .then(|| work.manifest.capacity.clone()),

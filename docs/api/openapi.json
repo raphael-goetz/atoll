@@ -12171,6 +12171,13 @@
                   "null"
                 ]
               },
+              "map": {
+                "description": "World revision pinned to this generation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "metrics": {
                 "$ref": "#/components/schemas/instance.list.Output/$defs/RuntimeMetrics",
                 "description": "Fixed-size sample for this instance."
@@ -36016,6 +36023,13 @@
                   "null"
                 ]
               },
+              "map": {
+                "description": "World revision pinned to this generation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "metrics": {
                 "$ref": "#/components/schemas/node.health.Output/$defs/RuntimeMetrics",
                 "description": "Fixed-size sample for this instance."
@@ -36570,6 +36584,13 @@
                   "null"
                 ]
               },
+              "map": {
+                "description": "World revision pinned to this generation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "metrics": {
                 "$ref": "#/components/schemas/node.heartbeat.Input/$defs/RuntimeMetrics",
                 "description": "Fixed-size sample for this instance."
@@ -36913,6 +36934,64 @@
           "$ref": "#/components/schemas/node.list.Output/$defs/Node"
         },
         "title": "Array_of_Node",
+        "type": "array"
+      },
+      "node.map.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Retrieve one immutable artifact pinned to a current local assignment.",
+        "properties": {
+          "digest": {
+            "description": "Direct pin from the assignment manifest.",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Reject retired, stopped or reassigned generations.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.map.Input/$defs/InstanceId",
+            "description": "Exact instance requesting the bytes."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.map.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.map.Input/$defs/NodeId",
+            "description": "Registered node requesting the file."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation",
+          "digest"
+        ],
+        "title": "FetchArtifact",
+        "type": "object"
+      },
+      "node.map.Output": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Array_of_string",
         "type": "array"
       },
       "node.register.Input": {
@@ -37369,6 +37448,13 @@
           "instance_id": {
             "$ref": "#/components/schemas/node.report.Input/$defs/InstanceId",
             "description": "Logical replica."
+          },
+          "map": {
+            "description": "Verified world revision restored for this generation.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "network_id": {
             "$ref": "#/components/schemas/node.report.Input/$defs/NetworkId",
@@ -64744,6 +64830,98 @@
         ],
         "summary": "List hosts, capacity and placement eligibility",
         "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.map": {
+      "post": {
+        "description": "Fetch the assigned native arena snapshot as bounded base64 objects",
+        "operationId": "node.map",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.map.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.map.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Fetch the assigned native arena snapshot as bounded base64 objects",
+        "x-capability": "node.assignments",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

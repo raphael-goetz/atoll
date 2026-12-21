@@ -120,13 +120,16 @@ impl CreateMatch {
         if a.generation != self.generation {
             return Err(conflict("The instance restarted. Reload the match list"));
         }
-        let manifest = s.desired.manifest(a.template_id, a.revision)?;
-        if manifest.check_profile()? != GroupKind::Arena || manifest.map.is_some() {
-            return Err(conflict("Choose an arena template without a map pin"));
+        let manifest = crate::maps::assigned_manifest(tx, &s.desired, a)?;
+        if manifest.check_profile()? != GroupKind::Arena {
+            return Err(conflict("Choose an arena template"));
         }
         let runtime = instance
             .serving_runtime(now)
             .ok_or_else(|| conflict("A current accepting runtime report is required"))?;
+        if runtime.map != manifest.map {
+            return Err(conflict("Wait for the assigned map to be restored"));
+        }
         let arena = runtime
             .arena
             .as_ref()

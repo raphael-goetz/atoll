@@ -1,5 +1,5 @@
-//! Map bindings extend an immutable revision without changing the existing
-//! template or node wire formats. Only new process generations follow channels.
+//! Map bindings extend an immutable template revision. New generations
+//! follow channels and confirm their own pin before admitting players.
 
 use std::collections::BTreeMap;
 
@@ -270,6 +270,7 @@ pub(crate) struct MapChanges {
     binding: Option<(Key, Binding)>,
     start: Option<(ResolvedMap, Vec<Lifetime>)>,
     retire: Option<Lifetime>,
+    ready: Option<(Lifetime, BlobId)>,
 }
 
 impl MapChanges {
@@ -305,6 +306,21 @@ impl MapChanges {
         Ok(())
     }
 
+    pub(crate) fn confirm_arena(
+        &mut self,
+        tx: &impl ReadTransaction,
+        a: &Assignment,
+        revision: BlobId,
+    ) -> Result<(), ApiError> {
+        if !MapStore::instance_pin(tx, a.id, a.generation)?
+            .is_some_and(|pin| pin.revision == revision)
+        {
+            return Err(conflict("Missing published arena map pin"));
+        }
+        self.ready = Some(((a.id, a.generation), revision));
+        Ok(())
+    }
+
     pub(crate) fn report(
         &mut self,
         tx: &impl ReadTransaction,
@@ -312,7 +328,7 @@ impl MapChanges {
         a: &Assignment,
         phase: Phase,
     ) -> Result<(), ApiError> {
-        if phase == Phase::Ready {
+        if phase == Phase::Ready && self.ready.is_none() {
             require_ready(tx, network, a)?;
         } else if phase.terminal()
             && tx
@@ -360,6 +376,9 @@ impl MapChanges {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         if let Some((key, binding)) = &self.binding {
             tx.put(BINDINGS, key, binding, Some(0))?;
+        }
+        if let Some(((id, generation), revision)) = self.ready {
+            MapStore::confirm_arena(tx, id, generation, revision)?;
         }
         if let Some((id, generation)) = self.retire {
             MapStore::unpin_instance(tx, id, generation)?;

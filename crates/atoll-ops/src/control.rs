@@ -25,6 +25,39 @@ pub const NODE_ENROLL: &str = "node.enroll";
 /// Fetch an assignment's verified direct artifact pin.
 pub const NODE_ARTIFACT: &str = "node.artifact";
 
+/// Only the native world graph assigned to the requesting arena generation.
+pub const NODE_MAP: &str = "node.map";
+
+struct ArenaMap;
+
+impl Operation for ArenaMap {
+    type Input = domain::FetchArtifact;
+    type Output = Vec<String>;
+    const NAME: &'static str = NODE_MAP;
+    const CAPABILITY: &'static str = NODE_ASSIGNMENTS;
+    const SUMMARY: &'static str =
+        "Fetch the assigned native arena snapshot as bounded base64 objects";
+    const DESCRIPTION: &'static str = Self::SUMMARY;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for ArenaMap {
+    async fn execute(&self, ctx: &Context, input: Self::Input) -> Result<Vec<String>, ApiError> {
+        let scope = boundary(ctx)?;
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok(input
+                .arena_objects(&store, scope)?
+                .into_iter()
+                .map(|bytes| STANDARD.encode(bytes))
+                .collect())
+        })
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Map export worker stopped"))?
+    }
+}
+
 struct Artifact;
 
 impl Operation for Artifact {
@@ -169,6 +202,7 @@ macro_rules! contracts {
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
+            registry.register_read(ArenaMap)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
             crate::instances::register(registry)?;
             Ok(())
