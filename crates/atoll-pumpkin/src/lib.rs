@@ -14,6 +14,8 @@ mod packs;
 mod settings;
 mod storage;
 mod tick;
+#[cfg(test)]
+mod tracking_tests;
 mod transport;
 mod world;
 

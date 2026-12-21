@@ -1134,6 +1134,16 @@ impl World {
         }
 
         if self.natural_spawning_enabled() {
+            // The master rule gates friendly and hostile categories. Spectators
+            // may hold chunk tickets but are never local mob-cap candidates.
+            if !self.level_info.load().game_rules.spawn_mobs
+                || !players.iter().any(|player| !player.is_spectator())
+            {
+                if self.spawn_state.load().has_spawnable_chunks() {
+                    self.spawn_state.store(Arc::new(SpawnState::empty()));
+                }
+                return;
+            }
             self.level.work.spawn_censuses.fetch_add(1, Relaxed);
             let spawnable_chunks = self.count_natural_spawn_chunks(
                 players
@@ -1866,6 +1876,7 @@ impl World {
         packet: &P,
         recipients: impl Iterator<Item = &'a JavaClient>,
     ) {
+        let mut observers = crate::net::java::BroadcastObservers::default();
         let mut packet_data = None;
         for recipient in recipients {
             let data = match &packet_data {
@@ -1886,7 +1897,7 @@ impl World {
                     }
                 }
             };
-            recipient.try_enqueue_packet(data.clone());
+            recipient.enqueue_broadcast(data.clone(), &mut observers);
         }
     }
 
@@ -3520,7 +3531,11 @@ impl World {
                 )
             };
             let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
-            let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
+            let spawn_list = if spawn_mobs && spawn_state.has_spawnable_chunks() {
+                spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies)
+            } else {
+                Vec::new()
+            };
 
             if !spawn_list.is_empty() {
                 let mut spawning_chunks = Vec::new();

@@ -90,7 +90,7 @@ pub struct PendingConnection {
     /// Compression announced to the client, switched on at login acknowledgement.
     pub requested_compression: Option<CompressionInfo>,
     /// For the connection packet events.
-    server: Weak<Server>,
+    pub(super) server: Weak<Server>,
 }
 
 impl PendingConnection {

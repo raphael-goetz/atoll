@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU32, AtomicU64,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -34,7 +34,6 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
 use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
-use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{pack_degrees, position::chunk_section_from_pos};
@@ -85,6 +84,45 @@ struct PlayerViewSnapshot<'a> {
     pos: Vector3<f64>,
     watched: Cylindrical,
     view_distance: i32,
+}
+
+/// A short-lived index per world. Current positions find arrivals. The id
+/// lookup also finds viewers that teleported outside the queried cells.
+#[derive(Default)]
+struct ViewerGrid<'a> {
+    cells: FxHashMap<(i32, i32), Vec<PlayerViewSnapshot<'a>>>,
+    locations: FxHashMap<i32, (i32, i32)>,
+    max_distance: i32,
+}
+
+impl<'a> ViewerGrid<'a> {
+    fn cell(block: f64) -> i32 {
+        (block / 128.0).floor() as i32
+    }
+
+    fn insert(&mut self, snapshot: PlayerViewSnapshot<'a>) {
+        let cell = (Self::cell(snapshot.pos.x), Self::cell(snapshot.pos.z));
+        self.cells.entry(cell).or_default().push(snapshot);
+        self.locations.insert(snapshot.entity_id, cell);
+        self.max_distance = self.max_distance.max(snapshot.view_distance);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct TrackingPosition {
+    x: f64,
+    z: f64,
+    range: u32,
+    spectator: bool,
+}
+
+impl TrackingPosition {
+    fn visible_to(self, viewer: &Player, player: Vector3<f64>, view_distance: i32) -> bool {
+        let dx = player.x - self.x;
+        let dz = player.z - self.z;
+        let limit = f64::from((self.range as i32).min(view_distance) * 16);
+        dx.mul_add(dx, dz * dz) <= limit * limit && (!self.spectator || viewer.is_spectator())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,6 +316,7 @@ pub struct TrackedEntity {
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
+    last_tracking_position: Mutex<TrackingPosition>,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
@@ -312,7 +351,14 @@ impl TrackedEntity {
         base.last_sent_yaw.store(rot[1], Relaxed);
         base.last_sent_head_yaw.store(rot[2], Relaxed);
         let last_section_pos = chunk_section_from_pos(&base.block_pos.load());
+        let last_tracking_position = Mutex::new(TrackingPosition {
+            x: pos.x,
+            z: pos.z,
+            range,
+            spectator: entity.get_player().is_some_and(Player::is_spectator),
+        });
         Self {
+            last_tracking_position,
             entity,
             entity_id,
             tracking_range: range,
@@ -707,167 +753,118 @@ impl TrackedEntity {
         effective_range
     }
 
-    fn broadcast_to_player(&self, player: &Player) -> bool {
-        self.entity.get_player().is_none_or(|target_player| {
-            player.gamemode.load() == GameMode::Spectator
-                || target_player.gamemode.load() != GameMode::Spectator
-        })
+    fn tracking_position(&self) -> TrackingPosition {
+        let pos = self.entity.get_entity().pos.load();
+        TrackingPosition {
+            x: pos.x,
+            z: pos.z,
+            range: self.get_effective_range(),
+            spectator: self.entity.get_player().is_some_and(Player::is_spectator),
+        }
     }
 
-    pub fn update_player(&self, player: &Arc<Player>, _world: &World) {
-        if player.get_entity().entity_id == self.entity_id {
-            return;
-        }
-        let entity_chunk = self.entity.get_entity().chunk_pos.load();
-        if !player
-            .watched_section
-            .load()
-            .is_within_distance(entity_chunk.x, entity_chunk.y)
-        {
-            self.remove_player(player);
-            return;
-        }
-        let player_pos = player.get_entity().pos.load();
-        let player_vd = get_view_distance(player).get() as i32;
-        let entity_pos = self.entity.get_entity().pos.load();
-        self.update_player_in_view(
-            player,
-            player_pos,
-            player_vd,
-            entity_chunk,
-            entity_pos,
-            self.get_effective_range(),
-            true,
-        );
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn update_player_in_view(
-        &self,
-        player: &Arc<Player>,
-        player_pos: Vector3<f64>,
-        player_vd: i32,
-        entity_chunk: Vector2<i32>,
-        entity_pos: Vector3<f64>,
-        effective_range: u32,
-        chunk_changed: bool,
-    ) {
-        let dx = player_pos.x - entity_pos.x;
-        let dz = player_pos.z - entity_pos.z;
-        let dist_sq = dx.mul_add(dx, dz * dz);
-
-        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd) * 16);
-        let range_sq = visible_range_blocks * visible_range_blocks;
-
-        if dist_sq <= range_sq && self.broadcast_to_player(player) {
-            if !chunk_changed
-                && self
-                    .seen_by
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains_key(&player.gameprofile.id)
-            {
-                return;
-            }
-            // Vanilla `isChunkTracked`: never spawn before the chunk packet.
-            if player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_chunk_ready(&entity_chunk)
-            {
-                if chunk_changed
-                    && self
-                        .seen_by
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains_key(&player.gameprofile.id)
-                {
-                    return;
-                }
-                self.add_pairing(player);
-                return;
-            }
-        }
-        self.remove_player(player);
+    pub fn update_player(&self, player: &Arc<Player>, world: &World) {
+        self.update_players(std::slice::from_ref(player), world);
     }
 
     pub fn update_players(&self, players: &[Arc<Player>], _world: &World) {
-        if players.is_empty() {
-            return;
-        }
-        let entity_chunk = self.entity.get_entity().chunk_pos.load();
-        let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
+        let chunk = self.entity.get_entity().chunk_pos.load();
+        let mut target = None;
         for player in players {
-            let player_entity = player.get_entity();
-            if player_entity.entity_id == self.entity_id {
+            let entity = player.get_entity();
+            if entity.entity_id == self.entity_id {
                 continue;
             }
-            if !player
+            let visible = player
                 .watched_section
                 .load()
-                .is_within_distance(entity_chunk.x, entity_chunk.y)
-            {
-                self.remove_player(player);
-                continue;
-            }
-            let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
-                (
-                    self.entity.get_entity().pos.load(),
-                    self.get_effective_range(),
-                )
-            });
-            let player_pos = player_entity.pos.load();
-            let player_vd = get_view_distance(player).get() as i32;
-            self.update_player_in_view(
-                player,
-                player_pos,
-                player_vd,
-                entity_chunk,
-                entity_pos,
-                effective_range,
-                true,
-            );
+                .is_within_distance(chunk.x, chunk.y)
+                && target
+                    .get_or_insert_with(|| self.tracking_position())
+                    .visible_to(
+                        player,
+                        entity.pos.load(),
+                        i32::from(get_view_distance(player).get()),
+                    );
+            self.apply_visibility(player, chunk, visible);
         }
     }
 
-    fn update_players_from_snapshots(
+    fn apply_visibility(&self, player: &Arc<Player>, chunk: Vector2<i32>, visible: bool) {
+        // Vanilla isChunkTracked: never spawn before the chunk packet.
+        if visible
+            && player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_chunk_ready(&chunk)
+        {
+            if !self.is_seen_by(&player.gameprofile.id) {
+                self.add_pairing(player);
+            }
+        } else {
+            self.remove_player(player);
+        }
+    }
+
+    /// Reconcile only the required pairs. Take one shared viewer lock for
+    /// unchanged pairs, release it before locking senders or running observers.
+    fn update_viewers(
         &self,
-        snapshots: &[PlayerViewSnapshot<'_>],
+        grid: &ViewerGrid<'_>,
+        target: TrackingPosition,
         chunk_changed: bool,
-    ) {
-        if snapshots.is_empty() {
-            return;
+    ) -> u64 {
+        if grid.cells.is_empty() {
+            return 0;
         }
-        let entity_chunk = self.entity.get_entity().chunk_pos.load();
-        let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
-        for snap in snapshots {
-            if snap.entity_id == self.entity_id {
-                continue;
+        let chunk = self.entity.get_entity().chunk_pos.load();
+        // Round the broad phase outwards, including when a distance just
+        // inside the boundary rounds to exactly the range in the narrow phase.
+        let radius = f64::from((target.range as i32).min(grid.max_distance) * 16) + 1.0;
+        let xs = ViewerGrid::cell(target.x - radius)..=ViewerGrid::cell(target.x + radius);
+        let zs = ViewerGrid::cell(target.z - radius)..=ViewerGrid::cell(target.z + radius);
+        let mut visited = 0;
+        let mut cells = 0;
+        let mut changes = Vec::new();
+        let seen = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+        for x in xs.clone() {
+            for z in zs.clone() {
+                let Some(snapshots) = grid.cells.get(&(x, z)) else {
+                    continue;
+                };
+                cells += 1;
+                for snap in snapshots {
+                    if snap.entity_id == self.entity_id {
+                        continue;
+                    }
+                    visited += 1;
+                    let paired = seen.contains_key(&snap.player.gameprofile.id);
+                    let visible = snap.watched.is_within_distance(chunk.x, chunk.y)
+                        && target.visible_to(snap.player, snap.pos, snap.view_distance);
+                    if visible != paired || (visible && chunk_changed) {
+                        changes.push((Arc::clone(snap.player), visible));
+                    }
+                }
             }
-            if !snap
-                .watched
-                .is_within_distance(entity_chunk.x, entity_chunk.y)
-            {
-                self.remove_player(snap.player);
-                continue;
-            }
-            let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
-                (
-                    self.entity.get_entity().pos.load(),
-                    self.get_effective_range(),
-                )
-            });
-            self.update_player_in_view(
-                snap.player,
-                snap.pos,
-                snap.view_distance,
-                entity_chunk,
-                entity_pos,
-                effective_range,
-                chunk_changed,
-            );
         }
+        // Only existing edges can leave the search rectangle. A stationary
+        // target uses a grid containing just the viewers whose views changed.
+        if cells < grid.cells.len() {
+            for viewer in seen.values() {
+                if let Some((x, z)) = grid.locations.get(&viewer.player.get_entity().entity_id)
+                    && (!xs.contains(x) || !zs.contains(z))
+                {
+                    visited += 1;
+                    changes.push((Arc::clone(&viewer.player), false));
+                }
+            }
+        }
+        drop(seen);
+        for (player, visible) in changes {
+            self.apply_visibility(&player, chunk, visible);
+        }
+        visited
     }
 
     pub fn add_pairing(&self, player: &Arc<Player>) {
@@ -1954,6 +1951,8 @@ impl TrackedEntity {
 }
 
 pub struct EntityTracker {
+    /// Number of candidate pairs examined by tick-time visibility updates.
+    pub viewer_checks: AtomicU64,
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
 }
 
@@ -1968,6 +1967,7 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
+            viewer_checks: AtomicU64::new(0),
         }
     }
 
@@ -2112,59 +2112,59 @@ impl EntityTracker {
 
     pub fn update_all(&self, world: &World) {
         let players = world.players.load();
-        let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
-            .iter()
-            .map(|player| {
+        let tracked_entities = self.tracking_snapshot(|_| true);
+        let mut moved_players = FxHashSet::default();
+        let mut positions = Vec::with_capacity(tracked_entities.len());
+        for tracked in &tracked_entities {
+            let base = tracked.entity.get_entity();
+            let section = chunk_section_from_pos(&base.block_pos.load());
+            let previous = tracked.last_section_pos.load();
+            let chunk_changed = previous.x != section.x || previous.z != section.z;
+            if section != previous {
+                tracked.last_section_pos.store(section);
+            }
+            let target = tracked.tracking_position();
+            // Section changes alone miss range crossings inside one chunk.
+            // Keep view-distance invalidations and indirect passenger ranges.
+            let mut last = tracked
+                .last_tracking_position
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let moved =
+                tracked.pos_dirty.swap(false, Relaxed) || section != previous || target != *last;
+            *last = target;
+            if moved && tracked.entity.get_player().is_some() {
+                moved_players.insert(tracked.entity_id);
+            }
+            positions.push((target, moved, chunk_changed));
+        }
+
+        if positions.iter().any(|&(_, moved, _)| moved) {
+            let mut all = ViewerGrid::default();
+            let mut changed = ViewerGrid::default();
+            for player in players.iter() {
                 let entity = player.get_entity();
-                PlayerViewSnapshot {
+                let snap = PlayerViewSnapshot {
                     player,
                     entity_id: entity.entity_id,
                     pos: entity.pos.load(),
                     watched: player.watched_section.load(),
-                    view_distance: get_view_distance(player).get() as i32,
+                    view_distance: i32::from(get_view_distance(player).get()),
+                };
+                all.insert(snap);
+                if moved_players.contains(&snap.entity_id) {
+                    changed.insert(snap);
                 }
-            })
-            .collect();
-
-        let tracked_entities = self.tracking_snapshot(|_| true);
-
-        let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
-            .par_iter()
-            .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
-                let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                let old_pos = tracked.last_section_pos.load();
-                let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
-                    *moved_slot = true;
-                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                    if section_changed {
-                        tracked.last_section_pos.store(new_pos);
-                    }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
-                }
-            })
-            .collect();
-
-        if !moved_player_ids.is_empty() {
-            let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
-                .iter()
-                .copied()
-                .filter(|snap| moved_player_ids.contains(&snap.entity_id))
-                .collect();
-            tracked_entities
+            }
+            let checks: u64 = tracked_entities
                 .par_iter()
-                .zip(entity_moved.par_iter())
-                .for_each(|(tracked, &moved)| {
-                    if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
-                    }
-                });
+                .zip(positions.par_iter())
+                .map(|(tracked, &(target, moved, chunk_changed))| {
+                    let viewers = if moved { &all } else { &changed };
+                    tracked.update_viewers(viewers, target, chunk_changed)
+                })
+                .sum();
+            self.viewer_checks.fetch_add(checks, Relaxed);
         }
 
         tracked_entities.par_iter().for_each(|tracked| {

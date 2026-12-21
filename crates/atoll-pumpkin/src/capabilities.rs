@@ -102,6 +102,71 @@ mod tests {
 
     #[cfg(feature = "full")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn census_tracks_rule_and_viewer_eligibility() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{
+            entity::EntityType,
+            game_rules::{GameRule, GameRuleValue},
+        };
+        use pumpkin_util::{GameMode, math::vector3::Vector3};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            data_dir: dir.path().into(),
+            online_mode: false,
+            port: 0,
+            ..crate::Distro::Survival.settings()
+        })
+        .await?;
+        let world = Arc::clone(&engine.server.worlds.load()[0]);
+        let sim = engine
+            .server
+            .spawn_simulated_player(
+                &world,
+                "Observer",
+                Vector3::new(0.5, 64.0, 0.5),
+                GameMode::Survival,
+            )
+            .await?;
+        engine
+            .commands()
+            .try_enqueue(move |_| {
+                let player = world.get_player_by_name("Observer").unwrap();
+                let censuses = || world.level.work.spawn_censuses.load(Relaxed);
+                let eligible = || {
+                    world
+                        .spawn_state
+                        .load()
+                        .can_spawn_for_category_global(EntityType::PILLAGER.category)
+                };
+                let set_spawning = |enabled| {
+                    assert!(world.set_game_rule(&GameRule::SpawnMobs, GameRuleValue::Bool(enabled)))
+                };
+                let before = censuses();
+                world.update_active_chunks();
+                assert!(eligible());
+                set_spawning(false);
+                world.update_active_chunks();
+                assert!(!eligible());
+                set_spawning(true);
+                player.gamemode.store(GameMode::Spectator);
+                world.update_active_chunks();
+                assert!(!eligible());
+                assert_eq!(censuses(), before + 1);
+                player.gamemode.store(GameMode::Survival);
+                world.update_active_chunks();
+                assert!(eligible());
+                assert_eq!(censuses(), before + 2);
+            })?
+            .wait()
+            .await?;
+        sim.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn distro_gates_active_world_simulation() -> Result<(), Box<dyn std::error::Error>> {
         use crate::{Distro, EngineError};
         use pumpkin_core::{

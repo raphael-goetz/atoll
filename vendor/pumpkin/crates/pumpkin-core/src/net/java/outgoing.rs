@@ -443,29 +443,25 @@ fn reserve(len: usize, ctx: &WriterCtx) -> Option<usize> {
 }
 
 /// A single oversized packet is framed alone.
-fn take_frame_batch(packets: &mut VecDeque<FramePacket>) -> Vec<FramePacket> {
-    let mut batch = Vec::new();
-    let mut data_len = 0usize;
-
-    while let Some(packet) = packets.pop_front() {
-        let next_len = data_len.saturating_add(packet.data.len());
-        if !batch.is_empty() && next_len > MAX_FRAME_BATCH_DATA_SIZE {
-            packets.push_front(packet);
-            break;
+fn take_frame_batch(packets: &mut VecDeque<FramePacket>) -> VecDeque<FramePacket> {
+    let mut size = 0usize;
+    for (index, packet) in packets.iter().enumerate() {
+        size = size.saturating_add(packet.data.len());
+        if index != 0 && size > MAX_FRAME_BATCH_DATA_SIZE {
+            // Only split an oversized batch. Leave the usual queue in place.
+            let rest = packets.split_off(index);
+            return std::mem::replace(packets, rest);
         }
-
-        data_len = next_len;
-        batch.push(packet);
     }
-
-    batch
+    std::mem::take(packets)
 }
 
 fn frame_packet_batch<W: AsyncWrite + Unpin>(
     mut writer: TCPNetworkEncoder<W>,
-    batch: &[FramePacket],
+    batch: &VecDeque<FramePacket>,
+    mut frame: Vec<u8>,
 ) -> (TCPNetworkEncoder<W>, Vec<u8>, Option<PacketEncodeError>) {
-    let mut frame = Vec::new();
+    frame.clear();
     let mut frame_err = None;
     for packet in batch {
         if matches!(packet.group, PacketGroup::Preframed) {
@@ -483,11 +479,12 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
 /// Compressing batches are framed on a blocking task.
 async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     writer: TCPNetworkEncoder<W>,
-    packet_batch: Vec<FramePacket>,
+    packet_batch: VecDeque<FramePacket>,
+    frame: Vec<u8>,
 ) -> Result<
     (
         TCPNetworkEncoder<W>,
-        Vec<FramePacket>,
+        VecDeque<FramePacket>,
         Vec<u8>,
         Option<PacketEncodeError>,
     ),
@@ -500,12 +497,12 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
 
     if needs_offload {
         tokio::task::spawn_blocking(move || {
-            let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch);
+            let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch, frame);
             (writer, packet_batch, frame, frame_err)
         })
         .await
     } else {
-        let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch);
+        let (writer, frame, frame_err) = frame_packet_batch(writer, &packet_batch, frame);
         Ok((writer, packet_batch, frame, frame_err))
     }
 }
@@ -545,6 +542,8 @@ macro_rules! flush_or_exit {
 
 /// Write state between two TCP flushes.
 struct FlushState {
+    /// A small reusable frame buffer. Drop large chunk bursts after writing.
+    frame: Vec<u8>,
     /// Written to the `BufWriter`, not flushed yet.
     unflushed: bool,
     /// Tokio clock so paused-time tests drive the 50ms fallback.
@@ -556,6 +555,7 @@ struct FlushState {
 impl FlushState {
     fn new() -> Self {
         Self {
+            frame: Vec::new(),
             unflushed: false,
             last_tcp_flush: Instant::now(),
             on_flush: Vec::new(),
@@ -676,6 +676,13 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
     state: &mut FlushState,
     ctx: &WriterCtx,
 ) -> Option<TCPNetworkEncoder<W>> {
+    if packets
+        .iter()
+        .all(|p| p.transform.is_none() && p.chunk_batch.is_none())
+    {
+        let mut ready = packets;
+        return write_ready_frames(writer, &mut ready, state, ctx).await;
+    }
     let mut ready = VecDeque::with_capacity(packets.len());
     for mut packet in packets {
         // The writer resolves batch packets in order, even across flush barriers.
@@ -708,7 +715,9 @@ async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
     while !ready.is_empty() {
         let frame_batch = take_frame_batch(ready);
         let (returned_writer, returned_batch, mut frame, frame_err) =
-            match frame_batch_maybe_offload(writer, frame_batch).await {
+            match frame_batch_maybe_offload(writer, frame_batch, std::mem::take(&mut state.frame))
+                .await
+            {
                 Ok(result) => result,
                 Err(err) => {
                     if !close_token.is_cancelled() {
@@ -733,6 +742,9 @@ async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
             return None;
         }
 
+        if frame.capacity() <= 64 * 1024 {
+            state.frame = frame;
+        }
         let written_bytes: usize = returned_batch.iter().map(|packet| packet.reserved).sum();
         decrement_pending_bytes(&ctx.pending_bytes, written_bytes);
 

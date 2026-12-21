@@ -374,12 +374,16 @@ impl SpawnState {
         }
     }
 
+    pub(super) const fn has_spawnable_chunks(&self) -> bool {
+        self.spawnable_chunk_count > 0
+    }
+
     pub const fn set_spawnable_chunk_count(&mut self, count: i32) {
         self.spawnable_chunk_count = count;
     }
 
     pub fn add_entity(&self, world: &World, entity: &dyn EntityBase) {
-        if !world.natural_spawning_enabled() {
+        if !world.natural_spawning_enabled() || !self.has_spawnable_chunks() {
             return;
         }
         if let Some(mob) = entity.get_mob()
@@ -411,7 +415,7 @@ impl SpawnState {
     }
 
     pub fn remove_entity(&self, world: &World, entity: &dyn EntityBase) {
-        if !world.natural_spawning_enabled() {
+        if !world.natural_spawning_enabled() || !self.has_spawnable_chunks() {
             return;
         }
         if let Some(mob) = entity.get_mob()
