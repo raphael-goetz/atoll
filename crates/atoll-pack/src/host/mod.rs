@@ -6,6 +6,8 @@
 //! Run these synchronous methods on a blocking worker, outside simulation ticks.
 
 mod delivery;
+mod observations;
+pub use observations::{Application, PackObservations};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -105,6 +107,55 @@ const ARCHIVES: Table<BlobId, Archive> = Table::new("packs.archives", 1);
 const INDEX: Table<str, Vec<(ReleaseId, Target)>> = Table::new("packs.index", 1);
 const SCOPES: Table<(), BTreeSet<String>> = Table::new("packs.scopes", 1);
 
+/// Private proof of verification. Only the trusted host constructs this.
+pub struct PreparedBuild {
+    scope: String,
+    info: HostedRelease,
+    archives: Vec<(BlobId, Archive)>,
+}
+
+impl PreparedBuild {
+    /// Commit using the original host store. A conflicting pin returns None
+    /// and never replaces an existing release or exposes an archive.
+    pub fn commit(&self, tx: &mut WriteTx) -> atoll_store::Result<Option<HostedRelease>> {
+        let scope = self.scope.as_str();
+        let (release, target) = (self.info.release, self.info.target);
+        let key = (self.scope.clone(), release, target);
+        if let Some(record) = tx.get(BUILDS, &key)? {
+            return Ok((record.value.info == self.info).then(|| self.info.clone()));
+        }
+        for (id, archive) in &self.archives {
+            if tx.get(ARCHIVES, id)?.is_none() {
+                tx.put(ARCHIVES, id, archive, Some(0))?;
+            }
+        }
+        tx.put(
+            BUILDS,
+            &key,
+            &Build {
+                info: self.info.clone(),
+                published: false,
+            },
+            Some(0),
+        )?;
+        let mut index = tx
+            .get(INDEX, scope)?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        if index.is_empty() {
+            let mut scopes = tx
+                .get(SCOPES, &())?
+                .map(|row| row.value)
+                .unwrap_or_default();
+            scopes.insert(scope.to_owned());
+            tx.put(SCOPES, &(), &scopes, None)?;
+        }
+        index.push((release, target));
+        tx.put(INDEX, scope, &index, None)?;
+        Ok(Some(self.info.clone()))
+    }
+}
+
 /// One installation's catalog. Clones share the store and publication state.
 #[derive(Clone)]
 pub struct PackHost {
@@ -125,9 +176,24 @@ impl PackHost {
         release: ReleaseId,
         pack: &CompiledPack,
     ) -> Result<BlobId, HostError> {
+        let staged = self.prepare_stage(scope, release, pack)?;
+        let result = self
+            .store
+            .write(|tx| staged.commit(tx))?
+            .ok_or(HostError::Conflict)?;
+        Ok(result.manifest)
+    }
+
+    /// Verify and write the immutable objects without changing the catalog.
+    /// The caller commits the returned handle together with its audit receipt.
+    pub fn prepare_stage(
+        &self,
+        scope: &str,
+        release: ReleaseId,
+        pack: &CompiledPack,
+    ) -> Result<PreparedBuild, HostError> {
         pack.verify()?;
         let target = pack.manifest.target.target;
-        let key = (scope.to_owned(), release, target);
         let blobs = self.store.blobs();
         let mut value = serde_json::to_value(&pack.manifest)?;
         value.sort_all_objects();
@@ -154,44 +220,11 @@ impl PackHost {
                 },
             ));
         }
-        let same = self.store.write(|tx| {
-            if let Some(record) = tx.get(BUILDS, &key)? {
-                return Ok(record.value.info == info);
-            }
-            for (id, archive) in archives {
-                if tx.get(ARCHIVES, &id)?.is_none() {
-                    tx.put(ARCHIVES, &id, &archive, Some(0))?;
-                }
-            }
-            tx.put(
-                BUILDS,
-                &key,
-                &Build {
-                    info,
-                    published: false,
-                },
-                Some(0),
-            )?;
-            let mut index = tx
-                .get(INDEX, scope)?
-                .map(|row| row.value)
-                .unwrap_or_default();
-            if index.is_empty() {
-                let mut scopes = tx
-                    .get(SCOPES, &())?
-                    .map(|row| row.value)
-                    .unwrap_or_default();
-                scopes.insert(scope.to_owned());
-                tx.put(SCOPES, &(), &scopes, None)?;
-            }
-            index.push((release, target));
-            tx.put(INDEX, scope, &index, None)?;
-            Ok(true)
-        })?;
-        if !same {
-            return Err(HostError::Conflict);
-        }
-        Ok(manifest)
+        Ok(PreparedBuild {
+            scope: scope.to_owned(),
+            info,
+            archives,
+        })
     }
 
     /// Inspect a scoped candidate and its current visibility in the plan's snapshot.

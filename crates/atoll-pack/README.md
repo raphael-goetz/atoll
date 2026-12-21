@@ -167,3 +167,5 @@ The engine adapter owns packet encoding, prompts, timers and viewer updates.
 
 See [session replays](tests/offer.rs), [publication tests](../atoll-ops/tests/packs.rs)
 and [HTTP tests](../atoll-api/tests/packs.rs) for executable examples.
+
+See [Pack Studio](../../docs/architecture/pack-studio.md) for private builds, comparisons, public delivery and proxy outcomes.
