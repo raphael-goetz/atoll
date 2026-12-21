@@ -153,6 +153,59 @@ interface scores {
     set-score: func(objective: string, player: player-id, value: s32) -> result<_, host-error>;
 }
 
+/// Capability `kits`: equip resolved kit layouts.
+interface kits {
+    use types.{player-id, host-error};
+
+    /// One filled inventory slot of a resolved kit.
+    record kit-slot {
+        /// Inventory slot: 0 to 8 hotbar, 9 to 35 main, 36 to 39 armor, 40 offhand.
+        slot: u32,
+        /// Namespaced item ID, for example `minecraft:iron_sword`.
+        item: string,
+        /// Stack size from 1 to 99.
+        count: u32,
+    }
+
+    /// Replace a player's loadout with a kit. Slots must be distinct.
+    equip: func(player: player-id, kit: string, slots: list<kit-slot>) -> result<_, host-error>;
+}
+
+/// Capability `stats`: per-player statistics, committed with the round's result.
+interface stats {
+    use types.{player-id, host-error};
+
+    /// Add `delta` to a statistic of 1 to 32 lowercase letters, digits or `_`.
+    /// Returns the player's new total in this match.
+    add-stat: func(player: player-id, stat: string, delta: s64) -> result<s64, host-error>;
+}
+
+/// Capability `results`: the durable result of a round.
+interface results {
+    use types.{player-id, host-error};
+
+    /// A player's final place in the round.
+    record placement {
+        player: player-id,
+        /// 1 is first. Equal ranks are ties.
+        rank: u32,
+        score: s32,
+    }
+
+    /// The outcome the game reports. A round may end without a winner.
+    record round-result {
+        /// Winning team or player label, none for a draw or no contest.
+        winner: option<string>,
+        placements: list<placement>,
+        /// Short human-readable summary.
+        summary: string,
+    }
+
+    /// Commit the result of the current round. Allowed once per round; the host
+    /// writes it together with the round's statistics when the round ends.
+    commit: func(outcome: round-result) -> result<_, host-error>;
+}
+
 /// Lifecycle callbacks exported by every game, called in match order.
 interface callbacks {
     use types.{match-info, player, player-id, game-event, round-outcome};
@@ -187,5 +240,8 @@ world game {
     import blocks;
     import timers;
     import scores;
+    import kits;
+    import stats;
+    import results;
     export callbacks;
 }
