@@ -1,0 +1,199 @@
+//! Item display packets for the pinned Java client. Each packet is encoded
+//! once and shared by every viewer that receives the same change.
+
+use std::borrow::Cow;
+
+use atoll_model::rig::{InterpolationWindow, ItemDisplay};
+use bytes::Bytes;
+use pumpkin_data::{
+    data_component::DataComponent,
+    data_component_impl::{DataComponentImpl, ItemModelImpl},
+    entity::EntityType,
+    item::Item,
+    item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION,
+    tracked_data::{TrackedData, item_display as field},
+};
+use pumpkin_protocol::{
+    ClientPacket, VarInt,
+    codec::item_stack_seralizer::ItemStackSerializer,
+    java::{
+        client::play::{
+            CBundleDelimiter, CRemoveEntities, CSetEntityMetadata, CSpawnEntity, Metadata,
+            MetadataSerializer,
+        },
+        packet_encoder::serialize_packet,
+    },
+};
+use pumpkin_util::math::vector3::Vector3;
+use uuid::Uuid;
+
+/// The client rejects larger bundles.
+pub(crate) const MAX_BUNDLE: usize = 4096;
+
+fn encode(packet: &impl ClientPacket) -> Option<Bytes> {
+    serialize_packet(packet, &CURRENT_MC_VERSION).ok()
+}
+
+struct Entries(Vec<u8>);
+
+impl Entries {
+    fn put(&mut self, tracked: TrackedData, value: impl MetadataSerializer) -> Option<()> {
+        Metadata::new(tracked, value)
+            .write(&mut self.0, &CURRENT_MC_VERSION)
+            .ok()
+    }
+
+    fn transform(&mut self, display: &ItemDisplay, window: InterpolationWindow) -> Option<()> {
+        let t = display.transform;
+        // Resend the start delta even when unchanged, as vanilla does, so the
+        // client restarts interpolation towards the new target.
+        self.put(
+            field::DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID,
+            VarInt(window.start_delta),
+        )?;
+        self.put(
+            field::DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID,
+            VarInt(i32::from(window.duration)),
+        )?;
+        let [x, y, z] = t.translation;
+        self.put(field::DATA_TRANSLATION_ID, Vector3::new(x, y, z))?;
+        let [x, y, z] = t.scale;
+        self.put(field::DATA_SCALE_ID, Vector3::new(x, y, z))?;
+        self.put(field::DATA_LEFT_ROTATION_ID, t.left_rotation)?;
+        self.put(field::DATA_RIGHT_ROTATION_ID, t.right_rotation)
+    }
+
+    fn finish(mut self, entity: i32) -> Option<Bytes> {
+        self.0.push(0xff);
+        encode(&CSetEntityMetadata::new(
+            VarInt(entity),
+            self.0.into_boxed_slice(),
+        ))
+    }
+}
+
+/// Carrier stack whose `minecraft:item_model` selects the baked part.
+fn stack(display: &ItemDisplay) -> ItemStack {
+    let model = ItemModelImpl {
+        id: Cow::Owned(display.item_model.as_str().to_owned()),
+    };
+    ItemStack::new_with_component(
+        1,
+        &Item::PAPER,
+        vec![(DataComponent::ItemModel, Some(model.to_dyn()))],
+    )
+}
+
+/// Spawn plus the complete initial metadata, without interpolating from defaults.
+pub(crate) fn spawn(entity: i32, uuid: Uuid, display: &ItemDisplay) -> Option<[Bytes; 2]> {
+    let [x, y, z] = display.anchor;
+    let spawn = encode(&CSpawnEntity::new(
+        VarInt(entity),
+        uuid,
+        VarInt(i32::from(EntityType::ITEM_DISPLAY.id)),
+        Vector3::new(x, y, z),
+        0.,
+        0.,
+        0.,
+        VarInt(0),
+        Vector3::new(0., 0., 0.),
+    ))?;
+    let mut entries = Entries(Vec::with_capacity(160));
+    entries.transform(display, InterpolationWindow::default())?;
+    entries.put(field::DATA_VIEW_RANGE_ID, display.options.view_range)?;
+    if let Some(light) = display.options.brightness {
+        // Vanilla LightTexture.pack: block light in bits 4..8, sky light in bits 20..24.
+        let packed = (i32::from(light.block) << 4) | (i32::from(light.sky) << 20);
+        entries.put(field::DATA_BRIGHTNESS_OVERRIDE_ID, VarInt(packed))?;
+    }
+    entries.put(
+        field::DATA_ITEM_STACK_ID,
+        ItemStackSerializer(Cow::Owned(stack(display))),
+    )?;
+    Some([spawn, entries.finish(entity)?])
+}
+
+/// A new transform target with this interpolation window.
+pub(crate) fn update(
+    entity: i32,
+    display: &ItemDisplay,
+    window: InterpolationWindow,
+) -> Option<Bytes> {
+    let mut entries = Entries(Vec::with_capacity(96));
+    entries.transform(display, window)?;
+    entries.finish(entity)
+}
+
+/// Release several entity IDs of one viewer at once.
+pub(crate) fn remove(entities: &[i32]) -> Option<Bytes> {
+    let ids: Vec<VarInt> = entities.iter().copied().map(VarInt).collect();
+    encode(&CRemoveEntities::new(&ids))
+}
+
+/// Delimits packets the client applies within the same frame.
+pub(crate) fn bundle() -> Option<Bytes> {
+    encode(&CBundleDelimiter)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use atoll_model::rig::{DisplayOptions, DisplayTransform};
+    use atoll_wire::{PlayPacket, decode_play};
+
+    use super::*;
+
+    fn display() -> ItemDisplay {
+        ItemDisplay {
+            node: 0,
+            item_model: Arc::new("atoll:rig/test/0".parse().unwrap()),
+            anchor: [1., 2., 3.],
+            transform: DisplayTransform {
+                translation: [0.5, 0., 0.],
+                left_rotation: [0., 0., 0., 1.],
+                scale: [1.; 3],
+                right_rotation: [0., 0., 0., 1.],
+            },
+            options: DisplayOptions::default(),
+        }
+    }
+
+    #[test]
+    fn displays_round_trip_through_the_client_decoder() {
+        let uuid = Uuid::from_u128(9);
+        let [spawned, initial] = spawn(7, uuid, &display()).unwrap();
+        assert_eq!(
+            decode_play(&spawned).unwrap(),
+            PlayPacket::DisplaySpawned {
+                entity_id: 7,
+                uuid,
+                position: [1., 2., 3.],
+            }
+        );
+        let PlayPacket::DisplayData { entity_id, data } = decode_play(&initial).unwrap() else {
+            panic!("expected display data");
+        };
+        assert_eq!(entity_id, 7);
+        assert_eq!(data.item_model.as_deref(), Some("atoll:rig/test/0"));
+        assert_eq!(data.translation, Some([0.5, 0., 0.]));
+        assert_eq!((data.start_delta, data.duration), (Some(0), Some(0)));
+        let window = InterpolationWindow {
+            start_delta: 0,
+            duration: 3,
+        };
+        let PlayPacket::DisplayData { data, .. } =
+            decode_play(&update(7, &display(), window).unwrap()).unwrap()
+        else {
+            panic!("expected display data");
+        };
+        assert_eq!((data.duration, data.item_model), (Some(3), None));
+        assert_eq!(
+            decode_play(&remove(&[7, 8]).unwrap()).unwrap(),
+            PlayPacket::EntitiesRemoved(vec![7, 8])
+        );
+        assert_eq!(decode_play(&bundle().unwrap()).unwrap(), PlayPacket::Other);
+    }
+}

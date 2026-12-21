@@ -117,6 +117,12 @@ impl ViewerIndex {
         }
     }
 
+    /// Whether any session in this world is within `radius` blocks. A host
+    /// can skip pose sampling when this is false, before audience checks.
+    pub fn any_within(&self, world: WorldId, position: [f64; 3], radius: f64) -> bool {
+        self.nearby(world, position, radius).next().is_some()
+    }
+
     pub(super) fn nearby(
         &self,
         world: WorldId,

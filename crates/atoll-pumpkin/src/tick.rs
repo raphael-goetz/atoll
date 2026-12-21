@@ -290,6 +290,7 @@ pub(crate) struct Ticks {
     latest: Arc<Mutex<TickWindow>>,
     sampler: Arc<RuntimeSampler>,
     registry: Registry,
+    pub(crate) actors: crate::actors::Actors,
 }
 
 impl Ticks {
@@ -322,6 +323,7 @@ impl Ticks {
         let chunks = registry.gauge("atoll_loaded_chunks").map_err(setup)?;
         let queue_depth = registry.gauge("atoll_tick_queue_depth").map_err(setup)?;
         let sampler = Arc::new(RuntimeSampler::new(&mut registry).map_err(setup)?);
+        let actors = crate::actors::Actors::new(&mut registry).map_err(setup)?;
         let latest = Arc::new(Mutex::new(TickWindow::default()));
         let snapshot = Arc::clone(&latest);
         let content_ns = Arc::new(AtomicU64::default());
@@ -365,6 +367,7 @@ impl Ticks {
                 latest,
                 sampler,
                 registry,
+                actors,
             },
             hooks,
         ))

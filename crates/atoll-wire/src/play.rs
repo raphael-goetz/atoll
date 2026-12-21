@@ -1,9 +1,12 @@
 use pumpkin_data::{
+    data_component_impl::ItemModelImpl,
     entity::EntityType,
+    meta_data_type::MetaDataType,
     packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id},
 };
 use pumpkin_protocol::{
     PositionFlag, ServerPacket,
+    codec::item_stack_seralizer::ItemStackSerializer,
     java::client::play::{CPlayerPosition, CSpawnEntity, CUpdateEntityPos, CUpdateEntityPosRot},
     ser::{NetworkReadExt, NetworkReadSliceExt},
 };
@@ -40,6 +43,29 @@ impl PositionSync {
             self.pitch + if self.relative_pitch { pitch } else { 0.0 },
         )
     }
+}
+
+/// Item display fields of one entity data update. Absent fields were not sent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DisplayData {
+    /// Ticks until the transformation interpolation starts. Resent to restart it.
+    pub start_delta: Option<i32>,
+    /// Transformation interpolation length in ticks.
+    pub duration: Option<i32>,
+    /// Translation in blocks.
+    pub translation: Option<[f32; 3]>,
+    /// Scale per axis.
+    pub scale: Option<[f32; 3]>,
+    /// Rotation applied before scaling, as an XYZW quaternion.
+    pub left_rotation: Option<[f32; 4]>,
+    /// Rotation applied after scaling, as an XYZW quaternion.
+    pub right_rotation: Option<[f32; 4]>,
+    /// Packed block and sky light override.
+    pub brightness: Option<i32>,
+    /// View range multiplier.
+    pub view_range: Option<f32>,
+    /// `minecraft:item_model` component of the displayed stack.
+    pub item_model: Option<String>,
 }
 
 /// Clientbound play data used by a headless client on the pinned protocol.
@@ -106,8 +132,94 @@ pub enum PlayPacket {
     },
     /// Forget the cached positions of these world-local IDs.
     EntitiesRemoved(Vec<i32>),
+    /// An item display entered view.
+    DisplaySpawned {
+        /// World-local entity ID.
+        entity_id: i32,
+        /// Entity UUID.
+        uuid: Uuid,
+        /// Anchor in blocks, in X, Y, Z order.
+        position: [f64; 3],
+    },
+    /// Item display fields of an entity data update.
+    DisplayData {
+        /// World-local entity ID.
+        entity_id: i32,
+        /// Fields present in this update.
+        data: DisplayData,
+    },
     /// A play packet outside this client's observation set.
     Other,
+}
+
+// Decode item display entries. Other entities and entry types are left to
+// the server, since skipping them would need every metadata codec.
+fn display_data(input: &mut &[u8]) -> Result<Option<(i32, DisplayData)>, WireError> {
+    let entity_id = read_varint(input)?;
+    let kind = |t: MetaDataType| t.id(CURRENT_MC_VERSION);
+    let floats = |input: &mut &[u8], out: &mut [f32]| {
+        out.iter_mut().try_for_each(|value| {
+            *value = input.get_f32_be().map_err(WireError::codec)?;
+            Ok::<_, WireError>(())
+        })
+    };
+    let mut data = DisplayData::default();
+    let mut display = false;
+    loop {
+        let index = input.get_u8().map_err(WireError::codec)?;
+        if index == 0xff {
+            break;
+        }
+        let r#type = read_varint(input)?;
+        if r#type == kind(MetaDataType::INT) {
+            let value = read_varint(input)?;
+            match index {
+                8 => data.start_delta = Some(value),
+                9 => data.duration = Some(value),
+                16 => data.brightness = Some(value),
+                _ => {}
+            }
+        } else if r#type == kind(MetaDataType::FLOAT) {
+            let value = input.get_f32_be().map_err(WireError::codec)?;
+            if index == 17 {
+                data.view_range = Some(value);
+            }
+        } else if r#type == kind(MetaDataType::BYTE) || r#type == kind(MetaDataType::BOOLEAN) {
+            input.get_u8().map_err(WireError::codec)?;
+        } else if r#type == kind(MetaDataType::VECTOR3) {
+            let mut value = [0.; 3];
+            floats(input, &mut value)?;
+            match index {
+                11 => data.translation = Some(value),
+                12 => data.scale = Some(value),
+                _ => continue,
+            }
+            display = true;
+        } else if r#type == kind(MetaDataType::QUATERNION) {
+            let mut value = [0.; 4];
+            floats(input, &mut value)?;
+            match index {
+                13 => data.left_rotation = Some(value),
+                14 => data.right_rotation = Some(value),
+                _ => continue,
+            }
+            display = true;
+        } else if r#type == kind(MetaDataType::ITEM_STACK) && index == 23 {
+            let stack = ItemStackSerializer::read_with_version(input, &CURRENT_MC_VERSION)
+                .map_err(WireError::codec)?;
+            data.item_model = stack
+                .0
+                .get_data_component::<ItemModelImpl>()
+                .map(|model| model.id.to_string());
+            display = true;
+        } else {
+            return Ok(None);
+        }
+    }
+    if !input.is_empty() {
+        return Err(WireError::Invalid("trailing entity data"));
+    }
+    Ok(display.then_some((entity_id, data)))
 }
 
 pub(crate) fn component(input: &mut &[u8]) -> Result<String, WireError> {
@@ -198,6 +310,13 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
         id::ADD_ENTITY => {
             let spawn = CSpawnEntity::read_packet_data(&mut input, &CURRENT_MC_VERSION)
                 .map_err(WireError::codec)?;
+            if spawn.r#type.0 == i32::from(EntityType::ITEM_DISPLAY.id) {
+                return Ok(PlayPacket::DisplaySpawned {
+                    entity_id: spawn.entity_id.0,
+                    uuid: spawn.entity_uuid,
+                    position: [spawn.position.x, spawn.position.y, spawn.position.z],
+                });
+            }
             if spawn.r#type.0 != i32::from(EntityType::PLAYER.id) {
                 return Ok(PlayPacket::Other);
             }
@@ -243,6 +362,12 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
                 entity_id,
                 position,
             }
+        }
+        id::SET_ENTITY_DATA => {
+            return Ok(match display_data(&mut input)? {
+                Some((entity_id, data)) => PlayPacket::DisplayData { entity_id, data },
+                None => PlayPacket::Other,
+            });
         }
         id::REMOVE_ENTITIES => {
             let count = read_varint(&mut input)?;
