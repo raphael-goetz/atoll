@@ -44,11 +44,11 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 22 | Hooks: storage policy | Read-only and copy-on-write worlds; published maps are never converted implicitly | 21 | ✅ |
 | 23 | Distro framework | Cargo features plus runtime profiles; `atoll-server --distro <name>`; a capability matrix document | 21 | ✅ |
 | 24 | Lobby distro | Read-only world, no mob AI, redstone or world generation, fast join | 22, 23 | ✅ |
-| 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ⬜ |
+| 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ✅ |
 | 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ⬜ |
 | 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ⬜ |
 | 28 | Dev distro | Hot reload of content and games, debug overlays, profiler endpoints | 23 | ⬜ |
-| 29 | World instancing | Copy-on-write instances from immutable map snapshots; a small map resets in under a second | 22 | ⬜ |
+| 29 | World instancing | Copy-on-write instances from immutable map snapshots; a small map resets in under a second | 22 | ✅ |
 | 30 | Benchmarks | Reproducible RAM, CPU and tick benchmarks per distro with bots; results committed; nightly regression gate | 24–27 | 🔄 |
 
 ## Phase 4: Content I, packs, items, blocks, UI (M4 "custom content in game")
@@ -58,7 +58,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 31 | Content model | `atoll-content` defines items, blocks, furniture, mobs, sounds, fonts, menus and scenes with stable logical IDs, validation and JSON Schema | 9 | ✅ |
 | 32 | Asset pipeline | Content-addressed textures, models and sounds with bounded decoding and validation | 9 | ✅ |
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ✅ |
-| 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | 🔄 |
+| 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ✅ |
 | 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | 🔄 |
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | 🔄 |
