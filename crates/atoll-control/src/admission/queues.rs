@@ -1,7 +1,10 @@
 //! Queue operations use the admission authority's clock and writer, including
 //! allocation, departure, restart and release of failed handoffs.
 
-use atoll_routing::seats::{Claim, Member, SeatError};
+use atoll_routing::{
+    matchmaking::Facts,
+    seats::{Claim, Member, PartyRevision, SeatError},
+};
 use atoll_store::Storage;
 use atoll_types::Timestamp;
 
@@ -41,6 +44,10 @@ impl Authority {
     /// queue.settings.set through the operation registry.
     pub fn configure_queues(&self, policy: QueuePolicy) -> ResultSeat<()> {
         policy.validate().map_err(|_| SeatError::Ineligible)?;
+        // A standalone edge has no authority for party membership or slots.
+        if policy.rooms.iter().any(|room| room.matchmaking.is_some()) {
+            return Err(SeatError::Ineligible);
+        }
         let Source::Standalone(local) = &*self.source else {
             return Err(SeatError::Ineligible);
         };
@@ -54,7 +61,7 @@ impl Authority {
 
     fn queue_change<T>(
         &self,
-        arrival: Option<(Member, &str)>,
+        arrival: Option<(Member, &str, Facts)>,
         action: impl FnOnce(&QueuePolicy, &mut Book, Timestamp) -> ResultSeat<T>,
     ) -> ResultSeat<T> {
         self.connected()?;
@@ -75,7 +82,8 @@ impl Authority {
                 .write(|tx| {
                     let now = (self.clock)();
                     let settings = queues::settings(&*tx, *network)?;
-                    if let Some((member, host)) = arrival {
+                    let mut party = None;
+                    if let Some((member, host, _)) = arrival {
                         let Some(player) = member.reference else {
                             return Ok(Err(SeatError::Stale));
                         };
@@ -87,6 +95,25 @@ impl Authority {
                             .room(host)
                             .map(|r| r.group)
                             .or(settings.policy.lobby);
+                        if settings
+                            .policy
+                            .room(host)
+                            .is_some_and(|room| room.matchmaking.is_some())
+                        {
+                            party = match atoll_social::waiting_party(
+                                tx,
+                                *network,
+                                player,
+                                member.epoch,
+                                now,
+                            ) {
+                                Ok(current) => current.map(|p| PartyRevision {
+                                    party: p.party,
+                                    revision: p.revision,
+                                }),
+                                Err(_) => return Ok(Err(SeatError::Ineligible)),
+                            };
+                        }
                         match atoll_social::waiting_allowed(
                             tx,
                             *network,
@@ -106,6 +133,11 @@ impl Authority {
                         book.reconcile(&super::load(tx, *network)?, now);
                     }
                     let result = action(&settings.policy, &mut book, now);
+                    if result.is_ok()
+                        && let Some((member, _, facts)) = arrival
+                    {
+                        book.bind(member.player, party, facts);
+                    }
                     if book != original {
                         queues::save(tx, *network, &book)?;
                     }
@@ -134,7 +166,18 @@ impl Authority {
         host: &str,
         permissions: &[String],
     ) -> ResultSeat<(Attachment, Position)> {
-        self.queue_change(Some((member, host)), |policy, book, now| {
+        self.enqueue_for_match(member, host, permissions, Facts::default())
+    }
+
+    /// Enroll with checked ladder, latency and optional manual team facts.
+    pub fn enqueue_for_match(
+        &self,
+        member: Member,
+        host: &str,
+        permissions: &[String],
+        facts: Facts,
+    ) -> ResultSeat<(Attachment, Position)> {
+        self.queue_change(Some((member, host, facts)), |policy, book, now| {
             let key = book.join(policy, now, member, host, permissions)?;
             let position = book
                 .poll(policy, now, &[(key, false)])

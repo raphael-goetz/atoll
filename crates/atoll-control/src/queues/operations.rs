@@ -42,12 +42,26 @@ pub(crate) fn demand(
     network: NetworkId,
     group: GroupId,
     now: Timestamp,
+    unit: &str,
 ) -> Result<u64, ApiError> {
     let rules = settings(tx, network)?.policy;
     if rules.lobby != Some(group) && !rules.rooms.iter().any(|room| room.group == group) {
         return Ok(0);
     }
-    Ok(load(tx, network)?.demand(group, rules.lobby, now))
+    let book = load(tx, network)?;
+    let players = book.demand(group, rules.lobby, now);
+    if unit == "players" {
+        return Ok(players);
+    }
+    let Some(mode) = rules
+        .rooms
+        .iter()
+        .find(|r| r.group == group)
+        .and_then(|r| r.matchmaking.as_ref())
+    else {
+        return Ok(0);
+    };
+    Ok(book.queued_rounds(group, players, mode.seats()))
 }
 
 /// Inspect outstanding admissions, grace tickets and frozen rosters.
@@ -143,12 +157,28 @@ impl Change for SetQueueSettings {
             .chain(self.policy.rooms.iter().map(|room| (room.group, false)));
         for (id, lobby) in targets {
             let group = state.desired.group(id)?;
+            let mode = self
+                .policy
+                .rooms
+                .iter()
+                .find(|r| r.group == id)
+                .and_then(|r| r.matchmaking.as_ref());
+            let unit = group
+                .counter
+                .as_ref()
+                .map_or("players", |counter| counter.unit.as_str());
             if (lobby && group.kind != GroupKind::Lobby)
                 || (!lobby && !matches!(group.kind, GroupKind::Game | GroupKind::Arena))
-                || group
-                    .counter
-                    .as_ref()
-                    .is_some_and(|counter| counter.unit != "players")
+                || (unit != "players"
+                    && (mode.is_none()
+                        || !matches!(
+                            (group.kind, unit),
+                            (GroupKind::Arena, "matches") | (GroupKind::Game, "exclusive_rounds")
+                        )))
+                || mode.is_some_and(|r| {
+                    r.seats() > group.capacity.players
+                        || (group.kind == GroupKind::Arena && group.capacity.matches == 0)
+                })
                 || group.capacity.players == 0
             {
                 return Err(invalid(

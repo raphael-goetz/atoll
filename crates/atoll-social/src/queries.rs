@@ -70,6 +70,35 @@ pub(super) fn permitted(
     moderation(tx, network, player, check, owner.online.as_ref(), now)
 }
 
+/// Recheck that a captured solo has not joined a party during a handoff.
+/// The admission writer separately verifies the current arrival epoch.
+pub fn remains_solo(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+) -> Result<bool, ApiError> {
+    let owner = person(tx, network, player)?;
+    Ok(owner.online.is_some() && owner.party.is_none())
+}
+
+/// Capture the complete current party at enqueue under the verified epoch.
+pub fn waiting_party(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+    epoch: SessionEpoch,
+    now: Timestamp,
+) -> Result<Option<PartyRoster>, ApiError> {
+    let owner = person(tx, network, player)?;
+    if owner.online.is_none_or(|s| s.epoch != epoch) {
+        return Err(conflict());
+    }
+    match owner.party {
+        Some(id) => roster(tx, network, id, now)?.map(Some).ok_or_else(conflict),
+        None => Ok(None),
+    }
+}
+
 /// Verify limbo ownership and sanctions at enqueue, including a selected
 /// mode's group. An untargeted queue uses the holding proxy's group.
 pub fn waiting_allowed(

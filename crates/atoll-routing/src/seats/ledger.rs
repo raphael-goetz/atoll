@@ -299,13 +299,26 @@ impl Ledger {
             .ok_or(SeatError::Expired)?;
         let reservation = ReservationId::generate();
         let baseline = pressure.initial(plan.replica, plan.includes_local);
-        self.seats
-            .retain(|s| s.status != Status::Grant || !roster.contains(&s.claim.member.player));
+        // An exact reconnect must return to the same arena world, never
+        // to staging or a different round on the same backend.
+        let mut returning = BTreeMap::new();
+        self.seats.retain(|seat| {
+            let remove = seat.status == Status::Grant && roster.contains(&seat.claim.member.player);
+            if remove
+                && plan.route.purpose == Purpose::Reconnect
+                && seat.claim.target == candidate.target()
+                && let Some(placement) = seat.claim.placement
+            {
+                returning.insert(seat.claim.member.player, placement);
+            }
+            !remove
+        });
         Ok(plan
             .members
             .iter()
             .map(|&member| {
                 let claim = Claim {
+                    placement: returning.remove(&member.player),
                     reservation,
                     target: candidate.target(),
                     member,
@@ -327,6 +340,54 @@ impl Ledger {
                 claim
             })
             .collect())
+    }
+
+    /// Bind an entire newly held roster to one lease, before giving any
+    /// claim to a proxy. The authority must commit or discard this transaction.
+    pub fn bind_match(
+        &mut self,
+        claims: &mut [Claim],
+        placements: &BTreeMap<PlayerId, super::MatchPlacement>,
+    ) -> Result<(), SeatError> {
+        let first = claims.first().ok_or(SeatError::Party)?;
+        let slot = placements
+            .get(&first.member.player)
+            .ok_or(SeatError::Party)?;
+        let held = self
+            .seats
+            .iter()
+            .filter(|s| s.claim.reservation == first.reservation);
+        if placements.len() != claims.len()
+            || held.clone().count() != claims.len()
+            || held.clone().any(|s| {
+                s.status != Status::Held
+                    || s.claim.placement.is_some()
+                    || !claims.contains(&s.claim)
+                    || placements.get(&s.claim.member.player).is_none_or(|value| {
+                        value.team == 0
+                            || value.slot == Some(0)
+                            || *value
+                                != super::MatchPlacement {
+                                    team: value.team,
+                                    ..*slot
+                                }
+                    })
+            })
+        {
+            return Err(SeatError::Party);
+        }
+        let reservation = first.reservation;
+        for claim in claims {
+            claim.placement = placements.get(&claim.member.player).copied();
+        }
+        for seat in self
+            .seats
+            .iter_mut()
+            .filter(|s| s.claim.reservation == reservation)
+        {
+            seat.claim.placement = placements.get(&seat.claim.member.player).copied();
+        }
+        Ok(())
     }
 
     fn seat_mut(&mut self, claim: &Claim, now: Timestamp) -> Result<&mut Seat, SeatError> {

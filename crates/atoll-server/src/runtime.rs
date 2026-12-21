@@ -169,6 +169,10 @@ async fn serve(
                 Box::pin(async move {
                     let pending = handoff::accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
+                        slot: pending
+                            .claim()
+                            .placement
+                            .and_then(|m| m.slot.map(|id| (MatchId(id), m.resets))),
                         player: pending.claim().member.player,
                         spectator: pending.spectator(),
                         expires_at: pending.claim().expires_at,
@@ -296,6 +300,7 @@ async fn apply_match(engine: &RunningEngine, command: ArenaCommand) -> Result<Ma
             })
             .await?
             .id),
+        ArenaAction::Start { match_id } => Ok(engine.start_match(MatchId(match_id))?.id),
         ArenaAction::Reset { match_id } => {
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
             Ok(info.id)

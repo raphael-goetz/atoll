@@ -1629,6 +1629,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Start after the complete roster has arrived.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Generation-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Discard this round and reopen the same template.",
                 "properties": {
                   "reset": {
@@ -1790,6 +1815,31 @@
                 },
                 "required": [
                   "create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Start after the complete roster has arrived.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Generation-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
                 ],
                 "type": "object"
               },
@@ -1963,6 +2013,31 @@
                 },
                 "required": [
                   "create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Start after the complete roster has arrived.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Generation-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
                 ],
                 "type": "object"
               },
@@ -33799,6 +33874,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Start after the complete roster has arrived.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Generation-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Discard this round and reopen the same template.",
                 "properties": {
                   "reset": {
@@ -38962,9 +39062,150 @@
             ],
             "type": "object"
           },
+          "Deferred": {
+            "description": "Coarse reasons safe to expose without a social graph or ratings.",
+            "oneOf": [
+              {
+                "const": "invalid",
+                "description": "Invalid mode, shape, duplicate ticket or unbounded input.",
+                "type": "string"
+              },
+              {
+                "const": "party",
+                "description": "No complete party at the requested revision.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "Manual team or party size cannot fit.",
+                "type": "string"
+              },
+              {
+                "const": "rating",
+                "description": "Waiting for an appropriate rating window.",
+                "type": "string"
+              },
+              {
+                "const": "latency",
+                "description": "Missing or excessive measured latency.",
+                "type": "string"
+              },
+              {
+                "const": "population",
+                "description": "Additional compatible players are needed.",
+                "type": "string"
+              },
+              {
+                "const": "budget",
+                "description": "Search budget exhausted without proving a fit.",
+                "type": "string"
+              },
+              {
+                "const": "capacity",
+                "description": "No eligible process or slot currently available.",
+                "type": "string"
+              },
+              {
+                "const": "preparation",
+                "description": "Runtime rejected the allocation or missed its deadline.",
+                "type": "string"
+              }
+            ]
+          },
           "GroupId": {
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MatchPhase": {
+            "description": "Match state is advanced only under the queue writer.",
+            "oneOf": [
+              {
+                "const": "preparing",
+                "description": "The roster owns an exclusive process or a pending arena slot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "All party seats are held. Runtime arrivals are pending.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "Every member arrived and the runtime is starting its round.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "The serving generation acknowledged the round.",
+                "type": "string"
+              },
+              {
+                "const": "closing",
+                "description": "Pending transfers are cancelled. Wait for slot retirement.",
+                "type": "string"
+              }
+            ]
+          },
+          "MatchView": {
+            "description": "Redacted allocation lifecycle for operators.",
+            "properties": {
+              "deadline": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/Timestamp",
+                "description": "Timeout on the authority clock."
+              },
+              "generation": {
+                "description": "Required generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/GroupId",
+                "description": "Mode owner."
+              },
+              "id": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/ReservationId",
+                "description": "Stable allocation key."
+              },
+              "instance": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/InstanceId",
+                "description": "Selected process."
+              },
+              "phase": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/MatchPhase",
+                "description": "Current lease state."
+              },
+              "players": {
+                "description": "Number of players in the frozen roster.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Selected arena slot after creation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "group",
+              "instance",
+              "generation",
+              "slot",
+              "phase",
+              "deadline",
+              "players"
+            ],
+            "type": "object"
           },
           "ReservationId": {
             "pattern": "^seat_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -38982,6 +39223,17 @@
               "connecting": {
                 "description": "Destination preparation in progress with a valid seat.",
                 "type": "boolean"
+              },
+              "deferred": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.inspect.Output/$defs/Deferred"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last match deferral, without ratings or peer details."
               },
               "detached": {
                 "description": "The order is retained without a connected client.",
@@ -39023,6 +39275,7 @@
               }
             },
             "required": [
+              "deferred",
               "ticket",
               "room",
               "sequence",
@@ -39047,6 +39300,13 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "matches": {
+            "description": "Generation-pinned match leases with no player identifiers.",
+            "items": {
+              "$ref": "#/components/schemas/queue.inspect.Output/$defs/MatchView"
+            },
+            "type": "array"
           },
           "oldest_seconds": {
             "description": "Seconds since the oldest live ticket entered.",
@@ -39091,6 +39351,7 @@
           }
         },
         "required": [
+          "matches",
           "queued",
           "connecting",
           "retained",
@@ -39204,6 +39465,43 @@
             ],
             "type": "object"
           },
+          "RatingWindow": {
+            "additionalProperties": false,
+            "description": "Rating points permitted above or below the oldest candidate's rating.",
+            "properties": {
+              "every_seconds": {
+                "description": "Interval on the authority clock.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "increment": {
+                "description": "Margin added per complete interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "initial": {
+                "description": "Initial margin.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maximum": {
+                "description": "Maximum margin.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "initial",
+              "increment",
+              "every_seconds",
+              "maximum"
+            ],
+            "type": "object"
+          },
           "RoomPolicy": {
             "additionalProperties": false,
             "description": "One mode. A locked roster stays closed until released or cancelled.",
@@ -39227,6 +39525,17 @@
               "host": {
                 "description": "Lowercase virtual host used to request the mode.",
                 "type": "string"
+              },
+              "matchmaking": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.get.Output/$defs/Rules"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -39255,6 +39564,100 @@
               "capacity",
               "countdown_seconds",
               "short_seconds"
+            ],
+            "type": "object"
+          },
+          "Rules": {
+            "additionalProperties": false,
+            "description": "One published mode revision. Teams and players are bounded by the seat\nauthority's atomic roster limit. Team numbers start at one.",
+            "properties": {
+              "capabilities": {
+                "default": [],
+                "description": "Gameplay capabilities required on the serving runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "friendly_fire": {
+                "default": false,
+                "description": "Gameplay policy pinned to the roster.",
+                "type": "boolean"
+              },
+              "max_latency_ms": {
+                "default": null,
+                "description": "Optional upper bound for every member's measured latency.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "prepare_seconds": {
+                "description": "Exclusive deadline offset for runtime preparation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rating": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.get.Output/$defs/RatingWindow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional widening rating filter."
+              },
+              "revision": {
+                "description": "Monotonic host-selected revision of this mode.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round_seconds": {
+                "description": "Maximum round duration after confirmed arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seed": {
+                "default": 0,
+                "description": "Tie breaker for equivalent team assignments.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "team_size": {
+                "description": "Seats on each team.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "teams": {
+                "description": "Number of teams.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "teams",
+              "team_size",
+              "seed",
+              "friendly_fire",
+              "capabilities",
+              "rating",
+              "max_latency_ms",
+              "prepare_seconds",
+              "round_seconds"
             ],
             "type": "object"
           }
@@ -39355,6 +39758,43 @@
             },
             "type": "object"
           },
+          "RatingWindow": {
+            "additionalProperties": false,
+            "description": "Rating points permitted above or below the oldest candidate's rating.",
+            "properties": {
+              "every_seconds": {
+                "description": "Interval on the authority clock.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "increment": {
+                "description": "Margin added per complete interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "initial": {
+                "description": "Initial margin.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maximum": {
+                "description": "Maximum margin.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "initial",
+              "increment",
+              "every_seconds",
+              "maximum"
+            ],
+            "type": "object"
+          },
           "RoomPolicy": {
             "additionalProperties": false,
             "description": "One mode. A locked roster stays closed until released or cancelled.",
@@ -39378,6 +39818,17 @@
               "host": {
                 "description": "Lowercase virtual host used to request the mode.",
                 "type": "string"
+              },
+              "matchmaking": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.set.Input/$defs/Rules"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -39406,6 +39857,95 @@
               "capacity",
               "countdown_seconds",
               "short_seconds"
+            ],
+            "type": "object"
+          },
+          "Rules": {
+            "additionalProperties": false,
+            "description": "One published mode revision. Teams and players are bounded by the seat\nauthority's atomic roster limit. Team numbers start at one.",
+            "properties": {
+              "capabilities": {
+                "default": [],
+                "description": "Gameplay capabilities required on the serving runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "friendly_fire": {
+                "default": false,
+                "description": "Gameplay policy pinned to the roster.",
+                "type": "boolean"
+              },
+              "max_latency_ms": {
+                "default": null,
+                "description": "Optional upper bound for every member's measured latency.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "prepare_seconds": {
+                "description": "Exclusive deadline offset for runtime preparation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rating": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.set.Input/$defs/RatingWindow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional widening rating filter."
+              },
+              "revision": {
+                "description": "Monotonic host-selected revision of this mode.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round_seconds": {
+                "description": "Maximum round duration after confirmed arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seed": {
+                "default": 0,
+                "description": "Tie breaker for equivalent team assignments.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "team_size": {
+                "description": "Seats on each team.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "teams": {
+                "description": "Number of teams.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "teams",
+              "team_size",
+              "prepare_seconds",
+              "round_seconds"
             ],
             "type": "object"
           }
@@ -39517,6 +40057,43 @@
             ],
             "type": "object"
           },
+          "RatingWindow": {
+            "additionalProperties": false,
+            "description": "Rating points permitted above or below the oldest candidate's rating.",
+            "properties": {
+              "every_seconds": {
+                "description": "Interval on the authority clock.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "increment": {
+                "description": "Margin added per complete interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "initial": {
+                "description": "Initial margin.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maximum": {
+                "description": "Maximum margin.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "initial",
+              "increment",
+              "every_seconds",
+              "maximum"
+            ],
+            "type": "object"
+          },
           "RoomPolicy": {
             "additionalProperties": false,
             "description": "One mode. A locked roster stays closed until released or cancelled.",
@@ -39540,6 +40117,17 @@
               "host": {
                 "description": "Lowercase virtual host used to request the mode.",
                 "type": "string"
+              },
+              "matchmaking": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.set.Output/$defs/Rules"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -39568,6 +40156,100 @@
               "capacity",
               "countdown_seconds",
               "short_seconds"
+            ],
+            "type": "object"
+          },
+          "Rules": {
+            "additionalProperties": false,
+            "description": "One published mode revision. Teams and players are bounded by the seat\nauthority's atomic roster limit. Team numbers start at one.",
+            "properties": {
+              "capabilities": {
+                "default": [],
+                "description": "Gameplay capabilities required on the serving runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "friendly_fire": {
+                "default": false,
+                "description": "Gameplay policy pinned to the roster.",
+                "type": "boolean"
+              },
+              "max_latency_ms": {
+                "default": null,
+                "description": "Optional upper bound for every member's measured latency.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "prepare_seconds": {
+                "description": "Exclusive deadline offset for runtime preparation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rating": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/queue.settings.set.Output/$defs/RatingWindow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional widening rating filter."
+              },
+              "revision": {
+                "description": "Monotonic host-selected revision of this mode.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round_seconds": {
+                "description": "Maximum round duration after confirmed arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seed": {
+                "default": 0,
+                "description": "Tie breaker for equivalent team assignments.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "team_size": {
+                "description": "Seats on each team.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "teams": {
+                "description": "Number of teams.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "teams",
+              "team_size",
+              "seed",
+              "friendly_fire",
+              "capabilities",
+              "rating",
+              "max_latency_ms",
+              "prepare_seconds",
+              "round_seconds"
             ],
             "type": "object"
           }

@@ -154,3 +154,18 @@ On 2026-12-20 the unoptimized test profile on an ARM64 Mac measured
 other builds shared the CPU, measured 4.949 ms p50 and 9.625 ms p99. This
 measures a single writer with no competing requests and an otherwise empty
 seat ledger.
+
+
+## Invitation-only matches
+
+`matchmaking::private::PrivateRound` is a host-side, in-memory helper for
+two-player challenges, private rounds and rematches. The host supplies
+authenticated player references and current party-verified ticket entries.
+Invitations expire within five minutes and bind one account. The oldest
+remaining participant inherits the host role and outstanding invitations
+are revoked when the host leaves. A sealed selection is stable on replay.
+A rematch preserves the mode, limits the roster to previous participants,
+requires fresh tickets and records both the previous round and explicit
+replay reward eligibility. The host still needs to claim the selected
+tickets, reserve capacity and commit the allocation under the admission
+writer. This helper exposes no Java commands or reward payouts.

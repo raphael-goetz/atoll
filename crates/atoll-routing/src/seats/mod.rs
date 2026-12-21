@@ -108,9 +108,29 @@ pub struct PartyRevision {
     pub revision: u64,
 }
 
+/// Host-verified assignment bound to the exact seat and signed handoff.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MatchPlacement {
+    /// Allocation lifetime. Distinct from the process generation.
+    pub lease: ReservationId,
+    /// Instance-local slot for shared hosts, absent on a dedicated host.
+    pub slot: Option<u32>,
+    /// Reset counter at allocation, fencing any subsequent round.
+    pub resets: u64,
+    /// Immutable rules revision.
+    pub revision: u64,
+    /// One-based team.
+    pub team: u8,
+    /// Team damage policy.
+    pub friendly_fire: bool,
+}
+
 /// Claim for a single member. A party shares one reservation identifier.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Claim {
+    /// Set only by the match allocator under the admission writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<MatchPlacement>,
     /// Stable identifier for reconciliation.
     pub reservation: ReservationId,
     /// Exact destination lifetime.

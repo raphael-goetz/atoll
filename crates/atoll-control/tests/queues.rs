@@ -175,6 +175,7 @@ fn readiness_reservation_and_confirmed_arrival_gate_every_release() {
 
 fn room() -> RoomPolicy {
     RoomPolicy {
+        matchmaking: None,
         host: "play.example".into(),
         group: GroupId::generate(),
         minimum: 2,

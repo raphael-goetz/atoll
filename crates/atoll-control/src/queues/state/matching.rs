@@ -1,0 +1,448 @@
+//! One managed network writer owns the queue, roster, seat ledger and command
+//! sequence. Runtime reports are evidence only for their exact generation.
+
+mod allocation;
+mod roster;
+
+use std::collections::BTreeSet;
+
+use atoll_routing::{
+    CompiledPolicy, Replica,
+    matchmaking::{Deferred, Rules},
+    seats::{Claim, Ledger, Member, PartyRevision, RequestId, ReservationId, Status},
+};
+use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, NetworkId, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use super::{Book, after};
+use crate::{
+    ArenaAction, Boundary, GetRoutingPolicy, Instance, ListInstances, Query, admission,
+    queues::{self, MatchPhase, MatchView, RoomPolicy},
+    repository::Snapshot,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct Offer {
+    pub(super) request: RequestId,
+    pub(super) claim: Claim,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Participant {
+    ticket: ReservationId,
+    member: Member,
+    party: Option<PartyRevision>,
+    team: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct Lease {
+    pub(super) view: MatchView,
+    revision: u64,
+    map: String,
+    existing_slots: BTreeSet<u32>,
+    sequence: Option<u64>,
+    roster: Vec<Participant>,
+}
+
+impl Lease {
+    fn arena(&self) -> bool {
+        self.sequence.is_some()
+    }
+
+    fn charges(&self, ledger: &Ledger, now: Timestamp) -> Vec<(Claim, Status)> {
+        ledger
+            .claims(now)
+            .filter(|(claim, _)| claim.placement.is_some_and(|p| p.lease == self.view.id))
+            .map(|(claim, state)| (claim.clone(), state))
+            .collect()
+    }
+}
+
+impl Book {
+    pub(super) fn matched(&self, player: atoll_types::PlayerId) -> bool {
+        self.leases.values().any(|lease| {
+            matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
+                && lease.roster.iter().any(|p| p.member.player == player)
+        })
+    }
+
+    fn intact(
+        &self,
+        tx: &WriteTx,
+        network: NetworkId,
+        now: Timestamp,
+        lease: &Lease,
+        charges: &[(Claim, Status)],
+    ) -> bool {
+        if charges.len() != lease.roster.len() {
+            return false;
+        }
+        let mut checked = BTreeSet::new();
+        for player in &lease.roster {
+            if player.party.is_none()
+                && !player.member.reference.is_some_and(|reference| {
+                    matches!(atoll_social::remains_solo(tx, network, reference), Ok(true))
+                })
+            {
+                return false;
+            }
+            if let Some(party) = player.party
+                && checked.insert(party.party)
+                && atoll_social::reservation_roster(tx, network, party.party, party.revision, now)
+                    .is_err()
+            {
+                return false;
+            }
+            let Some((claim, status)) = charges
+                .iter()
+                .find(|(claim, _)| claim.member == player.member)
+            else {
+                return false;
+            };
+            // A confirmed arrival no longer has a ticket and may already
+            // have rotated its epoch at the handoff barrier.
+            if *status == Status::Occupied {
+                continue;
+            }
+            if !matches!(status, Status::Held | Status::Redeemed | Status::Uncertain)
+                || !self
+                    .entries
+                    .get(&player.member.player)
+                    .is_some_and(|ticket| {
+                        ticket.id == player.ticket
+                            && ticket.ready
+                            && ticket.live_until > now
+                            && ticket.epoch == player.member.epoch
+                            && ticket.connecting == Some(claim.reservation)
+                            && ticket
+                                .offer
+                                .as_ref()
+                                .is_some_and(|offer| &offer.claim == claim)
+                    })
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Check sibling holds even between coordinator pulses. A cancellation
+    /// invalidates every unconfirmed handoff immediately.
+    pub(crate) fn valid_match(
+        &self,
+        tx: &WriteTx,
+        network: NetworkId,
+        ledger: &Ledger,
+        claim: &Claim,
+        now: Timestamp,
+    ) -> bool {
+        let Some(placement) = claim.placement else {
+            return false;
+        };
+        let Some(lease) = self.leases.get(&placement.lease) else {
+            return false;
+        };
+        lease.view.deadline > now
+            && lease.view.instance.to_string() == claim.target.replica
+            && lease.view.generation == claim.target.generation
+            && lease.view.slot == placement.slot
+            && match lease.view.phase {
+                MatchPhase::Transferring => {
+                    self.intact(tx, network, now, lease, &lease.charges(ledger, now))
+                }
+                MatchPhase::Running => lease
+                    .roster
+                    .iter()
+                    .any(|p| p.member.player == claim.member.player && p.team == placement.team),
+                _ => false,
+            }
+    }
+}
+
+struct Round<'a> {
+    network: NetworkId,
+    now: Timestamp,
+    instances: &'a [Instance],
+    replicas: &'a [Replica],
+    policy: &'a CompiledPolicy,
+    room: &'a RoomPolicy,
+    rules: &'a Rules,
+}
+
+impl Round<'_> {
+    fn instance(&self, lease: &Lease) -> Option<&Instance> {
+        self.instances.iter().find(|i| {
+            i.assignment.id == lease.view.instance
+                && i.assignment.generation == lease.view.generation
+        })
+    }
+
+    fn abort(&self, book: &mut Book, ledger: &mut Ledger, lease: &mut Lease) {
+        for (claim, state) in lease.charges(ledger, self.now) {
+            // An uncertain arrival must still be reconciled by its socket owner.
+            if matches!(state, Status::Held | Status::Redeemed)
+                && ledger.release(&claim, self.now).is_ok()
+            {
+                book.settled(&claim, false);
+            }
+        }
+        for p in &lease.roster {
+            if let Some(ticket) = book
+                .entries
+                .get_mut(&p.member.player)
+                .filter(|t| t.id == p.ticket)
+            {
+                ticket.offer = None;
+                ticket.reason = Some(Deferred::Preparation);
+            }
+        }
+        if lease.view.phase == MatchPhase::Preparing {
+            book.rooms.remove(&lease.view.group);
+        }
+        lease.view.phase = MatchPhase::Closing;
+    }
+
+    /// Return true while this lease still owns a slot or owes cleanup.
+    fn progress(
+        &self,
+        tx: &mut WriteTx,
+        book: &mut Book,
+        ledger: &mut Ledger,
+        lease: &mut Lease,
+    ) -> Result<bool, ApiError> {
+        let Some(instance) = self.instance(lease) else {
+            self.abort(book, ledger, lease);
+            return Ok(false);
+        };
+        if instance.phase.terminal() || instance.assignment.revision != lease.revision {
+            self.abort(book, ledger, lease);
+            return Ok(false);
+        }
+        let arena = instance
+            .serving_runtime(self.now)
+            .and_then(|r| r.arena.as_ref());
+        let ack = arena
+            .and_then(|r| r.last_command)
+            .filter(|ack| Some(ack.sequence) == lease.sequence);
+        if lease.arena()
+            && lease.view.slot.is_none()
+            && let Some(ack) = ack
+        {
+            // The acknowledgement must name a newly created slot. A stale
+            // ID cannot transfer ownership or authorize closing another match.
+            let Some(slot) = ack.match_id.filter(|id| !lease.existing_slots.contains(id)) else {
+                self.abort(book, ledger, lease);
+                return Ok(false);
+            };
+            lease.view.slot = Some(slot);
+        }
+        let current = arena.and_then(|a| a.matches.iter().find(|m| Some(m.id) == lease.view.slot));
+        let expired = self.now >= lease.view.deadline;
+        if lease.view.phase != MatchPhase::Closing
+            && (expired
+                || (lease.view.phase == MatchPhase::Preparing && !self.valid(tx, book, lease))
+                || (arena.is_some()
+                    && lease.view.slot.is_some()
+                    && current.is_none_or(|m| {
+                        m.resets != 0 || m.revision != lease.revision || m.map != lease.map
+                    })))
+        {
+            self.abort(book, ledger, lease);
+        }
+        match lease.view.phase {
+            MatchPhase::Preparing => {
+                if !self.accepting(instance)
+                    || lease.arena() && current.is_none_or(|m| m.state != "ready" || m.players != 0)
+                {
+                    return Ok(true);
+                }
+                if self.seats(tx, book, ledger, lease)? {
+                    book.rooms.remove(&self.room.group);
+                    return Ok(true);
+                }
+                self.abort(book, ledger, lease);
+            }
+            MatchPhase::Transferring => {
+                let charges = lease.charges(ledger, self.now);
+                if !book.intact(tx, self.network, self.now, lease, &charges) {
+                    self.abort(book, ledger, lease);
+                } else if charges.iter().all(|(_, state)| *state == Status::Occupied) {
+                    if let Some(match_id) = lease.view.slot {
+                        if let Some(seq) =
+                            self.submit(tx, instance, ArenaAction::Start { match_id })?
+                        {
+                            lease.sequence = Some(seq);
+                            lease.view.phase = MatchPhase::Starting;
+                            lease.view.deadline = after(self.now, self.rules.prepare_seconds);
+                        }
+                    } else {
+                        lease.view.phase = MatchPhase::Running;
+                        lease.view.deadline = after(self.now, self.rules.round_seconds);
+                    }
+                }
+            }
+            MatchPhase::Starting => {
+                let charges = lease.charges(ledger, self.now);
+                if !book.intact(tx, self.network, self.now, lease, &charges)
+                    || charges
+                        .iter()
+                        .any(|(_, status)| *status != Status::Occupied)
+                {
+                    self.abort(book, ledger, lease);
+                } else if let Some(ack) = ack {
+                    if ack.match_id == lease.view.slot
+                        && current.is_some_and(|m| m.state == "running")
+                    {
+                        lease.view.phase = MatchPhase::Running;
+                        lease.view.deadline = after(self.now, self.rules.round_seconds);
+                    } else {
+                        self.abort(book, ledger, lease);
+                    }
+                }
+            }
+            MatchPhase::Running => {
+                if lease.charges(ledger, self.now).is_empty() {
+                    lease.view.phase = MatchPhase::Closing;
+                }
+            }
+            MatchPhase::Closing => {}
+        }
+        if lease.view.phase == MatchPhase::Closing {
+            if !lease.arena() {
+                return Ok(false);
+            }
+            let Some(match_id) = lease.view.slot else {
+                return Ok(true);
+            };
+            if arena.is_some() && current.is_none() {
+                return Ok(false);
+            }
+            if let Some(sequence) = self.submit(tx, instance, ArenaAction::Close { match_id })? {
+                lease.sequence = Some(sequence);
+            }
+        }
+        Ok(true)
+    }
+
+    fn tick(&self, tx: &mut WriteTx, book: &mut Book, ledger: &mut Ledger) -> Result<(), ApiError> {
+        let ids: Vec<_> = book
+            .leases
+            .iter()
+            .filter(|(_, l)| l.view.group == self.room.group)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ids {
+            let Some(mut lease) = book.leases.remove(&id) else {
+                continue;
+            };
+            if self.progress(tx, book, ledger, &mut lease)? {
+                book.leases.insert(id, lease);
+            }
+        }
+        if book
+            .leases
+            .values()
+            .any(|l| l.view.group == self.room.group && l.view.phase == MatchPhase::Preparing)
+        {
+            return Ok(());
+        }
+        let Some(room) = book
+            .rooms
+            .get(&self.room.group)
+            .filter(|r| !r.locked.is_empty())
+        else {
+            return Ok(());
+        };
+        let reason = match self.select(tx, book, &room.locked) {
+            Err(reason) => Some(reason),
+            Ok(roster) => match self.start(tx, book, ledger, roster)? {
+                Some(lease) => {
+                    book.leases.insert(lease.view.id, lease);
+                    None
+                }
+                None => Some(Deferred::Capacity),
+            },
+        };
+        for t in book
+            .entries
+            .values_mut()
+            .filter(|t| t.room == Some(self.room.group))
+        {
+            t.reason = reason;
+        }
+        // A missing teammate or rejected shape may require a new arrival.
+        // Reopen without changing the age or sequence of existing members.
+        if reason.is_some_and(|r| r != Deferred::Capacity) {
+            book.rooms.remove(&self.room.group);
+        }
+        Ok(())
+    }
+}
+
+/// The same transaction serializes competing coordinators and all live seats.
+pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_store::Result<()> {
+    let active = store.read(|tx| {
+        Ok(queues::settings(tx, network)?
+            .policy
+            .rooms
+            .iter()
+            .any(|r| r.matchmaking.is_some()))
+    })?;
+    if !active {
+        return Ok(());
+    }
+    store.write(|tx| {
+        let policy = queues::settings(tx, network)?.policy;
+        let mut book = queues::load(tx, network)?;
+        if book.entries.is_empty() && book.leases.is_empty() {
+            return Ok(());
+        }
+        let mut ledger = admission::load(tx, network)?;
+        if ledger.available().is_err() {
+            return Ok(());
+        }
+        let original = book.clone();
+        let routes = GetRoutingPolicy {
+            network_id: network,
+        }
+        .query(tx, Boundary::Network(network))?
+        .compile()?;
+        let instances = ListInstances {
+            network_id: network,
+            group_id: None,
+        }
+        .project_snapshot(
+            tx,
+            &Snapshot::load(tx, network)?,
+            now,
+            false,
+            std::convert::identity,
+        )?;
+        let replicas: Vec<_> = instances
+            .iter()
+            .map(|instance| instance.routing_replica(now))
+            .collect();
+        for room in &policy.rooms {
+            let Some(rules) = &room.matchmaking else {
+                continue;
+            };
+            let round = Round {
+                network,
+                now,
+                instances: &instances,
+                replicas: &replicas,
+                policy: &routes,
+                room,
+                rules,
+            };
+            round.tick(tx, &mut book, &mut ledger)?;
+        }
+        if original != book {
+            queues::save(tx, network, &book)?;
+            tx.put(admission::LEDGER, &network, &ledger, None)?;
+        }
+        Ok(())
+    })
+}
