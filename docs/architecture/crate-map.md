@@ -46,5 +46,6 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 
 - `vendor/pumpkin` is a squashed git subtree of upstream Pumpkin at a pinned revision. It is excluded from the workspace; crates use it through path dependencies. Only `atoll-wire` and `atoll-pumpkin` may depend on Pumpkin crates directly (plus the Pumpkin plugin SDK crates, which are permissive). Every change inside `vendor/pumpkin` is one concern per commit and is logged in `vendor/PATCHES.md`.
 - Everything is Rust. The only non-Rust files allowed are Markdown, TOML/JSON/YAML config, CSS generated from design tokens, WIT interface files, and static assets.
+- `packaging/` holds release configuration and assets only: systemd units, sysusers and environment templates, container build files (Dockerfiles, compose), archive documentation and license texts. No scripts; install steps are documented in `docs/guide/installation.md`, and archives are built by `cargo xtask dist`. `run:` steps inside `.github/workflows` YAML are the only shell allowed.
 - Domain crates are transport-agnostic: they expose Rust APIs; `atoll-ops` registers operations; `atoll-api`, `atoll-mcp` and the CLI only translate.
 - The default deployment needs no external database, broker, container runtime or paid service.

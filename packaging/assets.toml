@@ -30,7 +30,7 @@ approved = true
 [[asset]]
 id = "packaging"
 scope = "archive"
-patterns = ["install.sh", "systemd/**", "examples/**"]
+patterns = ["systemd/**", "examples/**"]
 provenance = "packaging/ and crates/atoll-proxy/atoll.example.toml in this repository"
 license = "GPL-3.0-only"
 redistribution = "Part of the Atoll distribution"

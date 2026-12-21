@@ -117,12 +117,28 @@ can count shared pages twice.
 
 ## Release and docs workflows
 
-- [Release](../../.github/workflows/release.yml) runs only when a version tag
-  such as `v0.1.0` is pushed. It checks that the tag matches the workspace
-  version, runs `cargo xtask dist` natively on Linux x86_64 and aarch64
-  (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64, and
-  attaches the archives, the source archive and `SHA256SUMS` to a draft
-  release. Only the publish job can write to the repository.
+- [Release](../../.github/workflows/release.yml) publishes only for a
+  pushed version tag such as `v0.1.0`. It checks that the tag matches the
+  workspace version, runs `cargo xtask dist` natively on Linux x86_64 and
+  aarch64 (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64,
+  verifies each archive and attaches the archives, the source archive and
+  `SHA256SUMS` to a draft release. Only the publish job can write to the
+  repository.
+- Every run verifies what it builds: the archive and source checksums, the
+  member list and `--version` of both binaries. On Linux it also installs the
+  archive on the runner as in the
+  [installation guide](../guide/installation.md#install-as-a-systemd-service),
+  runs `systemd-analyze verify` on the four units (any message about them
+  fails the job), builds the four container images from the archive without
+  pushing them, starts each once with `--version` and checks both compose
+  profiles.
+- A manual run is a dry run. Start it under Actions, Release, "Run workflow",
+  or with `gh workflow run release.yml --ref main` (add
+  `-f aarch64-unknown-linux-gnu=true` and so on for more targets). Only
+  x86_64 Linux is selected by default, because macOS and Arm runners are
+  billed on private repositories. The archives stay as workflow artifacts and
+  nothing is published. Turning `dry-run` off is accepted only on a version
+  tag with all four targets selected.
 - [Docs](../../.github/workflows/docs.yml) runs `cargo xtask docs` on changes
   to Markdown, `docs/`, `xtask/` or `packaging/` and uploads the rendered book
   as an artifact.

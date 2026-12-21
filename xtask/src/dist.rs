@@ -26,11 +26,10 @@ use crate::{
 const BINARIES: [(&str, &[&str]); 2] = [("atoll", &["atoll/embed-studio"]), ("atoll-proxy", &[])];
 
 /// Archive members copied verbatim from the repository.
-const COPIED: [(&str, &str, bool); 10] = [
+const COPIED: [(&str, &str, bool); 9] = [
     ("COPYING", "vendor/pumpkin/LICENSE", false),
     ("README.md", "packaging/archive-readme.md", false),
     ("PATCHES.md", "vendor/PATCHES.md", false),
-    ("install.sh", "packaging/install.sh", true),
     (
         "systemd/atoll.service",
         "packaging/systemd/atoll.service",
@@ -63,7 +62,8 @@ const COPIED: [(&str, &str, bool); 10] = [
     ),
 ];
 
-/// Environment templates installed under /etc/atoll by install.sh.
+/// Environment templates copied to /etc/atoll during a systemd install
+/// (docs/guide/installation.md).
 const ENV_TEMPLATES: [&str; 3] = ["atoll.env", "control.env", "node.env"];
 
 /// Licenses with a canonical text for crates that ship no license file.
@@ -199,7 +199,8 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "COPYING must hold the GPL-3.0 text"
     );
 
-    let dependencies = licenses(root, &target, &inventory, &mut files)?;
+    let provisional = provisional(&version);
+    let dependencies = licenses(root, &target, &inventory, provisional, &mut files)?;
     let lockfile = fs::read(root.join("Cargo.lock"))?;
     let sources = SourceDoc {
         version: &version,
@@ -208,6 +209,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         rustc: &rustc,
         command: &command,
         lockfile: &hex(&Sha256::digest(&lockfile)),
+        provisional,
     };
     files.add("SOURCE.md", sources.render().into_bytes(), false)?;
     inventory.admit(
@@ -279,6 +281,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "embedded": {"studio": studio_assets, "notices": notices},
         "inventory": inventory.assets(),
         "dependencies": dependencies,
+        "licensing": if provisional { "provisional" } else { "final" },
     });
     files.add(
         "manifest.json",
@@ -324,6 +327,19 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     println!("Built {}", source_archive.display());
     Ok(())
 }
+
+/// Until the owner confirms the license set in roadmap step 100, every
+/// pre-release (major version 0 or a `-` suffix) marks its license texts as
+/// provisional.
+fn provisional(version: &str) -> bool {
+    version.starts_with("0.") || version.contains('-')
+}
+
+/// Shown in `SOURCE.md` and `licenses/README.md` of provisional archives.
+const PROVISIONAL: &str = "**Provisional licensing.** This is a pre-release. The license \
+    texts and notices here apply to this build. The final license set is confirmed by the \
+    owner in roadmap step 100 (`docs/adr/0012-licensing.md` in the source archive) and may \
+    differ for later releases.";
 
 fn workspace_version(root: &Path) -> Result<String> {
     let manifest: toml::Table = fs::read_to_string(root.join("Cargo.toml"))?.parse()?;
@@ -564,6 +580,7 @@ fn licenses(
     root: &Path,
     target: &str,
     inventory: &Inventory,
+    provisional: bool,
     files: &mut Files,
 ) -> Result<Vec<Value>> {
     let mut used: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
@@ -645,9 +662,13 @@ fn licenses(
         "# Third-party licenses\n\n\
          Every crate compiled into the binaries, from the resolved dependency tree. \
          Paths are relative to this directory. `COPYING` is the GPL-3.0 text at the \
-         archive root. Notices for embedded data and fonts are under `notices/`.\n\n\
-         | Crate | Version | License | Texts | Used by |\n|---|---|---|---|---|\n",
+         archive root. Notices for embedded data and fonts are under `notices/`.\n\n",
     );
+    if provisional {
+        index.push_str(PROVISIONAL);
+        index.push_str("\n\n");
+    }
+    index.push_str("| Crate | Version | License | Texts | Used by |\n|---|---|---|---|---|\n");
     let mut dependencies = Vec::new();
     let mut uncovered = Vec::new();
     for ((name, version), binaries) in &used {
@@ -833,6 +854,7 @@ struct SourceDoc<'a> {
     rustc: &'a str,
     command: &'a str,
     lockfile: &'a str,
+    provisional: bool,
 }
 
 impl SourceDoc<'_> {
@@ -842,10 +864,16 @@ impl SourceDoc<'_> {
         } else {
             "clean checkout"
         };
+        let licensing = if self.provisional {
+            format!("{PROVISIONAL}\n\n")
+        } else {
+            String::new()
+        };
         format!(
             "# Corresponding source\n\n\
              The binaries in this archive are licensed under GPL-3.0-only. `COPYING` holds \
              the license text. Third-party licenses are listed in `licenses/README.md`.\n\n\
+             {licensing}\
              | Field | Value |\n|---|---|\n\
              | Version | {version} |\n\
              | Target | {target} |\n\
@@ -899,6 +927,33 @@ mod tests {
         assert!(parse(&["--out"]).is_err());
         assert!(parse(&["--max-glibc", "2"]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn pre_releases_mark_their_licensing_as_provisional() {
+        assert!(provisional("0.0.0"));
+        assert!(provisional("1.0.0-rc.1"));
+        assert!(!provisional("1.0.0"));
+        let source = Source {
+            revision: "0".repeat(40),
+            dirty: false,
+            date: "2026-01-01".to_owned(),
+            timestamp: 0,
+        };
+        let doc = |provisional| SourceDoc {
+            version: "0.0.0",
+            target: "x86_64-unknown-linux-gnu",
+            source: &source,
+            rustc: "rustc",
+            command: "cargo build",
+            lockfile: "00",
+            provisional,
+        };
+        let marked = doc(true).render();
+        assert!(marked.contains("**Provisional licensing.**"));
+        assert!(marked.contains("step 100"));
+        assert!(marked.contains("\n| Field | Value |"));
+        assert!(!doc(false).render().contains("Provisional"));
     }
 
     #[test]

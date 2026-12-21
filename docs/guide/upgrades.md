@@ -26,8 +26,10 @@ backup.
 2. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first.
 3. Back up the data directory.
-4. Replace the executable. Under systemd, run the new archive's `install.sh`,
-   which replaces the binaries and units but keeps `/etc/atoll`.
+4. Replace the executable. Under systemd, copy the new `atoll`,
+   `atoll-proxy` and `systemd/*.service` files as in the
+   [installation guide](installation.md#install-as-a-systemd-service), keep
+   `/etc/atoll` and run `systemctl daemon-reload`.
 5. Start Atoll. `atoll --version` prints the version, source revision and
    build target.
 

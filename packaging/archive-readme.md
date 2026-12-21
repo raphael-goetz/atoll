@@ -8,7 +8,7 @@ version, target and source revision.
 |---|---|
 | `atoll` | The single executable: CLI, `atoll up`, control plane, node agent, proxy, API, MCP and the embedded Studio. It also runs the game servers it supervises. |
 | `atoll-proxy` | Optional standalone Java proxy for split deployments. |
-| `install.sh`, `systemd/` | Optional systemd units for the all-in-one host and the split control, node and proxy roles. |
+| `systemd/` | Optional systemd units for the all-in-one host and the split control, node and proxy roles, the `atoll` system account and environment templates. |
 | `examples/proxy.toml` | Configuration template for `atoll-proxy`. |
 | `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 license, corresponding source and build instructions, and the patch history of the vendored Pumpkin engine. |
 | `licenses/` | License texts of every bundled dependency, font and data notice. |
@@ -32,14 +32,11 @@ sends no telemetry or update checks.
 
 ## Install as a service
 
-On Linux with systemd, read `install.sh`, then run it as root. It copies the
-binaries to `/usr/local/bin`, creates the unprivileged `atoll` account and
-installs the units without starting them.
-
-```sh
-sh install.sh --dry-run
-sudo sh install.sh
-```
+On Linux with systemd, copy `atoll` and `atoll-proxy` to `/usr/local/bin`,
+create the `atoll` account from `systemd/atoll.sysusers`, copy the environment
+templates to `/etc/atoll` and the units to `/etc/systemd/system`. The
+installation guide in the Atoll book lists each command. Nothing starts until
+you enable a unit.
 
 The Atoll book (`cargo xtask docs` in the source tree) covers installation,
 the quickstart, upgrades, backups, troubleshooting and container images.

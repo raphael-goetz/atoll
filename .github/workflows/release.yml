@@ -1,12 +1,41 @@
 name: Release
 
-# Version tags only. Each platform builds its archive with `cargo xtask dist`;
-# the publish job attaches them to a draft release for review.
+# A version tag builds every archive with `cargo xtask dist`, verifies it and
+# attaches it to a draft release for review.
+#
+# A manual run (Actions, Release, "Run workflow") is a dry run by default: it
+# builds and verifies the selected targets, uploads them as workflow artifacts
+# and never publishes. Only x86_64 Linux is selected by default, because macOS
+# and Arm runners are billed on private repositories. A manual run with dry-run
+# off publishes like a tag push and is accepted only on a version tag with
+# every target selected.
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and verify only, never publish
+        type: boolean
+        default: true
+      x86_64-unknown-linux-gnu:
+        description: Linux x86_64 (ubuntu-22.04)
+        type: boolean
+        default: true
+      aarch64-unknown-linux-gnu:
+        description: Linux aarch64 (ubuntu-22.04-arm, billed)
+        type: boolean
+        default: false
+      aarch64-apple-darwin:
+        description: macOS aarch64 (macos-15, billed)
+        type: boolean
+        default: false
+      x86_64-apple-darwin:
+        description: macOS x86_64 (macos-15-intel, billed)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,26 +49,75 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  dist:
-    name: Archive (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - name: Select targets
+        id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          LINUX_X86_64: ${{ inputs.x86_64-unknown-linux-gnu }}
+          LINUX_AARCH64: ${{ inputs.aarch64-unknown-linux-gnu }}
+          MACOS_AARCH64: ${{ inputs.aarch64-apple-darwin }}
+          MACOS_X86_64: ${{ inputs.x86_64-apple-darwin }}
+        run: |
+          set -euo pipefail
           # Linux archives link glibc dynamically. Building on Ubuntu 22.04
           # sets the documented minimum, glibc 2.35, which dist enforces.
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-            dist-args: --max-glibc 2.35
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
-            dist-args: --max-glibc 2.35
-          - target: aarch64-apple-darwin
-            runner: macos-15
-            dist-args: ''
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-            dist-args: ''
+          all='[
+            {"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-22.04", "dist-args": "--max-glibc 2.35"},
+            {"target": "aarch64-unknown-linux-gnu", "runner": "ubuntu-22.04-arm", "dist-args": "--max-glibc 2.35"},
+            {"target": "aarch64-apple-darwin", "runner": "macos-15", "dist-args": ""},
+            {"target": "x86_64-apple-darwin", "runner": "macos-15-intel", "dist-args": ""}
+          ]'
+          if [ "$EVENT" = push ]; then
+            selected='["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin"]'
+            publish=true
+          else
+            selected=$(jq -cn \
+              --arg a "$LINUX_X86_64" --arg b "$LINUX_AARCH64" \
+              --arg c "$MACOS_AARCH64" --arg d "$MACOS_X86_64" \
+              '[["x86_64-unknown-linux-gnu",$a],["aarch64-unknown-linux-gnu",$b],
+                ["aarch64-apple-darwin",$c],["x86_64-apple-darwin",$d]]
+               | map(select(.[1] == "true") | .[0])')
+            if [ "$DRY_RUN" = false ]; then publish=true; else publish=false; fi
+          fi
+          if [ "$publish" = true ]; then
+            case "$GITHUB_REF" in
+              refs/tags/v*) ;;
+              *) echo "Publishing needs a version tag; got $GITHUB_REF. Use dry-run." >&2; exit 1 ;;
+            esac
+            if [ "$(jq length <<<"$selected")" -ne 4 ]; then
+              echo "Publishing needs every target selected." >&2
+              exit 1
+            fi
+          fi
+          if [ "$(jq length <<<"$selected")" -eq 0 ]; then
+            echo "Select at least one target." >&2
+            exit 1
+          fi
+          # The first selected target also uploads the source archive, which
+          # every job writes identically.
+          matrix=$(jq -c --argjson selected "$selected" \
+            '{include: [.[] | select(.target as $t | $selected | index($t))]
+              | to_entries | map(.value + {source: (.key == 0)})}' <<<"$all")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Targets: $selected; publish: $publish" >> "$GITHUB_STEP_SUMMARY"
+
+  dist:
+    name: Archive (${{ matrix.target }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
@@ -51,6 +129,7 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
       - name: Tag matches the workspace version
+        if: needs.plan.outputs.publish == 'true'
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
@@ -60,10 +139,89 @@ jobs:
           fi
       - name: Host triple matches the matrix
         shell: bash
-        run: test "$(rustc -vV | sed -n 's/^host: //p')" = "${{ matrix.target }}"
+        run: |
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "${{ matrix.target }}"
       - name: Build the archive
         shell: bash
         run: cargo xtask dist ${{ matrix.dist-args }}
+      - name: Verify the archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cd target/dist
+          archive=$(ls atoll-*-"$TARGET".tar.gz)
+          shasum -a 256 -c "$archive.sha256"
+          shasum -a 256 -c atoll-*-source.tar.gz.sha256
+          rm -rf unpacked && mkdir unpacked
+          tar -xzf "$archive" -C unpacked
+          dir=$(echo unpacked/atoll-*)
+          for file in atoll atoll-proxy COPYING README.md SOURCE.md manifest.json licenses/README.md; do
+            test -s "$dir/$file" || { echo "missing $file" >&2; exit 1; }
+          done
+          "$dir/atoll" --version
+          "$dir/atoll-proxy" --version
+          tar -tzf atoll-*-source.tar.gz > source-members.txt
+          grep -q '/Cargo.lock$' source-members.txt
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "UNPACKED=$PWD/$dir" >> "$GITHUB_ENV"
+      # Installs the archive the way docs/guide/installation.md describes, then
+      # lets systemd check every unit. Fails on any message about the units.
+      - name: Verify the systemd units
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -m 0755 "$UNPACKED/atoll" "$UNPACKED/atoll-proxy" /usr/local/bin/
+          sudo install -d -m 0755 /usr/local/share/doc/atoll
+          sudo cp -R "$UNPACKED"/README.md "$UNPACKED"/COPYING "$UNPACKED"/SOURCE.md \
+            "$UNPACKED"/manifest.json "$UNPACKED"/licenses /usr/local/share/doc/atoll/
+          sudo install -D -m 0644 "$UNPACKED/systemd/atoll.sysusers" /etc/sysusers.d/atoll.conf
+          sudo systemd-sysusers /etc/sysusers.d/atoll.conf
+          getent passwd atoll
+          sudo install -d -m 0755 /etc/atoll
+          sudo install -m 0600 "$UNPACKED"/systemd/*.env /etc/atoll/
+          sudo install -m 0644 "$UNPACKED/examples/proxy.toml" /etc/atoll/proxy.toml
+          sudo install -m 0644 "$UNPACKED"/systemd/*.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+          systemd-analyze --version | head -n 1
+          failed=0
+          # One unit per call: the all-in-one and split units conflict.
+          for unit in atoll atoll-control atoll-node atoll-proxy; do
+            status=0
+            report=$(sudo systemd-analyze verify --man=no "/etc/systemd/system/$unit.service" 2>&1) || status=$?
+            echo "== $unit.service: exit $status"
+            echo "$report"
+            if [ "$status" -ne 0 ] || grep -q 'atoll' <<<"$report"; then
+              failed=1
+            fi
+            systemd-analyze security --no-pager "/etc/systemd/system/$unit.service" | tail -n 1
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "systemd-analyze verify reported problems with the units" >&2
+            exit 1
+          fi
+      # Builds every image from the archive and starts each once. Nothing is
+      # pushed and no registry credentials are available to this job.
+      - name: Build the container images
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for role in up control node proxy; do
+            docker build -f "packaging/container/$role.Dockerfile" \
+              --build-context dist=target/dist \
+              --build-arg ARCHIVE="$ARCHIVE" \
+              -t "atoll-$role:dry-run" packaging/container
+            docker run --rm --read-only --cap-drop ALL \
+              --security-opt no-new-privileges:true \
+              "atoll-$role:dry-run" --version
+            test "$(docker image inspect -f '{{.Config.User}}' "atoll-$role:dry-run")" = 65532:65532
+          done
+          ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml config -q
+          ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml --profile split config -q
+          docker image ls 'atoll-*'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dist-${{ matrix.target }}
@@ -71,8 +229,7 @@ jobs:
             target/dist/atoll-*-${{ matrix.target }}.tar.gz
             target/dist/atoll-*-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
-      # Every job writes the same corresponding source archive. Publish one.
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - if: matrix.source
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dist-source
@@ -83,7 +240,8 @@ jobs:
 
   publish:
     name: Draft release
-    needs: dist
+    needs: [plan, dist]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

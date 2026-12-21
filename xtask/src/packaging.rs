@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -196,93 +195,6 @@ fn systemd_units_are_hardened_and_start_real_commands() -> Result<()> {
             "{name}: WantedBy"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn install_script_is_readable_and_offline() -> Result<()> {
-    let script = read("packaging/install.sh")?;
-    ensure!(script.starts_with("#!/bin/sh\n"), "POSIX shebang");
-    ensure!(
-        script.contains("set -eu"),
-        "fail on errors and unset variables"
-    );
-    for forbidden in [
-        "curl",
-        "wget",
-        "eval",
-        "systemctl enable",
-        "systemctl start",
-        "rm -",
-    ] {
-        ensure!(
-            !script.contains(forbidden),
-            "install.sh must not use {forbidden}"
-        );
-    }
-    let syntax = Command::new("sh")
-        .arg("-n")
-        .arg(root().join("packaging/install.sh"))
-        .status()?;
-    ensure!(syntax.success(), "sh -n failed");
-
-    // A dry run from a staged archive layout prints every action and changes
-    // nothing, even without root.
-    let stage = tempfile::tempdir()?;
-    for file in [
-        "atoll",
-        "atoll-proxy",
-        "README.md",
-        "COPYING",
-        "SOURCE.md",
-        "manifest.json",
-        "examples/proxy.toml",
-    ] {
-        let path = stage.path().join(file);
-        fs::create_dir_all(path.parent().context("parent")?)?;
-        fs::write(path, "")?;
-    }
-    fs::create_dir_all(stage.path().join("licenses"))?;
-    let systemd = stage.path().join("systemd");
-    fs::create_dir_all(&systemd)?;
-    for entry in fs::read_dir(root().join("packaging/systemd"))? {
-        let entry = entry?;
-        fs::copy(entry.path(), systemd.join(entry.file_name()))?;
-    }
-    fs::copy(
-        root().join("packaging/install.sh"),
-        stage.path().join("install.sh"),
-    )?;
-    let run = Command::new("sh")
-        .arg(stage.path().join("install.sh"))
-        .args(["--dry-run", "--prefix"])
-        .arg(stage.path().join("prefix"))
-        .output()?;
-    let stdout = String::from_utf8(run.stdout)?;
-    ensure!(
-        run.status.success(),
-        "dry run failed: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    for unit in [
-        "atoll.service",
-        "atoll-control.service",
-        "atoll-node.service",
-        "atoll-proxy.service",
-    ] {
-        ensure!(
-            stdout.contains(&format!("/etc/systemd/system/{unit}")),
-            "{unit} not installed"
-        );
-    }
-    ensure!(
-        stdout.contains("+ install -m 0755"),
-        "binaries not installed"
-    );
-    ensure!(
-        !stage.path().join("prefix").exists(),
-        "dry run changed files"
-    );
     Ok(())
 }
 
@@ -500,10 +412,13 @@ fn run_steps(job: &Yaml) -> String {
 }
 
 #[test]
-fn release_workflow_runs_only_for_version_tags() -> Result<()> {
+fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
     let release = yaml(".github/workflows/release.yml")?;
     let on = &release["on"];
-    ensure!(keys(on) == BTreeSet::from(["push".to_owned()]), "only push");
+    ensure!(
+        keys(on) == BTreeSet::from(["push".to_owned(), "workflow_dispatch".to_owned()]),
+        "only tag pushes and manual runs"
+    );
     ensure!(
         keys(&on["push"]) == BTreeSet::from(["tags".to_owned()]),
         "only tags"
@@ -518,36 +433,87 @@ fn release_workflow_runs_only_for_version_tags() -> Result<()> {
         release["permissions"]["contents"].as_str() == Some("read"),
         "read-only default token"
     );
+
+    // A manual run is a dry run of x86_64 Linux unless asked otherwise.
+    let inputs = &on["workflow_dispatch"]["inputs"];
+    let targets = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+    ];
+    ensure!(
+        keys(inputs)
+            == targets
+                .iter()
+                .map(|t| (*t).to_owned())
+                .chain(["dry-run".to_owned()])
+                .collect(),
+        "dispatch inputs"
+    );
+    ensure!(
+        inputs["dry-run"]["default"].as_bool() == Some(true),
+        "dry run by default"
+    );
+    for target in targets {
+        ensure!(
+            inputs[target]["default"].as_bool() == Some(target == "x86_64-unknown-linux-gnu"),
+            "{target} default"
+        );
+    }
+    let plan = run_steps(&release["jobs"]["plan"]);
+    for target in targets {
+        ensure!(
+            plan.contains(&format!("\"target\": \"{target}\"")),
+            "{target} in the plan"
+        );
+    }
+    ensure!(
+        plan.contains("refs/tags/v*") && plan.contains("every target"),
+        "publishing needs a tag and every target"
+    );
+
     let dist = &release["jobs"]["dist"];
-    let targets: BTreeSet<_> = dist["strategy"]["matrix"]["include"]
-        .as_vec()
-        .context("matrix")?
-        .iter()
-        .filter_map(|entry| entry["target"].as_str())
-        .collect();
-    ensure!(
-        targets
-            == BTreeSet::from([
-                "aarch64-apple-darwin",
-                "aarch64-unknown-linux-gnu",
-                "x86_64-apple-darwin",
-                "x86_64-unknown-linux-gnu",
-            ]),
-        "release targets"
-    );
-    ensure!(
-        run_steps(dist).contains("cargo xtask dist"),
-        "dist builds archives"
-    );
+    let commands = run_steps(dist);
+    for required in [
+        "cargo xtask dist",
+        "shasum -a 256 -c",
+        "--version",
+        "systemd-analyze verify",
+        "docker build",
+        "docker compose",
+    ] {
+        ensure!(commands.contains(required), "dist job lacks {required}");
+    }
+    for forbidden in ["docker push", "--push", "docker login", "secrets."] {
+        ensure!(
+            !commands.contains(forbidden),
+            "dist job must not use {forbidden}"
+        );
+    }
     let publish = &release["jobs"]["publish"];
     ensure!(
-        publish["needs"].as_str() == Some("dist"),
+        publish["needs"]
+            .as_vec()
+            .is_some_and(|needs| needs.iter().any(|n| n.as_str() == Some("dist"))),
         "publish waits for dist"
+    );
+    ensure!(
+        publish["if"].as_str() == Some("needs.plan.outputs.publish == 'true'"),
+        "dry runs never publish"
     );
     ensure!(
         publish["permissions"]["contents"].as_str() == Some("write"),
         "only publish may write"
     );
+    for (name, job) in release["jobs"].as_hash().context("jobs")? {
+        if name.as_str() != Some("publish") {
+            ensure!(
+                job["permissions"].is_badvalue(),
+                "{name:?} must keep the read-only token"
+            );
+        }
+    }
     let commands = run_steps(publish);
     ensure!(
         commands.contains("gh release create") && commands.contains("--draft"),

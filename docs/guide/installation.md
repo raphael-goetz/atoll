@@ -3,8 +3,7 @@
 Atoll ships as one archive per platform. The `atoll` executable inside is
 the whole default installation: CLI, `atoll up`, control plane, node agent,
 proxy with limbo, API, MCP and the embedded Studio. It also runs the game
-servers it supervises. The systemd units, install script and container files
-are optional; `atoll up` needs none of them.
+servers it supervises. The systemd units and container files are optional; `atoll up` needs none of them.
 
 ## Platforms
 
@@ -35,7 +34,7 @@ tar -xzf atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz
 |---|---|
 | `atoll` | The single executable, with Studio embedded |
 | `atoll-proxy` | Optional standalone Java proxy for split deployments |
-| `install.sh`, `systemd/` | Optional systemd units and their installer |
+| `systemd/` | Optional systemd units, the `atoll` account and environment templates |
 | `examples/proxy.toml` | Template for `atoll-proxy` |
 | `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 text, corresponding source and rebuild steps, and the vendored Pumpkin patch history |
 | `licenses/` | Texts for every bundled crate, font and data notice, indexed in `licenses/README.md` |
@@ -68,23 +67,46 @@ declared license. `--target TRIPLE` cross-builds without the smoke test.
 `--out DIR` changes the output directory. The
 [release workflow](../../.github/workflows/release.yml) runs the same
 command for each platform when a version tag is pushed and attaches the
-archives to a draft release.
+archives to a draft release. A manual run of that workflow is a dry run;
+see [CI](../development/ci.md).
 
 ## Install as a systemd service
 
-On Linux, read [install.sh](../../packaging/install.sh) in the extracted
-archive, try it with `--dry-run`, then run it as root. It copies the
-binaries to `/usr/local/bin`, creates the unprivileged `atoll` account with
-`systemd-sysusers`, installs four units and keeps any existing files in
-`/etc/atoll`. It downloads nothing and starts nothing.
+Atoll ships no install script. Run these steps as root from the extracted
+archive directory. They copy files only; nothing starts until you enable a
+unit. Skip the `install` lines for files in `/etc/atoll` that you have
+already edited, because `install` overwrites them.
 
 ```sh
-sh install.sh --dry-run
-sudo sh install.sh
+# Binaries and the documents the units link to
+install -m 0755 atoll atoll-proxy /usr/local/bin/
+install -d -m 0755 /usr/local/share/doc/atoll
+cp -R README.md COPYING SOURCE.md manifest.json licenses /usr/local/share/doc/atoll/
+
+# The unprivileged atoll account, home /var/lib/atoll
+install -D -m 0644 systemd/atoll.sysusers /etc/sysusers.d/atoll.conf
+systemd-sysusers /etc/sysusers.d/atoll.conf
+install -d -m 0700 -o atoll -g atoll /var/lib/atoll
+
+# Configuration templates and units
+install -d -m 0755 /etc/atoll
+install -m 0600 systemd/atoll.env systemd/control.env systemd/node.env /etc/atoll/
+install -m 0644 examples/proxy.toml /etc/atoll/proxy.toml
+install -m 0644 systemd/*.service /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/atoll*.service
+```
+
+Then create the owner account and start the all-in-one unit:
+
+```sh
 sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
 sudo systemctl enable --now atoll.service
 journalctl -u atoll.service -f
 ```
+
+The units start `/usr/local/bin/atoll`. Edit `ExecStart` if you install the
+binaries elsewhere.
 
 | Unit | Role | Command | Configuration |
 |---|---|---|---|
