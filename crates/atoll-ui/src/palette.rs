@@ -242,7 +242,7 @@ pub(crate) const CSS: &str = r#"
 .ui-palette input:read-only { color: var(--muted); border-color: var(--border) }
 .ui-palette [role=alert] { color: var(--danger) }
 .ui-force-focus .ui-palette input { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
-.ui-palette [role=listbox] { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; min-block-size: var(--space-10) }
+.ui-palette [role=listbox] { flex: 1 1 auto; overflow: auto; position: relative; overscroll-behavior: contain; min-block-size: var(--space-10) }
 .ui-palette [role=listbox]:empty { min-block-size: 0; flex: none }
 .ui-palette .ui-eyebrow { padding: var(--space-2) var(--space-3) }
 .ui-palette [role=option] + .ui-eyebrow { margin-block-start: var(--space-2); border-block-start: var(--stroke-hairline) solid var(--card-edge) }

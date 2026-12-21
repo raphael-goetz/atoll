@@ -359,8 +359,12 @@ pub(crate) const CSS: &str = r#"
   z-index: var(--layer-popover); background: var(--action); color: var(--on-action); padding: var(--space-3) }
 .ui-workspace { container: workspace / inline-size; display: grid; min-block-size: 0; background: var(--canvas);
   grid-template-columns: minmax(0,1fr) auto; grid-template-rows: minmax(0,1fr) auto }
+/* Every scroll container is a containing block, so absolutely positioned
+   descendants such as visually hidden text stay inside it instead of
+   stretching the document past the shell. */
 .ui-main { overflow: auto; padding: var(--ui-gutter); max-inline-size: var(--layout-main);
-  margin-inline: auto; display: grid; align-content: start; grid-template-columns: minmax(0,1fr); gap: var(--space-6) }
+  margin-inline: auto; display: grid; align-content: start; grid-template-columns: minmax(0,1fr); gap: var(--space-6);
+  position: relative }
 .ui-main[data-editor=true] { max-inline-size: none }
 .ui-workspace > .ui-inspector[data-docked=true] { grid-column: 2; grid-row: 1; inline-size: var(--layout-inspector) }
 .ui-page-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) }
@@ -452,7 +456,7 @@ pub(crate) const CSS: &str = r#"
   background: var(--canvas-band); border-inline-end: var(--stroke-hairline) solid var(--border) }
 .ui-sidebar .ui-brand { padding-inline: var(--space-5); min-block-size: var(--layout-bar) }
 .ui-nav-scroll,.ui-settings { padding: var(--space-3) }
-.ui-nav-scroll { flex: 1; min-block-size: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-5) }
+.ui-nav-scroll { flex: 1; min-block-size: 0; overflow: auto; position: relative; display: flex; flex-direction: column; gap: var(--space-5) }
 .ui-nav-group,.ui-settings { flex: none }
 .ui-settings { border-block-start: var(--stroke-hairline) solid var(--border) }
 .ui-nav-head button,.ui-nav-link { display: flex; gap: var(--space-3); align-items: center; inline-size: 100%;
@@ -475,7 +479,8 @@ pub(crate) const CSS: &str = r#"
   .ui-sidebar .ui-nav-link { border-inline-end: var(--stroke-strong) solid transparent }
   .ui-nav-items[data-expanded=false] { display: grid }
   .ui-nav-scroll,.ui-settings { padding-inline: var(--space-2) }
-  .ui-nav-link:is(:hover,:focus-visible) .ui-nav-name { display: block; position: absolute; inset-inline-start: 100%;
+  /* Fixed, because the positioned link scroller would clip an absolute flyout. */
+  .ui-nav-link:is(:hover,:focus-visible) .ui-nav-name { display: block; position: fixed; inset-inline-start: 100%;
     inline-size: max-content; max-inline-size: 45vw; background: var(--raised); color: var(--text);
     padding: var(--space-2) var(--space-3); border: var(--stroke-hairline) solid var(--edge); font: var(--type-body) }
 }
