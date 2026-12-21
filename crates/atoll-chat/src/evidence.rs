@@ -3,7 +3,7 @@
 //! network from an unverified request. Step 84 owns durable case storage.
 
 use std::{
-    collections::{BTreeMap, LinkedList},
+    collections::{BTreeMap, BTreeSet, LinkedList},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -16,6 +16,11 @@ use atoll_types::{
     },
     players::PlayerRef,
 };
+
+/// Maximum live entries from one sender in each independently retained channel.
+pub const MAX_PER_AUTHOR: usize = 256;
+const REPORT_BYTES: usize = 220 * 1024;
+const REPORT_MESSAGES: usize = 8;
 
 fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Chat evidence unavailable")
@@ -53,18 +58,23 @@ pub struct Occupancy {
     pub bytes: usize,
 }
 
-// A compact boxed payload bounds retained allocation independently of string
-// capacity, JSON escaping, number of recipients, and representation count.
-// Linked nodes release their space on eviction, even after a one-off burst.
+// In-flight reports pin immutable encoded bytes while the buffer rotates.
+#[derive(Clone)]
 struct Entry {
     id: MessageId,
+    sender: PlayerRef,
     at: Timestamp,
-    bytes: Box<[u8]>,
+    bytes: Arc<[u8]>,
 }
 
 impl Entry {
     fn cost(&self) -> usize {
-        size_of::<Self>() + 2 * size_of::<usize>() + self.bytes.len()
+        // Charge both indexes, conservatively counting an author header per entry.
+        size_of::<(u64, Self)>()
+            + size_of::<(PlayerRef, LinkedList<u64>)>()
+            + size_of::<u64>()
+            + 4 * size_of::<usize>()
+            + self.bytes.len()
     }
 
     fn decode(&self) -> Result<Evidence, ApiError> {
@@ -74,7 +84,9 @@ impl Entry {
 
 struct Buffer {
     limit: Window,
-    entries: LinkedList<Entry>,
+    // Sequence order also breaks ties when messages share a timestamp.
+    entries: BTreeMap<u64, Entry>,
+    authors: BTreeMap<PlayerRef, LinkedList<u64>>,
     bytes: usize,
 }
 
@@ -82,60 +94,80 @@ impl Buffer {
     fn new(limit: Window) -> Self {
         Self {
             limit,
-            entries: LinkedList::new(),
+            entries: BTreeMap::new(),
+            authors: BTreeMap::new(),
             bytes: 0,
         }
     }
 
-    fn evict(&mut self) {
-        if let Some(entry) = self.entries.pop_front() {
+    // Global and per-author eviction both remove that author's oldest entry.
+    fn evict(&mut self, sequence: u64) {
+        if let Some(entry) = self.entries.remove(&sequence) {
             self.bytes -= entry.cost();
+            if let Some(ids) = self.authors.get_mut(&entry.sender) {
+                let removed = ids.pop_front();
+                debug_assert_eq!(removed, Some(sequence));
+                if ids.is_empty() {
+                    self.authors.remove(&entry.sender);
+                }
+            }
         }
     }
 
     fn expire(&mut self, now: Timestamp) {
         let age = Duration::from_secs(u64::from(self.limit.seconds));
-        while self.entries.front().is_some_and(|entry| {
-            now.duration_since(entry.at)
+        while let Some((&sequence, entry)) = self.entries.first_key_value()
+            && now
+                .duration_since(entry.at)
                 .is_some_and(|elapsed| elapsed >= age)
-        }) {
-            self.evict();
+        {
+            self.evict(sequence);
         }
     }
 
     fn push(&mut self, evidence: &Evidence) -> Result<(), ApiError> {
         let record = &evidence.dispatch.record;
         self.expire(record.at);
-        if self
-            .entries
-            .back()
-            .is_some_and(|entry| entry.at > record.at)
-        {
-            return Err(unavailable());
-        }
+        let sequence = match self.entries.last_key_value() {
+            Some((_, entry)) if entry.at > record.at => return Err(unavailable()),
+            Some((last, _)) => last.checked_add(1).ok_or_else(unavailable)?,
+            None => 0,
+        };
         let entry = Entry {
             id: record.id,
+            sender: record.sender,
             at: record.at,
             bytes: serde_json::to_vec(evidence)
                 .map_err(|_| unavailable())?
-                .into_boxed_slice(),
+                .into(),
         };
         let cost = entry.cost();
         let max = self.limit.bytes as usize;
         if cost > max {
             return Ok(());
         }
+        if let Some(ids) = self.authors.get(&record.sender)
+            && ids.len() >= MAX_PER_AUTHOR
+            && let Some(&first) = ids.front()
+        {
+            self.evict(first);
+        }
         while self.bytes > max - cost {
-            self.evict();
+            let (&first, _) = self.entries.first_key_value().ok_or_else(unavailable)?;
+            self.evict(first);
         }
         self.bytes += cost;
-        self.entries.push_back(entry);
+        self.authors
+            .entry(record.sender)
+            .or_default()
+            .push_back(sequence);
+        self.entries.insert(sequence, entry);
         Ok(())
     }
 
     fn get(&self, id: MessageId, now: Timestamp) -> Option<&Entry> {
         self.entries
-            .iter()
+            .values()
             .rev()
             .find(|entry| entry.at <= now && entry.id == id)
     }
@@ -237,7 +269,7 @@ impl History {
         buffers
             .public
             .entries
-            .iter()
+            .values()
             .rev()
             .filter(|entry| entry.at <= now)
             .take(usize::from(limit))
@@ -267,22 +299,118 @@ impl History {
         id: MessageId,
         now: Timestamp,
     ) -> Result<CaseSnapshot, ApiError> {
-        let evidence = self.public(network, id, now)?;
+        Self::freeze(self.public(network, id, now)?, reporter, case_id, now)?.ok_or_else(missing)
+    }
+
+    // Pin one author's bounded entries under one lock. Decode, verify
+    // delivery and seal the copies after releasing the lock.
+    fn public_by_author(
+        &self,
+        network: NetworkId,
+        subject: PlayerRef,
+        now: Timestamp,
+    ) -> Result<Vec<Entry>, ApiError> {
+        let mut buffers = self.lock(network)?;
+        let buffer = &mut buffers.public;
+        buffer.expire(now);
+        let Some(ids) = buffer.authors.get(&subject) else {
+            return Ok(Vec::new());
+        };
+        Ok(ids
+            .iter()
+            .rev()
+            .filter_map(|id| buffer.entries.get(id))
+            .filter(|entry| entry.at <= now)
+            .cloned()
+            .collect())
+    }
+
+    /// Preserve distinct cited sources in request order at one point in
+    /// buffer history. Ignore unrelated, expired and undelivered messages.
+    pub fn freeze_cited_public(
+        &self,
+        network: NetworkId,
+        reporter: PlayerRef,
+        subject: PlayerRef,
+        statement: CaseId,
+        ids: &[MessageId],
+        now: Timestamp,
+    ) -> Result<Vec<CaseSnapshot>, ApiError> {
+        if ids.len() > atoll_moderation::cases::MAX_EVIDENCE {
+            return Err(ApiError::new(ErrorCode::InvalidInput, "Too many sources"));
+        }
+        let entries = self.public_by_author(network, subject, now)?;
+        let mut seen = BTreeSet::new();
+        let mut snapshots = Vec::new();
+        for id in ids {
+            if seen.insert(*id)
+                && let Some(entry) = entries.iter().find(|entry| entry.id == *id)
+                && let Some(snapshot) = Self::freeze(entry.decode()?, reporter, statement, now)?
+            {
+                snapshots.push(snapshot);
+            }
+        }
+        Ok(snapshots)
+    }
+
+    /// Freeze up to eight recent public messages by this subject that the
+    /// reporter received. The encoded array fits within 220 KiB. Never expose
+    /// the snapshots themselves to the reporter.
+    pub fn freeze_recent_public(
+        &self,
+        network: NetworkId,
+        reporter: PlayerRef,
+        subject: PlayerRef,
+        statement: CaseId,
+        now: Timestamp,
+    ) -> Result<Vec<CaseSnapshot>, ApiError> {
+        let entries = self.public_by_author(network, subject, now)?;
+        let mut snapshots = Vec::new();
+        let mut remaining = REPORT_BYTES - 2; // JSON array brackets
+        for entry in entries {
+            if entry.bytes.len() > remaining {
+                continue;
+            }
+            let Some(snapshot) = Self::freeze(entry.decode()?, reporter, statement, now)? else {
+                continue;
+            };
+            let size = serde_json::to_vec(&snapshot)
+                .map_err(|_| unavailable())?
+                .len()
+                + usize::from(!snapshots.is_empty());
+            if size > remaining {
+                continue;
+            }
+            remaining -= size;
+            snapshots.push(snapshot);
+            if snapshots.len() == REPORT_MESSAGES {
+                break;
+            }
+        }
+        Ok(snapshots)
+    }
+
+    fn freeze(
+        evidence: Evidence,
+        reporter: PlayerRef,
+        case_id: CaseId,
+        now: Timestamp,
+    ) -> Result<Option<CaseSnapshot>, ApiError> {
         if !evidence
             .dispatch
             .displayed
             .iter()
             .any(|d| d.recipients.contains(&reporter))
         {
-            return Err(missing());
+            return Ok(None);
         }
         let bytes = serde_json::to_vec(&(case_id, now, &evidence)).map_err(|_| unavailable())?;
-        Ok(CaseSnapshot {
+        Ok(Some(CaseSnapshot {
             case_id,
             frozen_at: now,
             evidence,
             digest: blake3::hash(&bytes).to_hex().to_string(),
-        })
+        }))
     }
 
     fn private(

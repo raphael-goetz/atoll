@@ -17,7 +17,7 @@ use atoll_pumpkin::{
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::{Args, Config, content, games::MatchGames, log_auth};
+use crate::{Args, Config, actors, content, games::MatchGames, log_auth};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -120,8 +120,7 @@ fn check_content_location(server: &EngineConfig) -> Result<()> {
     Ok(())
 }
 
-// Keep the runtime link responsive while the private export is being
-// written and while the engine validates the assigned entry points.
+// Keep the runtime link responsive while preparing maps or importing models.
 async fn preparing<T>(
     link: &mut RuntimeLink,
     report: &RuntimeReport,
@@ -171,6 +170,7 @@ async fn serve(
     )
     .await?;
     report.release = active.as_ref().map(|(_, release)| *release);
+    let mut actors = actors::Commands::new(active);
     let map = if let Some(revision) = required.map {
         ensure!(
             server.arena.is_some() && !required.writable,
@@ -242,6 +242,7 @@ async fn serve(
         signal,
         map.as_ref(),
         games.as_ref(),
+        &mut actors,
     )
     .await;
     if let Some(driver) = driver {
@@ -261,7 +262,7 @@ async fn serve(
     // Include the acknowledgement round trip in the grace budget. Even an
     // empty server must acknowledge the closed gate before it starts saving.
     let started = time::Instant::now();
-    let mut connected = sample(&engine, link, report).await.is_ok();
+    let mut connected = sample(&engine, link, report, &mut actors).await.is_ok();
     if connected {
         let leave = engine.wait_for_departures(grace.saturating_sub(started.elapsed()));
         tokio::pin!(leave);
@@ -269,7 +270,7 @@ async fn serve(
             tokio::select! {
                 () = &mut leave => break,
                 () = time::sleep(REPORT_INTERVAL) => {
-                    connected = sample(&engine, link, report).await.is_ok();
+                    connected = sample(&engine, link, report, &mut actors).await.is_ok();
                 }
             }
         }
@@ -307,6 +308,7 @@ async fn supervise(
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
     games: Option<&Arc<MatchGames>>,
+    actors: &mut actors::Commands,
 ) -> Result<()> {
     if let Some(map) = map {
         let template = match_template(Some(map), 0);
@@ -331,7 +333,7 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
-                sample(engine, link, report).await?;
+                sample(engine, link, report, actors).await?;
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
@@ -344,7 +346,7 @@ async fn supervise(
                     let result = loop {
                         tokio::select! {
                             result = &mut operation => break result,
-                            _ = interval.tick() => sample(engine, link, report).await?,
+                            _ = interval.tick() => sample(engine, link, report, actors).await?,
                         }
                     };
                     if let Some(arena) = &mut report.arena {
@@ -417,6 +419,7 @@ async fn sample(
     engine: &RunningEngine,
     link: &mut RuntimeLink,
     report: &mut RuntimeReport,
+    actors: &mut actors::Commands,
 ) -> Result<()> {
     report.metrics = engine.sample_runtime_metrics().await?;
     let completed = report.arena.as_ref().and_then(|a| a.last_command);
@@ -436,7 +439,16 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
-    crate::console::run(engine, link).await;
+    let lines = link.take_commands();
+    if !lines.is_empty() {
+        // A large model can take longer than a monitor heartbeat. Commands
+        // received during preparation stay queued until the next sample.
+        preparing(link, report, async {
+            crate::console::run(engine, lines, actors).await;
+            Ok(())
+        })
+        .await?;
+    }
     Ok(())
 }
 

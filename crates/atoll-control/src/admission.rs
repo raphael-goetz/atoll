@@ -4,6 +4,7 @@
 //! a blocking worker. Standalone embeddings may share a cloned authority.
 
 mod directory;
+mod losses;
 mod queues;
 mod receipts;
 mod reserve;
@@ -32,6 +33,7 @@ use atoll_types::{
 use crate::limits;
 use directory::Cache;
 pub(crate) use directory::invalidate;
+pub(crate) use losses::disconnects;
 pub use reserve::{Candidate, MAX_PACK_BUDGET};
 
 pub(crate) const LEDGER: Table<NetworkId, Ledger> = Table::new("control.seats", 1);
@@ -442,8 +444,14 @@ impl Authority {
     /// transaction had to wait for the control store to become reachable.
     pub fn edge_lost_at(&self, claim: &Claim, lost_at: Timestamp) -> ResultSeat<()> {
         self.write(|ledger, context, now| {
+            // Count only the first loss of a confirmed socket. A replay
+            // sees a reconnect grant or a released claim, even with no grace.
+            let occupied = ledger.status(claim, now) == Status::Occupied;
             ledger.edge_lost(claim, context.limits()?, lost_at.min(now))?;
             ledger.expire(now);
+            if occupied && let Context::Managed(tx, network, _) = context {
+                losses::record(tx, network, &claim.target).map_err(|_| SeatError::Unavailable)?;
+            }
             Ok(())
         })
     }

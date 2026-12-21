@@ -133,7 +133,7 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
             .await
             .map_err(|_| internal())??;
         }
-        let context = api.pack_context(context);
+        let context = api.operation_context(context);
         let registry = api.registry.clone();
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)

@@ -99,7 +99,7 @@ pub(super) const CSS: &str = r#"
   .ui-marquee[data-reverse=true] .ui-marquee-frame .ui-marquee-set { animation-direction:reverse }
   .ui-marquee:is(:hover,:focus-within) .ui-marquee-frame .ui-marquee-set { animation-play-state:paused }
   /* The static catalog suppresses animations. Keep each strip scrollable there. */
-  .gallery .ui-marquee-frame { overflow:auto; mask-image:none }
+  .gallery .ui-marquee-frame { overflow:auto; position:relative; mask-image:none }
   .gallery .ui-marquee-frame .ui-marquee-copy { display:none }
   @keyframes ui-marquee-across { to { transform:translateX(var(--marquee-shift)) } }
   @keyframes ui-marquee-up { to { transform:translateY(-100%) } }

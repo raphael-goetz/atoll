@@ -44,7 +44,8 @@ impl Round<'_> {
         let snapshot = Snapshot::load(tx, self.network)?;
         for instance in self.instances {
             let a = &instance.assignment;
-            if !self.accepting(instance)
+            if instance.retiring
+                || !self.accepting(instance)
                 || book.leases.values().any(|lease| {
                     lease.view.instance == a.id
                         && (!lease.arena() || lease.view.phase != MatchPhase::Running)

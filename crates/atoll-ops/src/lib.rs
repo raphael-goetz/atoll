@@ -5,9 +5,11 @@
 //!
 #![doc = include_str!("../../../docs/architecture/operations.md")]
 
+pub mod actors;
 pub mod audit;
 pub mod auth;
 mod blocks;
+mod cases;
 mod chat;
 mod context;
 pub mod control;
@@ -194,6 +196,7 @@ impl Registry {
         octopus::register(&mut registry)?;
         sanctions::register(&mut registry)?;
         chat::register(&mut registry)?;
+        cases::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -333,6 +336,7 @@ impl Registry {
     ) -> Response {
         let target = sanctions::audit_target(name, &call.input)
             .or_else(|| chat::audit_target(name, &call.input))
+            .or_else(|| cases::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;

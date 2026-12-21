@@ -56,7 +56,7 @@ The **provisional** planning inventory is 76 operations. Count equivalent capabi
 | AI-025 | SHOULD | Keep ordinary inspection responses below 2,000 estimated tokens each by default (provisional). | Benchmark a pinned set of object, map, plan and network inspections with a documented estimator and report oversize responses. | 95, 99 |
 | AI-026 | SHOULD | Offer opt-in remote MCP over Streamable HTTP with encrypted transport, origin checks, intended-audience validation and scoped identities. | Test disabled-by-default access, unauthorized origins, wrong audiences, expired sessions and a valid remote client. | 12, 95 |
 
-## Copilot and bounded creation
+## Tern and bounded creation
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|

@@ -154,9 +154,34 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
     tokio::select! {
         result = serve => result.map_err(failed)?,
         () = autoscale(store.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Scaling worker stopped")),
-        result = registry.run_jobs(store, move |owner| auth.job_context(owner)) => result?,
+        () = rollouts(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Rollout worker stopped")),
+        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result?,
     }
     Ok(Value::Null)
+}
+
+/// Advance only already approved deployments. Retry a changed plan on
+/// the next pass and report each blocked group once until it recovers.
+pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
+    let context = auth.context(atoll_ops::Principal::new(
+        "rollout-controller",
+        ["network.write"],
+    ));
+    let mut previous = std::collections::BTreeSet::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        match atoll_ops::control::advance_rollouts(registry, &context).await {
+            Ok(errors) => {
+                for (id, error) in &errors {
+                    if !previous.contains(id) {
+                        tracing::warn!(group=%id, code=?error.code, "Rollout deferred, inspect group.get");
+                    }
+                }
+                previous = errors.into_keys().collect();
+            }
+            Err(error) => tracing::warn!(code=?error.code, "Rollout pass failed, retrying"),
+        }
+    }
 }
 
 /// Only the process owning the embedded store runs the replica controller.

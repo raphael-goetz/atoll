@@ -455,7 +455,7 @@ pub(super) const CSS: &str = r#"
   display:grid; gap:var(--space-1); padding:var(--space-1); grid-template-columns:max-content;
   inline-size:fit-content; max-inline-size:100%;
   /* Wider custom rows can still exceed the available pane at minimum size. */
-  overflow-x:auto; scroll-padding-inline:var(--space-1)
+  overflow-x:auto; position:relative; scroll-padding-inline:var(--space-1)
 }
 .ui-slot-row { display:flex }
 .ui-slot-row > [role=gridcell] {

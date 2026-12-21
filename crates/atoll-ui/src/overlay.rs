@@ -250,7 +250,7 @@ pub enum DrawerKind {
     /// End-aligned properties.
     Inspector,
     /// End-aligned assistant.
-    Copilot,
+    Assistant,
 }
 
 /// A docked complementary panel or modal drawer, preserving the mounted body on
@@ -268,9 +268,9 @@ pub fn Drawer(
     let class = match kind {
         DrawerKind::Navigation => "ui-drawer ui-navigation",
         DrawerKind::Inspector => "ui-drawer ui-inspector",
-        DrawerKind::Copilot => "ui-drawer ui-copilot",
+        DrawerKind::Assistant => "ui-drawer ui-assistant",
     };
-    let initial = if kind == DrawerKind::Copilot {
+    let initial = if kind == DrawerKind::Assistant {
         "textarea:enabled,input:enabled"
     } else {
         "h2"
@@ -336,7 +336,7 @@ html:has(.ui dialog:modal),body:has(.ui dialog:modal) { overflow: hidden }
 .ui dialog::backdrop { background: var(--scrim); animation: ui-pop var(--motion-base) var(--ease-standard) }
 .ui dialog[open] { display: flex; flex-direction: column; gap: var(--space-5) }
 .ui .ui-modal-form,.ui .ui-palette { inline-size: min(var(--layout-palette), 100% - var(--space-8)) }
-.ui-panel-body { min-block-size: min(5rem,25dvh); overflow: auto; overscroll-behavior: contain;
+.ui-panel-body { min-block-size: min(5rem,25dvh); overflow: auto; position: relative; overscroll-behavior: contain;
   padding: var(--space-1); margin: calc(-1 * var(--space-1)) }
 .ui-panel-title,.ui-panel-actions { display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: var(--space-2) }
 .ui-panel-title { justify-content: space-between }
@@ -353,16 +353,18 @@ html:has(.ui dialog:modal),body:has(.ui dialog:modal) { overflow: hidden }
   inline-size: min(100%, var(--drawer-width)); max-inline-size: 100%; block-size: 100dvh; max-block-size: 100dvh;
   animation: ui-draw var(--motion-slow) var(--ease-standard) }
 .ui dialog.ui-navigation { --drawer-width: var(--layout-drawer); margin-inline: 0 auto }
-.ui dialog.ui-copilot { --drawer-width: var(--layout-copilot) }
+.ui dialog.ui-assistant { --drawer-width: var(--layout-assistant) }
 .ui dialog.ui-sheet-left { margin: 0 auto 0 0 }
 .ui dialog.ui-sheet-right { margin: 0 0 0 auto }
-.ui dialog:is(.ui-navigation:dir(ltr),.ui-inspector:dir(rtl),.ui-copilot:dir(rtl),.ui-sheet-left) {
+.ui dialog:is(.ui-navigation:dir(ltr),.ui-inspector:dir(rtl),.ui-assistant:dir(rtl),.ui-sheet-left) {
   --drawer-x: calc(-1 * var(--space-4)) }
 .ui dialog:is(.ui-sheet-top,.ui-sheet-bottom) {
   --drawer-width: 100%; --drawer-x: 0px; --drawer-y: var(--space-4);
   block-size: fit-content; max-block-size: 80dvh; margin: auto 0 0 }
 .ui dialog.ui-sheet-top { margin: 0 0 auto; --drawer-y: calc(-1 * var(--space-4)) }
-.ui dialog.ui-drawer[data-docked=true] { position: static; block-size: 100%; animation: none }
+/* Docked panels stay in flow and keep containing their content. Relative
+   positioning turns the drawer's inset: 0 into a zero offset. */
+.ui dialog.ui-drawer[data-docked=true] { position: relative; block-size: 100%; animation: none }
 .ui-drawer .ui-panel-title h2,.ui-popover .ui-panel-title h2 { font: var(--type-subhead); letter-spacing: var(--tracking-subhead) }
 .ui-drawer :is(.ui-panel-title,.ui-panel-actions) { padding: var(--space-2) var(--space-4);
   min-block-size: var(--layout-bar); border-block-end: var(--stroke-hairline) solid var(--card-edge) }

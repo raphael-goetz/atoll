@@ -142,6 +142,9 @@ pub struct Group {
     /// Candidate lifetime isolated from admissions until promotion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canary: Option<crate::Canary>,
+    /// Latest rolling upgrade. Running and halted rollouts pause scaling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<crate::Rollout>,
     /// Counter and schedule settings for the group ready buffer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<crate::scaling::CounterPolicy>,

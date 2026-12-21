@@ -648,6 +648,86 @@ async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actors_require_the_optional_base_on_each_connection() -> Result {
+    use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig, rig::Rig};
+    use atoll_pumpkin::actors::ActorSpec;
+
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, false)?;
+        let (edge, _directory, _events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let mut applied =
+            Bot::connect(edge.addr, script("Applied", vec![vec![Status::Loaded]])).await?;
+        let mut declined =
+            Bot::connect(edge.addr, script("Declined", vec![vec![Status::Accepted]])).await?;
+        let offer = push(&mut declined, false).await?;
+        let initial = gate(server, &declined, |g| g.ready).await?;
+        declined.respond_pack(offer.uuid, Status::Declined).await?;
+        pop(&mut declined, true, offer.uuid).await?;
+        let fallback = gate(server, &declined, |g| g.revision > initial.revision).await?;
+        assert_eq!(fallback.active(), Some(release));
+        assert!(!fallback.base_usable(release));
+        gate(server, &applied, |g| g.base_usable(release)).await?;
+
+        let rig = Rig::new(RuntimeRig {
+            nodes: vec![RigNode {
+                id: "bone:body".into(),
+                parent: None,
+                pivot: [0.; 3],
+                rotation: [0.; 3],
+                display: Some(RuntimeDisplay {
+                    item_model: "test:rig/body".parse()?,
+                    scale: 1.,
+                    compensation: 1.,
+                }),
+            }],
+        })?;
+        let actors = server.actors();
+        let spec = ActorSpec::new(Arc::new(rig), vec![], applied.position());
+        let gated = actors.spawn(ActorSpec {
+            release: Some(release),
+            ..spec.clone()
+        })?;
+        let display = |event: &BotEvent| {
+            matches!(
+                event,
+                BotEvent::DisplaySpawned { .. } | BotEvent::DisplayData { .. }
+            )
+        };
+        let gated_id = actors.display_entities(gated)?[0];
+        assert!(matches!(
+            applied.wait_for(display, WAIT).await?,
+            BotEvent::DisplaySpawned { entity_id, .. } if entity_id == gated_id
+        ));
+
+        // Same anchor and range. The first display on the declined connection
+        // must be this later, ungated actor, including its initial metadata.
+        let public = actors.spawn(spec)?;
+        let public_id = actors.display_entities(public)?[0];
+        assert!(matches!(
+            declined.wait_for(display, WAIT).await?,
+            BotEvent::DisplaySpawned { entity_id, .. } if entity_id == public_id
+        ));
+        assert!(matches!(
+            declined.wait_for(display, WAIT).await?,
+            BotEvent::DisplayData { entity_id, .. } if entity_id == public_id
+        ));
+        applied.disconnect().await?;
+        declined.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn optional_replies_cross_finish_and_silence_reverts_to_vanilla() -> Result {
     forwarded(async |server, key| {
         let root = tempfile::tempdir()?;

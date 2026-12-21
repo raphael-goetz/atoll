@@ -151,6 +151,7 @@ impl EngineConfig {
             reasons.push(RestartReason::Features);
         }
         if self.workers != new.workers
+            || self.chat != new.chat
             || self.lobby != new.lobby
             || self.arena != new.arena
             || self.view_distance != new.view_distance

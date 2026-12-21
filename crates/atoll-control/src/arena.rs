@@ -206,6 +206,9 @@ impl CreateMatch {
                 Update::Game(build) => ArenaAction::Game { match_id, build },
             }
         } else {
+            if instance.retiring {
+                return Err(conflict("Choose an arena that is not retiring"));
+            }
             if arena.free_slots() == 0 || arena.matches.len() >= manifest.capacity.matches as usize
             {
                 return Err(conflict("The arena has no declared match slots available"));

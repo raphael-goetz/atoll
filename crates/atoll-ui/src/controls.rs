@@ -546,7 +546,7 @@ pub(crate) const CSS: &str = r#"
 
 .ui-tabs { min-inline-size:0 }
 .ui-tablist {
-    display:flex; gap:var(--space-1); overflow-x:auto; padding:var(--space-1);
+    display:flex; gap:var(--space-1); overflow-x:auto; position:relative; padding:var(--space-1);
     scroll-padding-inline:var(--space-1);
 }
 .ui-tab {

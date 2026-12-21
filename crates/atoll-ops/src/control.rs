@@ -1,17 +1,18 @@
 //! Management operations and scoped node contracts. Hosts install
 //! these alongside the identity catalog, using the existing [WriteServices].
 
-use std::{marker::PhantomData, sync::OnceLock};
+use std::{collections::BTreeMap, marker::PhantomData, sync::OnceLock};
 
 use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
-use atoll_types::{ApiError, ErrorCode, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, Timestamp};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
+use crate::actors::{self, Request as Actor};
 use crate::{
-    Context, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices,
+    Call, Context, Mode, Mutation, Operation, Plan, Preview, PrincipalKind, ReadOperation,
+    RegistrationError, Registry, Risk, WriteServices,
 };
 
 /// Node polling operation and grant.
@@ -27,6 +28,49 @@ pub const NODE_ARTIFACT: &str = "node.artifact";
 
 /// Only the native world graph assigned to the requesting arena generation.
 pub const NODE_MAP: &str = "node.map";
+
+/// Run one pass for the installation that owns the store. A protected
+/// step waits for staff approval. Each other change uses the same reviewed
+/// plan and transactional audit path as a manual advance.
+pub async fn advance_rollouts(
+    registry: &Registry,
+    ctx: &Context,
+) -> Result<BTreeMap<GroupId, ApiError>, ApiError> {
+    if ctx.principal.kind() != PrincipalKind::Local || boundary(ctx)? != Boundary::Installation {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Local controller required",
+        ));
+    }
+    ctx.principal.authorize("network.write", None)?;
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        store.read(|tx| Ok(domain::pending_rollouts(tx, &store, Timestamp::now())?))
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal, "Rollout worker stopped"))??;
+    let mut errors = BTreeMap::new();
+    for (group, request) in pending {
+        let advance = async {
+            let name = Write::<domain::AdvanceRollout>::NAME;
+            let mut call = Call {
+                input: crate::encode(request?)?,
+                mode: Mode::Plan,
+                plan_id: None,
+            };
+            let plan: Plan =
+                serde_json::from_value(registry.dispatch(&ctx.fresh(), name, call.clone()).await?)
+                    .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid rollout plan"))?;
+            call.mode = Mode::Apply;
+            call.plan_id = Some(plan.plan_id);
+            registry.dispatch(&ctx.fresh(), name, call).await
+        };
+        if let Err(error) = advance.await {
+            errors.insert(group, error);
+        }
+    }
+    Ok(errors)
+}
 
 struct ArenaMap;
 
@@ -248,6 +292,9 @@ contracts! {
         domain::BeginCanary => "group.deploy.begin", "network.write", Write, "Stage one isolated read-only lobby revision alongside the serving generation";
         domain::FinishCanary<true> => "group.deploy.promote", "network.write", Write, "Admit a verified lobby revision and drain its empty predecessor";
         domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
+        domain::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
+        domain::AdvanceRollout => "group.rollout.advance", "network.write", Write, "Check health gates, drain replaced replicas, start the next batch or roll back on a failed gate";
+        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Restore the previous revision of a running rollout or confirm a halted writer restore";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
@@ -258,6 +305,10 @@ contracts! {
         domain::Shutdown<false> => "instance.drain", "network.scale", Write, "Withdraw a generation from admission and finish its work";
         domain::Shutdown<true> => "instance.stop", "network.scale", Destructive, "Request shutdown of one generation without changing group policy";
         atoll_types::instances::ConsoleCommand => crate::instances::CONSOLE, crate::instances::CONSOLE_GRANT, Write, "Queue one console command for a running generation, at most five per instance in ten seconds";
+        Actor<actors::Spawn> => "actor.spawn", crate::instances::CONSOLE_GRANT, Write, "Queue a released rig at a fixed position under an unused actor number on a running instance";
+        Actor<actors::Play> => "actor.play", crate::instances::CONSOLE_GRANT, Write, "Queue a transition to a named clip on a running actor";
+        Actor<actors::Stop> => "actor.stop", crate::instances::CONSOLE_GRANT, Write, "Queue a transition back to the actor's bind pose";
+        Actor<actors::Remove> => "actor.remove", crate::instances::CONSOLE_GRANT, Write, "Queue removal of the actor and all its displays on this generation";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
     }
