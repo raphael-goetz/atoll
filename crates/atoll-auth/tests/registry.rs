@@ -950,6 +950,8 @@ async fn delegated_map_changes_respect_scope_and_live_agent_policy() {
         visible,
         [
             "map.candidate.get",
+            "map.comments",
+            "map.compare",
             "map.list",
             "map.metadata",
             "map.metadata.validate",
@@ -958,6 +960,27 @@ async fn delegated_map_changes_respect_scope_and_live_agent_policy() {
         ]
     );
     let denied = f.plan(&reader, "map.rename", &rename).await;
+    assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
+    let target = json!({"map":map["id"], "branch":"main", "revision":map["branches"]["main"]});
+    for (name, input) in [
+        ("map.comments", target.clone()),
+        ("map.compare", json!({"target":target})),
+    ] {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        f.registry
+            .dispatch(&reader.fresh(), name, call.clone())
+            .await
+            .unwrap();
+        let outside = f.registry.dispatch(&f.owner.fresh(), name, call).await;
+        assert!(matches!(outside, Err(e) if e.code == ErrorCode::NotFound));
+    }
+    let note = json!({"target":target,"change":{
+        "action":"start","dimension":"minecraft:overworld","position":[0,64,0],"text":"Check this spawn"
+    }});
+    let denied = f.plan(&reader, "map.comment", &note).await;
     assert!(matches!(denied, Err(e) if e.code == ErrorCode::Forbidden));
     let view = f
         .registry
