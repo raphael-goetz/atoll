@@ -88,6 +88,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   remove operations).
 - **AI workflow:** step 95 (MCP v1: the tool catalog, resources and prompts with plan and apply,
   approval tokens and audit; checked with Claude Code and Codex as real clients).
+- **Rolling deployments:** step 60 ([group rollouts](architecture/rollouts.md) with canaries and
+  bounded batches across hosts; proxies move lobby sessions using seat reservations; active matches
+  finish before shutdown; health failures trigger rollback; writable worlds restart in place after
+  a checkpoint and confirmed exit; protected steps require staff review).
 - **First parts** of steps 35, 37, 39, 55, 83 and 90.
 - **UI v2:** the component library redesigned in the pixel studio style (dark-first, square corners,
   Jersey 10 and Tiny5 pixel faces, saturated tags, the pressable game button) across fourteen
@@ -97,19 +101,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   toolbar, phone layouts down to 320 px, one number formatter and a gallery family index.
 - **CI:** test binaries are built without debug info; full debug info had filled the runner's disk.
 
-## Work in progress
-
-- **Rolling deployments (60)**. [Group rollouts](architecture/rollouts.md)
-  support canaries and bounded batches across hosts. Proxies move lobby
-  sessions using seat reservations. Active matches finish before shutdown.
-  Health failures trigger rollback. Writable worlds restart in place after a
-  checkpoint and confirmed exit. Protected steps require staff review.
-
 ## Open roadmap work by area
 
 | Area | Steps |
 |---|---|
-| Network manager | 60 rolling deploys |
 | Server distros | 28 dev, 30 benchmarks |
 | Content creation | 35 part B (items in the engine), 36 item behaviors, 37 part B (blocks in the engine), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
