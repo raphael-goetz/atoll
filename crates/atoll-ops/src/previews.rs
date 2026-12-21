@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use atoll_mapgen::{RenderConfig, RenderReport, VanillaSource, render_step};
+use atoll_mapgen::{RenderConfig, RenderReport, ThumbnailPreset, VanillaSource, render_step};
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{MapAction, MapId, MapStore};
@@ -80,6 +80,7 @@ pub fn mark_render_roots(
         for id in roots.value {
             let report: RenderReport = serde_json::from_slice(&store.blobs().get(id)?)?;
             live.extend([id, report.thumbnail]);
+            live.extend(report.isometric);
             live.extend(report.tiles.into_iter().map(|tile| tile.blob));
         }
     }
@@ -264,6 +265,18 @@ struct Selection {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ThumbnailInput {
+    map: MapId,
+    #[schemars(with = "String")]
+    revision: BlobId,
+    #[schemars(with = "Option<String>")]
+    report: Option<BlobId>,
+    #[serde(default)]
+    preset: ThumbnailPreset,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TileInput {
     map: MapId,
     #[schemars(with = "String")]
@@ -380,8 +393,8 @@ query!(
 query!(
     Thumbnail,
     "tiles.thumbnail",
-    "Read the overhead PNG as base64",
-    Selection,
+    "Read an overhead or isometric PNG as base64",
+    ThumbnailInput,
     Artifact
 );
 
@@ -421,11 +434,32 @@ impl ReadOperation for Fetch {
 }
 
 impl ReadOperation for Thumbnail {
-    async fn execute(&self, ctx: &Context, input: Selection) -> Result<Artifact, ApiError> {
-        read(ctx, input, |store, status| {
-            let id = status.data.thumbnail;
-            artifact(store, id, id, "image/png")
-        })
+    async fn execute(&self, ctx: &Context, input: ThumbnailInput) -> Result<Artifact, ApiError> {
+        let ThumbnailInput {
+            map,
+            revision,
+            report,
+            preset,
+        } = input;
+        read(
+            ctx,
+            Selection {
+                map,
+                revision,
+                report,
+            },
+            move |store, status| {
+                let id = match preset {
+                    ThumbnailPreset::Overhead => status.data.thumbnail,
+                    ThumbnailPreset::Isometric => status.data.isometric.ok_or_else(missing)?,
+                };
+                let key = status
+                    .data
+                    .thumbnail_key(preset)
+                    .map_err(|_| unavailable())?;
+                artifact(store, key, id, "image/png")
+            },
+        )
         .await
     }
 }

@@ -132,6 +132,7 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         "/maps",
         &[
             "Map library",
+            "Isometric previews",
             "ui-reveal map-grid",
             "ui-card-media",
             "ui-pixelated",
@@ -207,13 +208,21 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             "Clipped above Y 67",
             "Pick center",
             "Edit marker bridge",
+            "Compare revisions",
+            "Review comments",
+            "Camera link",
         ],
     )
     .await;
     let network = NetworkId::generate();
     open(
         &client,
-        &selection.route(Some(network), None).to_string(),
+        &selection
+            .route(
+                Some(network),
+                Some(camera.bookmark(&selection.revision, WORLD)),
+            )
+            .to_string(),
         &["Cannot open this revision"],
     )
     .await;
@@ -235,6 +244,26 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             .await
             .unwrap()
             .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+    let iso_url = format!("{root}/thumbnail?preset=isometric");
+    let iso = authorized(&iso_url).send().await.unwrap();
+    assert_eq!(iso.status(), StatusCode::OK);
+    assert_eq!(iso.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        authorized(&iso_url)
+            .header(
+                "x-atoll-scope",
+                serde_json::to_string(&Scope::Network(network)).unwrap()
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        http.get(&iso_url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
     );
     let ray = Ray {
         origin: [8.5, 80., 7.5],
@@ -278,5 +307,28 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             assert!(pick(ray, [&tile], None).is_none());
         }
     }
+    // A view token has no bearer authority. The *same* bookmark becomes
+    // unusable once this session loses world access, even with cached tiles.
+    let target = selection.input();
+    let diff = client
+        .read::<serde_json::Value>("map.compare", &json!({"target":target}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(diff["metadata"], true);
+    let note=change(&client,"map.comment",json!({"target":target,"change":{"action":"start","dimension":WORLD,"position":[8,69,7],"text":"Check the bridge deck"}})).await;
+    assert_eq!(note["thread"], 1);
+    change(&client,"map.access.set",json!({"map":selection.map,"version":0,"policy":{"world":{"review-admin":["admin"]},"regions":{}}})).await;
+    open(&client, &link, &["Cannot open this revision"]).await;
+    assert_eq!(
+        authorized(&iso_url).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(
+        client
+            .read::<serde_json::Value>("map.comments", &target)
+            .await
+            .is_err()
+    );
     server.abort();
 }

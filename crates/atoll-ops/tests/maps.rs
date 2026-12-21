@@ -1083,6 +1083,18 @@ async fn rendering_pauses_cancels_and_publishes_only_scoped_immutable_outputs() 
         .unwrap();
     assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(status["thumbnail"], BlobId::digest(&bytes).to_string());
+    let mut iso = query.clone();
+    iso["preset"] = json!("isometric");
+    let angled = f
+        .dispatch(&f.ctx.fresh(), "tiles.thumbnail", iso)
+        .await
+        .unwrap();
+    let png = STANDARD
+        .decode(angled["data_base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(status["isometric"], BlobId::digest(&png).to_string());
+    assert_ne!(thumbnail["key"], angled["key"]);
+    assert_ne!(bytes, png);
     query["key"] = status["tiles"][0]["key"].clone();
     let tile = f
         .dispatch(&f.ctx.fresh(), "tiles.get", query.clone())
@@ -1146,6 +1158,125 @@ async fn rendering_pauses_cancels_and_publishes_only_scoped_immutable_outputs() 
                 .code,
             ErrorCode::Forbidden,
             "{op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn revision_pins_gate_comparisons_and_private_review_mutations() {
+    let mut f = Fixture::new();
+    let edit = f.draft().await;
+    let saved = f.apply(UPDATE, edit.clone()).await;
+    let target = json!({"map":edit["map"],"branch":"main","revision":saved["revision"]});
+    let parent = json!({"map":edit["map"],"branch":"main","revision":edit["revision"]});
+    let compare = json!({"target":target});
+    let diff = f
+        .dispatch(&f.ctx.fresh(), "map.compare", compare.clone())
+        .await
+        .unwrap();
+    assert_eq!(diff["base"], parent["revision"]);
+    assert_eq!(diff["metadata"], true);
+    assert_eq!(diff["pack"], false);
+    assert_eq!(diff["chunks"], json!([]));
+    let maps = MapStore::new(f.store.clone());
+    let id: MapId = serde_json::from_value(edit["map"].clone()).unwrap();
+    let revision: BlobId = serde_json::from_value(saved["revision"].clone()).unwrap();
+    let original = maps.manifest(revision).unwrap();
+    let mut invalid = parent.clone();
+    invalid["revision"] = json!(original.metadata);
+    assert_eq!(
+        f.dispatch(
+            &f.ctx.fresh(),
+            "map.compare",
+            json!({"target":target,"base":invalid})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        ErrorCode::NotFound
+    );
+    let start = json!({"target":target,"change":{"action":"start","dimension":"minecraft:overworld","position":[-1,64,5],"text":"Move this gate?"}});
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "map.comment", start.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    f.ctx.principal = Principal::new("reviewer", ["maps.read", "maps.release"]);
+    let mut no_read = f.ctx.fresh();
+    no_read.principal = Principal::new("reviewer", ["maps.release"]);
+    let dry = Call {
+        mode: Mode::DryRun,
+        input: start.clone(),
+        plan_id: None,
+    };
+    assert_eq!(
+        f.registry
+            .dispatch(&no_read, "map.comment", dry)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let opened = f.apply("map.comment", start).await;
+    let reply = json!({"target":target,"change":{"action":"reply","thread":opened["thread"],"text":"Keep the spawn clear."}});
+    f.apply("map.comment", reply.clone()).await;
+    let stale = f.plan("map.comment", reply).await;
+    f.apply(
+        "map.comment",
+        json!({"target":target,"change":{"action":"resolve","thread":opened["thread"]}}),
+    )
+    .await;
+    assert_eq!(
+        f.registry
+            .dispatch(&f.ctx.fresh(), "map.comment", stale)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let threads = f
+        .dispatch(&f.ctx.fresh(), "map.comments", target.clone())
+        .await
+        .unwrap();
+    assert_eq!(threads[0]["resolved"][0], "reviewer");
+    assert_eq!(threads[0]["notes"][1]["text"], "Keep the spawn clear.");
+    assert_eq!(threads[0]["position"], json!([-1, 64, 5]));
+    assert_eq!(
+        f.dispatch(&f.ctx.fresh(), "map.comments", parent)
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        maps.get("local", id).unwrap().revision("main").unwrap(),
+        revision
+    );
+    assert_eq!(maps.manifest(revision).unwrap(), original);
+    let mut foreign = f.ctx.fresh();
+    foreign.principal.scope = "elsewhere".into();
+    assert_eq!(
+        f.dispatch(&foreign, "map.comments", target.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    f.ctx.principal = Principal::new("owner", ["maps.release"]);
+    f.apply(
+        "map.access.set",
+        json!({"map":id,"version":0,"policy":{"world":{"owner":["admin"]},"regions":{}}}),
+    )
+    .await;
+    f.ctx.principal = Principal::new("reviewer", ["maps.read", "maps.release"]);
+    for (op, input) in [("map.comments", target), ("map.compare", compare)] {
+        assert_eq!(
+            f.dispatch(&f.ctx.fresh(), op, input)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
         );
     }
 }

@@ -154,11 +154,15 @@ using the coarser edge for the transition.
    skins, flowing-fluid simulation and animation playback are outside this
    preview. Native PCHK chunks remain explicitly unsupported.
 4. Composite surface colors top down. Reuse 32 × 32 column summaries for
-   level 1, then reduce four children per parent. The 256 × 256 thumbnail
-   uses the overworld when present, otherwise the first available dimension.
-   It fits the saved extent north-up and retains transparent holes. The
-   worker stages per-batch pixel sums at the selected level, so the final
-   step can merge them without loading the entire pyramid.
+   level 1, then reduce four children per parent. The 256 × 256 thumbnails
+   use the overworld when present, otherwise the first available dimension.
+   The overhead view fits the saved extent north-up and retains transparent
+   holes. The isometric view projects the same height field back to front,
+   shading exposed sides and fitting the relief within a 96-pixel range.
+   It shows surface relief only. Caves and overhangs require the detail viewer.
+   The worker stages per-batch integer color, light and height sums at the
+   selected level so the final step can merge them without loading the entire
+   pyramid. See [map review](map-review.md) for keys and camera presets.
 5. The [render worker](../../crates/atoll-mapgen/src/render.rs) compares
    terrain stamps with the first parent to report changed and removed
    chunks. Imported revisions report all saved terrain. Timestamps, markers

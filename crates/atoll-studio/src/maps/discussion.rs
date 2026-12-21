@@ -1,0 +1,162 @@
+//! Comments are revision-local and never enter a marker draft or release.
+use super::*;
+use atoll_types::Plan;
+use atoll_ui::{ControlSize, Divider};
+
+#[derive(Deserialize)]
+struct Note {
+    author: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Thread {
+    id: u32,
+    dimension: String,
+    position: [i32; 3],
+    notes: Vec<Note>,
+    resolved: Option<Value>,
+}
+
+#[component]
+pub(super) fn Threads(
+    selection: Selection,
+    dimension: String,
+    picked: Option<[i32; 3]>,
+    on_locate: EventHandler<(String, [i32; 3])>,
+) -> Element {
+    let session = use_context::<Session>();
+    let target = selection.input();
+    let mut threads = use_resource(move || {
+        let target = target.clone();
+        async move {
+            control::list::<Thread>(&(session.client)(), "map.comments", target)
+                .await
+                .map_err(|error| failure(session, error))
+        }
+    });
+    let mut reply = use_signal(|| None::<u32>);
+    let mut text = use_signal(String::new);
+    let mut pending = use_signal(|| false);
+    let mut review = use_signal(|| None::<(Plan, Value, String)>);
+    let mut notice = use_signal(String::new);
+    let writable = allowed(session, "map.comment");
+    let plan = use_callback(move |(change, label): (Value, String)| {
+        if *pending.peek() {
+            return;
+        }
+        let input = json!({"target":selection.input(),"change":change});
+        pending.set(true);
+        notice.set(String::new());
+        spawn(async move {
+            match (session.client)().plan("map.comment", &input).await {
+                Ok(plan) => review.set(Some((plan, input, label))),
+                Err(e) => notice.set(failure(session, e)),
+            }
+            pending.set(false);
+        });
+    });
+    let apply = move |_| {
+        let Some((approved, input, _)) = review() else {
+            return;
+        };
+        if *pending.peek() {
+            return;
+        }
+        pending.set(true);
+        spawn(async move {
+            match (session.client)()
+                .confirm(&approved.digest)
+                .apply::<Value>("map.comment", &input, approved.plan_id, None)
+                .await
+            {
+                Ok(_) => {
+                    review.set(None);
+                    reply.set(None);
+                    if input["change"]["action"] != "resolve" {
+                        text.set(String::new());
+                    }
+                    notice.set("Discussion updated.".into());
+                    threads.restart();
+                }
+                Err(e) => {
+                    if !e.retryable {
+                        review.set(None);
+                    }
+                    notice.set(failure(session, e));
+                }
+            }
+            pending.set(false);
+        });
+    };
+    let busy = pending() || review.read().is_some();
+    let blocked = busy || !session.connected();
+    let items = threads.read();
+    rsx! {
+        section {class:"ui-stack",aria_label:"Review threads",
+            Button {label:"Refresh comments",size:ControlSize::Small,disabled:busy,on_press:move |_|threads.restart()}
+            match items.as_ref() {
+                None=>rsx! {Spinner {label:"Reading comments…"}},
+                Some(Err(message))=>rsx!{ p {role:"alert","{message}"} },
+                Some(Ok(list))=>rsx!{
+                    if list.is_empty() {p {class:"ui-pane-meta","No comments on this revision."}}
+                    for item in list {
+                        div {key:"{item.id}",class:"ui-stack",
+                            Divider {decorative:true}
+                            p { "Thread {item.id} · {item.dimension} · {item.position:?}" }
+                            for note in &item.notes {
+                                p { strong { "{note.author} " } "{note.text}" }
+                            }
+                            div {class:"ui-row",
+                                Button {label:"Go to thread {item.id}",size:ControlSize::Small,on_press:{
+                                    let dest=(item.dimension.clone(),item.position);
+                                    move |_|on_locate.call(dest.clone())
+                                }}
+                                if item.resolved.is_some() {
+                                    Tag {label:"Resolved",tone:TagTone::Green}
+                                } else if writable {
+                                    Button {label:"Reply",size:ControlSize::Small,disabled:busy,on_press:{
+                                        let id=item.id;
+                                        move |_|reply.set(Some(id))
+                                    }}
+                                    Button {label:"Resolve",size:ControlSize::Small,disabled:blocked,on_press:{
+                                        let id=item.id;
+                                        move |_|plan.call((json!({"action":"resolve","thread":id}),format!("Resolve thread {id}")))
+                                    }}
+                                }
+                            }
+                        }
+                    }
+                    if writable && review.read().is_none() {
+                        if let Some(id)=reply() {
+                            p {"Replying to thread {id}"}
+                            Button {label:"Cancel reply",size:ControlSize::Small,disabled:busy,on_press:move |_|reply.set(None)}
+                        } else if picked.is_none() {
+                            p {class:"ui-pane-meta","Pick an exact block to start a discussion."}
+                        }
+                        if reply().is_some() || picked.is_some() {
+                            TextField {id:"review-text",label:"Comment",value:text(),read_only:pending(),on_edit:move |v|text.set(v)}
+                            Button {label:"Review comment",size:ControlSize::Small,disabled:blocked || text.read().trim().is_empty(),
+                                on_press:move |_| {
+                                    if let Some(thread)=reply() {
+                                        plan.call((json!({"action":"reply","thread":thread,"text":text()}),format!("Reply to thread {thread}")));
+                                    } else if let Some(position)=picked {
+                                        plan.call((json!({"action":"start","dimension":dimension,"position":position,"text":text()}),format!("Comment at {dimension} {position:?}")));
+                                    }
+                                }}
+                        }
+                    }
+                }
+            }
+            if let Some((_,input,label))=review() {
+                p {strong {"{label}"}}
+                if let Some(body)=input["change"]["text"].as_str() {p {"{body}"}}
+                div {class:"ui-row",
+                    Button {label:"Confirm",size:ControlSize::Small,loading:pending(),disabled:!session.connected(),on_press:apply}
+                    Button {label:"Cancel",size:ControlSize::Small,disabled:pending(),on_press:move |_|review.set(None)}
+                }
+            }
+            if !notice.read().is_empty() {p {role:"status","{notice}"}}
+        }
+    }
+}

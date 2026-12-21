@@ -6717,7 +6717,15 @@
             "description": "Owning network."
           },
           "policy": {
-            "$ref": "#/components/schemas/group.create.Input/$defs/Policy",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.create.Input/$defs/Policy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "One policy for this group."
           },
           "revision": {
@@ -6737,8 +6745,7 @@
           "environment",
           "kind",
           "template_id",
-          "revision",
-          "policy"
+          "revision"
         ],
         "title": "CreateGroup",
         "type": "object"
@@ -6786,6 +6793,53 @@
               "matches",
               "exclusive_rounds",
               "custom"
+            ],
+            "type": "object"
+          },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.create.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
             ],
             "type": "object"
           },
@@ -6929,6 +6983,32 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.create.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.create.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
           }
         },
         "description": "Desired set of replicas of a published revision.",
@@ -6936,6 +7016,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.create.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.create.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counter and schedule settings for the group ready buffer."
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -7066,6 +7157,53 @@
               "matches",
               "exclusive_rounds",
               "custom"
+            ],
+            "type": "object"
+          },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.get.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
             ],
             "type": "object"
           },
@@ -7209,6 +7347,32 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.get.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.get.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
           }
         },
         "description": "Desired set of replicas of a published revision.",
@@ -7216,6 +7380,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.get.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.get.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counter and schedule settings for the group ready buffer."
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -7281,7 +7456,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "List groups in one network.",
+        "description": "List groups and effective targets in one network snapshot.",
         "properties": {
           "network_id": {
             "$ref": "#/components/schemas/group.list.Input/$defs/NetworkId",
@@ -7340,65 +7515,50 @@
             ],
             "type": "object"
           },
-          "Group": {
-            "description": "Desired set of replicas of a published revision.",
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
             "properties": {
-              "capacity": {
-                "$ref": "#/components/schemas/group.list.Output/$defs/Capacity",
-                "description": "The published limits for one process."
-              },
-              "environment": {
-                "description": "Deployment boundary.",
-                "type": "string"
-              },
-              "id": {
-                "$ref": "#/components/schemas/group.list.Output/$defs/GroupId",
-                "description": "Stable across moves, scaling and controller restarts."
-              },
-              "kind": {
-                "$ref": "#/components/schemas/group.list.Output/$defs/GroupKind",
-                "description": "Workload role."
-              },
-              "manual": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/group.list.Output/$defs/Override"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Optional time-bounded manual target."
-              },
-              "name": {
-                "description": "Network-local name.",
-                "type": "string"
-              },
-              "policy": {
-                "$ref": "#/components/schemas/group.list.Output/$defs/Policy",
-                "description": "Sole source of steady-state demand."
-              },
-              "revision": {
-                "description": "Pinned revision, never an implicit latest revision.",
-                "format": "uint64",
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
-              "template_id": {
-                "$ref": "#/components/schemas/group.list.Output/$defs/TemplateId",
-                "description": "Published template."
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.list.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
               }
             },
             "required": [
-              "id",
-              "name",
-              "environment",
-              "kind",
-              "template_id",
-              "revision",
-              "capacity",
-              "policy",
-              "manual"
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
             ],
             "type": "object"
           },
@@ -7450,6 +7610,86 @@
                 "type": "string"
               }
             ]
+          },
+          "ListedGroup": {
+            "description": "Group policy plus the controller target at the time of this read.",
+            "properties": {
+              "capacity": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/Capacity",
+                "description": "The published limits for one process."
+              },
+              "counter": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/CounterPolicy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Counter and schedule settings for the group ready buffer."
+              },
+              "environment": {
+                "description": "Deployment boundary.",
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/GroupId",
+                "description": "Stable across moves, scaling and controller restarts."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/GroupKind",
+                "description": "Workload role."
+              },
+              "manual": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/Override"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional time-bounded manual target."
+              },
+              "name": {
+                "description": "Network-local name.",
+                "type": "string"
+              },
+              "policy": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/Policy",
+                "description": "Sole source of steady-state demand."
+              },
+              "revision": {
+                "description": "Pinned revision, never an implicit latest revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "description": "Current effective target including tickets and schedules.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "template_id": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/TemplateId",
+                "description": "Published template."
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "environment",
+              "kind",
+              "template_id",
+              "revision",
+              "capacity",
+              "policy",
+              "manual",
+              "target"
+            ],
+            "type": "object"
           },
           "Override": {
             "additionalProperties": false,
@@ -7542,12 +7782,38 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
           }
         },
         "items": {
-          "$ref": "#/components/schemas/group.list.Output/$defs/Group"
+          "$ref": "#/components/schemas/group.list.Output/$defs/ListedGroup"
         },
-        "title": "Array_of_Group",
+        "title": "Array_of_ListedGroup",
         "type": "array"
       },
       "group.reconcile.Input": {
@@ -7623,6 +7889,53 @@
               "matches",
               "exclusive_rounds",
               "custom"
+            ],
+            "type": "object"
+          },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.reconcile.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
             ],
             "type": "object"
           },
@@ -7766,6 +8079,32 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
           }
         },
         "description": "Desired set of replicas of a published revision.",
@@ -7773,6 +8112,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.reconcile.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counter and schedule settings for the group ready buffer."
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -7929,6 +8279,53 @@
             ],
             "type": "object"
           },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.scale.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
+            ],
+            "type": "object"
+          },
           "GroupId": {
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -8069,6 +8466,32 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
           }
         },
         "description": "Desired set of replicas of a published revision.",
@@ -8076,6 +8499,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.scale.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counter and schedule settings for the group ready buffer."
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -8116,6 +8550,1139 @@
           },
           "template_id": {
             "$ref": "#/components/schemas/group.scale.Output/$defs/TemplateId",
+            "description": "Published template."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "environment",
+          "kind",
+          "template_id",
+          "revision",
+          "capacity",
+          "policy",
+          "manual"
+        ],
+        "title": "Group",
+        "type": "object"
+      },
+      "group.scaling.plan.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Read the effective policy, demand, target and projected actions.",
+        "properties": {
+          "group_id": {
+            "$ref": "#/components/schemas/group.scaling.plan.Input/$defs/GroupId",
+            "description": "Group to simulate."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/group.scaling.plan.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id"
+        ],
+        "title": "ScalingPlan",
+        "type": "object"
+      },
+      "group.scaling.plan.Output": {
+        "$defs": {
+          "Action": {
+            "description": "A desired instruction, never a request to spawn inside the transaction.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Assignment",
+                "description": "Reserve a new lifetime.",
+                "properties": {
+                  "action": {
+                    "const": "start",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Assignment",
+                "description": "Withdraw from admission.",
+                "properties": {
+                  "action": {
+                    "const": "drain",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Assignment",
+                "description": "Request shutdown.",
+                "properties": {
+                  "action": {
+                    "const": "stop",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Assignment": {
+            "description": "Durable desired placement. The node must fence process lifetimes by generation.",
+            "properties": {
+              "generation": {
+                "description": "One-based process lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group_id": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/GroupId",
+                "description": "Parent group."
+              },
+              "id": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/InstanceId",
+                "description": "Logical replica, reusable only after a confirmed exit."
+              },
+              "intent": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Intent",
+                "description": "Current instruction."
+              },
+              "node_id": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/NodeId",
+                "description": "Host that owns this generation."
+              },
+              "port": {
+                "description": "Exclusive port reservation for this lifetime.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "restarts": {
+                "default": 0,
+                "description": "Consecutive automatic replacements since the last operator reconciliation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Immutable template version chosen at assignment time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "template_id": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/TemplateId",
+                "description": "Template chosen at assignment time."
+              }
+            },
+            "required": [
+              "id",
+              "group_id",
+              "node_id",
+              "generation",
+              "restarts",
+              "port",
+              "intent",
+              "template_id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
+            ],
+            "type": "object"
+          },
+          "Forecast": {
+            "description": "Demand gauges and the calculation behind the current replica target.",
+            "properties": {
+              "burst": {
+                "description": "Extra units for anticipated arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "busy": {
+                "description": "Replicas with an active session, game or allocation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "healthy": {
+                "description": "Replicas with a live runtime lease, including those currently full.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "Units per replica.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "description": "Effective lower bound, including scheduled prewarming.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "occupied": {
+                "description": "Allocated units, including confirmed arrivals.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "queued": {
+                "description": "Waiting demand with no current allocation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reasons": {
+                "description": "Explanation of policy precedence, saturation and deferred drains.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reserved": {
+                "description": "Pending seats and locked tickets, including reconnect grants.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "starting": {
+                "description": "Unfinished boots inside their lease.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unit": {
+                "description": "Published unit selected by this policy.",
+                "type": "string"
+              },
+              "warm_ready": {
+                "description": "Empty, healthy replicas with no holds.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "warm_target": {
+                "description": "Empty replicas requested in addition to loaded replicas.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "unit",
+              "limit",
+              "occupied",
+              "reserved",
+              "queued",
+              "burst",
+              "warm_target",
+              "warm_ready",
+              "starting",
+              "healthy",
+              "busy",
+              "minimum",
+              "reasons"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Intent": {
+            "description": "The controller's instruction for one process lifetime.",
+            "oneOf": [
+              {
+                "const": "run",
+                "description": "Start or adopt this exact lifetime.",
+                "type": "string"
+              },
+              {
+                "const": "drain",
+                "description": "Close admissions and finish work before shutdown.",
+                "type": "string"
+              },
+              {
+                "const": "stop",
+                "description": "Cancel startup or request shutdown, respecting the save policy.",
+                "type": "string"
+              }
+            ]
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Override": {
+            "additionalProperties": false,
+            "description": "Temporary precedence over a group's ordinary policy.",
+            "properties": {
+              "expires_at": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Timestamp",
+                "description": "Exclusive end of manual control."
+              },
+              "replicas": {
+                "description": "Desired replica count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "replicas",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "Policy": {
+            "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Maintain an exact count.",
+                "properties": {
+                  "fixed": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "replicas": {
+                        "description": "Desired replicas, including zero.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "replicas"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fixed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Keep a bounded number of free replicas above allocated demand.",
+                "properties": {
+                  "ready_buffer": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "description": "Hard replica ceiling including allocated processes.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "ready": {
+                        "description": "Number of idle ready processes to keep warm.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "ready",
+                      "max"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "ready_buffer"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Reconciliation": {
+            "description": "Complete simulation for one group. Blocked requests are never partially committed.",
+            "properties": {
+              "actions": {
+                "description": "Ordered, generation-specific instructions.",
+                "items": {
+                  "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Action"
+                },
+                "type": "array"
+              },
+              "after": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Totals",
+                "description": "Capacity after feasible actions, before any new readiness reports."
+              },
+              "before": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Totals",
+                "description": "Capacity before these actions."
+              },
+              "blocked": {
+                "description": "Limiting resources for an infeasible placement.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "group_id": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/GroupId",
+                "description": "The group governed by this decision."
+              },
+              "incremental_monthly_cents": {
+                "description": "No host purchases in v0. Unknown when a required host price is missing.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "target": {
+                "description": "Policy target, including any unexpired override.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "group_id",
+              "target",
+              "before",
+              "after",
+              "actions",
+              "blocked",
+              "incremental_monthly_cents"
+            ],
+            "type": "object"
+          },
+          "ScaleEvents": {
+            "description": "Persisted counters per group. No labels are keyed by session or player.",
+            "properties": {
+              "cancellations": {
+                "description": "Cancelled starts.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "drains": {
+                "description": "Graceful withdrawals.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "starts": {
+                "description": "Generations requested through scaling.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "starts",
+              "drains",
+              "cancellations"
+            ],
+            "type": "object"
+          },
+          "TemplateId": {
+            "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Totals": {
+            "description": "Capacity of replicas intended to serve, separate from ready capacity.",
+            "properties": {
+              "capacity": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "description": "Limits once the requested starts are ready.",
+                "type": "object"
+              },
+              "ready": {
+                "description": "Currently ready, unallocated processes accepting new work.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ready_capacity": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "description": "Limits available for new admissions right now.",
+                "type": "object"
+              },
+              "replicas": {
+                "description": "Desired running assignments, including starts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "replicas",
+              "ready",
+              "capacity",
+              "ready_capacity"
+            ],
+            "type": "object"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "No assignments, reservations or clocks are advanced by inspection.",
+        "properties": {
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Demand rules, if configured."
+          },
+          "events": {
+            "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/ScaleEvents",
+            "description": "Cumulative scale actions committed for this group."
+          },
+          "forecast": {
+            "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Forecast",
+            "description": "Demand breakdown and reasons for the target."
+          },
+          "manual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Override"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active override only."
+          },
+          "plan": {
+            "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Reconciliation",
+            "description": "Existing and projected capacity, placements and cost estimate."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/group.scaling.plan.Output/$defs/Policy",
+            "description": "Configured replica policy."
+          }
+        },
+        "required": [
+          "policy",
+          "counter",
+          "manual",
+          "forecast",
+          "plan",
+          "events"
+        ],
+        "title": "ScalingStatus",
+        "type": "object"
+      },
+      "group.scaling.set.Input": {
+        "$defs": {
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.scaling.set.Input/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Policy": {
+            "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Maintain an exact count.",
+                "properties": {
+                  "fixed": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "replicas": {
+                        "description": "Desired replicas, including zero.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "replicas"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fixed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Keep a bounded number of free replicas above allocated demand.",
+                "properties": {
+                  "ready_buffer": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "description": "Hard replica ceiling including allocated processes.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "ready": {
+                        "description": "Number of idle ready processes to keep warm.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "ready",
+                      "max"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "ready_buffer"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.scaling.set.Input/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.scaling.set.Input/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Atomically replace one policy. A live manual override retains precedence\nuntil expiry and must still fit within the new ceiling.",
+        "properties": {
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.set.Input/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional demand and schedule configuration."
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/group.scaling.set.Input/$defs/GroupId",
+            "description": "Existing group."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/group.scaling.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/group.scaling.set.Input/$defs/Policy",
+            "description": "Fixed count or ready pool and ceiling."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "policy"
+        ],
+        "title": "SetScalingPolicy",
+        "type": "object"
+      },
+      "group.scaling.set.Output": {
+        "$defs": {
+          "Capacity": {
+            "additionalProperties": false,
+            "description": "Authoritative per-replica limits. An omitted counter contributes no capacity.",
+            "properties": {
+              "custom": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
+                "type": "object"
+              },
+              "exclusive_rounds": {
+                "default": 0,
+                "description": "Rounds that reserve the whole process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "matches": {
+                "default": 0,
+                "description": "Simultaneous matches in a shared process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "players": {
+                "default": 0,
+                "description": "Player seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "players",
+              "matches",
+              "exclusive_rounds",
+              "custom"
+            ],
+            "type": "object"
+          },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupKind": {
+            "description": "Role of all processes managed by a group.",
+            "oneOf": [
+              {
+                "const": "proxy",
+                "description": "Java network edge.",
+                "type": "string"
+              },
+              {
+                "const": "limbo",
+                "description": "Proxy waiting room.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Read-only hub.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Minigame servers.",
+                "type": "string"
+              },
+              {
+                "const": "arena",
+                "description": "Shared match host.",
+                "type": "string"
+              },
+              {
+                "const": "build",
+                "description": "Persistent building sessions.",
+                "type": "string"
+              },
+              {
+                "const": "survival",
+                "description": "Persistent survival simulation.",
+                "type": "string"
+              },
+              {
+                "const": "dev",
+                "description": "Development and hot reload.",
+                "type": "string"
+              }
+            ]
+          },
+          "Override": {
+            "additionalProperties": false,
+            "description": "Temporary precedence over a group's ordinary policy.",
+            "properties": {
+              "expires_at": {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Timestamp",
+                "description": "Exclusive end of manual control."
+              },
+              "replicas": {
+                "description": "Desired replica count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "replicas",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "Policy": {
+            "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Maintain an exact count.",
+                "properties": {
+                  "fixed": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "replicas": {
+                        "description": "Desired replicas, including zero.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "replicas"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fixed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Keep a bounded number of free replicas above allocated demand.",
+                "properties": {
+                  "ready_buffer": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "description": "Hard replica ceiling including allocated processes.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "ready": {
+                        "description": "Number of idle ready processes to keep warm.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "ready",
+                      "max"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "ready_buffer"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "TemplateId": {
+            "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Desired set of replicas of a published revision.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Capacity",
+            "description": "The published limits for one process."
+          },
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "environment": {
+            "description": "Deployment boundary.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/group.scaling.set.Output/$defs/GroupId",
+            "description": "Stable across moves, scaling and controller restarts."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/group.scaling.set.Output/$defs/GroupKind",
+            "description": "Workload role."
+          },
+          "manual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Override"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional time-bounded manual target."
+          },
+          "name": {
+            "description": "Network-local name.",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Policy",
+            "description": "Sole source of steady-state demand."
+          },
+          "revision": {
+            "description": "Pinned revision, never an implicit latest revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "template_id": {
+            "$ref": "#/components/schemas/group.scaling.set.Output/$defs/TemplateId",
             "description": "Published template."
           }
         },
@@ -24450,6 +26017,604 @@
           "branches"
         ],
         "title": "MapRecord",
+        "type": "object"
+      },
+      "map.comment.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReviewAction": {
+            "description": "One atomic review action on a revision.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Attach an initial comment.",
+                "properties": {
+                  "action": {
+                    "const": "start",
+                    "type": "string"
+                  },
+                  "dimension": {
+                    "description": "Dimension on the selected revision.",
+                    "type": "string"
+                  },
+                  "position": {
+                    "description": "Block X,Y,Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "text": {
+                    "description": "Plain text.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "dimension",
+                  "position",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Add to the discussion.",
+                "properties": {
+                  "action": {
+                    "const": "reply",
+                    "type": "string"
+                  },
+                  "text": {
+                    "description": "Plain text.",
+                    "type": "string"
+                  },
+                  "thread": {
+                    "description": "Existing open thread.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "action",
+                  "thread",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Close an open thread.",
+                "properties": {
+                  "action": {
+                    "const": "resolve",
+                    "type": "string"
+                  },
+                  "thread": {
+                    "description": "Existing open thread.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "action",
+                  "thread"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ReviewTarget": {
+            "additionalProperties": false,
+            "description": "A branch and an immutable point on its history.",
+            "properties": {
+              "branch": {
+                "description": "Branch to resolve under current permissions.",
+                "type": "string"
+              },
+              "map": {
+                "$ref": "#/components/schemas/map.comment.Input/$defs/MapId",
+                "description": "Owning catalog record."
+              },
+              "revision": {
+                "description": "Exact digest, even after the branch advances.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "branch",
+              "revision"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Revision-bound review mutation.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/map.comment.Input/$defs/ReviewAction",
+            "description": "Intent."
+          },
+          "target": {
+            "$ref": "#/components/schemas/map.comment.Input/$defs/ReviewTarget",
+            "description": "Map and revision observed in the viewer."
+          }
+        },
+        "required": [
+          "target",
+          "change"
+        ],
+        "title": "ReviewEdit",
+        "type": "object"
+      },
+      "map.comment.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/map.comment.Output/$defs/MapId"
+          },
+          "thread": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "thread"
+        ],
+        "title": "CommentReceipt",
+        "type": "object"
+      },
+      "map.comments.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A branch and an immutable point on its history.",
+        "properties": {
+          "branch": {
+            "description": "Branch to resolve under current permissions.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.comments.Input/$defs/MapId",
+            "description": "Owning catalog record."
+          },
+          "revision": {
+            "description": "Exact digest, even after the branch advances.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "branch",
+          "revision"
+        ],
+        "title": "ReviewTarget",
+        "type": "object"
+      },
+      "map.comments.Output": {
+        "$defs": {
+          "ReviewNote": {
+            "description": "One note on a review pin.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/map.comments.Output/$defs/Timestamp",
+                "description": "Server time."
+              },
+              "author": {
+                "description": "Authenticated subject.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Plain text.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "author",
+              "at",
+              "text"
+            ],
+            "type": "object"
+          },
+          "ReviewThread": {
+            "description": "A position and its conversation on a single revision.",
+            "properties": {
+              "dimension": {
+                "description": "Namespaced dimension on that revision.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Stable one-based index within the revision.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "notes": {
+                "description": "In commit order.",
+                "items": {
+                  "$ref": "#/components/schemas/map.comments.Output/$defs/ReviewNote"
+                },
+                "type": "array"
+              },
+              "position": {
+                "description": "Block X,Y,Z.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "resolved": {
+                "description": "Subject and time of resolution.",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/components/schemas/map.comments.Output/$defs/Timestamp"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "dimension",
+              "position",
+              "notes",
+              "resolved"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/map.comments.Output/$defs/ReviewThread"
+        },
+        "title": "Array_of_ReviewThread",
+        "type": "array"
+      },
+      "map.compare.Input": {
+        "$defs": {
+          "DiffCursor": {
+            "additionalProperties": false,
+            "description": "A page starts at a region ordinal and local chunk slot in a pinned pair.",
+            "properties": {
+              "region": {
+                "description": "Sorted region ordinal.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Local slot within the region.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "region",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReviewTarget": {
+            "additionalProperties": false,
+            "description": "A branch and an immutable point on its history.",
+            "properties": {
+              "branch": {
+                "description": "Branch to resolve under current permissions.",
+                "type": "string"
+              },
+              "map": {
+                "$ref": "#/components/schemas/map.compare.Input/$defs/MapId",
+                "description": "Owning catalog record."
+              },
+              "revision": {
+                "description": "Exact digest, even after the branch advances.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "branch",
+              "revision"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A bounded comparison. By default compare the target to its first parent.",
+        "properties": {
+          "base": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.compare.Input/$defs/ReviewTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional older revision on any branch of this map."
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.compare.Input/$defs/DiffCursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continue with the same base and target."
+          },
+          "target": {
+            "$ref": "#/components/schemas/map.compare.Input/$defs/ReviewTarget",
+            "description": "New revision."
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "Compare",
+        "type": "object"
+      },
+      "map.compare.Output": {
+        "$defs": {
+          "BlockChanges": {
+            "description": "A single normalized change category in a chunk.",
+            "properties": {
+              "count": {
+                "description": "Count of changed blocks, including those outside the sample.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "positions": {
+                "description": "Stable navigation and overlay sample, at most 32 per kind per chunk.",
+                "items": {
+                  "items": {
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "positions"
+            ],
+            "type": "object"
+          },
+          "ChunkDiff": {
+            "description": "One decoded region slot. Unreadable sides never contribute invented changes.",
+            "properties": {
+              "added": {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/BlockChanges",
+                "description": "Air to block."
+              },
+              "after": {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/ChunkStatus",
+                "description": "Coverage in the target."
+              },
+              "before": {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/ChunkStatus",
+                "description": "Coverage in the base."
+              },
+              "channel": {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/ChunkKind",
+                "description": "Terrain, entity or POI region."
+              },
+              "chunk": {
+                "description": "Chunk X,Z.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "dimension": {
+                "description": "Namespaced dimension.",
+                "type": "string"
+              },
+              "entities": {
+                "description": "Changed entity or block-entity record multiset.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "description": "Changed POI records, status or data version.",
+                "type": "boolean"
+              },
+              "modified": {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/BlockChanges",
+                "description": "Different block identity or properties."
+              },
+              "removed": {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/BlockChanges",
+                "description": "Block to air."
+              }
+            },
+            "required": [
+              "dimension",
+              "chunk",
+              "channel",
+              "before",
+              "after",
+              "added",
+              "removed",
+              "modified",
+              "entities",
+              "metadata"
+            ],
+            "type": "object"
+          },
+          "ChunkKind": {
+            "description": "Independent Anvil indexes at the same chunk coordinates.",
+            "oneOf": [
+              {
+                "const": "terrain",
+                "description": "Terrain, light and embedded block entities.",
+                "type": "string"
+              },
+              {
+                "const": "entities",
+                "description": "Separate entity records.",
+                "type": "string"
+              },
+              {
+                "const": "poi",
+                "description": "Point-of-interest records.",
+                "type": "string"
+              }
+            ]
+          },
+          "ChunkStatus": {
+            "description": "Occupancy and decoder status on one side of the diff.",
+            "oneOf": [
+              {
+                "const": "absent",
+                "description": "No slot on disk.",
+                "type": "string"
+              },
+              {
+                "const": "empty",
+                "description": "Valid saved chunk with no blocks or records.",
+                "type": "string"
+              },
+              {
+                "const": "present",
+                "description": "Populated decoded chunk.",
+                "type": "string"
+              },
+              {
+                "const": "corrupt",
+                "description": "Unreadable data.",
+                "type": "string"
+              },
+              {
+                "const": "unsupported",
+                "description": "Requires a different decoder.",
+                "type": "string"
+              }
+            ]
+          },
+          "DiffCursor": {
+            "additionalProperties": false,
+            "description": "A page starts at a region ordinal and local chunk slot in a pinned pair.",
+            "properties": {
+              "region": {
+                "description": "Sorted region ordinal.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Local slot within the region.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "region",
+              "slot"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Per-page chunk changes and revision-wide flags.",
+        "properties": {
+          "base": {
+            "description": "None for a root revision without a parent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chunks": {
+            "description": "Only changed slots and decoder diagnostics.",
+            "items": {
+              "$ref": "#/components/schemas/map.compare.Output/$defs/ChunkDiff"
+            },
+            "type": "array"
+          },
+          "metadata": {
+            "description": "Map metadata, world files, generator, dimensions or runtime requirements changed.",
+            "type": "boolean"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.compare.Output/$defs/DiffCursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resume with this cursor when present."
+          },
+          "pack": {
+            "description": "Pack or registry pins changed.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "Selected head or historical revision.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "target",
+          "metadata",
+          "pack",
+          "chunks",
+          "next"
+        ],
+        "title": "Comparison",
         "type": "object"
       },
       "map.create.Input": {
@@ -43968,6 +46133,13 @@
             },
             "type": "array"
           },
+          "isometric": {
+            "description": "Isometric PNG. Old reports have only the overhead preview.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "renderer": {
             "description": "Version used in dependency keys.",
             "format": "uint32",
@@ -44010,12 +46182,31 @@
           "MapId": {
             "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "ThumbnailPreset": {
+            "description": "Headless camera presets for a map card.",
+            "oneOf": [
+              {
+                "const": "overhead",
+                "description": "North-up orthographic projection.",
+                "type": "string"
+              },
+              {
+                "const": "isometric",
+                "description": "Oblique projection of the lit height field.",
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "properties": {
           "map": {
             "$ref": "#/components/schemas/tiles.thumbnail.Input/$defs/MapId"
+          },
+          "preset": {
+            "$ref": "#/components/schemas/tiles.thumbnail.Input/$defs/ThumbnailPreset",
+            "default": "overhead"
           },
           "report": {
             "type": [
@@ -44031,7 +46222,7 @@
           "map",
           "revision"
         ],
-        "title": "Selection",
+        "title": "ThumbnailInput",
         "type": "object"
       },
       "tiles.thumbnail.Output": {
@@ -45860,6 +48051,18 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "query",
+            "name": "preset",
+            "schema": {
+              "default": "overhead",
+              "enum": [
+                "overhead",
+                "isometric"
+              ],
+              "type": "string"
+            }
           },
           {
             "in": "path",
@@ -49246,6 +51449,222 @@
           }
         ],
         "summary": "Change fixed demand or set an expiring override",
+        "x-capability": "network.scale",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/group.scaling.plan": {
+      "post": {
+        "description": "Inspect demand, warm capacity, target reasons, actions and estimated cost without applying changes",
+        "operationId": "group.scaling.plan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/group.scaling.plan.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/group.scaling.plan.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect demand, warm capacity, target reasons, actions and estimated cost without applying changes",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/group.scaling.set": {
+      "post": {
+        "description": "Replace the scaling policy, counter, schedule and warm pool for one group",
+        "operationId": "group.scaling.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/group.scaling.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/group.scaling.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Replace the scaling policy, counter, schedule and warm pool for one group",
         "x-capability": "network.scale",
         "x-idempotent": false,
         "x-risk": "write",
@@ -57134,6 +59553,308 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.comment": {
+      "post": {
+        "description": "Requires map read and review access. Discussion is separate from the gameplay artifact.",
+        "operationId": "map.comment",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.comment.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.comment.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Start, reply to or resolve a revision review thread",
+        "x-capability": "maps.release",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.comments": {
+      "post": {
+        "description": "Includes resolved conversations. Requires current access to the pinned branch and revision.",
+        "operationId": "map.comments",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/map.comments.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/map.comments.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read review threads at positions in a map revision",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.compare": {
+      "post": {
+        "description": "Counts cover this page. Continue with next until null. Positions sample up to 32 blocks per category and chunk.",
+        "operationId": "map.compare",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/map.compare.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/map.compare.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Compare a map revision with its parent or another branch revision",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -65453,7 +68174,7 @@
             "session": []
           }
         ],
-        "summary": "Read the overhead PNG as base64",
+        "summary": "Read an overhead or isometric PNG as base64",
         "x-capability": "maps.read",
         "x-idempotent": true,
         "x-risk": "read",

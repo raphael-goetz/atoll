@@ -519,13 +519,15 @@ impl Batch<'_> {
                 message: "Diagnostic limit reached".into(),
             });
         }
-        let thumbnail = surface::thumbnail(self.store.blobs(), &cursor.thumbnail_parts)?;
+        let [thumbnail, isometric] =
+            surface::thumbnails(self.store.blobs(), &cursor.thumbnail_parts)?;
         let report = RenderReport {
             revision: self.plan.revision,
             renderer: RENDERER_VERSION,
             tiles,
             diagnostics,
             thumbnail,
+            isometric: Some(isometric),
             changed_chunks: self.plan.changed.clone(),
         };
         Ok(self.store.blobs().put(&serde_json::to_vec(&report)?)?)

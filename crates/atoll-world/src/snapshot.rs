@@ -451,9 +451,22 @@ impl MapStore {
             return Ok(Chunk::Absent);
         };
         let index = self.index(*id)?;
+        Ok(self.indexed_chunk(m, &index, &stem, x, z))
+    }
+
+    // Comparison already has the index. Decode through the same bounded
+    // path without loading the complete slot table again for each change.
+    pub(crate) fn indexed_chunk(
+        &self,
+        m: &Manifest,
+        index: &RegionIndex,
+        stem: &str,
+        x: i32,
+        z: i32,
+    ) -> Chunk {
         let slot = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as u16;
         let Some(entry) = index.slots.get(&slot) else {
-            return Ok(Chunk::Absent);
+            return Chunk::Absent;
         };
         let corrupt = || {
             Chunk::Corrupt(ChunkError::Invalid {
@@ -462,15 +475,15 @@ impl MapStore {
             })
         };
         let Ok(payload) = self.store.blobs().get(entry.blob) else {
-            return Ok(corrupt());
+            return corrupt();
         };
-        let Ok(bytes) = region::expand(&stem, entry.compression, &payload) else {
-            return Ok(corrupt());
+        let Ok(bytes) = region::expand(stem, entry.compression, &payload) else {
+            return corrupt();
         };
         if index.native && bytes.starts_with(b"PCHK") {
-            return Ok(Chunk::Unsupported(ChunkError::Native));
+            return Chunk::Unsupported(ChunkError::Native);
         }
-        Ok(Chunk::decode(bytes, x, z, m.data_version, kind))
+        Chunk::decode(bytes, x, z, m.data_version, index.kind)
     }
 
     // Both callers also verify the full graph. The release checker decodes

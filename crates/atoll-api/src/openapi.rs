@@ -54,6 +54,9 @@ fn map_artifact(tile: bool) -> Value {
         path.extend(["report", "key"]);
         params.push(json!({"name":"If-None-Match","in":"header","schema":{"type":"string"}}));
     }
+    if !tile {
+        params.push(json!({"name":"preset","in":"query","schema":{"type":"string","enum":["overhead","isometric"],"default":"overhead"}}));
+    }
     for name in path {
         params.push(json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}));
     }

@@ -155,6 +155,17 @@ pub struct ChangedChunk {
     pub z: i32,
 }
 
+/// Headless camera presets for a map card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailPreset {
+    /// North-up orthographic projection.
+    #[default]
+    Overhead,
+    /// Oblique projection of the lit height field.
+    Isometric,
+}
+
 /// Immutable preview manifest published after all work is complete.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RenderReport {
@@ -170,8 +181,21 @@ pub struct RenderReport {
     /// Content address of the overhead PNG.
     #[schemars(with = "String")]
     pub thumbnail: BlobId,
+    /// Isometric PNG. Old reports have only the overhead preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub isometric: Option<BlobId>,
     /// Changes compared with the first parent, or all saved chunks on import.
     pub changed_chunks: Vec<ChangedChunk>,
+}
+
+impl RenderReport {
+    /// Dependency identity includes the revision even when two revisions
+    /// produce identical PNG bytes. Tile keys bind all sampled assets.
+    pub fn thumbnail_key(&self, preset: ThumbnailPreset) -> Result<BlobId> {
+        let keys: Vec<_> = self.tiles.iter().map(|tile| tile.key).collect();
+        render::digest(&("thumbnail-v2", self.renderer, self.revision, keys, preset))
+    }
 }
 
 /// Drawing order for detail primitives.

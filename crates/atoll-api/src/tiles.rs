@@ -5,7 +5,7 @@ use std::sync::Arc;
 use atoll_ops::{Call, Context};
 use axum::{
     Extension,
-    extract::{Path, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -38,12 +38,24 @@ pub(super) async fn get(
     Ok(response)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThumbnailQuery {
+    preset: Option<String>,
+}
+
 pub(super) async fn thumbnail(
     State(api): State<Arc<Api>>,
     Extension(ctx): Extension<Context>,
     Path((map, revision)): Path<(String, String)>,
+    query: Result<Query<ThumbnailQuery>, QueryRejection>,
 ) -> Result<Response, Failure> {
-    let input = json!({"map":map,"revision":revision});
+    let Query(query) = query
+        .map_err(|_| Failure::new(ctx.request_id, crate::invalid("Invalid thumbnail query")))?;
+    let mut input = json!({"map":map,"revision":revision});
+    if let Some(preset) = query.preset {
+        input["preset"] = json!(preset);
+    }
     let value = read(&api, &ctx, "tiles.thumbnail", input).await?;
     artifact(&value, "image/png", None).ok_or_else(|| Failure::new(ctx.request_id, internal()))
 }

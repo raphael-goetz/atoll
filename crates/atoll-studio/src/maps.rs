@@ -4,6 +4,8 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod camera;
+mod comparison;
+mod discussion;
 mod markers;
 mod render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -124,6 +126,7 @@ pub(super) fn Maps(network: Option<String>) -> Element {
     let mut search = use_signal(String::new);
     let mut archived = use_signal(|| false);
     let mut limit = use_signal(|| 8usize);
+    let mut isometric = use_signal(|| false);
     let mut refresh = use_signal(|| 0u64);
     let mut library = use_resource(move || async move {
         records(&(session.client)(), archived())
@@ -164,6 +167,7 @@ pub(super) fn Maps(network: Option<String>) -> Element {
                 TextField { id:"map-search", label:"Search maps", placeholder:"Name or category",
                     kind:TextKind::Search, value:search(), clearable:true, icon:Glyph::Search,
                     on_edit:move |q| { search.set(q); limit.set(8); } }
+                Toggle { label:"Isometric previews", pressed:isometric(), on_toggle:move |value| isometric.set(value) }
                 Toggle { label:"Include archived", pressed:archived(), on_toggle:move |value| archived.set(value) }
                 Button { label:"Refresh maps", icon:Glyph::Retry, on_press:move |_| {
                     // A second render can replace the thumbnail of the same head.
@@ -190,7 +194,7 @@ pub(super) fn Maps(network: Option<String>) -> Element {
                 for item in matches.into_iter().take(limit()) {
                     Card { key:"{item.id}", title:item.name.clone(),
                         media:item.branches.get("main").map(|head| rsx! {
-                            Thumbnail { key:"{head}/{refresh}", map:item.id.clone(), revision:head.clone() }
+                            Thumbnail { key:"{head}/{refresh}/{isometric}", isometric:isometric(), map:item.id.clone(), revision:head.clone() }
                         }),
                         tag:rsx! {
                             div { class:"ui-row",
@@ -222,7 +226,7 @@ fn short(id: &str) -> String {
 }
 
 #[component]
-fn Thumbnail(map: String, revision: String) -> Element {
+fn Thumbnail(map: String, revision: String, isometric: bool) -> Element {
     let id = format!("map-thumb-{map}");
     let loaded = use_signal(|| None::<bool>);
     #[cfg(target_arch = "wasm32")]
@@ -235,13 +239,13 @@ fn Thumbnail(map: String, revision: String) -> Element {
                     {
                         let mut loaded = loaded;
                         let (map, revision) = (map.clone(), revision.clone());
-                        spawn(async move { loaded.set(Some(browser::thumbnail(&map, &revision, session).await.is_ok())); });
+                        spawn(async move { loaded.set(Some(browser::thumbnail(&map, &revision, isometric, session).await.is_ok())); });
                     }
                 }
             }
             if loaded() != Some(true) {
                 span { class:"ui-row ui-caption", Icon { glyph:Glyph::Map, size:24 }
-                    if loaded()==Some(false) { "No preview" } else { "Overhead preview" }
+                    if loaded()==Some(false) { "No preview" } else if isometric { "Isometric preview" } else { "Overhead preview" }
                 }
             }
         }

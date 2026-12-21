@@ -3,6 +3,7 @@
 
 mod access;
 mod releases;
+mod review;
 
 use std::marker::PhantomData;
 
@@ -313,6 +314,7 @@ impl ReadOperation for ReadMetadata {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     access::register(registry)?;
     releases::register(registry)?;
+    review::register(registry)?;
     registry.register_read(ListMaps)?;
     registry.register_read(ReadMetadata)?;
     registry.register_mutation(Change::<Create>(PhantomData))?;
