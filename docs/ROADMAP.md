@@ -94,7 +94,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ✅ |
 | 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ✅ |
 | 59 | Multi-node scheduling | Bin-packing with resource accounting, affinity, node failure handling | 58 | ✅ |
-| 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | 🔄 |
+| 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | ✅ |
 
 ## Phase 7: Kraken CMS (M7 "Kraken")
 
@@ -133,7 +133,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 81 | Player registry | Profiles, sessions, linked accounts, privacy-preserving identifiers | 12 | ✅ |
 | 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ✅ |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | 🔄 |
-| 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ⬜ |
+| 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ✅ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ⬜ |
 | 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ⬜ |
 | 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ⬜ |
@@ -150,7 +150,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ⬜ |
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
-| 96 | Studio copilot | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
+| 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades, optional container and Kubernetes/Agones drivers | 60 | ⬜ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ⬜ |
 | 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |

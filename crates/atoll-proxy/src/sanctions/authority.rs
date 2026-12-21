@@ -19,11 +19,14 @@ use atoll_moderation::{
     decisions,
     feed::{Feed, Page, Projection},
 };
-use atoll_ops::{Principal, PrincipalKind};
+use atoll_ops::{
+    Applied, AuditSink, Principal, PrincipalKind, Risk,
+    audit::{AuditMetadata, AuditRow, Outcome},
+};
 use atoll_routing::seats::Claim;
-use atoll_store::{Storage, Store};
+use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction};
 use atoll_types::{
-    ApiError, ErrorCode, InstanceId, NetworkId, PlayerId, Timestamp, TokenId,
+    ApiError, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, Timestamp, TokenId,
     moderation::{AddressRange, SanctionId, SanctionKind},
     players::{Destination, PlayerRef, Profile, SessionEpoch},
     sanctions::Explain,
@@ -55,6 +58,10 @@ pub(super) enum Request {
         wait_ms: u64,
     },
     Snapshot,
+    ChatConfig {
+        revision: u64,
+        wait: bool,
+    },
     Migrate {
         player: PlayerId,
         name: String,
@@ -97,6 +104,20 @@ pub(super) enum Request {
     Disconnect {
         player: PlayerId,
         epoch: SessionEpoch,
+    },
+    ChatAudience {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        action: atoll_types::social::AudienceAction,
+        candidates: BTreeSet<PlayerRef>,
+    },
+    Report {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        subject: PlayerRef,
+        reason: String,
+        statement: atoll_types::CaseId,
+        evidence: Vec<atoll_types::chat::CaseSnapshot>,
     },
 }
 
@@ -149,7 +170,7 @@ fn router(host: Host) -> Router {
 fn shared_router(host: Arc<Host>) -> Router {
     Router::new()
         .route("/sanctions", post(handle))
-        .layer(DefaultBodyLimit::max(32 * 1024))
+        .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(host)
 }
 
@@ -194,6 +215,13 @@ async fn handle(
 
     // Never hold a storage transaction or a worker while the journal is idle.
     // A timeout still requires a fresh authority read, including the head.
+    if let Request::ChatConfig {
+        revision,
+        wait: true,
+    } = request
+    {
+        wait_for_chat(&host, revision).await?;
+    }
     let mut page = None;
     if let Request::Read { after, wait_ms } = &request
         && *wait_ms != 0
@@ -207,6 +235,47 @@ async fn handle(
     spawn_blocking(move || host.respond(principal, proxy, request, page))
         .await
         .map_err(|_| UNAVAILABLE)?
+}
+
+// Read the cursor and the head together. A racing update either changes the
+// head or wakes the subscription. Always reconcile from storage on timeout.
+async fn wait_for_chat(host: &Host, revision: u64) -> Result<(), StatusCode> {
+    let network = host.network;
+    let store = host.store.clone();
+    let (tail, current) = spawn_blocking(move || {
+        store.read(|tx| {
+            Ok((
+                tx.outbox_tail()?,
+                atoll_chat::config::load(tx, network)?.revision,
+            ))
+        })
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| UNAVAILABLE)?;
+    if current != revision {
+        return Ok(());
+    }
+    let mut changes = host.store.subscribe_from(tail);
+    let scope = format!("network:{network}");
+    let changed = async {
+        loop {
+            let event = changes
+                .recv()
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .ok_or(UNAVAILABLE)?;
+            if event.topic == Applied::TOPIC
+                && event.payload["operation"] == "chat.config.update"
+                && event.payload["scope"] == scope
+            {
+                return Ok(());
+            }
+        }
+    };
+    timeout(Duration::from_secs(1), changed)
+        .await
+        .unwrap_or(Ok(()))
 }
 
 impl Host {
@@ -271,6 +340,16 @@ impl Host {
             return Err(StatusCode::FORBIDDEN);
         }
         let response = match request {
+            Request::ChatConfig { revision, .. } => {
+                let config = self
+                    .store
+                    .read(|tx| Ok(atoll_chat::config::load(tx, self.network)?))
+                    .map_err(|_| UNAVAILABLE)?;
+                if config.revision < revision {
+                    return Err(StatusCode::CONFLICT);
+                }
+                encode((config.revision > revision).then_some(config))?
+            }
             Request::Cluster(op) => self
                 .cluster
                 .as_ref()
@@ -367,6 +446,74 @@ impl Host {
                     .map_err(|_| StatusCode::FORBIDDEN)?;
                 encode(message)?
             }
+            Request::ChatAudience {
+                player,
+                epoch,
+                action,
+                candidates,
+            } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                let me = self.reference(&session)?;
+                encode(self.chat_audience(me, action, candidates)?)?
+            }
+            Request::Report {
+                player,
+                epoch,
+                subject,
+                reason,
+                statement,
+                evidence,
+            } => {
+                // Fence replacement logins until the evidence and its audit commit.
+                let sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+                let session = owner(sessions.get(&player), proxy, epoch)?;
+                if let Some(cluster) = &self.cluster {
+                    cluster.check(proxy, player, epoch)?;
+                }
+                let reporter = self.reference(session)?;
+                let filing = atoll_moderation::cases::Filing {
+                    statement,
+                    reporter: atoll_moderation::cases::Reporter::Player(reporter),
+                    subject,
+                    reason,
+                    evidence,
+                    at: Timestamp::now(),
+                };
+                let filed = self
+                    .store
+                    .write(|tx| {
+                        let filed = atoll_moderation::cases::report(tx, self.network, filing)?;
+                        let event = Applied {
+                            id: OperationId::generate(),
+                            operation: "moderation.case.report".into(),
+                            scope: format!("network:{}", self.network),
+                            subject: Some(reporter.to_string()),
+                            request_id: OperationId::generate(),
+                        };
+                        atoll_auth::AuditLog.access(
+                            tx,
+                            AuditRow {
+                                actor: proxy.to_string(),
+                                kind: PrincipalKind::Server,
+                                delegation: None,
+                                operation: event.operation.clone(),
+                                scope: event.scope.clone(),
+                                target: atoll_moderation::cases::audit_reference(filed.case_id),
+                                request_id: event.request_id,
+                                timestamp: Timestamp::now(),
+                                outcome: Outcome::Success,
+                                metadata: AuditMetadata {
+                                    risk: Some(Risk::Write),
+                                    ..Default::default()
+                                },
+                            },
+                        )?;
+                        tx.append(Applied::TOPIC, event)?;
+                        Ok(filed)
+                    })
+                    .map_err(|e| status(e.into()))?;
+                encode(filed)?
+            }
             Request::Follow {
                 player,
                 epoch,
@@ -451,6 +598,56 @@ impl Host {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(response)
+    }
+
+    // Return only an allow-list for this attempt. A disallowed pair reveals
+    // neither the policy that blocked it nor the identity behind a disguise.
+    fn chat_audience(
+        &self,
+        me: PlayerRef,
+        action: atoll_types::social::AudienceAction,
+        candidates: BTreeSet<PlayerRef>,
+    ) -> Result<crate::chat::Access, StatusCode> {
+        use atoll_types::social::AudienceAction::{DirectMessage, Lookup, PartyMessage};
+        if candidates.len() > 4096 || !matches!(action, DirectMessage | Lookup | PartyMessage) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let network = self.network;
+        self.store
+            .read(|tx| {
+                let now = Timestamp::now();
+                let mut view = crate::chat::Access::default();
+                if action == PartyMessage {
+                    let Some(party) = atoll_social::overview(tx, network, me, now)?.party else {
+                        return Ok(view);
+                    };
+                    view.party = Some(party.party);
+                    if party.muted.contains(&me) {
+                        return Ok(view);
+                    }
+                }
+                view.allowed.insert(me);
+                for other in candidates {
+                    if other != me
+                        && atoll_social::audience(tx, network, me, other, action, now)?
+                        && (action != Lookup
+                            || atoll_social::audience(tx, network, other, me, Lookup, now)?)
+                    {
+                        view.allowed.insert(other);
+                    }
+                }
+                Ok(view)
+            })
+            .map_err(|e| status(e.into()))
+    }
+
+    fn reference(&self, session: &PlayerSession) -> Result<PlayerRef, StatusCode> {
+        let context = self.auth.player_context(session).map_err(status)?;
+        context
+            .principal
+            .id
+            .parse()
+            .map_err(|_| StatusCode::FORBIDDEN)
     }
 
     fn session(

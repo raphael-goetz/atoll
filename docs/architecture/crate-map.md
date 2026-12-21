@@ -35,8 +35,8 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-game-host` | lib | Wasmtime component host: matches as the unit of execution, capabilities, budgets, hot reload | GPL | no | no |
 | `atoll-testkit` | lib | Headless bot clients, virtual clock, scenario runner, load tests | GPL | via `atoll-wire` | no |
 | `atoll-mcp` | lib | MCP server (rmcp) generated from `atoll-ops`: tools, resources, prompts | GPL | no | no |
-| `atoll-ai` | lib | Optional model providers (bring your own key, local models), copilot context, AI content pipelines | GPL | no | no |
-| `atoll-ui` | lib | Dioxus component library implementing the style guide and design tokens | GPL | no | yes |
+| `atoll-ai` | lib | Optional model providers (bring your own key, local models), context for Tern, the Studio assistant, AI content pipelines | GPL | no | no |
+| `atoll-ui` | lib | Dioxus component library implementing the style guide and design tokens; defines `ASSISTANT_NAME`, the display name of Tern, the Studio assistant | GPL | no | yes |
 | `atoll-studio` | bin | Studio web app (Dioxus, client-side WASM), served as static assets by `atoll` | GPL | no | yes |
 | `atoll` | bin | The single executable: CLI, `atoll up` all-in-one mode, control plane, node agent, proxy, API, MCP, Kraken, Studio assets | GPL | via proxy | no |
 | `atoll-server` | bin | Game server runtime: Pumpkin plus content runtime, game host and distro features | GPL | yes | no |

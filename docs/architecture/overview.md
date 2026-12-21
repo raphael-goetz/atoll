@@ -166,7 +166,7 @@ sequenceDiagram
     N-->>C: Report readiness or failure
 ```
 
-`atoll-ops` rejects stale plans and unauthorized requests before committing a change. A retry of an identical authorized request returns the prior receipt. A receipt confirms acceptance. Readiness follows the node's report. The optional `atoll-ai` copilot has the same limits. See [ADR-0005](../adr/0005-operation-registry.md), [ADR-0011](../adr/0011-ai-clients.md) and [docs/requirements/ai.md](../requirements/ai.md), AI-009–026.
+`atoll-ops` rejects stale plans and unauthorized requests before committing a change. A retry of an identical authorized request returns the prior receipt. A receipt confirms acceptance. Readiness follows the node's report. The optional `atoll-ai` assistant, Tern, has the same limits. See [ADR-0005](../adr/0005-operation-registry.md), [ADR-0011](../adr/0011-ai-clients.md) and [docs/requirements/ai.md](../requirements/ai.md), AI-009–026.
 
 ## Failure handling
 

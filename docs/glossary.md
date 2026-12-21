@@ -133,8 +133,6 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Conversation** | The ordered exchange of messages between a player and support staff, retained across server changes. | [Moderation] |
 | **Cookie** | A small value a Minecraft client can return on a later connection. Atoll uses it to reference a handoff that the receiving proxy verifies. | [Network] |
 | **Cooldown** | The period before an action can be used again, measured in simulation ticks or durable time according to scope. | [Games] |
-| **Copilot** | The optional assistant inside Studio that uses delegated operations to inspect state and prepare changes for review. | [AI] |
-| **Copilot modes** | Ask reads context, Draft prepares private proposals, Verify runs bounded checks and Operate prepares plans for review. | [AI] |
 | **Copy-on-write (COW)** | A world storage policy that reads unchanged data from a shared snapshot and records modifications in a private overlay. | [Runtime] |
 | **Correlation ID** | An identifier shared by related requests, events and logs so an operator can trace a single action across services. | [Platform] |
 | **Cosmetic** | An appearance or effect a player can equip, subject to ownership and visibility rules. | [Games] |
@@ -581,6 +579,8 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Template** | A reusable specification for starting a server, including its distro, configuration, content, pack, map and resource budget. Published template revisions are immutable. | [Cloud] |
 | **Template revision** | One immutable version of a server template, pinned to exact runtime and content inputs. | [Cloud] |
 | **Tenant** | An administrative boundary separating one organization’s resources, identities and permissions from another’s. | [Platform] |
+| **Tern** | The optional assistant inside Studio, named after the seabird that navigators follow to find an atoll. It uses delegated operations to inspect state and prepare changes for review. | [AI] |
+| **Tern modes** | Ask reads context, Draft prepares private proposals, Verify runs bounded checks and Operate prepares plans for review. | [AI] |
 | **Test kit** | The bots, simulated clock and scenario runner used to exercise Atoll through repeatable tests. | [Roadmap] |
 | **Thumbnail** | A small preview rendered from a known map revision, asset set and camera preset. | [Maps] |
 | **Tick** | One step of the server simulation. At the target of 20 ticks per second, successive steps start 50 milliseconds apart. | [Runtime] |

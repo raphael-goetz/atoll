@@ -207,10 +207,13 @@ async fn main() -> Result<()> {
     )
     .await?;
     if let Some(settings) = sanctions {
+        let network = settings.network;
         proxy = proxy
             .with_sanctions(settings)
             .await
-            .context("starting sanctions enforcement")?;
+            .context("starting sanctions enforcement")?
+            .with_chat(network, Default::default())
+            .context("starting chat dispatch")?;
         if cluster {
             proxy = proxy
                 .with_cluster()

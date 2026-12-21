@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use atoll_chat::{
     Audience, Enforcement, Pipeline, Preference,
-    evidence::{Investigation, Occupancy},
+    evidence::{Investigation, MAX_PER_AUTHOR, Occupancy},
 };
 use atoll_types::{
     AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp,
@@ -31,13 +31,15 @@ fn capture(config: &mut Configuration, name: &str, window: Option<Window>) {
     channel.retention = Retention::Private(window);
 }
 
-struct Peers([PlayerRef; 3]);
+struct Peers<const N: usize = 3>([PlayerRef; N]);
 
 impl Peers {
     fn new() -> Self {
         Self(std::array::from_fn(|_| PlayerRef::generate()))
     }
+}
 
+impl<const N: usize> Peers<N> {
     fn send(
         &self,
         pipe: &mut Pipeline,
@@ -72,7 +74,7 @@ impl Peers {
     }
 }
 
-impl Audience for Peers {
+impl<const N: usize> Audience for Peers<N> {
     fn candidates(&self, _: &Route) -> &[PlayerRef] {
         &self.0
     }
@@ -142,6 +144,97 @@ fn freeze_requires_delivery_and_survives_the_exclusive_fifteen_minute_boundary()
     assert!(frozen.evidence.dispatch.displayed == sent.displayed);
     let bytes = serde_json::to_vec(&(case, at(900_099), &frozen.evidence)).unwrap();
     assert_eq!(frozen.digest, blake3::hash(&bytes).to_hex().to_string());
+}
+
+#[test]
+fn recent_reports_follow_each_author_across_channel_chatter_and_eviction() {
+    let network = NetworkId::generate();
+    let mut pipe = Pipeline::new(network, Configuration::default()).unwrap();
+    let history = pipe.history();
+    let peers = Peers::new();
+    let [reporter, _, hidden] = peers.0;
+    let subject = PlayerRef::generate();
+    let other = PlayerRef::generate();
+    let statement = CaseId::generate();
+    let source = peers.send(&mut pipe, subject, Route::Public, "source", 0);
+    let mut ids = Vec::new();
+    for i in 0..=MAX_PER_AUTHOR {
+        let body = format!("line {i}");
+        let sent = peers.send(&mut pipe, other, Route::Public, &body, i as u64 * 1_000);
+        ids.push(sent.record.id);
+    }
+    let now = at(MAX_PER_AUTHOR as u64 * 1_000);
+    assert_eq!(history.expire(now).unwrap().entries, MAX_PER_AUTHOR + 1);
+    fails(history.public(network, ids[0], now), ErrorCode::NotFound);
+    assert!(history.public(network, ids[1], now).is_ok());
+    let freeze = |viewer, author| {
+        history
+            .freeze_recent_public(network, viewer, author, statement, now)
+            .unwrap()
+    };
+    assert!(freeze(hidden, subject).is_empty());
+    let preserved = freeze(reporter, subject);
+    assert_eq!(preserved.len(), 1);
+    assert_eq!(preserved[0].evidence.dispatch.record.id, source.record.id);
+    // A linked report may cite older entries. Read only the chosen author's
+    // deliveries, once per id, in the order the reporter supplied.
+    let citations = [ids[1], ids[0], source.record.id, ids[1], ids[4]];
+    let cited = |viewer| {
+        history
+            .freeze_cited_public(network, viewer, other, statement, &citations, now)
+            .unwrap()
+    };
+    assert!(cited(hidden).is_empty());
+    let selected = cited(reporter);
+    assert!(
+        selected
+            .iter()
+            .map(|s| s.evidence.dispatch.record.id)
+            .eq([ids[1], ids[4]])
+    );
+    let recent = freeze(reporter, other);
+    assert_eq!(recent.len(), 8);
+    assert!(
+        recent
+            .iter()
+            .map(|s| s.evidence.dispatch.record.id)
+            .eq(ids.into_iter().rev().take(8))
+    );
+    assert!(
+        history
+            .freeze_recent_public(network, reporter, subject, statement, at(900_000))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(atoll_moderation::cases::verify(&preserved[0]));
+}
+
+#[test]
+fn reports_fit_the_transport_budget_without_truncating_audiences() {
+    let network = NetworkId::generate();
+    let mut pipe = Pipeline::new(network, Configuration::default()).unwrap();
+    let peers = Peers::<1024>(std::array::from_fn(|_| PlayerRef::generate()));
+    let subject = PlayerRef::generate();
+    for i in 0..8 {
+        peers.send(
+            &mut pipe,
+            subject,
+            Route::Public,
+            &format!("line {i}"),
+            i * 1_000,
+        );
+    }
+    let snapshots = pipe
+        .history()
+        .freeze_recent_public(network, peers.0[0], subject, CaseId::generate(), at(8_000))
+        .unwrap();
+    assert!((1..8).contains(&snapshots.len()));
+    assert!(serde_json::to_vec(&snapshots).unwrap().len() <= 220 * 1024);
+    assert!(
+        snapshots
+            .iter()
+            .all(|s| s.evidence.dispatch.record.delivered == 1023)
+    );
 }
 
 #[test]

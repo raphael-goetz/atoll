@@ -277,6 +277,7 @@ fn valid_channel(name: &str) -> bool {
 #[derive(Default)]
 pub struct ClientState {
     settings: Option<Vec<u8>>,
+    chat_settings: Option<(bool, bool)>,
     locale: String,
     brand: Option<Vec<u8>>,
     channels: BTreeSet<Box<str>>,
@@ -292,6 +293,13 @@ impl ClientState {
         } else {
             &self.locale
         }
+    }
+
+    /// Latest (full chat enabled, text filtering requested) pair. Unknown until
+    /// the first client settings packet. Play updates return [`ClientPacket::LoadReply`].
+    #[must_use]
+    pub fn chat_settings(&self) -> Option<(bool, bool)> {
+        self.chat_settings
     }
 
     /// The latest unexpired session announcement, for the new backend in play.
@@ -441,6 +449,7 @@ impl ClientState {
             return Err(WireError::Invalid("oversized client locale"));
         }
         self.locale = settings.locale.to_owned();
+        self.chat_settings = Some((settings.chat_mode.0 == 0, settings.text_filtering));
         let mut bytes = Vec::new();
         write_varint(&mut bytes, sb::config::CLIENT_INFORMATION.0)?;
         bytes.extend_from_slice(fields);
@@ -589,7 +598,9 @@ mod tests {
     #[test]
     fn replay_contains_only_current_settings_brand_and_registrations() -> Result<(), WireError> {
         let mut state = ClientState::default();
+        assert_eq!(state.chat_settings(), None);
         state.observe(&serverbound::client_information()?, false)?;
+        assert_eq!(state.chat_settings(), Some((true, false)));
         let mut settings = encode(&play::SClientInformationPlay {
             locale: "de_de",
             view_distance: 6,
@@ -600,7 +611,14 @@ mod tests {
             text_filtering: true,
             server_listing: false,
         })?;
-        state.observe(&settings, true)?;
+        assert_eq!(state.observe(&settings, true)?, ClientPacket::LoadReply);
+        assert_eq!(state.chat_settings(), Some((false, true)));
+        assert!(
+            state
+                .observe(&settings[..settings.len() - 2], true)
+                .is_err()
+        );
+        assert_eq!(state.chat_settings(), Some((false, true)));
         assert_eq!(state.locale(), "de_de");
         let brand = encode(&config::SPluginMessage {
             channel: "minecraft:brand",

@@ -101,6 +101,24 @@ pub(crate) struct Edge {
     _workers: JoinSet<()>,
 }
 
+impl Edge {
+    pub(crate) fn network(&self) -> NetworkId {
+        self.shared.network
+    }
+
+    pub(crate) async fn chat_config(
+        &self,
+        revision: u64,
+        wait: bool,
+    ) -> Result<Option<atoll_types::chat::Configuration>, ProxyError> {
+        self.shared
+            .remote
+            .request(Request::ChatConfig { revision, wait })
+            .await
+            .map_err(|_| ProxyError::Cache)
+    }
+}
+
 impl Proxy {
     /// Open the local cache and attempt reconciliation before the first login.
     /// An unavailable authority leaves a degraded listener with its last

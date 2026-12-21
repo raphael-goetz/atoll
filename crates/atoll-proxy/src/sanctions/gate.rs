@@ -401,6 +401,65 @@ impl Gate {
             .ok()
     }
 
+    /// Run final chat dispatch against the synchronized edge cache.
+    pub(crate) async fn with_enforcement<T>(
+        &self,
+        dispatch: impl FnOnce(&CheckContext, atoll_chat::Enforcement<'_>) -> T,
+    ) -> Option<T> {
+        let route = self.0.as_ref()?;
+        let mut local = route.shared.local.lock().await;
+        Some(dispatch(
+            &route.context,
+            atoll_chat::Enforcement::Edge(&mut local.cache),
+        ))
+    }
+
+    /// Ask for one authorized audience using the live sender epoch.
+    pub(crate) async fn chat_audience(
+        &self,
+        action: atoll_types::social::AudienceAction,
+        candidates: std::collections::BTreeSet<atoll_types::players::PlayerRef>,
+    ) -> Option<crate::chat::Access> {
+        let route = self.0.as_ref()?;
+        let epoch = self.epoch()?;
+        route
+            .shared
+            .remote
+            .request(Request::ChatAudience {
+                player: route.player,
+                epoch,
+                action,
+                candidates,
+            })
+            .await
+            .ok()
+    }
+
+    /// File a report for this exact session with frozen evidence.
+    pub(crate) async fn report(
+        &self,
+        subject: atoll_types::players::PlayerRef,
+        reason: &str,
+        statement: atoll_types::CaseId,
+        evidence: Vec<atoll_types::chat::CaseSnapshot>,
+    ) -> Option<atoll_moderation::cases::Filed> {
+        let route = self.0.as_ref()?;
+        let epoch = self.epoch()?;
+        route
+            .shared
+            .remote
+            .request(Request::Report {
+                player: route.player,
+                epoch,
+                subject,
+                reason: reason.into(),
+                statement,
+                evidence,
+            })
+            .await
+            .ok()
+    }
+
     /// Keep the viewer language current even when settings change in play.
     pub(crate) fn set_locale(&mut self, locale: &str) {
         if let Some(route) = &mut self.0

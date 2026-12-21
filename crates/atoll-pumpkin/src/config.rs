@@ -155,6 +155,9 @@ pub struct EngineConfig {
     pub online_mode: bool,
     /// Require Velocity modern forwarding for every login when configured.
     pub forwarding: Option<ForwardingConfig>,
+    /// Direct Java public chat overrides. Forwarded servers use the proxy's policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<crate::ChatConfig>,
     /// Allow Pumpkin's April 1 chat randomization. Disable for repeatable scenarios.
     pub april_fools: bool,
     /// Generator to use on first boot.
@@ -200,6 +203,7 @@ impl Default for EngineConfig {
             motd: "Atoll".into(),
             online_mode: true,
             forwarding: None,
+            chat: None,
             april_fools: true,
             world: WorldKind::Void,
             view_distance: 6,

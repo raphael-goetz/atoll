@@ -362,6 +362,7 @@ name = "atoll-api"
 version = "0.0.0"
 dependencies = [
  "atoll-auth",
+ "atoll-chat",
  "atoll-client",
  "atoll-content",
  "atoll-mcp",
@@ -651,6 +652,7 @@ dependencies = [
  "atoll-store",
  "atoll-types",
  "blake3",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -763,12 +765,14 @@ dependencies = [
  "anyhow",
  "atoll-api",
  "atoll-auth",
+ "atoll-chat",
  "atoll-control",
  "atoll-moderation",
  "atoll-observe",
  "atoll-ops",
  "atoll-pack",
  "atoll-routing",
+ "atoll-social",
  "atoll-store",
  "atoll-types",
  "atoll-wire",
@@ -798,6 +802,7 @@ dependencies = [
 name = "atoll-pumpkin"
 version = "0.0.0"
 dependencies = [
+ "atoll-chat",
  "atoll-model",
  "atoll-observe",
  "atoll-types",
