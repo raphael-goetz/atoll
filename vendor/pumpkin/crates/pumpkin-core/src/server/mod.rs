@@ -115,10 +115,19 @@ impl Default for SimulatedPlayerOptions {
 /// Maps a player UUID to the UUID of the loaded world that admits the login.
 pub type WorldSelector = Box<dyn Fn(uuid::Uuid) -> Option<uuid::Uuid> + Send + Sync>;
 
+/// Optional host policy installed before serving. Invoked after loading
+/// saved abilities, and after mutable packet handlers for Java interactions.
+pub trait PlayerAccess: Send + Sync {
+    fn admit(&self, player: &Player) -> bool;
+    fn current(&self, player: &Player) -> bool;
+    fn may_interact(&self, player: &Player) -> bool;
+}
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
     pub paths: ServerPaths,
+    pub player_access: std::sync::OnceLock<Arc<dyn PlayerAccess>>,
     /// Set before accepting connections, only on a trusted proxy listener.
     pub pack_channel: std::sync::OnceLock<crate::net::java::PackChannel>,
     level_options: LevelOptions,
@@ -459,6 +468,7 @@ impl Server {
             ticker_failed: AtomicBool::new(false),
             ticker_done: std::sync::OnceLock::new(),
             pack_channel: std::sync::OnceLock::new(),
+            player_access: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
             telemetry_config,
@@ -1341,6 +1351,16 @@ impl Server {
             // The data file itself proves this is a returning player. Older Bedrock
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
+        }
+
+        if let Some(policy) = self.player_access.get()
+            && !policy.admit(&player)
+        {
+            player.client.try_kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text("Access denied"),
+            );
+            return None;
         }
 
         // Wrap in Arc after data is loaded
