@@ -137,7 +137,18 @@ pub fn AssistantPanel(
     #[props(default)] applying: bool,
     #[props(default)] pending: bool,
     error: Option<String>,
+    /// The signed-in role lacks `assistant.use`: say so instead of the controls.
+    #[props(default)]
+    denied: bool,
 ) -> Element {
+    if denied {
+        return rsx! {
+            div { id: "{id}", class: "ui-assistant-panel ui-stack",
+                Banner { tone: AlertTone::Info, title: "{ASSISTANT_NAME} is not part of your role",
+                    body: "Your role does not include the assistant. Ask an administrator of this network to give you a role that does, such as builder, developer or admin." }
+            }
+        };
+    }
     let drafting = mode == "draft";
     let disabled_reason = usage.is_none().then(|| {
         format!("{ASSISTANT_NAME} is off for this network. An operator can configure a provider with assistant.configure.")
@@ -347,6 +358,24 @@ mod tests {
         assert!(html.contains("must approve this plan"));
         assert!(html.contains("disabled"));
         assert!(!html.contains("Environment"));
+    }
+
+    #[test]
+    fn a_role_without_the_assistant_gets_a_plain_explanation() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                AssistantPanel { id: "tern", usage: None, mode: "ask", on_mode: |_| {}, kind: "item",
+                    on_kind: |_| {}, environment: "dev", on_environment: |_| {}, prompt: "",
+                    on_edit: |_| {}, on_send: |_| {}, plan: None, on_apply: |_| {},
+                    on_discard: |_| {}, denied: true }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("Your role does not include the assistant"));
+        assert!(!html.contains("forbidden"));
+        assert!(!html.contains("is off for this network"));
+        assert!(!html.contains("textarea"));
     }
 
     #[test]
