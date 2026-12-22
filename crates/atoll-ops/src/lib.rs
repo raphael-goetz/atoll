@@ -30,6 +30,7 @@ pub mod jobs;
 mod kraken;
 mod maps;
 pub mod menu_live;
+pub mod moderation_staff;
 mod mutation;
 mod octopus;
 mod packs;
@@ -223,6 +224,7 @@ impl Registry {
         kraken::register(&mut registry)?;
         octopus::register(&mut registry)?;
         sanctions::register(&mut registry)?;
+        moderation_staff::register(&mut registry)?;
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;

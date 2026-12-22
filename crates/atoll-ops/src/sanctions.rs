@@ -3,7 +3,12 @@
 
 use std::marker::PhantomData;
 
-use atoll_moderation::decisions::{self, Assessment, Change, Confirmation};
+use std::sync::Arc;
+
+use atoll_moderation::{
+    cases,
+    decisions::{self, Assessment, Change, Confirmation},
+};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, Timestamp,
@@ -125,13 +130,54 @@ impl<I: Proposal> Operation for Decide<I> {
     const IDEMPOTENT: bool = true;
 }
 
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidInput, message)
+}
+
+// Staff sanction only players this network knows, under a case of this
+// network about that same player.
+fn check_issue(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    issue: &Issue,
+) -> Result<(), ApiError> {
+    if let Ok(players) = ctx.service::<Arc<dyn crate::social::PlayerReferences>>()
+        && !players.known(network, issue.subject)?
+    {
+        return Err(invalid(
+            "subject: no player with this reference has joined this network. Copy the reference from the player's page or case",
+        ));
+    }
+    let case = match cases::get(tx, network, issue.case_id) {
+        Ok(case) => case,
+        Err(error) if error.code == ErrorCode::NotFound => {
+            return Err(invalid(
+                "case_id: no case with this ID exists in this network. Open one with moderation.case.open, or use the case of a player report",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    if case.subject != issue.subject {
+        return Err(invalid(
+            "case_id: this case is about another player. Open a case about the subject with moderation.case.open",
+        ));
+    }
+    Ok(())
+}
+
 fn inspect(
     ctx: &Context,
     input: &impl Proposal,
     tx: &impl ReadTransaction,
 ) -> Result<Assessment, ApiError> {
-    let (network, actor) = identity(ctx)?;
-    let assessment = decisions::inspect(tx, network, actor, input.change(), Timestamp::now())?;
+    let (network, account) = identity(ctx)?;
+    let change = input.change();
+    if let Change::Issue(issue) = change {
+        check_issue(ctx, tx, network, issue)?;
+    }
+    let actor = crate::moderation_staff::requester(ctx, account);
+    let assessment = decisions::inspect_by(tx, network, actor, change, Timestamp::now())?;
     if assessment.permanent && !ctx.principal.allows(PERMANENT) {
         return Err(denied());
     }
@@ -212,9 +258,10 @@ impl<I: Proposal> Mutation for Decide<I> {
             reviewer: verified.reviewer.parse().map_err(|_| denied())?,
             permanent: verified.grants.iter().any(|g| g == PERMANENT),
         };
+        let managers = crate::moderation_staff::managers(ctx, tx, &verified.reviewer);
         let now = Timestamp::now();
         let change = input.change();
-        let receipt = decisions::commit(tx, network, confirmation, change, now)?;
+        let receipt = decisions::commit_by(tx, network, confirmation, managers, change, now)?;
         crate::hooks::events::sanction_decided(tx, network, receipt.id, change, now)?;
         Ok(receipt)
     }

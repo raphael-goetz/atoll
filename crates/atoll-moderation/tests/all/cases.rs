@@ -531,6 +531,52 @@ mod retention {
         filed.case_id
     }
 
+    #[test]
+    fn staff_references_leave_with_the_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let staff = AccountId::generate();
+        let base = Timestamp::now();
+        let references = ["chat log 12:04".to_owned(), "screenshot 7".to_owned()];
+        let id = store
+            .write(|tx| {
+                let filed = cases::open(
+                    tx,
+                    network,
+                    staff,
+                    PlayerRef::generate(),
+                    "Griefing".into(),
+                    &references,
+                    base,
+                )?;
+                for change in [
+                    Edit::Claim,
+                    Edit::Resolve(Resolution::NoAction, "ok".into()),
+                ] {
+                    let revision = cases::get(tx, network, filed.case_id)?.revision;
+                    cases::edit(tx, network, filed.case_id, revision, staff, change, base)?;
+                }
+                Ok(filed.case_id)
+            })
+            .unwrap();
+        let get = || store.read(|tx| Ok(cases::get(tx, network, id)?)).unwrap();
+        assert!(get().has_evidence());
+        let swept = sweep(&store, after(base, 180), None);
+        assert_eq!(swept.evidence_erased, vec![(network, id)]);
+        let erased = get();
+        assert!(!erased.has_evidence());
+        assert_eq!(
+            erased.timeline.last().unwrap().kind,
+            EventKind::EvidenceErased { count: 2 }
+        );
+        assert!(
+            sweep(&store, after(base, 181), None)
+                .evidence_erased
+                .is_empty()
+        );
+    }
+
     fn sweep(store: &Store, now: Timestamp, held: Option<CaseId>) -> privacy::Swept {
         store
             .write(|tx| {

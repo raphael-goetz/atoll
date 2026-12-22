@@ -63,7 +63,12 @@ struct Host {
 
 impl Host {
     fn staff(&self, id: AccountId) -> Context {
-        let grants = ["moderation.read", "moderation.sanction", "plans.approve"];
+        let grants = [
+            "moderation.read",
+            "moderation.evidence",
+            "moderation.sanction",
+            "plans.approve",
+        ];
         let mut principal = Principal::new(id.to_string(), grants).authenticated(
             PrincipalKind::Staff,
             TokenId::generate(),
@@ -143,7 +148,15 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
     let (by_issuer, by_reviewer, by_second) =
         (host.staff(issuer), host.staff(reviewer), host.staff(second));
     let player = PlayerRef::generate();
-    let case_id = CaseId::generate();
+    let opened = host
+        .run(
+            &by_issuer,
+            "moderation.case.open",
+            json!({"subject": player, "reason": "Synthetic violation"}),
+        )
+        .await
+        .unwrap();
+    let case_id: CaseId = serde_json::from_value(opened["case_id"].clone()).unwrap();
     let now = Timestamp::now();
     let ban = json!({"subject":player,"expected_revision":0,"kind":"ban","scope":"network",
         "case_id":case_id,"starts_at":now,
@@ -209,16 +222,16 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
     let claim =
         |revision: u64| json!({"id": case_id, "expected_revision": revision, "change": "claim"});
     assert_eq!(
-        host.run(&by_issuer, "moderation.case.claim", claim(1))
+        host.run(&by_issuer, "moderation.case.claim", claim(2))
             .await
             .unwrap_err()
             .code,
         ErrorCode::Forbidden
     );
-    host.run(&by_reviewer, "moderation.case.claim", claim(1))
+    host.run(&by_reviewer, "moderation.case.claim", claim(2))
         .await
         .unwrap();
-    let decide = json!({"id": appeal, "expected_revision": 2, "outcome": "lift",
+    let decide = json!({"id": appeal, "expected_revision": 3, "outcome": "lift",
         "reason": "Shared device", "response": "The ban is lifted"});
     // The issuer can neither propose the decision nor confirm it.
     assert_eq!(
@@ -287,7 +300,10 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
                 .clone()
         })
         .collect();
-    assert_eq!(kinds, ["appeal_filed", "claimed", "appeal_decided"]);
+    assert_eq!(
+        kinds,
+        ["reported", "appeal_filed", "claimed", "appeal_decided"]
+    );
     assert_eq!(case["case"]["status"], "resolved");
     let audited = host.audit.0.lock().unwrap().clone();
     assert!(audited.contains(&("moderation.appeal.file".into(), None)));

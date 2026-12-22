@@ -14,7 +14,7 @@ use atoll_ops::{
 };
 use atoll_store::{ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId,
+    AccountId, ApiError, ErrorCode, NetworkId, Timestamp, TokenId,
     moderation::{Check, CheckContext, Explanation},
     players::{PlayerRef, SessionEpoch},
 };
@@ -128,9 +128,25 @@ impl Host {
     }
 }
 
-fn issue(player: PlayerRef, revision: u64, kind: Value) -> Value {
+// The case a staff member opened about the player, joined on repeat calls.
+fn issue(host: &Host, player: PlayerRef, revision: u64, kind: Value) -> Value {
+    let staff = host.issuer.principal.id.parse().unwrap();
+    let filed = host
+        .store
+        .write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                host.network,
+                staff,
+                player,
+                "Rule violation".into(),
+                &[],
+                Timestamp::now(),
+            )?)
+        })
+        .unwrap();
     json!({"subject":player,"expected_revision":revision,"kind":kind,
-        "scope":"network","case_id":CaseId::generate(), "starts_at":Timestamp::now(),
+        "scope":"network","case_id":filed.case_id, "starts_at":Timestamp::now(),
         "explanation":Explanation::plain("Review the rules"), "reason":"Rule violation"})
 }
 
@@ -138,7 +154,7 @@ fn issue(player: PlayerRef, revision: u64, kind: Value) -> Value {
 async fn permanent_grant_binds_both_parties_and_audit_failure_rolls_back_the_whole_plan() {
     let host = Host::new();
     let player = PlayerRef::generate();
-    let input = issue(player, 0, json!("ban"));
+    let input = issue(&host, player, 0, json!("ban"));
     let feed = Feed::new(host.store.clone(), host.network);
     let name = "sanction.issue";
     assert!(
@@ -273,7 +289,7 @@ async fn confirmed_actions_reach_the_edge_and_changed_policy_invalidates_a_plan(
     let player = PlayerRef::generate();
     let epoch = SessionEpoch::generate();
     let name = "sanction.issue";
-    let input = issue(player, 0, json!("warn"));
+    let input = issue(&host, player, 0, json!("warn"));
     let (plan, call) = host.proposal(&host.issuer, name, input).await.unwrap();
     let ctx = host
         .issuer
@@ -296,7 +312,7 @@ async fn confirmed_actions_reach_the_edge_and_changed_policy_invalidates_a_plan(
         json!({"mute":{"channels":["party"]}}),
     ];
     for (revision, kind) in (0..).zip(actions) {
-        let input = issue(player, revision, kind);
+        let input = issue(&host, player, revision, kind);
         let (plan, call) = host.proposal(&host.issuer, name, input).await.unwrap();
         let ctx = host
             .issuer

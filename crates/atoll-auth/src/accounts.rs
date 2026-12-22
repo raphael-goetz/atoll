@@ -186,6 +186,14 @@ impl Change<CreateAccount> for Service {
     }
 }
 
+impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
+    fn known(&self, account: AccountId) -> Result<bool, ApiError> {
+        Ok(self
+            .store
+            .read(|tx| Ok(tx.get(ACCOUNTS, &account)?.is_some()))?)
+    }
+}
+
 impl Query<ListAccounts> for Service {
     fn query(&self, ctx: &Context, _: ListAccounts) -> Result<Vec<Account>, ApiError> {
         global_staff(ctx)?;

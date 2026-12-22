@@ -2,7 +2,11 @@
 //! capability checks. Operations use the same transaction for authorization,
 //! [commit], audit, the outbox and the retry receipt. Propagate every error.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use atoll_store::{ReadTransaction, Record, Table, WriteTransaction};
 use atoll_types::{
@@ -14,6 +18,7 @@ use atoll_types::{
         Revoke, Sanction, SanctionPage, Search,
     },
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{feed, policy};
@@ -30,8 +35,57 @@ const COUNT: Table<Index, u64> = Table::new("moderation.count", 1);
 // the cursor position of a purged decision without hiding a missing row.
 const INDEX: Table<(Index, u64), Option<SanctionId>> = Table::new("moderation.index", 1);
 
+/// Rank of accounts that hold the live directory management grant. Explicit
+/// directory entries always rank below it.
+pub const MANAGER_RANK: u16 = 1000;
+/// Rank of staff with a sanction grant but no directory entry.
+pub const DEFAULT_RANK: u16 = 1;
+/// Longest timed restriction of staff without a directory entry (30 days).
+pub const DEFAULT_MAX_DURATION_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Sanction kinds a directory entry can allow, without their parameters.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum KindName {
+    /// A warning.
+    Warn,
+    /// A kick of one session.
+    Kick,
+    /// A ban in scope.
+    Ban,
+    /// A mute on named channels.
+    Mute,
+    /// A confinement to one destination.
+    Confine,
+}
+
+impl KindName {
+    /// The name of a sanction kind.
+    pub fn of(kind: &SanctionKind) -> Self {
+        match kind {
+            SanctionKind::Warn => Self::Warn,
+            SanctionKind::Kick { .. } => Self::Kick,
+            SanctionKind::Ban => Self::Ban,
+            SanctionKind::Mute { .. } => Self::Mute,
+            SanctionKind::Confine { .. } => Self::Confine,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Kick => "kick",
+            Self::Ban => "ban",
+            Self::Mute => "mute",
+            Self::Confine => "confine",
+        }
+    }
+}
+
 /// Additional limits on a staff role. These ceilings cannot grant a capability.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RoleLimits {
     /// Higher ranks can act on lower ranks. Ordinary players have rank zero.
     pub rank: u16,
@@ -41,6 +95,9 @@ pub struct RoleLimits {
     pub scopes: Vec<SanctionScope>,
     /// Additional opt-in for decisions affecting other players by address.
     pub address_ranges: bool,
+    /// Kinds this entry may issue. Absent allows every kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<BTreeSet<KindName>>,
 }
 
 impl RoleLimits {
@@ -51,6 +108,62 @@ impl RoleLimits {
             max_duration_secs,
             scopes: vec![SanctionScope::Network],
             address_ranges: false,
+            kinds: None,
+        }
+    }
+
+    /// Limits of an account with a live sanction grant and no directory entry.
+    pub fn role_default() -> Self {
+        Self::network(DEFAULT_RANK, DEFAULT_MAX_DURATION_SECS)
+    }
+
+    /// Limits of an account with the live directory management grant.
+    pub fn manager() -> Self {
+        Self {
+            address_ranges: true,
+            ..Self::network(MANAGER_RANK, u64::MAX)
+        }
+    }
+
+    fn allows_kind(&self, kind: KindName) -> bool {
+        self.kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&kind))
+    }
+
+    fn covers_scope(&self, scope: &SanctionScope) -> bool {
+        self.scopes.contains(&SanctionScope::Network) || self.scopes.contains(scope)
+    }
+
+    /// Whether these limits include every power of `other`, so an account
+    /// with these limits may hand `other` to someone else.
+    pub fn includes(&self, other: &Self) -> bool {
+        other.max_duration_secs <= self.max_duration_secs
+            && other.scopes.iter().all(|scope| self.covers_scope(scope))
+            && (!other.address_ranges || self.address_ranges)
+            && match &other.kinds {
+                None => self.kinds.is_none(),
+                Some(kinds) => kinds.iter().all(|kind| self.allows_kind(*kind)),
+            }
+    }
+}
+
+/// Who acts, and whether they hold the live directory management grant
+/// (`moderation.staff`). Managers act with [`RoleLimits::manager`].
+#[derive(Clone, Copy, Debug)]
+pub struct Actor {
+    /// Authenticated staff account.
+    pub account: AccountId,
+    /// Live `moderation.staff` grant in this network.
+    pub manages: bool,
+}
+
+impl Actor {
+    /// A staff member without the directory management grant.
+    pub fn staff(account: AccountId) -> Self {
+        Self {
+            account,
+            manages: false,
         }
     }
 }
@@ -92,12 +205,40 @@ pub fn configure(
     Ok(tx.put(POLICY, &network, policy, Some(expected))?)
 }
 
+/// The directory of a network, empty when nobody configured one yet.
+fn directory(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<Record<NetworkPolicy>, ApiError> {
+    Ok(configuration(tx, network)?.unwrap_or(Record {
+        value: NetworkPolicy::default(),
+        version: 0,
+    }))
+}
+
+/// Refusal for a reviewer who took part in the original decision.
+pub fn independent() -> ApiError {
+    ApiError::new(
+        ErrorCode::Forbidden,
+        "Independent reviewer required: you took part in the original decision. Another staff member with moderation.sanction in this network must plan and apply this change, or confirm your plan with plan.approve",
+    )
+}
+
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidInput, message)
 }
 
 fn denied() -> ApiError {
     ApiError::new(ErrorCode::Forbidden, "Sanction outside staff authority")
+}
+
+fn outside(who: &str, why: String) -> ApiError {
+    ApiError::new(
+        ErrorCode::Forbidden,
+        format!(
+            "Sanction outside staff authority: {who} {why}. Ask a staff member whose moderation staff directory entry allows it, or ask a directory manager to change the entry with moderation.staff.set"
+        ),
+    )
 }
 
 fn missing() -> ApiError {
@@ -115,27 +256,48 @@ fn next(value: u64) -> Result<u64, ApiError> {
 }
 
 impl NetworkPolicy {
+    /// Effective limits: managers act with [`RoleLimits::manager`], other staff
+    /// with their entry or [`RoleLimits::role_default`].
+    pub fn limits(&self, actor: Actor) -> Cow<'_, RoleLimits> {
+        if actor.manages {
+            Cow::Owned(RoleLimits::manager())
+        } else {
+            self.staff
+                .get(&actor.account)
+                .map_or_else(|| Cow::Owned(RoleLimits::role_default()), Cow::Borrowed)
+        }
+    }
+
+    fn rank(&self, account: &AccountId) -> Option<u16> {
+        self.staff.get(account).map(|limits| limits.rank)
+    }
+
     fn check(
         &self,
-        actor: AccountId,
+        actor: Actor,
+        who: &str,
         terms: &Restriction,
         change: Change<'_>,
     ) -> Result<(), ApiError> {
-        let limits = self.staff.get(&actor).ok_or_else(denied)?;
+        let limits = self.limits(actor);
         if let Some(target) = self.bindings.get(&terms.subject)
-            && (*target == actor
-                || self
-                    .staff
-                    .get(target)
-                    .is_none_or(|role| role.rank >= limits.rank))
+            && (*target == actor.account
+                || self.rank(target).is_none_or(|rank| rank >= limits.rank))
         {
-            return Err(denied());
+            return Err(outside(
+                who,
+                "cannot act on a staff character of equal or higher rank".into(),
+            ));
         }
-        if !(limits.scopes.contains(&SanctionScope::Network)
-            || limits.scopes.contains(&terms.scope))
-            || (terms.address.is_some() && !limits.address_ranges)
-        {
-            return Err(denied());
+        let kind = KindName::of(&terms.kind);
+        if !limits.allows_kind(kind) {
+            return Err(outside(who, format!("may not issue a {}", kind.label())));
+        }
+        if !limits.covers_scope(&terms.scope) {
+            return Err(outside(who, "may not act in this scope".into()));
+        }
+        if terms.address.is_some() && !limits.address_ranges {
+            return Err(outside(who, "may not act on address ranges".into()));
         }
         // A reduction from permanent to timed still needs a duration check.
         let expiry = terms.expires_at.or(match change {
@@ -147,7 +309,13 @@ impl NetworkPolicy {
                 .duration_since(terms.starts_at)
                 .ok_or_else(|| invalid("Invalid duration"))?;
             if duration > Duration::from_secs(limits.max_duration_secs) {
-                return Err(denied());
+                return Err(outside(
+                    who,
+                    format!(
+                        "may set restrictions of at most {} seconds",
+                        limits.max_duration_secs
+                    ),
+                ));
             }
         }
         Ok(())
@@ -220,8 +388,19 @@ pub fn inspect(
     change: Change<'_>,
     now: Timestamp,
 ) -> Result<Assessment, ApiError> {
+    inspect_by(tx, network, Actor::staff(requester), change, now)
+}
+
+/// [inspect] for an actor whose live directory management grant is known.
+pub fn inspect_by(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    requester: Actor,
+    change: Change<'_>,
+    now: Timestamp,
+) -> Result<Assessment, ApiError> {
     let (subject, expected, reason) = change.fields();
-    let policy = configuration(tx, network)?.ok_or_else(denied)?;
+    let policy = directory(tx, network)?;
     if reason.trim().is_empty() || reason.len() > 512 || reason.contains(char::is_control) {
         return Err(invalid("Supply a short staff reason"));
     }
@@ -280,7 +459,7 @@ pub fn inspect(
             terms
         }
     };
-    policy.value.check(requester, &terms, change)?;
+    policy.value.check(requester, "you", &terms, change)?;
     let permanent = terms.expires_at.is_none()
         && !matches!(terms.kind, SanctionKind::Warn | SanctionKind::Kick { .. });
     Ok(Assessment {
@@ -312,14 +491,48 @@ pub fn commit(
     change: Change<'_>,
     now: Timestamp,
 ) -> Result<Receipt, ApiError> {
-    let review = inspect(tx, network, confirmation.requester, change, now)?;
-    if (review.permanent && !confirmation.permanent)
-        || review.excluded_reviewers.contains(&confirmation.reviewer)
-    {
+    commit_by(tx, network, confirmation, Managers::default(), change, now)
+}
+
+/// Which parties of a [Confirmation] hold the live directory management grant.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Managers {
+    /// The requester holds `moderation.staff`.
+    pub requester: bool,
+    /// The reviewer holds `moderation.staff`.
+    pub reviewer: bool,
+}
+
+/// [commit] with known directory management grants of both parties.
+pub fn commit_by(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    confirmation: Confirmation,
+    managers: Managers,
+    change: Change<'_>,
+    now: Timestamp,
+) -> Result<Receipt, ApiError> {
+    let requester = Actor {
+        account: confirmation.requester,
+        manages: managers.requester,
+    };
+    let review = inspect_by(tx, network, requester, change, now)?;
+    if review.permanent && !confirmation.permanent {
         return Err(denied());
     }
-    let policy = configuration(tx, network)?.ok_or_else(denied)?.value;
-    policy.check(confirmation.reviewer, &review.terms, change)?;
+    if review.excluded_reviewers.contains(&confirmation.reviewer) {
+        return Err(independent());
+    }
+    let reviewer = Actor {
+        account: confirmation.reviewer,
+        manages: managers.reviewer,
+    };
+    directory(tx, network)?.value.check(
+        reviewer,
+        "the confirming reviewer",
+        &review.terms,
+        change,
+    )?;
     let (subject, expected, reason) = change.fields();
     let revision = next(expected)?;
     let decision = Decision {
@@ -479,4 +692,148 @@ pub fn preview(
         &query.context,
         query.at.unwrap_or_else(Timestamp::now),
     ))
+}
+
+/// One explicit directory entry.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StaffEntry {
+    /// Staff account.
+    pub account: AccountId,
+    /// Limits of this account in the network.
+    pub limits: RoleLimits,
+    /// Player characters bound to this account. Lower ranks cannot sanction them.
+    pub characters: Vec<PlayerRef>,
+}
+
+/// The moderation staff directory of one network.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StaffDirectory {
+    /// Explicit entries, by account.
+    pub entries: Vec<StaffEntry>,
+    /// Limits of staff who hold `moderation.sanction` and have no entry.
+    pub role_default: RoleLimits,
+    /// Limits of accounts holding `moderation.staff`, which the directory cannot narrow.
+    pub manager: RoleLimits,
+    /// Directory revision. Every change invalidates pending sanction plans.
+    pub revision: u64,
+}
+
+/// Read the directory with the implicit limits that apply without an entry.
+pub fn staff(tx: &impl ReadTransaction, network: NetworkId) -> Result<StaffDirectory, ApiError> {
+    let record = directory(tx, network)?;
+    let policy = record.value;
+    let entries = policy
+        .staff
+        .iter()
+        .map(|(account, limits)| StaffEntry {
+            account: *account,
+            limits: limits.clone(),
+            characters: policy
+                .bindings
+                .iter()
+                .filter(|(_, bound)| *bound == account)
+                .map(|(player, _)| *player)
+                .collect(),
+        })
+        .collect();
+    Ok(StaffDirectory {
+        entries,
+        role_default: RoleLimits::role_default(),
+        manager: RoleLimits::manager(),
+        revision: record.version,
+    })
+}
+
+fn refused(why: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::Forbidden,
+        format!("Staff directory change refused: {why}"),
+    )
+}
+
+/// Check a directory change by `actor` on the entry of `account`. Only
+/// managers change entries, never their own, and never beyond their limits.
+fn manage(policy: &NetworkPolicy, actor: Actor, account: AccountId) -> Result<(), ApiError> {
+    if !actor.manages {
+        return Err(refused(
+            "managing the directory needs the moderation.staff grant in this network (the built-in admin and owner roles carry it)",
+        ));
+    }
+    if actor.account == account {
+        return Err(refused(
+            "nobody changes their own entry. Ask another directory manager",
+        ));
+    }
+    let own = policy.limits(actor);
+    if policy.rank(&account).is_some_and(|rank| rank >= own.rank) {
+        return Err(refused(
+            "the existing entry ranks as high as yours. Ask a higher-ranked manager",
+        ));
+    }
+    Ok(())
+}
+
+/// Create or replace the entry of `account`. The new limits must stay below
+/// the actor's rank and inside the actor's own limits. Returns the revision.
+pub fn set_staff(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    actor: Actor,
+    account: AccountId,
+    limits: RoleLimits,
+    expected: Option<u64>,
+) -> Result<u64, ApiError> {
+    let record = directory(tx, network)?;
+    if expected.is_some_and(|expected| expected != record.version) {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The staff directory changed. Read it again with moderation.staff.list and retry",
+        ));
+    }
+    let mut policy = record.value;
+    manage(&policy, actor, account)?;
+    let own = policy.limits(actor).into_owned();
+    if limits.rank == 0 || limits.rank >= own.rank {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "limits.rank must be between 1 and {}, below your own rank",
+                own.rank.saturating_sub(1)
+            ),
+        ));
+    }
+    if !own.includes(&limits) {
+        return Err(refused(
+            "the entry would allow more than your own limits (kinds, scopes, duration or address ranges)",
+        ));
+    }
+    if limits.kinds.as_ref().is_some_and(BTreeSet::is_empty) || limits.scopes.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            "limits.kinds and limits.scopes must not be empty. Use moderation.staff.remove to withdraw an entry",
+        ));
+    }
+    policy.staff.insert(account, limits);
+    configure(tx, network, &policy, record.version)
+}
+
+/// Remove the entry of `account`, and its character bindings. The account
+/// keeps the default limits while it holds a sanction grant.
+pub fn remove_staff(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    actor: Actor,
+    account: AccountId,
+) -> Result<u64, ApiError> {
+    let record = directory(tx, network)?;
+    let mut policy = record.value;
+    manage(&policy, actor, account)?;
+    if policy.staff.remove(&account).is_none() {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            "account_id has no entry in this network's staff directory. List entries with moderation.staff.list",
+        ));
+    }
+    policy.bindings.retain(|_, bound| *bound != account);
+    configure(tx, network, &policy, record.version)
 }
