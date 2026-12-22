@@ -141,7 +141,12 @@ Visibility follows the potions active at that moment, not the snapshot.
 
 Limits: the staff character uses a normal seat on the target's server, and
 it cannot follow a target into a separate arena match world. The server then
-refuses and the character is restored.
+refuses and the character is restored. Nothing is done to a dead player: an
+observation of one waits until the player respawns or the stage times out,
+and a staff character on the death screen is restored once it respawns. A
+builder on a build server who gets Creative back on the same connection has
+the normal Creative abilities, without the flight and damage limits of the
+role, until the next login.
 
 Only an acknowledgement from the destination with the current target
 epoch activates the observation. A different server counts as a failure
