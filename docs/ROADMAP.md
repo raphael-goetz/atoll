@@ -134,7 +134,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 82 | Sanctions | Warn, kick, mute, timed and permanent bans enforced network-wide at login, transfer and live (under one second p99) | 17, 81 | ✅ |
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | 🔄 |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ✅ |
-| 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ⬜ |
+| 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ✅ |
 | 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ⬜ |
 | 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ⬜ |
 | 88 | Discord and webhooks | Notifications, account linking, redaction, retries | 67, 84 | ⬜ |

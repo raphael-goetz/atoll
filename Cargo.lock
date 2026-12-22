@@ -551,6 +551,7 @@ dependencies = [
 name = "atoll-game-sdk"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "wit-bindgen 0.64.1",
 ]
 

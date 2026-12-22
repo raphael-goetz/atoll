@@ -254,15 +254,15 @@ impl Processes {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let child = command
+        command
             .env_clear()
             .env("TOKIO_WORKER_THREADS", "1")
             .args(["node", "supervise", "--directory"])
             .arg(self.path(key))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        let child = monitor::spawn(&mut command, None)?;
         self.helpers.insert(key, child);
         Ok(())
     }
