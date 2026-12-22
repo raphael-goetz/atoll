@@ -630,11 +630,17 @@ async fn bundled_proxy_enforces_an_owner_ban_on_reconnect() -> Result<()> {
         .await?
         .output;
     let message = "Access suspended";
+    let opened = change(
+        &staff,
+        "moderation.case.open",
+        json!({"subject": subject, "reason": "Launcher test"}),
+    )
+    .await?;
     change(
         &staff,
         "sanction.issue",
         json!({
-            "subject": subject, "expected_revision": 0, "case_id": CaseId::generate(),
+            "subject": subject, "expected_revision": 0, "case_id": opened["case_id"],
             "kind": "ban", "scope": "network", "starts_at": Timestamp::now(),
             "reason": "Launcher test", "explanation": Explanation::plain(message)
         }),
@@ -1181,6 +1187,255 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     ensure!(rows.len() == 2 && rows[0]["session"] != rows[1]["session"]);
     ensure!(rows[0]["outcome"] == "Declined" && rows[1]["outcome"] == "Loaded");
     ensure!(rows[1]["push"] == pack.uuid.to_string());
+    network.shutdown().await
+}
+
+// Log in a staff account through the same REST call Studio uses.
+async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()?;
+    let origin = ready.origin();
+    let login = |call: Value| {
+        http.post(format!("{origin}/v1/operations/auth.login"))
+            .header("origin", &origin)
+            .json(&call)
+            .send()
+    };
+    let input = json!({"handle": handle, "password": password});
+    let plan = login(json!({"mode":"plan","input":input}))
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    let response = login(json!({"mode":"apply","input":input,"plan_id":plan["output"]["plan_id"]}))
+        .await?
+        .error_for_status()?;
+    let session = response.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .and_then(|cookie| cookie.strip_prefix("atoll_session="))
+        .context("missing staff session")?
+        .to_owned();
+    Ok(Client::new(&origin)?
+        .cookie(session)
+        .with_scope(Scope::Network(ready.network_id)))
+}
+
+async fn refused(client: &Client, name: &str, input: Value, code: ErrorCode, needle: &str) {
+    let error = change(client, name, input)
+        .await
+        .expect_err("the change must be refused");
+    let error = error
+        .downcast::<atoll_types::ApiError>()
+        .expect("an API error");
+    assert_eq!(error.code, code, "{}", error.message);
+    assert!(error.message.contains(needle), "{}", error.message);
+}
+
+fn timed_ban(subject: PlayerRef, case: &Value, revision: u64) -> Value {
+    timed(subject, case, revision, json!("ban"))
+}
+
+fn timed(subject: PlayerRef, case: &Value, revision: u64, kind: Value) -> Value {
+    let now = Timestamp::now();
+    json!({
+        "subject": subject, "expected_revision": revision, "case_id": case,
+        "kind": kind, "scope": "network", "starts_at": now,
+        "expires_at": now.checked_add(Duration::from_secs(3600)).unwrap(),
+        "reason": "Griefing", "explanation": Explanation::plain("Suspended for an hour")
+    })
+}
+
+#[tokio::test]
+async fn two_moderators_run_a_case_and_the_owner_manages_the_staff_directory() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+
+    // A role assignment is the only step that makes someone a moderator.
+    let mut moderators = vec![];
+    for handle in ["mod-first", "mod-second"] {
+        let secret = OperationId::generate().to_string();
+        let account = change(
+            &owner,
+            "account.create",
+            json!({"handle": handle, "display_name": handle, "password": secret}),
+        )
+        .await?;
+        let assigned = json!({"account_id": account,
+            "scope": Scope::Network(ready.network_id), "role": "moderator"});
+        change(&owner, "role.assign", assigned).await?;
+        moderators.push((account, staff_login(&ready, handle, &secret).await?));
+    }
+    let (first_id, first) = &moderators[0];
+    let (_, second) = &moderators[1];
+
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Griefer")).await?;
+    ready.occupied(&staff).await?;
+    let subject = first
+        .read::<PlayerRef>("player.lookup", &json!({"name": "Griefer"}))
+        .await?
+        .output;
+
+    // Invented cases and players are refused with the field named.
+    let invented = json!(CaseId::generate());
+    refused(
+        first,
+        "sanction.issue",
+        timed_ban(subject, &invented, 0),
+        ErrorCode::InvalidInput,
+        "case_id",
+    )
+    .await;
+    let opened = change(
+        first,
+        "moderation.case.open",
+        json!({"subject": subject, "reason": "Griefing at spawn",
+            "evidence": ["chat log 12:04"]}),
+    )
+    .await?;
+    let case = opened["case_id"].clone();
+    refused(
+        first,
+        "sanction.issue",
+        timed_ban(PlayerRef::generate(), &case, 0),
+        ErrorCode::InvalidInput,
+        "subject",
+    )
+    .await;
+
+    // One moderator issues, the same one is refused the reversal, the other revokes.
+    let mute = json!({"mute": {"channels": ["public"]}});
+    let issued = change(
+        first,
+        "sanction.issue",
+        timed(subject, &case, 0, mute.clone()),
+    )
+    .await?;
+    let revoke = json!({"subject": subject, "id": issued["id"], "expected_revision": 1,
+        "reason": "Wrong player"});
+    refused(
+        first,
+        "sanction.revoke",
+        revoke.clone(),
+        ErrorCode::Forbidden,
+        "plan.approve",
+    )
+    .await;
+    let revoked = change(second, "sanction.revoke", revoke).await?;
+    assert_eq!(revoked["revision"], 2);
+
+    // The owner narrows the first moderator to warnings through the directory.
+    let directory = staff
+        .read::<Value>("moderation.staff.list", &json!({}))
+        .await?
+        .output;
+    assert_eq!(directory["entries"], json!([]));
+    let limits = json!({"rank": 5, "max_duration_secs": 600, "scopes": ["network"],
+        "address_ranges": false, "kinds": ["warn"]});
+    refused(
+        first,
+        "moderation.staff.set",
+        json!({"account_id": first_id, "limits": limits}),
+        ErrorCode::Forbidden,
+        "Operation not permitted",
+    )
+    .await;
+    change(
+        &staff,
+        "moderation.staff.set",
+        json!({"account_id": first_id, "limits": limits}),
+    )
+    .await?;
+    refused(
+        first,
+        "sanction.issue",
+        timed_ban(subject, &case, 2),
+        ErrorCode::Forbidden,
+        "may not issue a ban",
+    )
+    .await;
+    change(
+        &staff,
+        "moderation.staff.remove",
+        json!({"account_id": first_id}),
+    )
+    .await?;
+    change(first, "sanction.issue", timed(subject, &case, 2, mute)).await?;
+
+    // The muted player appeals in game; the other moderator decides it.
+    timeout(WAIT, async {
+        loop {
+            bot.command("/appeal I was quoting someone").await?;
+            let received = bot
+                .wait_for(
+                    |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Appeal received")),
+                    Duration::from_secs(5),
+                )
+                .await;
+            if received.is_ok() {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await
+    .context("waiting for the in-game appeal")??;
+    let pending = second
+        .read::<Value>(
+            "moderation.appeal.list",
+            &json!({"pending": true, "limit": 10}),
+        )
+        .await?
+        .output;
+    let appeal = pending[0]["id"].clone();
+    let revision = second
+        .read::<Value>("moderation.case.get", &json!({"id": case}))
+        .await?
+        .output["case"]["revision"]
+        .as_u64()
+        .context("missing case revision")?;
+    let claim = json!({"id": case, "expected_revision": revision, "change": "claim"});
+    refused(
+        first,
+        "moderation.case.claim",
+        claim.clone(),
+        ErrorCode::Forbidden,
+        "",
+    )
+    .await;
+    change(second, "moderation.case.claim", claim).await?;
+    let decided = change(
+        second,
+        "moderation.appeal.decide",
+        json!({"id": appeal, "expected_revision": revision + 1, "outcome": "lift",
+            "reason": "Quoted another player", "response": "The mute is lifted"}),
+    )
+    .await?;
+    assert!(decided.to_string().contains("lift"), "{decided}");
+
+    // The owner holds the manager limits in a network it creates.
+    let created = change(
+        &owner,
+        "network.create",
+        json!({"name": "second", "budget": {"cpu_millis": 500, "memory_mib": 512},
+            "headroom": {"cpu_millis": 100, "memory_mib": 64}}),
+    )
+    .await?;
+    let elsewhere = owner
+        .clone()
+        .with_scope(Scope::Network(serde_json::from_value(
+            created["id"].clone(),
+        )?));
+    let directory = elsewhere
+        .read::<Value>("moderation.staff.list", &json!({}))
+        .await?
+        .output;
+    assert_eq!(directory["manager"]["rank"], 1000);
     network.shutdown().await
 }
 

@@ -51820,12 +51820,34 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "description": "A staff member cited an evidence reference when opening the case,\nsuch as a message ID, a log line or a screenshot link. It follows the\nstaff statement that cites it. Render as plain text.",
+                "properties": {
+                  "evidence_referenced": {
+                    "properties": {
+                      "reference": {
+                        "description": "Literal reference. Empty once the evidence period ended.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reference"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_referenced"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot and cited\nreference. The `evidence_attached` entries keep only message IDs and\ndigests.",
                 "properties": {
                   "evidence_erased": {
                     "properties": {
                       "count": {
-                        "description": "Number of snapshots removed.",
+                        "description": "Number of snapshots and references removed.",
                         "format": "uint32",
                         "minimum": 0,
                         "type": "integer"
@@ -52785,12 +52807,34 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "description": "A staff member cited an evidence reference when opening the case,\nsuch as a message ID, a log line or a screenshot link. It follows the\nstaff statement that cites it. Render as plain text.",
+                "properties": {
+                  "evidence_referenced": {
+                    "properties": {
+                      "reference": {
+                        "description": "Literal reference. Empty once the evidence period ended.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reference"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_referenced"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot and cited\nreference. The `evidence_attached` entries keep only message IDs and\ndigests.",
                 "properties": {
                   "evidence_erased": {
                     "properties": {
                       "count": {
-                        "description": "Number of snapshots removed.",
+                        "description": "Number of snapshots and references removed.",
                         "format": "uint32",
                         "minimum": 0,
                         "type": "integer"
@@ -53664,12 +53708,34 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "description": "A staff member cited an evidence reference when opening the case,\nsuch as a message ID, a log line or a screenshot link. It follows the\nstaff statement that cites it. Render as plain text.",
+                "properties": {
+                  "evidence_referenced": {
+                    "properties": {
+                      "reference": {
+                        "description": "Literal reference. Empty once the evidence period ended.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reference"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_referenced"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot and cited\nreference. The `evidence_attached` entries keep only message IDs and\ndigests.",
                 "properties": {
                   "evidence_erased": {
                     "properties": {
                       "count": {
-                        "description": "Number of snapshots removed.",
+                        "description": "Number of snapshots and references removed.",
                         "format": "uint32",
                         "minimum": 0,
                         "type": "integer"
@@ -54598,12 +54664,34 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "description": "A staff member cited an evidence reference when opening the case,\nsuch as a message ID, a log line or a screenshot link. It follows the\nstaff statement that cites it. Render as plain text.",
+                "properties": {
+                  "evidence_referenced": {
+                    "properties": {
+                      "reference": {
+                        "description": "Literal reference. Empty once the evidence period ended.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reference"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_referenced"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot and cited\nreference. The `evidence_attached` entries keep only message IDs and\ndigests.",
                 "properties": {
                   "evidence_erased": {
                     "properties": {
                       "count": {
-                        "description": "Number of snapshots removed.",
+                        "description": "Number of snapshots and references removed.",
                         "format": "uint32",
                         "minimum": 0,
                         "type": "integer"
@@ -55092,6 +55180,84 @@
         },
         "title": "Array_of_CaseView",
         "type": "array"
+      },
+      "moderation.case.open.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "default": [],
+            "description": "Evidence references such as message IDs, log lines or screenshot\nlinks, at most 16 of 256 characters each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Why staff open the case. Plain text, at most 256 characters.",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/moderation.case.open.Input/$defs/PlayerRef",
+            "description": "Player reference of the subject in this network."
+          }
+        },
+        "required": [
+          "subject",
+          "reason"
+        ],
+        "title": "Open",
+        "type": "object"
+      },
+      "moderation.case.open.Output": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "EvidenceStatus": {
+            "description": "Whether a report preserved any source context.",
+            "oneOf": [
+              {
+                "const": "preserved",
+                "description": "At least one message was preserved.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No eligible source remained. Nothing was fabricated.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Reference returned to the reporter. It reveals no other statement.",
+        "properties": {
+          "case_id": {
+            "$ref": "#/components/schemas/moderation.case.open.Output/$defs/CaseId",
+            "description": "Case holding the statement."
+          },
+          "created": {
+            "description": "False when the statement joined an existing open case.",
+            "type": "boolean"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/moderation.case.open.Output/$defs/EvidenceStatus",
+            "description": "Whether this statement preserved context."
+          }
+        },
+        "required": [
+          "case_id",
+          "created",
+          "evidence"
+        ],
+        "title": "Filed",
+        "type": "object"
       },
       "moderation.case.report.Input": {
         "$defs": {
@@ -55624,12 +55790,34 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Retention or an erasure removed every preserved snapshot. The\n`evidence_attached` entries keep only message IDs and digests.",
+                "description": "A staff member cited an evidence reference when opening the case,\nsuch as a message ID, a log line or a screenshot link. It follows the\nstaff statement that cites it. Render as plain text.",
+                "properties": {
+                  "evidence_referenced": {
+                    "properties": {
+                      "reference": {
+                        "description": "Literal reference. Empty once the evidence period ended.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reference"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "evidence_referenced"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Retention or an erasure removed every preserved snapshot and cited\nreference. The `evidence_attached` entries keep only message IDs and\ndigests.",
                 "properties": {
                   "evidence_erased": {
                     "properties": {
                       "count": {
-                        "description": "Number of snapshots removed.",
+                        "description": "Number of snapshots and references removed.",
                         "format": "uint32",
                         "minimum": 0,
                         "type": "integer"
@@ -56136,6 +56324,456 @@
           "withheld"
         ],
         "title": "CaseView",
+        "type": "object"
+      },
+      "moderation.staff.list.Input": {
+        "additionalProperties": false,
+        "title": "ListInput",
+        "type": "object"
+      },
+      "moderation.staff.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "KindName": {
+            "description": "Sanction kinds a directory entry can allow, without their parameters.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "A warning.",
+                "type": "string"
+              },
+              {
+                "const": "kick",
+                "description": "A kick of one session.",
+                "type": "string"
+              },
+              {
+                "const": "ban",
+                "description": "A ban in scope.",
+                "type": "string"
+              },
+              {
+                "const": "mute",
+                "description": "A mute on named channels.",
+                "type": "string"
+              },
+              {
+                "const": "confine",
+                "description": "A confinement to one destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoleLimits": {
+            "description": "Additional limits on a staff role. These ceilings cannot grant a capability.",
+            "properties": {
+              "address_ranges": {
+                "description": "Additional opt-in for decisions affecting other players by address.",
+                "type": "boolean"
+              },
+              "kinds": {
+                "description": "Kinds this entry may issue. Absent allows every kind.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/KindName"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true
+              },
+              "max_duration_secs": {
+                "description": "Maximum original length of a timed restriction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rank": {
+                "description": "Higher ranks can act on lower ranks. Ordinary players have rank zero.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scopes": {
+                "description": "Exact scopes, or network for all scopes. Empty protects a non-issuing role.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/SanctionScope"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rank",
+              "max_duration_secs",
+              "scopes",
+              "address_ranges"
+            ],
+            "type": "object"
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "StaffEntry": {
+            "description": "One explicit directory entry.",
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/AccountId",
+                "description": "Staff account."
+              },
+              "characters": {
+                "description": "Player characters bound to this account. Lower ranks cannot sanction them.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/PlayerRef"
+                },
+                "type": "array"
+              },
+              "limits": {
+                "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/RoleLimits",
+                "description": "Limits of this account in the network."
+              }
+            },
+            "required": [
+              "account",
+              "limits",
+              "characters"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "The moderation staff directory of one network.",
+        "properties": {
+          "entries": {
+            "description": "Explicit entries, by account.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/StaffEntry"
+            },
+            "type": "array"
+          },
+          "manager": {
+            "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/RoleLimits",
+            "description": "Limits of accounts holding `moderation.staff`, which the directory cannot narrow."
+          },
+          "revision": {
+            "description": "Directory revision. Every change invalidates pending sanction plans.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role_default": {
+            "$ref": "#/components/schemas/moderation.staff.list.Output/$defs/RoleLimits",
+            "description": "Limits of staff who hold `moderation.sanction` and have no entry."
+          }
+        },
+        "required": [
+          "entries",
+          "role_default",
+          "manager",
+          "revision"
+        ],
+        "title": "StaffDirectory",
+        "type": "object"
+      },
+      "moderation.staff.remove.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/moderation.staff.remove.Input/$defs/AccountId",
+            "description": "Staff account whose entry to remove."
+          }
+        },
+        "required": [
+          "account_id"
+        ],
+        "title": "RemoveInput",
+        "type": "object"
+      },
+      "moderation.staff.remove.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Result of a directory change.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/moderation.staff.remove.Output/$defs/AccountId"
+          },
+          "revision": {
+            "description": "Directory revision after the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_id",
+          "revision"
+        ],
+        "title": "Changed",
+        "type": "object"
+      },
+      "moderation.staff.set.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "KindName": {
+            "description": "Sanction kinds a directory entry can allow, without their parameters.",
+            "oneOf": [
+              {
+                "const": "warn",
+                "description": "A warning.",
+                "type": "string"
+              },
+              {
+                "const": "kick",
+                "description": "A kick of one session.",
+                "type": "string"
+              },
+              {
+                "const": "ban",
+                "description": "A ban in scope.",
+                "type": "string"
+              },
+              {
+                "const": "mute",
+                "description": "A mute on named channels.",
+                "type": "string"
+              },
+              {
+                "const": "confine",
+                "description": "A confinement to one destination.",
+                "type": "string"
+              }
+            ]
+          },
+          "RoleLimits": {
+            "description": "Additional limits on a staff role. These ceilings cannot grant a capability.",
+            "properties": {
+              "address_ranges": {
+                "description": "Additional opt-in for decisions affecting other players by address.",
+                "type": "boolean"
+              },
+              "kinds": {
+                "description": "Kinds this entry may issue. Absent allows every kind.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/KindName"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true
+              },
+              "max_duration_secs": {
+                "description": "Maximum original length of a timed restriction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rank": {
+                "description": "Higher ranks can act on lower ranks. Ordinary players have rank zero.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scopes": {
+                "description": "Exact scopes, or network for all scopes. Empty protects a non-issuing role.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/SanctionScope"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "rank",
+              "max_duration_secs",
+              "scopes",
+              "address_ranges"
+            ],
+            "type": "object"
+          },
+          "SanctionScope": {
+            "description": "A location or communication boundary inside the authenticated network.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "Every destination.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Backends in one group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single server instance.",
+                "properties": {
+                  "server": {
+                    "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/InstanceId"
+                  }
+                },
+                "required": [
+                  "server"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A mute limited to one canonical dispatch channel.",
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/AccountId",
+            "description": "Staff account whose entry to create or replace."
+          },
+          "expected_revision": {
+            "default": null,
+            "description": "Directory revision you last read. Omit to accept the current one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limits": {
+            "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/RoleLimits",
+            "description": "New limits. The rank must be below yours and nothing may exceed your own limits."
+          }
+        },
+        "required": [
+          "account_id",
+          "limits"
+        ],
+        "title": "SetInput",
+        "type": "object"
+      },
+      "moderation.staff.set.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Result of a directory change.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/moderation.staff.set.Output/$defs/AccountId"
+          },
+          "revision": {
+            "description": "Directory revision after the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_id",
+          "revision"
+        ],
+        "title": "Changed",
         "type": "object"
       },
       "moderation.support.summary.Input": {
@@ -95214,6 +95852,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/moderation.case.open": {
+      "post": {
+        "description": "Records your statement with its reason and evidence references and returns the case ID for sanction.issue. If the player already has an open case, the statement joins it.",
+        "operationId": "moderation.case.open",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.open.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.case.open.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Open a case about a player as staff",
+        "x-capability": "moderation.evidence",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/moderation.case.report": {
       "post": {
         "description": "Linked players only. Preserves still-buffered public messages from the subject that were delivered to you and returns the case reference. Expired messages leave an evidence-unavailable status. Reports are rate limited and never sanction on their own.",
@@ -95474,6 +96245,355 @@
         ],
         "summary": "Resolve a claimed case",
         "x-capability": "moderation.sanction",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.staff.list": {
+      "post": {
+        "description": "Explicit entries with rank, maximum duration, scopes, kinds and bound characters, plus the limits that apply without an entry: role_default for accounts with moderation.sanction, manager for accounts with moderation.staff.",
+        "operationId": "moderation.staff.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.staff.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.staff.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the moderation staff directory of this network",
+        "x-capability": "moderation.staff",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.staff.remove": {
+      "post": {
+        "description": "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.assign and remove: true to withdraw moderation entirely. Character bindings of the entry are removed too.",
+        "operationId": "moderation.staff.remove",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.staff.remove.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.staff.remove.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Remove a moderation staff directory entry",
+        "x-capability": "moderation.staff",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.staff.set": {
+      "post": {
+        "description": "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold.",
+        "operationId": "moderation.staff.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.staff.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.staff.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create or replace a moderation staff directory entry",
+        "x-capability": "moderation.staff",
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,

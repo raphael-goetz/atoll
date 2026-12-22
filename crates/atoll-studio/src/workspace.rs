@@ -35,7 +35,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    fn scope(self) -> Scope {
+    pub(super) fn scope(self) -> Scope {
         // Keep the exact network ID in a plan even if a display name changes.
         #[cfg(target_arch = "wasm32")]
         let environment = web_sys::window()
