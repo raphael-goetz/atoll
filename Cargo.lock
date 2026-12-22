@@ -356,6 +356,7 @@ dependencies = [
  "clap",
  "console",
  "getrandom 0.4.4",
+ "png",
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
@@ -367,6 +368,8 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -405,6 +408,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "jsonschema",
+ "png",
  "reqwest 0.13.5",
  "rmcp",
  "schemars",
@@ -416,6 +420,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower",
+ "zip",
 ]
 
 [[package]]
@@ -423,6 +428,7 @@ name = "atoll-auth"
 version = "0.0.0"
 dependencies = [
  "argon2",
+ "atoll-ai",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
@@ -755,6 +761,7 @@ dependencies = [
  "atoll-import",
  "atoll-kraken",
  "atoll-mapgen",
+ "atoll-model",
  "atoll-moderation",
  "atoll-pack",
  "atoll-routing",
@@ -946,12 +953,17 @@ version = "0.0.0"
 dependencies = [
  "atoll-types",
  "blake3",
+ "getrandom 0.4.4",
  "redb",
+ "ring",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -964,18 +976,22 @@ dependencies = [
  "atoll-content",
  "atoll-kraken",
  "atoll-mapview",
+ "atoll-model",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
  "atoll-ui",
  "atoll-world",
  "axum",
+ "base64 0.22.1",
+ "blake3",
  "dioxus",
  "dioxus-history",
  "dioxus-html",
  "futures-channel",
  "gloo-timers 0.4.0",
  "js-sys",
+ "png",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

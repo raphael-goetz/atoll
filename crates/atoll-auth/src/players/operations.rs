@@ -11,9 +11,9 @@ use atoll_types::{
     players::{Identity, IdentityHistory, PlayerRef, Session},
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{LINKS, NAMES, PROFILES, Subject, links, missing, resolve, sessions};
+use super::{LINKS, LIVE, NAMES, PROFILES, SESSIONS, Subject, links, missing, resolve, sessions};
 use crate::{Service, forbidden};
 
 pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
@@ -155,7 +155,94 @@ query!(
     }
 );
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+/// Player totals of a network. Numbers only, no names or references.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct PlayerSummary {
+    /// Players with a profile in this network.
+    pub known: u64,
+    /// Players with a live session now.
+    pub online: u64,
+    /// Sessions started in the last 24 hours, including ended ones.
+    pub sessions_24h: u64,
+    /// Distinct players with a session started in the last 24 hours.
+    pub active_24h: u64,
+    /// Session starts per hour, oldest first, for the last 24 hours.
+    pub hourly_starts: Vec<u64>,
+}
+
+/// Count profiles, live and recent sessions of `network` as of `now`.
+pub(super) fn summary(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    now: atoll_types::Timestamp,
+) -> Result<PlayerSummary, ApiError> {
+    let mut out = PlayerSummary {
+        known: 0,
+        online: 0,
+        sessions_24h: 0,
+        active_24h: 0,
+        hourly_starts: vec![0; 24],
+    };
+    tx.visit(PROFILES, |subject, _| {
+        out.known += u64::from(subject.network == network);
+        Ok(())
+    })?;
+    // Closed sessions live in SESSIONS, the open one in LIVE.
+    let mut active = std::collections::BTreeSet::new();
+    let mut count = |out: &mut PlayerSummary, subject: Subject, session: &Session| {
+        let Some(age) = now.duration_since(session.started_at) else {
+            return;
+        };
+        let hours = age.as_secs() / 3600;
+        if hours < 24 {
+            active.insert(subject.player);
+            out.sessions_24h += 1;
+            out.hourly_starts[23 - hours as usize] += 1;
+        }
+    };
+    let mut live = Vec::new();
+    tx.visit(LIVE, |subject, row| {
+        if subject.network == network {
+            live.push((subject, row.value));
+        }
+        Ok(())
+    })?;
+    out.online = live.len() as u64;
+    for (subject, session) in &live {
+        count(&mut out, *subject, session);
+    }
+    let mut closed = Vec::new();
+    tx.visit(SESSIONS, |subject, row| {
+        if subject.network == network {
+            closed.push((subject, row.value));
+        }
+        Ok(())
+    })?;
+    for (subject, sessions) in &closed {
+        for session in sessions {
+            count(&mut out, *subject, session);
+        }
+    }
+    out.active_24h = active.len() as u64;
+    Ok(out)
+}
+
+query!(
+    Summary,
+    "player.summary",
+    "players.read",
+    "Count known, online and recently active players of the network",
+    |tx, network, _input: Empty| -> PlayerSummary {
+        summary(tx, network, atoll_types::Timestamp::now())
+    }
+);
+
 pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(Summary)?;
     registry.register_read(Lookup)?;
     registry.register_read(Resolve)?;
     registry.register_read(History)?;

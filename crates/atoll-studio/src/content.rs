@@ -1,0 +1,373 @@
+//! Content editors for items, blocks and furniture: semantic checks from
+//! `atoll-content` next to each field and a live 3D preview drawn from
+//! `atoll-model` geometry. Drafts, review and release stay in Kraken.
+
+pub(crate) mod model;
+pub(crate) mod raster;
+pub(crate) mod rig;
+pub(crate) mod sample;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+pub(crate) mod viewport;
+
+use std::{collections::BTreeMap, rc::Rc};
+
+use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
+use atoll_model::rig::Motion;
+use atoll_ui::{
+    AlertTone, Banner, Button, ButtonVariant, ChosenFile, FileDropzone, FileEntry, FileStatus,
+    Status, StatusPill, Tag, TagTone,
+};
+use dioxus::prelude::*;
+use serde_json::{Value, json};
+
+use model::{Finding, Loaded, Triangle};
+
+/// Kraken family for furniture. Studio registers it through the standard
+/// schema operation, because the engine has no furniture runtime yet.
+pub(crate) const FURNITURE: &str = "atoll.furniture";
+
+/// Largest accepted `.bbmodel`, the importer's own limit.
+pub(crate) const MAX_MODEL_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Content families with a typed editor and a model preview.
+pub(crate) fn supported(schema: &str) -> bool {
+    matches!(schema, "atoll.item" | "atoll.block" | FURNITURE)
+}
+
+/// Kraken schema definition for furniture, generated from `atoll-content`.
+pub(crate) fn furniture_schema() -> Value {
+    let body = atoll_content::schemas()
+        .remove("Furniture")
+        .map(serde_json::to_value)
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    json!({"id": FURNITURE, "version": 1, "json_schema": body,
+        "editor": {"label": "Furniture", "groups": [], "fields": {}}})
+}
+
+/// Shared, immutable data in component props, compared by identity.
+#[derive(Debug)]
+pub(crate) struct Shared<T>(pub Rc<T>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Shared<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(Rc::new(value))
+    }
+}
+
+fn keep(diagnostics: Vec<Diagnostic>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for d in diagnostics {
+        if d.severity == Severity::Error {
+            out.entry(d.path).or_insert(d.message);
+        }
+    }
+    out
+}
+
+/// Semantic findings from the content model, keyed by payload JSON Pointer
+/// so the form shows each one next to its field. Structural problems stay
+/// with the schema form, which reports them first.
+pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> {
+    match schema {
+        "atoll.item" => serde_json::from_value::<Item>(payload.clone())
+            .map(|d| keep(d.analyze().1))
+            .unwrap_or_default(),
+        "atoll.block" => serde_json::from_value::<Block>(payload.clone())
+            .map(|d| keep(d.analyze().1))
+            .unwrap_or_default(),
+        FURNITURE => serde_json::from_value::<Furniture>(payload.clone())
+            .map(|d| keep(d.analyze().1))
+            .unwrap_or_default(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Furniture display transform from a payload, applied to the preview.
+fn furniture_transform(payload: &Value) -> Option<atoll_model::rig::Affine> {
+    let display = serde_json::from_value::<Furniture>(payload.clone())
+        .ok()?
+        .display;
+    let v = |a: [f32; 3]| a.map(f64::from);
+    let scale = f64::from(display.scale);
+    Some(atoll_model::rig::Affine::trs(
+        v(display.translation),
+        v(display.rotation),
+        [scale; 3],
+    ))
+}
+
+/// Read a chosen file. Native builds and SSR tests never read files.
+pub(crate) async fn read_file(file: &ChosenFile) -> Result<Vec<u8>, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let buffer = wasm_bindgen_futures::JsFuture::from(file.file.array_buffer())
+            .await
+            .map_err(|_| "The browser could not read this file.".to_owned())?;
+        Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = file;
+        Err("Files are read in the browser only.".into())
+    }
+}
+
+/// Model file state shared by the editor preview and the model page. This is
+/// a browser-side import only; storing in the library is a separate step.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Upload {
+    Empty,
+    Reading(String, u64),
+    Loaded(String, Shared<Loaded>),
+    Rejected(String, model::Rejected),
+}
+
+impl Upload {
+    pub(crate) fn entry(&self) -> Vec<FileEntry> {
+        let (name, size, status) = match self {
+            Self::Empty => return Vec::new(),
+            Self::Reading(name, size) => (name, *size, FileStatus::Uploading(None)),
+            // Read and checked here; "Uploaded" is reserved for the host's answer.
+            Self::Loaded(name, loaded) => (name, loaded.0.bytes.len() as u64, FileStatus::Queued),
+            Self::Rejected(name, rejected) => {
+                (name, 0, FileStatus::Error(rejected.summary.clone()))
+            }
+        };
+        vec![FileEntry {
+            id: "model".into(),
+            name: name.clone(),
+            size,
+            status,
+        }]
+    }
+
+    pub(crate) fn loaded(&self) -> Option<Shared<Loaded>> {
+        match self {
+            Self::Loaded(_, loaded) => Some(loaded.clone()),
+            _ => None,
+        }
+    }
+
+    /// Import bytes in the browser with the server's importer and baker.
+    pub(crate) fn from_bytes(name: String, bytes: &[u8]) -> Self {
+        match Loaded::from_bbmodel(bytes) {
+            Ok(loaded) => Self::Loaded(name, Shared::new(loaded)),
+            Err(rejected) => Self::Rejected(name, rejected),
+        }
+    }
+}
+
+/// A `.bbmodel` picker that imports the chosen file in the browser.
+#[component]
+pub(crate) fn ModelPicker(id: String, label: String, upload: Signal<Upload>) -> Element {
+    let mut upload = upload;
+    rsx! {
+        div { class: "ce-picker",
+        FileDropzone { id, label, accept: ".bbmodel", max_bytes: MAX_MODEL_BYTES,
+            hint: "Checked in this browser. Store it in the asset library to use it in content.",
+            files: upload.read().entry(),
+            on_remove: move |_| upload.set(Upload::Empty),
+            on_choose: move |files: Vec<ChosenFile>| {
+                let Some(file) = files.into_iter().next() else { return };
+                upload.set(Upload::Reading(file.name.clone(), file.size));
+                spawn(async move {
+                    let next = match read_file(&file).await {
+                        Ok(bytes) => Upload::from_bytes(file.name.clone(), &bytes),
+                        Err(summary) => Upload::Rejected(file.name.clone(), model::Rejected { summary, findings: Vec::new() }),
+                    };
+                    upload.set(next);
+                });
+            }
+        }
+            Button { label: "Load generated sample", variant: ButtonVariant::Secondary,
+                on_press: move |_| upload.set(match sample::project() {
+                    Some(bytes) => Upload::from_bytes(sample::NAME.into(), &bytes),
+                    None => Upload::Rejected(sample::NAME.into(), model::Rejected { summary: "The sample could not be generated.".into(), findings: Vec::new() }),
+                }) }
+        }
+    }
+}
+
+/// Import findings with their source pointers.
+#[component]
+pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Element {
+    rsx! {
+        div { class: "ce-findings", role: "group", aria_label: "Import diagnostics",
+            if let Some(summary) = summary {
+                Banner { tone: AlertTone::Danger, title: "This model cannot be imported", body: summary }
+            }
+            if findings.is_empty() {
+                StatusPill { status: Status::Healthy, label: "No import findings" }
+            } else {
+                ul { class: "ce-finding-list",
+                    for (i, f) in findings.iter().enumerate() {
+                        li { key: "{i}", class: "ce-finding",
+                            Tag { label: f.severity, tone: match f.severity { "error" => TagTone::Red, "warning" => TagTone::Amber, _ => TagTone::Blue } }
+                            code { "{f.path}" }
+                            span { "{f.message}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Live preview beside the item, block or furniture form. It follows the
+/// current payload: the model hash binding and the furniture transform.
+#[component]
+pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
+    let upload = use_signal(|| Upload::Empty);
+    let expected = payload["model"]["hash"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let path = payload["model"]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // Load the bound library asset from the host, under the session's scope.
+    let session = try_use_context::<crate::workspace::Session>();
+    let binding = (expected.clone(), path.clone());
+    let bound = use_resource(use_reactive!(|binding| async move {
+        let (hash, path) = binding;
+        let session = session?;
+        if hash.len() != 64 || !path.ends_with(".bbmodel") {
+            return None;
+        }
+        Some(match (session.client)().asset_bytes(&hash).await {
+            Ok(bytes) => Upload::from_bytes(path, &bytes),
+            Err(error) => Upload::Rejected(
+                path,
+                model::Rejected {
+                    summary: error.message,
+                    findings: Vec::new(),
+                },
+            ),
+        })
+    }));
+    let state = match (upload(), bound.read().clone().flatten()) {
+        (Upload::Empty, Some(from_host)) => from_host,
+        (local, _) => local,
+    };
+    let transform = if schema == FURNITURE {
+        furniture_transform(&payload)
+    } else {
+        None
+    };
+    let geometry = state.loaded().map(|loaded| {
+        let mut triangles = loaded.0.triangles(Motion::Rest).unwrap_or_default();
+        if let Some(t) = transform {
+            for tri in &mut triangles {
+                tri.positions = tri.positions.map(|p| t.transform_point(p));
+            }
+        }
+        (loaded, Shared::new(triangles))
+    });
+    let (guides, legend) = guides(&schema, &payload);
+    let noun = match schema.as_str() {
+        "atoll.item" => "item",
+        "atoll.block" => "block",
+        _ => "furniture",
+    };
+    rsx! {
+        section { class: "ce-preview", aria_label: "Model preview",
+            h3 { "3D preview" }
+            if schema == FURNITURE {
+                Banner { tone: AlertTone::Info, title: "Placing furniture in game is not available yet",
+                    body: "Furniture definitions are drafted, reviewed and released here. The server places them once furniture support ships." }
+            }
+            p { class: "ui-field-help",
+                if path.is_empty() { "Choose the {noun}'s .bbmodel to preview it." }
+                else if expected.len() == 64 { "Previewing {path} from the asset library. Choose a local file to compare." }
+                else { "Choose {path} to preview it. Embedded textures are drawn as in game." }
+            }
+            ModelPicker { id: "ce-model-file", label: "Preview model", upload }
+            match (&state, geometry) {
+                (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
+                    viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
+                        framing: raster::Camera::framing(&triangles.0), triangles, images: Shared(Rc::new(loaded.0.images.clone())),
+                        lines: Shared::new(guides.clone()), legend: legend.clone() }
+                    if !expected.is_empty() {
+                        if loaded.0.digest == expected {
+                            StatusPill { status: Status::Healthy, label: "Matches model.hash in this definition" }
+                        } else {
+                            StatusPill { status: Status::Degraded, label: "Differs from model.hash in this definition" }
+                            p { class: "ui-field-help", "File BLAKE3 " code { "{loaded.0.digest}" } }
+                        }
+                    }
+                    Findings { findings: loaded.0.findings() }
+                },
+                (Upload::Rejected(_, rejected), _) => rsx! {
+                    Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
+                },
+                (Upload::Reading(..), _) => rsx! { p { aria_busy: "true", "Importing model…" } },
+                _ => rsx! { viewport::Placeholder {} },
+            }
+        }
+    }
+}
+
+const GRID: [u8; 3] = [0x3a, 0x3a, 0x3a];
+const COLLISION: [u8; 3] = [0xf5, 0x9e, 0x0b];
+const INTERACTION: [u8; 3] = [0x38, 0xbd, 0xf8];
+const SEAT: [u8; 3] = [0x22, 0xc5, 0x5e];
+
+/// Floor grid, and for furniture its boxes and seats with a text legend.
+pub(crate) fn guides(schema: &str, payload: &Value) -> (Vec<raster::Line>, Vec<String>) {
+    let mut lines = raster::floor_grid(2, GRID);
+    let mut legend = vec!["Grid: one block".to_owned()];
+    if schema != FURNITURE {
+        return (lines, legend);
+    }
+    let Ok(furniture) = serde_json::from_value::<Furniture>(payload.clone()) else {
+        return (lines, legend);
+    };
+    let v = |a: [f32; 3]| a.map(f64::from);
+    for b in &furniture.collision_boxes {
+        lines.extend(raster::box_edges(v(b.min), v(b.max), COLLISION));
+    }
+    for b in &furniture.interaction_boxes {
+        lines.extend(raster::box_edges(v(b.min), v(b.max), INTERACTION));
+    }
+    for seat in &furniture.seats {
+        let [x, y, z] = v(seat.position);
+        let d = 0.15;
+        lines.extend(raster::box_edges(
+            [x - d, y, z - d],
+            [x + d, y + 2. * d, z + d],
+            SEAT,
+        ));
+    }
+    legend.push(format!(
+        "Amber: {} collision boxes · Blue: {} interaction boxes · Green: {} seats",
+        furniture.collision_boxes.len(),
+        furniture.interaction_boxes.len(),
+        furniture.seats.len()
+    ));
+    (lines, legend)
+}
+
+/// Mesh statistics shown under the viewport and checked by tests.
+pub(crate) fn summary(triangles: &[Triangle]) -> String {
+    let textured = triangles.iter().filter(|t| t.image.is_some()).count();
+    format!(
+        "{} triangles · {} textured",
+        atoll_ui::format_number(triangles.len()),
+        atoll_ui::format_number(textured)
+    )
+}

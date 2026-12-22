@@ -435,6 +435,28 @@ impl Gate {
             .ok()
     }
 
+    /// Session proof for a relayed message from this player.
+    pub(crate) fn relay_identity(&self) -> Option<(PlayerId, SessionEpoch)> {
+        Some((self.0.as_ref()?.player, self.epoch()?))
+    }
+
+    /// Resolve a visible player on another proxy by name.
+    pub(crate) async fn lookup(&self, name: &str) -> Option<PlayerRef> {
+        let route = self.0.as_ref()?;
+        let epoch = self.epoch()?;
+        route
+            .shared
+            .remote
+            .request::<Option<PlayerRef>>(Request::ChatLookup {
+                player: route.player,
+                epoch,
+                name: name.into(),
+            })
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// Handle `/appeal` before any sanction check, so a muted or confined
     /// player can still appeal. Returns the reply for an appeal command.
     pub(crate) async fn appeal(&self, packet: ClientPacket<'_>) -> Option<String> {

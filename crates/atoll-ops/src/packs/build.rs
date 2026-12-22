@@ -339,6 +339,18 @@ fn compile_inputs(
             assets.allowed.insert(digest);
         }
     }
+    // Files registered in this scope's asset library are bound to it as well,
+    // by path for model texture references and by hash for direct reads.
+    let library = site
+        .store
+        .read(|tx| crate::assets::bindings(tx, &site.scope))?;
+    for (path, digest) in library {
+        if let (Ok(key), Ok(hash)) = (path.parse::<Key>(), digest.to_string().parse::<AssetHash>())
+        {
+            bindings.entry(key).or_insert(hash);
+            assets.allowed.insert(digest);
+        }
+    }
     let content = match site.cms.hud_content(&snapshot.entries, bindings) {
         Ok(content) => content,
         Err(e) if e.code == ErrorCode::InvalidInput => {

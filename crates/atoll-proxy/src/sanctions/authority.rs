@@ -46,6 +46,7 @@ use tokio::{task::spawn_blocking, time::timeout};
 use super::social::Query;
 pub(crate) mod appeal;
 pub(crate) mod cluster;
+pub(crate) mod relay;
 
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
@@ -112,6 +113,18 @@ pub(super) enum Request {
         action: atoll_types::social::AudienceAction,
         candidates: BTreeSet<PlayerRef>,
     },
+    ChatRelay {
+        messages: Vec<relay::Outgoing>,
+    },
+    ChatInbox {
+        after: Option<u64>,
+        wait: bool,
+    },
+    ChatLookup {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        name: String,
+    },
     Appeal {
         player: PlayerId,
         epoch: SessionEpoch,
@@ -144,6 +157,8 @@ struct Host {
     // Login on any proxy supersedes the player's previous handle. Keep the
     // proof in-process and serialize its replacement with registry updates.
     sessions: Mutex<BTreeMap<PlayerId, PlayerSession>>,
+    relay: Mutex<relay::Relay>,
+    relay_wake: tokio::sync::Notify,
 }
 
 /// Mount the enforcement feed and proxy session reports at POST /sanctions
@@ -228,6 +243,13 @@ async fn handle(
     {
         wait_for_chat(&host, revision).await?;
     }
+    if let Request::ChatInbox {
+        after: Some(after),
+        wait: true,
+    } = request
+    {
+        host.wait_for_relay(proxy, after).await;
+    }
     let mut page = None;
     if let Request::Read { after, wait_ms } = &request
         && *wait_ms != 0
@@ -295,6 +317,8 @@ impl Host {
             proxies,
             local: None,
             sessions: Mutex::default(),
+            relay: Mutex::default(),
+            relay_wake: tokio::sync::Notify::new(),
         }
     }
 
@@ -398,7 +422,8 @@ impl Host {
                 if shared != self.cluster.is_some() {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                return encode(self.attach(&principal, proxy, player, addresses, |_| {
+                let shown = name.clone();
+                let binding = self.attach(&principal, proxy, player, addresses, |_| {
                     if let Some(cluster) = &self.cluster {
                         cluster.login(proxy, player, None)?;
                     }
@@ -413,7 +438,9 @@ impl Host {
                         )
                         .map(|session| (session, None))
                         .map_err(status)
-                })?);
+                })?;
+                self.attached(player, binding.0, &shown);
+                return encode(binding);
             }
             Request::Migrate {
                 player,
@@ -422,6 +449,7 @@ impl Host {
                 cookie,
             } => {
                 let cluster = self.cluster.as_ref().ok_or(StatusCode::FORBIDDEN)?;
+                let shown = name.clone();
                 let mut host = None;
                 let binding = self.attach(&principal, proxy, player, addresses, |_| {
                     let (original, grant) = cluster.consume(proxy, player, cookie)?;
@@ -438,6 +466,7 @@ impl Host {
                         .map(|session| (session, grant))
                         .map_err(status)
                 })?;
+                self.attached(player, binding.0, &shown);
                 return encode((binding, host.ok_or(UNAVAILABLE)?));
             }
             Request::Command {
@@ -462,6 +491,15 @@ impl Host {
                 let me = self.reference(&session)?;
                 encode(self.chat_audience(me, action, candidates)?)?
             }
+            Request::ChatRelay { messages } => {
+                encode(self.relay_chat(&principal, proxy, messages)?)?
+            }
+            Request::ChatInbox { after, .. } => encode(self.chat_inbox(proxy, after)?)?,
+            Request::ChatLookup {
+                player,
+                epoch,
+                name,
+            } => encode(self.chat_lookup(&principal, proxy, player, epoch, &name)?)?,
             Request::Appeal {
                 player,
                 epoch,
@@ -601,6 +639,8 @@ impl Host {
                     .player_disconnect(session.subject(), epoch)
                     .map_err(status)?;
                 sessions.remove(&player);
+                drop(sessions);
+                self.detached(player);
                 return encode(());
             }
         };

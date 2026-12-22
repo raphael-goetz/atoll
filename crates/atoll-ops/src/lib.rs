@@ -7,23 +7,29 @@
 
 pub mod actors;
 mod appeals;
+pub mod assets;
+pub mod assist;
 pub mod assistant;
 pub mod audit;
 pub mod auth;
+pub mod backups;
 mod blocks;
 mod cases;
 mod chat;
 mod context;
 pub mod control;
+pub mod discord;
 pub mod follow;
 mod hooks;
 mod hud;
+pub mod hud_live;
 pub mod instances;
 pub mod item_delivery;
 mod items;
 pub mod jobs;
 mod kraken;
 mod maps;
+pub mod menu_live;
 mod mutation;
 mod octopus;
 mod packs;
@@ -32,8 +38,10 @@ mod previews;
 pub mod privacy;
 mod sanctions;
 mod sealing;
+pub mod secrets;
 pub mod social;
 mod system;
+pub mod uploads;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
 
@@ -49,6 +57,11 @@ pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
 pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
+
+/// Store-wide migrations of this release, in order. Hosts run them when they
+/// open the store; an interrupted run resumes on the next start. Each entry
+/// declares whether the previous release can still read the result.
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -175,12 +188,20 @@ pub struct Registry {
     workers: BTreeMap<&'static str, jobs::Worker>,
     maintenance: Vec<jobs::Maintenance>,
     webhook_audit: Option<Arc<dyn AuditSink>>,
+    uploads: uploads::Uploads,
 }
 
 impl Registry {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Upload policy and in-flight accounting shared by every transport and
+    /// by the upload sweep of the job loop. Configure it with
+    /// [`uploads::Uploads::configure`].
+    pub fn uploads(&self) -> &uploads::Uploads {
+        &self.uploads
     }
 
     /// Build the shared catalog used by the local installation.
@@ -206,6 +227,12 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        backups::register(&mut registry)?;
+        secrets::register(&mut registry)?;
+        uploads::register(&mut registry)?;
+        assets::register(&mut registry)?;
+        discord::register(&mut registry)?;
+        assist::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -250,6 +277,14 @@ impl Registry {
                     .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
             })
         })
+    }
+
+    /// Extend the request deadline of an already registered operation whose
+    /// work grows with a file's size.
+    pub(crate) fn set_budget(&mut self, name: &str, budget: std::time::Duration) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.budget = Some(budget);
+        }
     }
 
     fn insert<O: Operation>(

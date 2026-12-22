@@ -79,19 +79,19 @@ impl Tree {
         entries.sort_unstable_by_key(fs::DirEntry::file_name);
         for entry in entries {
             if self.files.len() + self.directories.len() >= MAX_FILES {
-                return Err(invalid("world", "too many files"));
+                return Err(invalid(prefix, "too many files"));
             }
             let name = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| invalid("world", "non-UTF-8 path"))?;
+                .map_err(|_| invalid(prefix, "folder contains a non-UTF-8 name"))?;
             let path = if prefix.is_empty() {
                 name
             } else {
                 format!("{prefix}/{name}")
             };
             if !safe_path(&path) || path == ".atoll" {
-                return Err(invalid("world", "unsafe or reserved world path"));
+                return Err(invalid(path, "unsafe or reserved world path"));
             }
             let folder = entry.file_type()?.is_dir();
             if let Some(h) = &mut hash {
@@ -112,7 +112,7 @@ impl Tree {
                     .bytes
                     .checked_add(len)
                     .filter(|n| *n <= MAX_BYTES)
-                    .ok_or_else(|| invalid("world", "world size limit exceeded"))?;
+                    .ok_or_else(|| invalid(&path, "world size limit exceeded"))?;
                 if let Some(h) = &mut hash {
                     let mut file = blake3::Hasher::new();
                     file.update_reader(File::open(entry.path())?.take(len + 1))?;
@@ -189,6 +189,12 @@ fn parse_region(path: &str, native_allowed: bool) -> Result<RegionIndex> {
         .ok_or_else(error)?;
     let extension = parts.next().ok_or_else(error)?;
     let native = extension == "pump" && native_allowed && kind != ChunkKind::Poi;
+    if extension == "pump" && !native_allowed {
+        return Err(invalid(
+            path,
+            "native Atoll regions can only come from a workspace checkpoint",
+        ));
+    }
     if (!native && extension != "mca") || name != format!("r.{x}.{z}.{extension}") {
         return Err(error());
     }
@@ -255,11 +261,13 @@ fn read_nbt(root: &Path, path: &str, remaining: &mut u64) -> Result<(Vec<u8>, Ve
 
 impl MapStore {
     /// Import a bounded ZIP32 upload from a seekable stream. The temporary
-    /// directory is private and removed even when validation fails.
+    /// directory is private and removed even when validation fails. Workspace
+    /// state and operating-system files are left out and reported by
+    /// [`Prepared::skipped`]; every refusal names the entry it is about.
     pub fn stage_zip(&self, reader: impl Read + Seek) -> Result<Prepared> {
         let temp = TempDir::new()?;
-        let root = archive::extract(reader, temp.path())?;
-        self.stage_directory(&root)
+        let (root, skipped) = archive::extract(reader, temp.path())?;
+        Ok(self.stage_directory(&root)?.with_skipped(skipped))
     }
 
     /// Import a quiescent, private Anvil tree. Do not pass an active server

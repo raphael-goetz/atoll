@@ -35,7 +35,7 @@ impl AuditSink for Quiet {
     }
 }
 
-async fn publish(control: &Control, revision: u64, pattern: &str) -> Result {
+pub(super) async fn publish(control: &Control, revision: u64, pattern: &str) -> Result {
     let rule = Rule {
         matcher: Matcher::Pattern(pattern.into()),
         action: Action::Reject {
@@ -54,7 +54,7 @@ async fn publish(control: &Control, revision: u64, pattern: &str) -> Result {
 
 // The listener terminates secure chat. A player chat packet, signed or not,
 // would mean a client signature or attribution crossed the proxy.
-fn unsigned(event: &BotEvent) {
+pub(super) fn unsigned(event: &BotEvent) {
     if let BotEvent::Chat {
         sender: Some(_),
         text,
@@ -64,7 +64,7 @@ fn unsigned(event: &BotEvent) {
     }
 }
 
-async fn heard(bot: &mut Bot, expected: &str) -> Result {
+pub(super) async fn heard(bot: &mut Bot, expected: &str) -> Result {
     bot.wait_for(
         |event| {
             unsigned(event);
@@ -76,7 +76,7 @@ async fn heard(bot: &mut Bot, expected: &str) -> Result {
     Ok(())
 }
 
-async fn silent(bot: &mut Bot, forbidden: &str, marker: &str) -> Result {
+pub(super) async fn silent(bot: &mut Bot, forbidden: &str, marker: &str) -> Result {
     bot.wait_for(
         |event| {
             unsigned(event);
@@ -183,7 +183,11 @@ async fn listener_chat_rechecks_social_rules_for_direct_reply_party_and_global()
     Ok(())
 }
 
-async fn move_to(bot: &mut Bot, engines: &[(&str, &RunningEngine)], name: &str) -> Result {
+pub(super) async fn move_to(
+    bot: &mut Bot,
+    engines: &[(&str, &RunningEngine)],
+    name: &str,
+) -> Result {
     let uuid = bot.uuid();
     let here = |engine: &RunningEngine| engine.online_players().iter().any(|p| p.uuid == uuid);
     let target = engines

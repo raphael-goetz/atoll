@@ -91,26 +91,102 @@ Consequences:
 
 Remaining limits:
 
-- Channel fan-out is local to one listener (one proxy process). Global, staff,
-  party and direct chat reach the players connected through the same proxy,
-  across all of its backends. A network that runs several proxies has no
-  proxy-to-proxy chat relay yet, so those channels do not cross proxies.
-  This leaves MD-017 and MD-018 open for multi-proxy networks. An audience
-  request is limited to 4,096 candidates.
+- An audience request is limited to 4,096 candidates, and a relayed
+  message evaluates at most 4,096 remote candidates.
 - Clan chat has no membership source. The social authority
   ([atoll-social](../../crates/atoll-social/src/lib.rs)) has parties but no
   clans, so `clan` exists only as a policy route and a command classification.
-- Chat a backend produces itself (`/me`, `/say`, `/teammsg`, extension and
-  programmatic sends) does not pass through the proxy pipeline. The proxy only
-  applies sanctions to those commands through
-  [command policy](../../crates/atoll-proxy/src/commands.rs) before forwarding
-  them. Filters, rate limits, delivery records and evidence do not cover them
-  until backends get a final dispatch hook (MD-017, programmatic dispatch).
+- Behind a proxy, `/say` and `/teammsg` from players are refused. Team
+  membership and operator levels live on the backend, which has no pipeline
+  of its own. Console and command block announcements still work.
+- Programmatic sends in a player's name exist only on standalone servers
+  (`RunningEngine::chat_as`). The proxy has no extension API for them yet, and
+  a forwarding backend refuses them.
+
+## Cross-proxy relay
+
+Several proxies of one network share one session authority: the
+[authority](../../crates/atoll-proxy/src/sanctions/authority.rs) behind
+`POST /sanctions` that already owns every player session, the
+[cluster](../../crates/atoll-proxy/src/sanctions/authority/cluster.rs) leases
+and the social audience checks. The relay runs on that link because it is the
+only component that knows which proxy owns which session and on which backend
+each player is. It authenticates each proxy by its server credential, the
+same way as every other session call. The relay needs no broker, no new
+service and no new dependency. In `atoll up` and other single-proxy networks
+the authority reports no peers, and the listener relays nothing.
+
+1. **Origin.** The sender's proxy runs the full pipeline: sanctions, rate
+   limits and filters. Only an approved message reaches the relay, through
+   `Pipeline::dispatch_relaying`. A rejected, filtered or held attempt is
+   never relayed. The approved representation goes into a bounded local
+   queue (256 messages). The record gets `relayed` if the queue took it and
+   `relay_unavailable` if not. One task posts the queue in order, at most 32
+   messages per request. A refused message, or one that a full mailbox
+   dropped, adds `relay_unavailable` to the sender's record. The record never
+   claims delivery on another proxy.
+2. **Authority.** For each message the authority checks that the posting
+   proxy owns the sender's current session and epoch and that the session's
+   player reference is the stated sender. A proxy cannot inject chat for a
+   player it does not own. The authority then groups the players of other
+   proxies by owning proxy. It keeps only the players on the sender's backend
+   for server chat and only the target for a direct message. For each
+   receiving proxy it evaluates the same social check as a local send
+   (blocks in both directions, visibility, party membership and party mutes,
+   message preferences). The envelope it queues carries only that proxy's
+   permitted players. No proxy learns about players it does not host.
+3. **Recipient.** Each proxy polls only its own mailbox (1,024 envelopes) with
+   a cursor that acknowledges what it processed. It delivers through
+   `Pipeline::receive`, which applies local membership, staff status and
+   client chat settings, records a `received` delivery record and captures
+   evidence under the original message ID. A `/report` on the receiving proxy
+   therefore preserves relayed server chat. Message IDs seen recently are
+   delivered once.
+
+Order is kept per sender and channel, because one task posts in order, the
+authority numbers envelopes under one lock and each proxy reads its mailbox
+in sequence. A proxy that stops polling fills only its own mailbox. Further
+envelopes for it are dropped and reported to the sender's proxy. Other proxies
+and the sender never wait for it. A restarted or replacement process polls
+without a cursor and starts at the head. Envelopes for sessions of the
+previous process are discarded, so nothing is delivered twice.
+`/msg`, `/reply` and `/report` resolve a name on other proxies through the
+authority, which answers only for a player the requester may see.
+
+## Chat that backends produce
+
+Every message a player authors passes one pipeline exactly once before any
+player sees it. That pipeline belongs to the component that owns delivery to
+the player's client, whichever way the message was produced:
+
+| Producer | Standalone server | Backend behind a proxy |
+| --- | --- | --- |
+| Public chat | Engine adapter | Proxy |
+| `/me` | Engine adapter, shown as `* name body` | Proxy command, public route, relayed like public chat |
+| `/say` from a player | Engine adapter, shown as `[name] body` | Refused by the backend |
+| `/teammsg`, `/tm` | Engine adapter, team members only, shown as `[team] <name> body` | Refused by the backend |
+| Extension or game send in a player's name | `RunningEngine::chat_as` | Refused by the backend |
+| Console, command block, game system messages | Not player chat: no pipeline | Not player chat: no pipeline |
+
+Engine patch P048 fires a cancellable `PlayerCommandChatEvent` before `/me`,
+`/say` and `/teammsg` deliver anything for a player (see
+[the patch log](../../vendor/PATCHES.md)). The
+[standalone adapter](../../crates/atoll-pumpkin/src/chat.rs) cancels it and
+dispatches the body on the public policy: sanctions, the network filter, the
+player-wide quota, the flood window and evidence are the same as for chat.
+A forwarding backend cancels it and tells the player the command is not
+available, so nothing a player authors bypasses the proxy. The proxy owns
+`/me` (and `minecraft:me`) itself. The backend never receives the command, and
+the relay carries the emote style to other proxies. A muted player's `/say`
+and `/teammsg` stop at the proxy's command policy before forwarding.
+Server-authored messages carry no player reference, so they cannot be
+attributed to a player.
 
 ## Standalone Java servers
 
 The [engine adapter](../../crates/atoll-pumpkin/src/chat.rs) handles public
-chat after Pumpkin's validation and spam checks. It respects event cancellation,
+chat after Pumpkin's validation and spam checks, and the chat commands and
+sends listed in the previous section. It respects event cancellation,
 recipient lists, isolated worlds and client chat preferences. It consumes the
 event before Pumpkin's default logging and broadcast. Direct servers have a
 local, in-memory policy and no network sanctions authority. See

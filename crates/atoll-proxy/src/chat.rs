@@ -25,6 +25,8 @@ use tokio::sync::mpsc;
 
 use crate::{Proxy, ProxyError};
 
+mod relay;
+
 /// Network-wide custom channel for every player on this listener.
 pub const GLOBAL: &str = "global";
 /// Staff channel. Members are the listener's configured staff.
@@ -67,12 +69,14 @@ struct State {
     synchronized: bool,
     members: BTreeMap<PlayerRef, Member>,
     records: VecDeque<DeliveryRecord>,
+    relay: relay::Links,
 }
 
 pub(crate) struct Hub {
     network: NetworkId,
     history: History,
     state: Mutex<State>,
+    outbound: relay::Outbound,
 }
 
 /// Inspection handle for tests and the trusted host. Records carry no text.
@@ -85,6 +89,7 @@ impl ChatHandle {
     pub fn new(network: NetworkId, config: Configuration) -> Result<Self, ProxyError> {
         let pipeline = Pipeline::new(network, with_network_channels(config))
             .map_err(|_| ProxyError::Config("invalid chat configuration"))?;
+        let (outbound, links) = relay::Outbound::new();
         Ok(Self(Arc::new(Hub {
             network,
             history: pipeline.history(),
@@ -93,7 +98,9 @@ impl ChatHandle {
                 synchronized: false,
                 members: BTreeMap::new(),
                 records: VecDeque::new(),
+                relay: links,
             }),
+            outbound,
         })))
     }
 
@@ -110,6 +117,12 @@ impl ChatHandle {
             .lock()
             .map(|s| s.records.iter().rev().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Other proxies of this network that the relay reaches, as last reported
+    /// by the shared authority. Zero disables the relay.
+    pub fn relay_peers(&self) -> usize {
+        self.0.state.lock().map_or(0, |s| s.relay.peers())
     }
 
     /// Evidence buffers for the audited registry, see `chat.evidence.public`.
@@ -176,6 +189,10 @@ impl Proxy {
     }
 
     pub(crate) async fn watch_chat(&self) {
+        tokio::join!(self.watch_policy(), self.watch_relay());
+    }
+
+    async fn watch_policy(&self) {
         if self.chat.is_none() {
             return std::future::pending().await;
         }
@@ -212,6 +229,7 @@ impl Drop for Seat {
 pub(crate) enum Parsed<'a> {
     Say(Route, &'a str),
     Direct(&'a str, &'a str),
+    Emote(&'a str),
     Party(&'a str),
     Report(&'a str, &'a str),
     Usage(&'static str),
@@ -241,6 +259,11 @@ pub(crate) fn parse(command: &str) -> Option<Parsed<'_>> {
         }
         "reply" | "r" => say(Route::Reply),
         "g" | "global" => say(Route::Custom(GLOBAL.into())),
+        "me" => Some(if rest.is_empty() {
+            Parsed::Usage("Add a message after the command")
+        } else {
+            Parsed::Emote(rest)
+        }),
         "sc" | "staffchat" => say(Route::Custom(STAFF.into())),
         "pc" | "partychat" => Some(if rest.is_empty() {
             Parsed::Usage("Add a message after the command")
@@ -279,14 +302,22 @@ struct View<'a> {
     server: Option<&'a str>,
     access: &'a Access,
     candidates: Vec<PlayerRef>,
+    // A direct target on another proxy. The relay delivers to it.
+    remote: Option<PlayerRef>,
+    // Relayed public chat: the authority already selected the sender's backend.
+    relayed: bool,
 }
 
 impl View<'_> {
     fn eligible(&self, player: PlayerRef, route: &Route) -> bool {
+        if Some(player) == self.remote {
+            return matches!(route, Route::Direct(_));
+        }
         let Some(member) = self.members.get(&player) else {
             return false;
         };
         match route {
+            Route::Public if self.relayed => true,
             Route::Public => member.server.is_some() && member.server.as_deref() == self.server,
             Route::Direct(_) => true,
             Route::Party(group) => self
@@ -322,9 +353,25 @@ impl Audience for View<'_> {
         self.access.allowed.contains(&player) && self.access.allowed.contains(&other)
     }
     fn preference(&self, player: PlayerRef, _: &Route) -> Preference {
+        if Some(player) == self.remote {
+            // The receiving proxy applies the recipient's own settings.
+            return Preference::Receive;
+        }
         self.members
             .get(&player)
             .map_or(Preference::Hide, |member| member.preference)
+    }
+    fn remote(&self, player: PlayerRef) -> bool {
+        Some(player) == self.remote
+    }
+}
+
+/// Client text for one approved display. An emote is `* name body`.
+fn render(prefix: &str, name: &str, emote: bool, body: &str) -> String {
+    if emote {
+        format!("{prefix}* {name} {body}")
+    } else {
+        format!("{prefix}<{name}> {body}")
     }
 }
 
@@ -392,6 +439,7 @@ impl Hub {
     }
 
     /// Final dispatch for one message. Returns sender feedback, if any.
+    #[allow(clippy::too_many_arguments)]
     fn dispatch(
         &self,
         sender: PlayerRef,
@@ -400,6 +448,8 @@ impl Hub {
         context: &CheckContext,
         enforcement: Enforcement<'_>,
         access: &Access,
+        proof: Option<(atoll_types::PlayerId, atoll_types::players::SessionEpoch)>,
+        emote: bool,
     ) -> Option<String> {
         let mut guard = self.state.lock().ok()?;
         let State {
@@ -407,17 +457,26 @@ impl Hub {
             synchronized,
             members,
             records,
+            relay: links,
         } = &mut *guard;
         if !*synchronized {
             return Some("Chat is unavailable.".into());
         }
         let author = members.get(&sender)?;
         let (name, server) = (author.name.clone(), author.server.clone());
+        let remote = match &route {
+            Route::Direct(target) if !members.contains_key(target) && *target != sender => {
+                Some(*target)
+            }
+            _ => None,
+        };
         let mut view = View {
             members,
             server: server.as_deref(),
             access,
             candidates: vec![],
+            remote,
+            relayed: false,
         };
         view.candidates = members
             .keys()
@@ -433,22 +492,25 @@ impl Hub {
             client_timestamp: None,
         };
         let prefix = label(&route);
-        let dispatch = pipeline.dispatch(
+        let outbound = &self.outbound;
+        let dispatch = pipeline.dispatch_relaying(
             &message,
             context,
             enforcement,
             &view,
             Timestamp::now(),
             |delivery| {
-                let text = format!("{prefix}<{name}> {}", delivery.display.text);
+                let text = render(prefix, &name, emote, &delivery.display.text);
                 members.get(&delivery.recipient).is_some_and(|member| {
                     atoll_wire::chat::deliver(&text)
                         .is_ok_and(|packet| member.outbox.try_send(packet).is_ok())
                 })
             },
+            |approved| outbound.offer(links, proof, remote, &name, emote, approved),
         );
         if let Route::Direct(target) = route
-            && dispatch.record.delivered > 0
+            && (dispatch.record.delivered > 0
+                || dispatch.record.outcomes.contains(&Outcome::Relayed))
         {
             if let Some(member) = members.get_mut(&sender) {
                 member.reply = Some(target);
@@ -485,9 +547,17 @@ impl Seat {
         }
     }
 
-    pub(crate) fn direct(&self, name: &str) -> Route {
+    /// Resolve a direct target on this listener, then on other proxies.
+    pub(crate) async fn direct(&self, gate: &crate::sanctions::Gate, name: &str) -> Route {
         // An unresolved name and a self-address both fail the same gate.
-        Route::Direct(self.hub.find(name).unwrap_or(self.reference))
+        Route::Direct(self.find_any(gate, name).await.unwrap_or(self.reference))
+    }
+
+    async fn find_any(&self, gate: &crate::sanctions::Gate, name: &str) -> Option<PlayerRef> {
+        match self.hub.find(name) {
+            Some(found) => Some(found),
+            None => gate.lookup(name).await,
+        }
     }
 
     /// Record the confirmed backend for the server channel.
@@ -505,6 +575,22 @@ impl Seat {
         gate: &crate::sanctions::Gate,
         route: Route,
         body: &str,
+    ) -> Option<String> {
+        self.send(gate, route, body, false).await
+    }
+
+    /// `/me`: public chat on the sender's server, shown as an emote. The
+    /// backend never sees the command, so the body passes this pipeline once.
+    pub(crate) async fn emote(&self, gate: &crate::sanctions::Gate, body: &str) -> Option<String> {
+        self.send(gate, Route::Public, body, true).await
+    }
+
+    async fn send(
+        &self,
+        gate: &crate::sanctions::Gate,
+        route: Route,
+        body: &str,
+        emote: bool,
     ) -> Option<String> {
         let (mut route, action, candidates) = {
             let Ok(state) = self.hub.state.lock() else {
@@ -547,9 +633,18 @@ impl Seat {
         if let Some(party) = access.party {
             route = Route::Party(ChatGroupId::from_ulid(party.into_ulid()));
         }
+        let proof = gate.relay_identity();
         gate.with_enforcement(|context, enforcement| {
-            self.hub
-                .dispatch(self.reference, route, body, context, enforcement, &access)
+            self.hub.dispatch(
+                self.reference,
+                route,
+                body,
+                context,
+                enforcement,
+                &access,
+                proof,
+                emote,
+            )
         })
         .await
         .unwrap_or_else(|| Some("Chat is unavailable.".into()))
@@ -563,7 +658,11 @@ impl Seat {
         reason: &str,
     ) -> String {
         const NOT_FOUND: &str = "Player not found on this server network.";
-        let Some(subject) = self.hub.find(name).filter(|s| *s != self.reference) else {
+        let Some(subject) = self
+            .find_any(gate, name)
+            .await
+            .filter(|s| *s != self.reference)
+        else {
             return NOT_FOUND.into();
         };
         let statement = CaseId::generate();
@@ -619,6 +718,12 @@ mod tests {
             matches!(parse("SC hi there"), Some(Parsed::Say(Route::Custom(c), "hi there")) if c == STAFF)
         );
         assert!(matches!(parse("pc hey"), Some(Parsed::Party("hey"))));
+        assert!(matches!(parse("me waves"), Some(Parsed::Emote("waves"))));
+        assert!(matches!(
+            parse("minecraft:me waves"),
+            Some(Parsed::Emote("waves"))
+        ));
+        assert!(matches!(parse("me"), Some(Parsed::Usage(_))));
         assert!(matches!(
             parse("party chat hey"),
             Some(Parsed::Party("hey"))

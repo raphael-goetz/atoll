@@ -21,6 +21,16 @@ use thiserror::Error;
 
 const PARTIAL: &str = ".partial-";
 
+/// Per-object limit of a freshly opened [`BlobStore`]. It suits user-supplied
+/// content such as packs, assets and configuration.
+pub const DEFAULT_BLOB_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The one per-object limit for server runtime artifacts (executables). Debug
+/// builds of the server are several hundred MiB, so every store and transfer
+/// that handles a runtime uses this limit: the control store, the node cache
+/// and the node's verification of its pins.
+pub const RUNTIME_ARTIFACT_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// A BLAKE3 digest represented on the wire by exactly 64 lowercase hex digits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -30,6 +40,13 @@ impl BlobId {
     /// Compute the address of a byte slice without writing it.
     pub fn digest(bytes: &[u8]) -> Self {
         Self(blake3::hash(bytes))
+    }
+
+    /// Compute the address of a stream with bounded memory.
+    pub fn digest_reader(mut reader: impl Read) -> io::Result<Self> {
+        let mut hash = blake3::Hasher::new();
+        io::copy(&mut reader, &mut hash)?;
+        Ok(Self(hash.finalize()))
     }
 }
 
@@ -110,8 +127,37 @@ impl BlobStore {
         })
     }
 
+    /// Isolate unconsumed upload bytes from the shared artifact namespace. The
+    /// upload namespace has its own collection roots (pending uploads only) and
+    /// shares the staging barrier, so sweeping it never touches other objects.
+    pub fn uploads(&self) -> Result<Self, BlobError> {
+        let root = self.root.join("uploads");
+        fs::create_dir_all(&root)?;
+        check_directory(&root)?;
+        sync_directory(&self.root)?;
+        Ok(Self {
+            root,
+            ..self.clone()
+        })
+    }
+
+    /// Open an object for bounded streaming after verifying its digest. The
+    /// returned file is positioned at the start and never follows symlinks.
+    pub fn open_verified(&self, id: BlobId) -> Result<File, BlobError> {
+        let _guard = self.collection.read().map_err(lock_error)?;
+        let mut file = self.open_file(id)?;
+        self.verify_file(&file, id)?;
+        file.rewind()?;
+        Ok(file)
+    }
+
+    /// Whether a verified-looking object file exists at this address.
+    pub fn contains(&self, id: BlobId) -> bool {
+        self.open_file(id).is_ok()
+    }
+
     /// Create or open the blob directory. Reads verify integrity by default.
-    /// The initial per-object limit is 256 MiB.
+    /// The initial per-object limit is [`DEFAULT_BLOB_MAX_BYTES`].
     pub fn open(data: impl AsRef<Path>) -> Result<Self, BlobError> {
         let root = data.as_ref().join("blobs");
         fs::create_dir_all(&root)?;
@@ -119,10 +165,21 @@ impl BlobStore {
         sync_directory(data.as_ref())?;
         Ok(Self {
             root,
-            max_bytes: 256 * 1024 * 1024,
+            max_bytes: DEFAULT_BLOB_MAX_BYTES,
             verify_on_read: true,
             collection: Arc::default(),
         })
+    }
+
+    /// Accept objects up to [`RUNTIME_ARTIFACT_MAX_BYTES`], the limit for
+    /// server runtime artifacts.
+    pub fn for_runtime_artifacts(self) -> Self {
+        self.with_max_bytes(RUNTIME_ARTIFACT_MAX_BYTES)
+    }
+
+    /// The maximum number of bytes accepted on both reads and writes.
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
     }
 
     /// Set the maximum number of bytes accepted on both reads and writes.
@@ -194,6 +251,14 @@ impl BlobStore {
     pub fn verify(&self, id: BlobId) -> Result<(), BlobError> {
         let _guard = self.collection.read().map_err(lock_error)?;
         self.verify_file(&self.open_file(id)?, id)
+    }
+
+    /// Run `f` while collection is held off, so every object that exists when
+    /// `f` starts still exists when it ends. Publication and reads continue,
+    /// unless a collection is already waiting for the barrier.
+    pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> Result<T, BlobError> {
+        let _guard = self.collection.read().map_err(lock_error)?;
+        Ok(f())
     }
 
     /// Delete unreachable objects whose last publication is at least
@@ -400,6 +465,46 @@ mod tests {
             Err(BlobError::TooLarge { limit: 0 })
         ));
         assert_eq!(small.get(small.put(&[])?)?, b"");
+        Ok(())
+    }
+
+    /// Place a sparse file of `len` zero bytes at the address `id`.
+    fn sparse(store: &BlobStore, id: BlobId, len: u64) -> TestResult {
+        let (dir, path) = store.location(id);
+        fs::create_dir_all(dir)?;
+        File::create(path)?.set_len(len)?;
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_artifacts_exceed_the_generic_limit_but_not_their_own() -> TestResult {
+        const { assert!(RUNTIME_ARTIFACT_MAX_BYTES > DEFAULT_BLOB_MAX_BYTES) };
+        let data = tempfile::tempdir()?;
+        let generic = BlobStore::open(data.path())?;
+        assert_eq!(generic.max_bytes(), DEFAULT_BLOB_MAX_BYTES);
+        let runtime = generic.clone().for_runtime_artifacts();
+        assert_eq!(runtime.max_bytes(), RUNTIME_ARTIFACT_MAX_BYTES);
+
+        // Sparse files keep the test cheap: no hundreds of MiB on disk.
+        let size = DEFAULT_BLOB_MAX_BYTES + 1;
+        let id = BlobId::digest_reader(io::repeat(0).take(size))?;
+        sparse(&generic, id, size)?;
+        assert!(matches!(
+            generic.verify(id),
+            Err(BlobError::TooLarge { limit }) if limit == DEFAULT_BLOB_MAX_BYTES
+        ));
+        runtime.verify(id)?;
+
+        let over = BlobId::digest(b"over the runtime limit");
+        sparse(&runtime, over, RUNTIME_ARTIFACT_MAX_BYTES + 1)?;
+        assert!(matches!(
+            runtime.verify(over),
+            Err(BlobError::TooLarge { limit }) if limit == RUNTIME_ARTIFACT_MAX_BYTES
+        ));
+        assert!(matches!(
+            runtime.get(over),
+            Err(BlobError::TooLarge { limit }) if limit == RUNTIME_ARTIFACT_MAX_BYTES
+        ));
         Ok(())
     }
 

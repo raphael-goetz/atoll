@@ -397,6 +397,7 @@ pub(crate) fn idle_work(output: &Value) -> bool {
 pub(crate) fn audit_target(name: &str, input: &Value) -> Option<String> {
     if ![LOGS, FILES_LIST, FILES_READ, CONSOLE, item_status::NAME].contains(&name)
         && !name.starts_with("actor.")
+        && !matches!(name, "hud.show" | "hud.clear" | "menu.open" | "menu.close")
     {
         return None;
     }

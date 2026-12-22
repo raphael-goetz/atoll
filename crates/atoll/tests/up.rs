@@ -1684,3 +1684,258 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
         .await?;
     network.shutdown().await
 }
+
+/// Blake3 digests of every file below `root`, keyed by relative path.
+fn digests(root: &Path) -> Result<std::collections::BTreeMap<String, String>> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut std::collections::BTreeMap<String, String>,
+    ) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "private-exports" || name.starts_with(".partial-") {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                walk(root, &path, out)?;
+            } else {
+                let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
+                out.insert(relative, blake3::hash(&fs::read(&path)?).to_string());
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out)?;
+    Ok(out)
+}
+
+async fn backup_status(owner: &Client) -> Result<Value> {
+    timeout(WAIT, async {
+        loop {
+            let status = owner
+                .read::<Value>("backup.status", &json!({}))
+                .await?
+                .output;
+            ensure!(status["last_failure"].is_null(), "backup failed: {status}");
+            if !status["last_success"].is_null() {
+                return Ok(status);
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the scheduled backup")?
+}
+
+/// Restore drill for CL-039 and CL-041: back up a running installation with
+/// accounts, a network, published content, audit history, blobs and a world
+/// checkpoint; destroy it; restore it offline into a fresh directory; start
+/// it and compare. The limits are the provisional 15 minute recovery point
+/// and 30 minute recovery time.
+#[tokio::test]
+async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> Result<()> {
+    const RECOVERY_POINT: Duration = Duration::from_secs(15 * 60);
+    const RECOVERY_TIME: Duration = Duration::from_secs(30 * 60);
+    let root = tempfile::tempdir()?;
+    let data = root.path().join("control");
+    let repository = root.path().join("backups");
+    // The recovery key lives on separate media, never beside the backups.
+    let media = tempfile::tempdir()?;
+    let key_file = media.path().join("recovery.key");
+    let password = bootstrap(&data, true).await?;
+    let packs = ["--pack-base-url", "https://assets.example.org/store"];
+    let (network, ready) = Network::start_with_args(&data, true, &packs).await?;
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+    publish_lobby_pack(&staff).await?;
+    let staff_password = OperationId::generate().to_string();
+    change(
+        &owner,
+        "account.create",
+        json!({"handle":"drill","display_name":"Drill","password":staff_password}),
+    )
+    .await?;
+    let world = data.join("node/worlds/drill");
+    let digest = "cd".repeat(32);
+    let checkpoint = world.join(".atoll/checkpoints").join(&digest);
+    fs::create_dir_all(checkpoint.join("region"))?;
+    fs::write(checkpoint.join("level.dat"), b"drill level")?;
+    fs::write(checkpoint.join("region/r.0.0.mca"), vec![5u8; 64 * 1024])?;
+    fs::write(
+        world.join(".atoll/CURRENT"),
+        format!("generation = 3\ndigest = \"{digest}\"\n"),
+    )?;
+    fs::write(world.join("level.dat"), b"unsaved live state")?;
+
+    let inside = atoll()
+        .args(["backup", "keygen", "--json", "--out"])
+        .arg(data.join("recovery.key"))
+        .arg("--data-dir")
+        .arg(&data)
+        .output()
+        .await?;
+    ensure!(
+        !inside.status.success(),
+        "a key inside the data directory was accepted"
+    );
+    let keygen = atoll()
+        .args(["backup", "keygen", "--json", "--out"])
+        .arg(&key_file)
+        .arg("--data-dir")
+        .arg(&data)
+        .output()
+        .await?;
+    ensure!(
+        keygen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    let recipient = serde_json::from_slice::<Value>(&keygen.stdout)?["recipient"]
+        .as_str()
+        .context("missing recipient")?
+        .to_owned();
+
+    sleep(Duration::from_millis(20)).await;
+    let before = Timestamp::now();
+    sleep(Duration::from_millis(20)).await;
+    change(
+        &owner,
+        "backup.configure",
+        json!({"repository":repository,"recipient":recipient,"interval_minutes":15}),
+    )
+    .await?;
+    let status = backup_status(&owner).await?;
+    ensure!(status["unsatisfied"] == json!([]), "{status}");
+    let interval = status["config"]["interval_minutes"]
+        .as_u64()
+        .context("interval")?;
+    // Writes after the newest generation are lost; the schedule bounds them.
+    ensure!(Duration::from_secs(interval * 60) <= RECOVERY_POINT);
+    let verified = owner
+        .read::<Value>("backup.verify", &json!({}))
+        .await?
+        .output;
+    ensure!(verified["problems"] == json!([]), "{verified}");
+    ensure!(!repository.join("recovery.key").exists());
+
+    let audit = owner
+        .read::<Value>("audit.query", &json!({"until": before}))
+        .await?
+        .output;
+    ensure!(
+        !audit["items"].as_array().is_none_or(Vec::is_empty),
+        "{audit}"
+    );
+    // A new login after restore moves last_login; everything else must match.
+    let identities = |list: Value| -> Vec<Value> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .map(|account| {
+                let mut account = account.clone();
+                account["last_login"] = Value::Null;
+                account
+            })
+            .collect()
+    };
+    let accounts = identities(
+        owner
+            .read::<Value>("account.list", &json!({}))
+            .await?
+            .output,
+    );
+    ensure!(accounts.len() == 2);
+    let blobs = digests(&data.join("blobs"))?;
+    ensure!(!blobs.is_empty());
+    let saved = digests(&checkpoint)?;
+    network.shutdown().await?;
+
+    // Destroy the installation.
+    fs::remove_dir_all(&data)?;
+    let restored = root.path().join("restored");
+    let missing = atoll()
+        .args(["restore", "--json", "--repository"])
+        .arg(&repository)
+        .arg("--recovery-key")
+        .arg(media.path().join("absent.key"))
+        .arg("--target")
+        .arg(&restored)
+        .output()
+        .await?;
+    ensure!(!missing.status.success() && !restored.exists());
+    ensure!(String::from_utf8_lossy(&missing.stderr).contains("recovery key"));
+
+    let clock = Instant::now();
+    let output = atoll()
+        .args(["restore", "--json", "--repository"])
+        .arg(&repository)
+        .arg("--recovery-key")
+        .arg(&key_file)
+        .arg("--target")
+        .arg(&restored)
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(report["worlds"] == 1, "{report}");
+    let (network, again) = Network::start_with_args(&restored, true, &packs).await?;
+    let recovery = clock.elapsed();
+    println!(
+        "restore drill: restore {} ms, restore and start {} ms (limit {} s); recovery point bound {} s (limit {} s)",
+        report["elapsed_ms"],
+        recovery.as_millis(),
+        RECOVERY_TIME.as_secs(),
+        interval * 60,
+        RECOVERY_POINT.as_secs()
+    );
+    ensure!(recovery < RECOVERY_TIME);
+    ensure!(again.network_id == ready.network_id && again.owner_exists);
+
+    let owner = again.studio(&password).await?;
+    let restored_audit = owner
+        .read::<Value>("audit.query", &json!({"until": before}))
+        .await?
+        .output;
+    ensure!(restored_audit["items"] == audit["items"]);
+    let restored_accounts = identities(
+        owner
+            .read::<Value>("account.list", &json!({}))
+            .await?
+            .output,
+    );
+    ensure!(restored_accounts == accounts);
+    let restored_blobs = digests(&restored.join("blobs"))?;
+    for (path, digest) in &blobs {
+        ensure!(
+            restored_blobs.get(path) == Some(digest),
+            "blob {path} differs"
+        );
+    }
+    let restored_world = restored.join("node/worlds/drill");
+    ensure!(digests(&restored_world.join(".atoll/checkpoints").join(&digest))? == saved);
+    ensure!(fs::read(restored_world.join("level.dat"))? == b"drill level");
+    network.shutdown().await?;
+
+    let again = atoll()
+        .args(["restore", "--json", "--repository"])
+        .arg(&repository)
+        .arg("--recovery-key")
+        .arg(&key_file)
+        .arg("--target")
+        .arg(&restored)
+        .output()
+        .await?;
+    ensure!(
+        !again.status.success(),
+        "restore overwrote a non-empty directory"
+    );
+    Ok(())
+}

@@ -524,3 +524,31 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
     author.submit_draft(draft.id, draft.edit_version)?;
     Ok(())
 }
+
+#[test]
+fn pages_render_in_the_viewer_locale_with_bound_values() {
+    let menu: Menu = serde_json::from_value(serde_json::json!({
+        "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+        "pages": [
+            {"title": {"translations": {"de": "Laden"}, "packaged": "Shop"}, "rows": 1,
+             "slots": [{"index": 0, "item": "cnt_00000000000000000000000001",
+                "label": {"translations": {"de": "Gold <price>"}, "packaged": "Gold <price>"}}]},
+            {"title": {"translations": {}, "packaged": "Page 2"}, "rows": 2,
+             "slots": [{"index": 9, "item": "cnt_00000000000000000000000001",
+                "label": {"translations": {}, "packaged": "Silver"}}]}
+        ]
+    }))
+    .unwrap();
+    let values = atoll_content::rich_text::Values::from([(
+        "price".into(),
+        atoll_content::rich_text::Value::Text("5".into()),
+    )]);
+    let first = menu.render_page(0, "de_at", &values).unwrap();
+    assert_eq!(first.title.plain, "Laden");
+    assert_eq!(first.slots[0].label.plain, "Gold 5");
+    let english = menu.render_page(0, "en", &values).unwrap();
+    assert_eq!(english.title.plain, "Shop");
+    let second = menu.render_page(1, "en", &values).unwrap();
+    assert_eq!((second.rows, second.slots[0].index), (2, 9));
+    assert!(menu.render_page(2, "en", &values).is_err());
+}

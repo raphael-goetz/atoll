@@ -7,6 +7,7 @@
 - [Installation](guide/installation.md)
 - [Quickstart](guide/quickstart.md)
 - [Publish content](guide/publish-content.md)
+- [Upload assets and worlds](guide/assets.md)
 - [Upgrades and backups](guide/upgrades.md)
 - [Troubleshooting](guide/troubleshooting.md)
 
@@ -32,6 +33,7 @@
 - [Chat dispatch and evidence](architecture/chat.md)
 - [Player privacy and audit retention](architecture/privacy.md)
 - [Webhook delivery](architecture/webhooks.md)
+- [Moderation integrations](architecture/moderation-integrations.md)
 - [Pack hosting](architecture/pack-hosting.md)
 - [Pack Studio](architecture/pack-studio.md)
 - [Map metadata](architecture/map-metadata.md)
@@ -80,6 +82,7 @@
 - [Rig playback](development/rig-runtime.md)
 - [Animation playback](development/animation-runtime.md)
 - [Kraken in Studio](development/kraken-studio.md)
+- [Content editors](development/content-editors.md)
 - [Kraken operations and MCP](development/kraken-operations.md)
 - [Kraken history](development/kraken-history.md)
 - [Kraken network settings](development/kraken-network.md)

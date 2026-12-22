@@ -21,6 +21,15 @@ struct Executor;
 impl CommandExecutor for Executor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let msg = context.get_argument::<String>(ARG_MESSAGE)?;
+        if crate::plugin::player::player_command_chat::taken_over(
+            &context.source,
+            crate::plugin::player::CommandChatKind::Announcement,
+            &msg,
+            None,
+            Vec::new(),
+        ) {
+            return Ok(1);
+        }
         let message = TextComponent::text(msg.clone());
 
         // Vanilla's `PlayerList#broadcastSystemMessage` also writes the announcement to the server

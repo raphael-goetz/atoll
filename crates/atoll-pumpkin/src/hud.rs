@@ -1,0 +1,776 @@
+//! Viewer-specific HUD delivery. [`HudCommand`]s from the host create, update
+//! and remove presentations on one viewer's connection. The layout comes from
+//! [`HudRegistry::preview`], the same code Studio uses. Each surface is sent
+//! as the vanilla packets a stock client renders without shaders: action bar
+//! text, a boss bar title, title and subtitle lines and one sidebar row per
+//! handle. A notice covers the action bar until it expires. A viewer without
+//! the release's base pack gets the text runs only, without icons or spaces.
+//!
+//! Handles live in scopes the engine mints. A server scope ends when the
+//! viewer leaves this server, a match scope also when the viewer leaves the
+//! world it was opened in. A respawn sends every live presentation again.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, PoisonError, Weak},
+    time::{Duration, Instant},
+};
+
+use atoll_content::{
+    HudCommand, HudError, HudHandle, HudHandleId, HudRegistry, HudScopeId, HudSurface, HudView,
+};
+use atoll_types::{PlayerId, ReleaseId};
+use pumpkin_core::{
+    entity::player::Player,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        player::{
+            player_changed_world::PlayerChangedWorldEvent, player_leave::PlayerLeaveEvent,
+            player_respawn::PlayerRespawnEvent,
+        },
+    },
+    server::Server,
+};
+use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+use pumpkin_protocol::{
+    NumberFormat, VarInt,
+    java::client::play::{
+        BosseventAction, CActionBar, CBossEvent, CClearTitle, CDisplayObjective, CResetScore,
+        CSubtitle, CTitleAnimation, CTitleText, CUpdateObjectives, CUpdateScore, Mode, RenderType,
+    },
+};
+use pumpkin_util::text::TextComponent;
+use serde_json::Value as Json;
+use uuid::Uuid;
+
+use crate::{EngineError, RunningEngine};
+
+/// Objective that carries every sidebar row of one viewer.
+const SIDEBAR: &str = "atoll_hud";
+/// The client hides an action bar after about three seconds. Resend earlier.
+const ACTION_BAR_REFRESH: Duration = Duration::from_secs(2);
+/// Granularity of notice expiry and action bar refresh.
+const SWEEP: Duration = Duration::from_millis(50);
+/// A persistent title stays this many ticks, about 13.6 years of play.
+const TITLE_STAY: i32 = i32::MAX / 4;
+/// Boss bar color white, no notches.
+const BAR_COLOR: i32 = 6;
+
+/// Released fonts and HUDs for this instance.
+#[derive(Clone)]
+pub struct HudContent {
+    /// Measured fonts and HUD definitions of the pinned release.
+    pub registry: Arc<HudRegistry>,
+    /// Release whose base pack carries the fonts. Views must name it.
+    pub release: Option<ReleaseId>,
+    /// Treat connections without a proxy pack report as having the pack.
+    /// Use only where every client is known to load the same release.
+    pub direct_pack: bool,
+}
+
+/// What ends a scope, besides the viewer leaving this server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudScope {
+    /// Lives until the viewer leaves this server or switches to another one.
+    Server,
+    /// Also ends when the viewer leaves the world (match) it was opened in.
+    Match,
+}
+
+/// A HUD command was refused. Nothing was sent.
+#[derive(Debug, thiserror::Error)]
+pub enum HudDeliveryError {
+    /// HUDs are not installed or the engine stopped.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    /// The viewer is not online on this server.
+    #[error("viewer offline")]
+    Offline,
+    /// The scope is unknown, ended or owned by another viewer.
+    #[error("unknown or ended HUD scope")]
+    Scope,
+    /// Create reused a live handle, or update and remove named an unknown one.
+    #[error("unknown or duplicate HUD handle")]
+    Handle,
+    /// The view names another release than the installed one.
+    #[error("HUD view names another release")]
+    Release,
+    /// The layout rejected the view.
+    #[error(transparent)]
+    Layout(#[from] HudError),
+}
+
+/// One live presentation, for inspection tools and tests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownHud {
+    /// Full identity.
+    pub handle: HudHandle,
+    /// Destination surface.
+    pub surface: HudSurface,
+    /// Locale used for the text.
+    pub locale: String,
+    /// Plain text as sent, icons included when the viewer has the pack.
+    pub text: String,
+}
+
+/// Cloneable handle to the HUD runtime of one engine.
+#[derive(Clone)]
+pub struct Huds {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Huds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Huds").finish_non_exhaustive()
+    }
+}
+
+struct Inner {
+    server: Weak<Server>,
+    content: HudContent,
+    viewers: Mutex<HashMap<Uuid, Viewer>>,
+}
+
+#[derive(Default)]
+struct Viewer {
+    scopes: BTreeMap<HudScopeId, (HudScope, Uuid)>,
+    shown: BTreeMap<HudHandleId, Shown>,
+    sent: Sent,
+    next: u64,
+}
+
+struct Shown {
+    handle: HudHandle,
+    view: HudView,
+    surface: HudSurface,
+    component: TextComponent,
+    plain: String,
+    expires: Option<Instant>,
+    order: u64,
+}
+
+/// Last line sent on each single-line surface, to skip identical resends.
+#[derive(Default)]
+struct Sent {
+    action_bar: Option<(TextComponent, Instant)>,
+    title: Option<TextComponent>,
+    subtitle: Option<TextComponent>,
+    sidebar: bool,
+}
+
+/// Remove every child drawn in a custom font: icons, bars and spaces. What
+/// remains is the localized text, readable without the pack.
+fn fallback(component: &Json) -> Json {
+    let mut root = component.clone();
+    if let Some(extra) = root.get_mut("extra").and_then(Json::as_array_mut) {
+        extra.retain(|child| child.get("font").is_none());
+    }
+    root
+}
+
+fn key(handle: &HudHandle) -> [u8; 32] {
+    *blake3::hash(handle.id.to_string().as_bytes()).as_bytes()
+}
+
+fn bar_uuid(handle: &HudHandle) -> Uuid {
+    let hash = key(handle);
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+
+fn row(handle: &HudHandle) -> String {
+    key(handle)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn send(player: &Player, packet: &impl pumpkin_protocol::ClientPacket) {
+    if let Some(java) = player.client.java() {
+        // A full queue closes the connection. Its leave event drops the viewer.
+        let _ = java.try_send_packet(packet);
+    }
+}
+
+fn empty() -> TextComponent {
+    TextComponent::text("")
+}
+
+impl Inner {
+    fn has_pack(&self, server: &Server, viewer: PlayerId) -> bool {
+        let Some(release) = self.content.release else {
+            return self.content.direct_pack;
+        };
+        match crate::packs::current(server, viewer) {
+            Some(gate) => gate.base_usable(release),
+            None => self.content.direct_pack,
+        }
+    }
+
+    fn render(
+        &self,
+        server: &Server,
+        viewer: PlayerId,
+        view: &HudView,
+    ) -> Result<(HudSurface, TextComponent, String), HudDeliveryError> {
+        if self.content.release.is_some_and(|r| r != view.release) {
+            return Err(HudDeliveryError::Release);
+        }
+        let preview = self
+            .content
+            .registry
+            .preview(view.hud, &view.locale, &view.values)?;
+        let json = if self.has_pack(server, viewer) {
+            preview.component
+        } else {
+            fallback(&preview.component)
+        };
+        let component: TextComponent =
+            serde_json::from_value(json).map_err(|_| HudError::Values)?;
+        let plain = component.clone().get_text();
+        Ok((preview.surface, component, plain))
+    }
+}
+
+impl Viewer {
+    // The newest live line of a single-line surface. A notice covers the action bar.
+    fn top(&self, surfaces: &[HudSurface]) -> Option<&Shown> {
+        surfaces.iter().find_map(|surface| {
+            self.shown
+                .values()
+                .filter(|s| s.surface == *surface)
+                .max_by_key(|s| s.order)
+        })
+    }
+
+    /// Bring single-line surfaces up to date. `force` resends unchanged lines.
+    fn flush(&mut self, player: &Player, now: Instant, force: bool) {
+        let action = self
+            .top(&[HudSurface::Notice, HudSurface::ActionBar])
+            .map(|s| s.component.clone());
+        let due = |sent: &Option<(TextComponent, Instant)>| match (sent, &action) {
+            (Some((text, at)), Some(line)) => {
+                force || text != line || now.duration_since(*at) >= ACTION_BAR_REFRESH
+            }
+            (None, Some(_)) => true,
+            (Some(_), None) => true,
+            (None, None) => false,
+        };
+        if due(&self.sent.action_bar) {
+            let line = action.clone().unwrap_or_else(empty);
+            send(player, &CActionBar::new(&line));
+            self.sent.action_bar = action.map(|line| (line, now));
+        }
+        let title = self.top(&[HudSurface::Title]).map(|s| s.component.clone());
+        let subtitle = self
+            .top(&[HudSurface::Subtitle])
+            .map(|s| s.component.clone());
+        if force || title != self.sent.title || subtitle != self.sent.subtitle {
+            if title.is_none() && subtitle.is_none() {
+                send(player, &CClearTitle::new(false));
+            } else {
+                send(player, &CTitleAnimation::new(0, TITLE_STAY, 0));
+                if let Some(line) = &subtitle {
+                    send(player, &CSubtitle::new(line));
+                }
+                // The client shows a subtitle only together with a title.
+                let line = title.clone().unwrap_or_else(empty);
+                send(player, &CTitleText::new(&line));
+            }
+            self.sent.title = title;
+            self.sent.subtitle = subtitle;
+        }
+    }
+
+    fn sidebar_row(&mut self, player: &Player, shown: &Shown) {
+        if !self.sent.sidebar {
+            send(
+                player,
+                &CUpdateObjectives::new(
+                    SIDEBAR.into(),
+                    Mode::Add,
+                    empty(),
+                    RenderType::Integer,
+                    Some(NumberFormat::Blank),
+                ),
+            );
+            send(
+                player,
+                &CDisplayObjective::new(ScoreboardDisplaySlot::Sidebar, SIDEBAR.into()),
+            );
+            self.sent.sidebar = true;
+        }
+        // Higher scores sort first: older rows stay on top.
+        let value = i32::try_from(shown.order).map_or(i32::MIN, |order| -order);
+        send(
+            player,
+            &CUpdateScore::new(
+                row(&shown.handle),
+                SIDEBAR.into(),
+                VarInt(value),
+                Some(shown.component.clone()),
+                Some(NumberFormat::Blank),
+            ),
+        );
+    }
+
+    /// Show a multi-line presentation (boss bar or sidebar row) or refresh it.
+    fn show(&mut self, player: &Player, id: HudHandleId, fresh: bool) {
+        let Some(shown) = self.shown.remove(&id) else {
+            return;
+        };
+        match shown.surface {
+            HudSurface::BossBar => {
+                let uuid = bar_uuid(&shown.handle);
+                let action = if fresh {
+                    BosseventAction::Add {
+                        title: shown.component.clone(),
+                        health: 1.0,
+                        color: VarInt(BAR_COLOR),
+                        division: VarInt(0),
+                        flags: 0,
+                    }
+                } else {
+                    BosseventAction::UpdateTile(shown.component.clone())
+                };
+                send(player, &CBossEvent::new(&uuid, action));
+            }
+            HudSurface::Sidebar => self.sidebar_row(player, &shown),
+            _ => {}
+        }
+        self.shown.insert(id, shown);
+    }
+
+    fn hide(&mut self, player: &Player, shown: &Shown) {
+        match shown.surface {
+            HudSurface::BossBar => send(
+                player,
+                &CBossEvent::new(&bar_uuid(&shown.handle), BosseventAction::Remove),
+            ),
+            HudSurface::Sidebar => {
+                send(
+                    player,
+                    &CResetScore::new(row(&shown.handle), Some(SIDEBAR.into())),
+                );
+                if self.sent.sidebar
+                    && !self
+                        .shown
+                        .values()
+                        .any(|s| s.surface == HudSurface::Sidebar)
+                {
+                    send(player, &remove_sidebar());
+                    self.sent.sidebar = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Send everything again, for a client that lost its HUD state.
+    fn restore(&mut self, player: &Player, now: Instant) {
+        if self.sent.sidebar {
+            send(player, &remove_sidebar());
+            self.sent.sidebar = false;
+        }
+        // Clients stack boss bars in arrival order. Handle IDs do not keep it.
+        let mut ids: Vec<_> = self.shown.iter().map(|(id, s)| (s.order, *id)).collect();
+        ids.sort_unstable_by_key(|(order, _)| *order);
+        for (_, id) in ids {
+            self.show(player, id, true);
+        }
+        self.flush(player, now, true);
+    }
+}
+
+fn remove_sidebar() -> CUpdateObjectives {
+    CUpdateObjectives::new(
+        SIDEBAR.into(),
+        Mode::Remove,
+        empty(),
+        RenderType::Integer,
+        None,
+    )
+}
+
+impl Huds {
+    fn server(&self) -> Result<Arc<Server>, HudDeliveryError> {
+        self.inner
+            .server
+            .upgrade()
+            .ok_or(HudDeliveryError::Engine(EngineError::InvalidConfig(
+                "engine stopped",
+            )))
+    }
+
+    fn player(&self, server: &Server, viewer: PlayerId) -> Result<Arc<Player>, HudDeliveryError> {
+        let player = server
+            .get_player_by_uuid(viewer.0)
+            .ok_or(HudDeliveryError::Offline)?;
+        if player.client.java().is_none_or(|java| java.is_closed()) {
+            return Err(HudDeliveryError::Offline);
+        }
+        Ok(player)
+    }
+
+    fn viewers(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Viewer>> {
+        self.inner
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Mint a fresh scope for an online viewer. A match scope is bound to the
+    /// world the viewer is in now.
+    pub fn open_scope(
+        &self,
+        viewer: PlayerId,
+        scope: HudScope,
+    ) -> Result<HudScopeId, HudDeliveryError> {
+        let server = self.server()?;
+        let player = self.player(&server, viewer)?;
+        let world = player.world().uuid;
+        let id = HudScopeId::generate();
+        self.viewers()
+            .entry(viewer.0)
+            .or_default()
+            .scopes
+            .insert(id, (scope, world));
+        Ok(id)
+    }
+
+    /// End a scope early and remove its presentations.
+    pub fn close_scope(&self, viewer: PlayerId, scope: HudScopeId) -> Result<(), HudDeliveryError> {
+        let server = self.server()?;
+        let player = server.get_player_by_uuid(viewer.0);
+        let mut viewers = self.viewers();
+        let state = viewers.get_mut(&viewer.0).ok_or(HudDeliveryError::Scope)?;
+        state.scopes.remove(&scope).ok_or(HudDeliveryError::Scope)?;
+        let ended: Vec<_> = state
+            .shown
+            .iter()
+            .filter(|(_, s)| s.handle.scope == scope)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ended {
+            if let Some(shown) = state.shown.remove(&id)
+                && let Some(player) = &player
+            {
+                state.hide(player, &shown);
+            }
+        }
+        if let Some(player) = &player {
+            state.flush(player, Instant::now(), false);
+        }
+        Ok(())
+    }
+
+    /// The viewer's client locale as a canonical tag such as `de-AT`.
+    pub fn locale(&self, viewer: PlayerId) -> Option<String> {
+        let server = self.inner.server.upgrade()?;
+        let player = server.get_player_by_uuid(viewer.0)?;
+        let raw = player.config.load().locale.replace('_', "-");
+        atoll_content::rich_text::normalize_locale(&raw)
+    }
+
+    /// Apply one command. The full handle identity must match a live scope
+    /// of the same viewer, otherwise nothing is sent.
+    pub fn apply(&self, command: HudCommand) -> Result<(), HudDeliveryError> {
+        let server = self.server()?;
+        let handle = match &command {
+            HudCommand::Create { handle, .. }
+            | HudCommand::Update { handle, .. }
+            | HudCommand::Remove { handle } => *handle,
+        };
+        let player = self.player(&server, handle.viewer)?;
+        let rendered = match &command {
+            HudCommand::Create { view, .. } | HudCommand::Update { view, .. } => {
+                Some(self.inner.render(&server, handle.viewer, view)?)
+            }
+            HudCommand::Remove { .. } => None,
+        };
+        let now = Instant::now();
+        let mut viewers = self.viewers();
+        let state = viewers
+            .get_mut(&handle.viewer.0)
+            .ok_or(HudDeliveryError::Scope)?;
+        if !state.scopes.contains_key(&handle.scope) {
+            return Err(HudDeliveryError::Scope);
+        }
+        match (command, rendered) {
+            (HudCommand::Create { view, .. }, Some((surface, component, plain))) => {
+                if state.shown.contains_key(&handle.id) {
+                    return Err(HudDeliveryError::Handle);
+                }
+                let duration = self
+                    .inner
+                    .content
+                    .registry
+                    .hud(view.hud)
+                    .and_then(|h| h.hud.duration_ticks);
+                state.next += 1;
+                let shown = Shown {
+                    handle,
+                    view,
+                    surface,
+                    component,
+                    plain,
+                    expires: duration.map(|t| now + Duration::from_millis(u64::from(t) * 50)),
+                    order: state.next,
+                };
+                state.shown.insert(handle.id, shown);
+                state.show(&player, handle.id, true);
+            }
+            (HudCommand::Update { view, .. }, Some((surface, component, plain))) => {
+                let shown = state
+                    .shown
+                    .get_mut(&handle.id)
+                    .filter(|s| s.handle == handle)
+                    .ok_or(HudDeliveryError::Handle)?;
+                let moved = shown.surface != surface;
+                if moved {
+                    let old = state
+                        .shown
+                        .remove(&handle.id)
+                        .ok_or(HudDeliveryError::Handle)?;
+                    state.hide(&player, &old);
+                    let shown = Shown {
+                        view,
+                        surface,
+                        component,
+                        plain,
+                        ..old
+                    };
+                    state.shown.insert(handle.id, shown);
+                } else {
+                    shown.view = view;
+                    shown.component = component;
+                    shown.plain = plain;
+                }
+                state.show(&player, handle.id, moved);
+            }
+            (HudCommand::Remove { .. }, None) => {
+                if state
+                    .shown
+                    .get(&handle.id)
+                    .is_none_or(|s| s.handle != handle)
+                {
+                    return Err(HudDeliveryError::Handle);
+                }
+                if let Some(shown) = state.shown.remove(&handle.id) {
+                    state.hide(&player, &shown);
+                }
+            }
+            _ => return Err(HudDeliveryError::Handle),
+        }
+        state.flush(&player, now, false);
+        Ok(())
+    }
+
+    /// Live presentations of a viewer in creation order.
+    pub fn shown(&self, viewer: PlayerId) -> Vec<ShownHud> {
+        let viewers = self.viewers();
+        let Some(state) = viewers.get(&viewer.0) else {
+            return Vec::new();
+        };
+        let mut shown: Vec<_> = state.shown.values().collect();
+        shown.sort_by_key(|s| s.order);
+        shown
+            .into_iter()
+            .map(|s| ShownHud {
+                handle: s.handle,
+                surface: s.surface,
+                locale: s.view.locale.clone(),
+                text: s.plain.clone(),
+            })
+            .collect()
+    }
+
+    /// Number of viewers with any scope, for leak checks.
+    pub fn viewer_count(&self) -> usize {
+        self.viewers().len()
+    }
+
+    /// Send every live presentation of this viewer again, for example after
+    /// a reconfiguration that cleared the client.
+    pub fn restore(&self, viewer: PlayerId) -> Result<(), HudDeliveryError> {
+        let server = self.server()?;
+        let player = self.player(&server, viewer)?;
+        if let Some(state) = self.viewers().get_mut(&viewer.0) {
+            state.restore(&player, Instant::now());
+        }
+        Ok(())
+    }
+
+    // Expire notices, restore what they covered and keep action bars visible.
+    fn sweep(&self, server: &Server) {
+        let now = Instant::now();
+        let ids: Vec<_> = self.viewers().keys().copied().collect();
+        for id in ids {
+            let Some(player) = server.get_player_by_uuid(id) else {
+                continue;
+            };
+            let mut viewers = self.viewers();
+            let Some(state) = viewers.get_mut(&id) else {
+                continue;
+            };
+            state
+                .shown
+                .retain(|_, s| s.expires.is_none_or(|at| at > now));
+            state.flush(&player, now, false);
+        }
+    }
+
+    fn leave(&self, player: Uuid) {
+        self.viewers().remove(&player);
+    }
+
+    fn changed_world(&self, player: &Player, to: Uuid) {
+        let mut viewers = self.viewers();
+        let Some(state) = viewers.get_mut(&player.gameprofile.id) else {
+            return;
+        };
+        let ended: Vec<_> = state
+            .scopes
+            .iter()
+            .filter(|(_, (kind, world))| *kind == HudScope::Match && *world != to)
+            .map(|(id, _)| *id)
+            .collect();
+        for scope in ended {
+            state.scopes.remove(&scope);
+            let gone: Vec<_> = state
+                .shown
+                .iter()
+                .filter(|(_, s)| s.handle.scope == scope)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in gone {
+                if let Some(shown) = state.shown.remove(&id) {
+                    state.hide(player, &shown);
+                }
+            }
+        }
+        state.flush(player, Instant::now(), false);
+    }
+}
+
+struct Hooks(Weak<Inner>);
+
+impl Hooks {
+    fn huds(&self) -> Option<Huds> {
+        self.0.upgrade().map(|inner| Huds { inner })
+    }
+}
+
+impl EventRwHandler<PlayerLeaveEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerLeaveEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(huds) = self.huds() {
+                huds.leave(event.player.gameprofile.id);
+            }
+        })
+    }
+}
+
+impl EventRwHandler<PlayerChangedWorldEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerChangedWorldEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(huds) = self.huds() {
+                huds.changed_world(&event.player, event.to_world.uuid);
+            }
+        })
+    }
+}
+
+impl EventRwHandler<PlayerRespawnEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerRespawnEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // The event fires before the respawn packet resets the client.
+            // Restore once that packet has been queued.
+            let Some(huds) = self.huds() else {
+                return;
+            };
+            let viewer = PlayerId(event.player.gameprofile.id);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let _ = huds.restore(viewer);
+            });
+        })
+    }
+}
+
+impl RunningEngine {
+    /// Install the released fonts and HUDs. Returns the handle that applies
+    /// [`HudCommand`]s. Keep it for the lifetime of the run: dropping every
+    /// clone ends delivery. Install once per run.
+    pub fn install_huds(&self, content: HudContent) -> Result<Huds, EngineError> {
+        let inner = Arc::new(Inner {
+            server: Arc::downgrade(&self.server),
+            content,
+            viewers: Mutex::new(HashMap::new()),
+        });
+        if self.server.stop_token.is_cancelled() {
+            return Err(EngineError::InvalidConfig("engine stopped"));
+        }
+        let manager = &self.server.plugin_manager;
+        let hooks = Arc::new(Hooks(Arc::downgrade(&inner)));
+        manager.register_blocking::<PlayerLeaveEvent, _>(
+            hooks.clone(),
+            EventPriority::Lowest,
+            None,
+        );
+        manager.register_blocking::<PlayerChangedWorldEvent, _>(
+            hooks.clone(),
+            EventPriority::Lowest,
+            None,
+        );
+        manager.register_blocking::<PlayerRespawnEvent, _>(hooks, EventPriority::Lowest, None);
+        let huds = Huds { inner };
+        let sweeper = Arc::downgrade(&huds.inner);
+        let server = Arc::downgrade(&self.server);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(SWEEP);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let (Some(inner), Some(server)) = (sweeper.upgrade(), server.upgrade()) else {
+                    return;
+                };
+                if server.stop_token.is_cancelled() {
+                    return;
+                }
+                Huds { inner }.sweep(&server);
+            }
+        });
+        Ok(huds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_keeps_only_default_font_children() {
+        let component = serde_json::json!({"text":"","extra":[
+            {"font":"atoll:space","text":"\u{e000}"},
+            {"text":"Coins ","color":"gold"},
+            {"font":"port:icons","text":"\u{e001}"},
+            {"text":"5"}
+        ]});
+        let plain: TextComponent = serde_json::from_value(fallback(&component)).unwrap();
+        assert_eq!(plain.get_text(), "Coins 5");
+    }
+}

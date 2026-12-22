@@ -490,12 +490,21 @@ pub fn report(
         .collect();
     reporters.sort();
     reporters.dedup();
+    let escalated = reporters.len() >= 3 && case.priority != Priority::High;
     if reporters.len() >= 3 {
         case.priority = Priority::High;
     }
     let created = open.is_none();
     if created {
         tx.put(OPEN, &(network, case.subject), &case.id, Some(0))?;
+    }
+    if created || escalated {
+        let change = if created {
+            crate::notify::CaseChange::Opened
+        } else {
+            crate::notify::CaseChange::Escalated
+        };
+        crate::notify::case(tx, network, &case, change, filing.at)?;
     }
     tx.put(CASES, &(network, case.id), &case, version)?;
     Ok(Filed {
@@ -516,6 +525,21 @@ fn status(evidence: &[CaseSnapshot]) -> EvidenceStatus {
 /// Read one case.
 pub fn get(tx: &impl ReadTransaction, network: NetworkId, id: CaseId) -> Result<Case, ApiError> {
     Ok(tx.get(CASES, &(network, id))?.ok_or_else(missing)?.value)
+}
+
+/// Visit every case of a network, in storage order.
+pub fn visit(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    mut f: impl FnMut(&Case),
+) -> Result<(), ApiError> {
+    tx.visit(CASES, |(owner, _), row| {
+        if owner == network {
+            f(&row.value);
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Newest cases first, optionally in one state. `limit` is 1 to 100.
