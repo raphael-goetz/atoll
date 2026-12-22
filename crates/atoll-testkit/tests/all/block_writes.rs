@@ -30,6 +30,7 @@ const CLICK: usize = 3;
 const PEARL: usize = 4;
 const BROKEN: usize = 5;
 const LEDGE: usize = 6;
+const THREAD: usize = 7;
 const NODE: &str = "port:item.lamp";
 /// Protocol state of `minecraft:stone`.
 const STONE: u16 = 1;
@@ -41,8 +42,8 @@ fn id(n: usize) -> Result<ContentId> {
 }
 
 /// A lamp on a note block carrier, the item that places it and its sound. An
-/// ender pearl is there to be thrown at it, and a ledge on a slab carrier to
-/// be flooded.
+/// ender pearl is there to be thrown at it, and a ledge on a slab carrier
+/// and a thread on a tripwire carrier to be flooded.
 /// With `policy` the item has a permission and a long cooldown.
 fn content(policy: bool) -> Result<BlockContent> {
     content_with(policy, None)
@@ -88,6 +89,11 @@ fn content_with(policy: bool, unused: Option<Value>) -> Result<BlockContent> {
                 "definition": {"kind": "block", "data": {
                     "model": model, "carrier": "slab", "collision": "slab",
                     "hardness": 0.8, "fallback": "minecraft:stone_slab"
+                }}},
+            {"id": id(THREAD)?, "key": "port:thread", "schema_version": 1,
+                "definition": {"kind": "block", "data": {
+                    "model": model, "carrier": "tripwire", "collision": "none",
+                    "hardness": 0.0, "fallback": "minecraft:air"
                 }}},
         ]
     });
@@ -683,6 +689,60 @@ async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
     ensure!(site.events.try_recv().is_err(), "one throw is one use");
     assert_eq!(engine.placed_blocks().len(), 3);
     site.finish().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// The player looks over a custom slab or thread at the stone behind it. The
+/// content of a bucket would go into the custom cell, which cannot take it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_bucket_is_not_emptied_into_a_custom_cell_in_front_of_a_block() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), content(false)?).await?;
+    let mut bot = join(&engine, "Builder").await?;
+    let buckets = ["lava_bucket", "cod_bucket", "water_bucket"];
+    for bucket in buckets {
+        engine
+            .run_console_command(&format!("give Builder minecraft:{bucket} 1"))
+            .await?;
+    }
+    let full = engine.inventory(bot.uuid())?;
+    assert_eq!(full.len(), buckets.len(), "{full:?}");
+
+    // At eye height straight ahead: the custom cell, then the stone.
+    let [x, y, z] = bot.position().map(|v| v.floor() as i32);
+    let cell = [x, y + 1, z + 2];
+    set_block(&engine, [x, y + 1, z + 3], "minecraft:stone").await?;
+    let mut sequence = 0;
+    for custom in [LEDGE, THREAD] {
+        engine
+            .set_custom_blocks(vec![(cell, Some(block(custom)?))])
+            .await?;
+        let carrier = engine.loaded_block_state(cell);
+        ensure!(!matches!(carrier, None | Some(0)), "{carrier:?}");
+        for slot in [0, 1, 2] {
+            bot.select_hotbar(slot).await?;
+            sequence += 1;
+            bot.use_item(0, sequence).await?;
+            answered(&mut bot, sequence).await?;
+            assert_eq!(engine.inventory(bot.uuid())?, full, "{custom} {slot}");
+            assert_eq!(engine.loaded_block_state(cell), carrier);
+            assert_eq!(engine.placed_blocks().len(), 1);
+        }
+    }
+
+    // The same use does empty the bucket once the cell is free.
+    engine.set_custom_blocks(vec![(cell, None)]).await?;
+    assert_eq!(engine.loaded_block_state(cell), Some(0));
+    sequence += 1;
+    bot.use_item(0, sequence).await?;
+    answered(&mut bot, sequence).await?;
+    let slots = engine.inventory(bot.uuid())?;
+    let used = slots.get(&2).context("bucket lost")?;
+    assert_eq!(used.material, "minecraft:bucket");
+    ensure!(engine.loaded_block_state(cell) != Some(0), "no water");
+
+    bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }

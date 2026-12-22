@@ -277,7 +277,7 @@ impl Hooks {
         // click on the block itself arrived in a packet of its own.
         if self.0.items.is_untargeted_use(&player) {
             let sneaking = player.get_entity().is_sneaking();
-            if let Some(target) = emptied_into(&world, held.item, clicked, sneaking)
+            if let Some(target) = emptied_into(&world, held.item, clicked, face, sneaking)
                 && self.0.stored(&target).is_some()
             {
                 event.cancelled = true;
@@ -306,25 +306,32 @@ impl Hooks {
     }
 }
 
-/// The clicked cell, if a full bucket would put its content there. The engine
-/// empties the bucket even if the write guard refuses the cell, so a use that
-/// aims at an owned cell must stop before.
+/// The cell that a full bucket puts its content in: the clicked one if it can
+/// take it, otherwise the one in front. The engine empties the bucket even if
+/// the write guard refuses the cell, so a use that aims at an owned cell must
+/// stop before. The player may reach such a cell by looking over a slab or
+/// past a tripwire at the block behind it.
 fn emptied_into(
     world: &World,
     bucket: &Item,
     clicked: BlockPos,
+    face: BlockDirection,
     sneaking: bool,
 ) -> Option<BlockPos> {
     let (block, state) = world.get_block_and_state(&clicked);
-    let fills = match bucket.id {
-        // Lava never enters the clicked block.
+    let fills_clicked = match bucket.id {
+        id if id == Item::LAVA_BUCKET.id => false,
         id if id == Item::POWDER_SNOW_BUCKET.id => state.replaceable(),
         id if WATER_BUCKETS.contains(&id) => {
             !sneaking && block.is_waterloggable() && !state.is_waterlogged()
         }
-        _ => false,
+        _ => return None,
     };
-    fills.then_some(clicked)
+    Some(if fills_clicked {
+        clicked
+    } else {
+        clicked.offset(face.to_offset())
+    })
 }
 
 fn occupied(world: &Arc<World>, target: &BlockPos) -> bool {
