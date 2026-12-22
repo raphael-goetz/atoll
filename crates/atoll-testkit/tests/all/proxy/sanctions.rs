@@ -205,7 +205,28 @@ impl Control {
         ))
     }
 
-    async fn issue(&self, terms: Issue) -> Result<(Instant, Receipt)> {
+    async fn issue(&self, mut terms: Issue) -> Result<(Instant, Receipt)> {
+        // sanction.issue needs a case about the subject in this network.
+        let network: NetworkId = self
+            .staff
+            .principal
+            .scope
+            .strip_prefix("network:")
+            .ok_or("staff outside a network")?
+            .parse()?;
+        let staff = self.staff.principal.id.parse()?;
+        let filed = self.store.write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                network,
+                staff,
+                terms.subject,
+                "Internal case".into(),
+                &[],
+                Timestamp::now(),
+            )?)
+        })?;
+        terms.case_id = filed.case_id;
         let (start, value) = confirmed(
             &self.registry,
             &self.staff,

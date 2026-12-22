@@ -12,6 +12,7 @@ mod kraken;
 mod kraken_history;
 mod map_releases;
 mod maps;
+mod moderation_team;
 mod octopus;
 mod packs;
 mod plans;

@@ -114,6 +114,13 @@ pub enum EventKind {
         /// Digest from the preservation.
         digest: String,
     },
+    /// A staff member cited an evidence reference when opening the case,
+    /// such as a message ID, a log line or a screenshot link. It follows the
+    /// staff statement that cites it. Render as plain text.
+    EvidenceReferenced {
+        /// Literal reference.
+        reference: String,
+    },
     /// Retention or an erasure removed every preserved snapshot. The
     /// `evidence_attached` entries keep only message IDs and digests.
     EvidenceErased {
@@ -384,6 +391,52 @@ pub fn report(
     network: NetworkId,
     filing: Filing,
 ) -> Result<Filed, ApiError> {
+    file(tx, network, filing, &[])
+}
+
+/// Maximum evidence references per staff statement.
+pub const MAX_REFERENCES: usize = 16;
+/// Maximum length of one evidence reference in characters.
+pub const MAX_REFERENCE: usize = 256;
+
+/// Open a case as staff, or add a staff statement to the subject's open case,
+/// with literal evidence references. Staff statements are not rate limited.
+pub fn open(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    staff: AccountId,
+    subject: PlayerRef,
+    reason: String,
+    references: &[String],
+    at: Timestamp,
+) -> Result<Filed, ApiError> {
+    if references.len() > MAX_REFERENCES {
+        return Err(invalid("evidence: cite at most 16 references"));
+    }
+    let references = references
+        .iter()
+        .map(|value| {
+            text(value, MAX_REFERENCE)
+                .map_err(|_| invalid("evidence: each reference must be short plain text"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let filing = Filing {
+        statement: CaseId::generate(),
+        reporter: Reporter::Staff(staff),
+        subject,
+        reason,
+        evidence: vec![],
+        at,
+    };
+    file(tx, network, filing, &references)
+}
+
+fn file(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    filing: Filing,
+    references: &[String],
+) -> Result<Filed, ApiError> {
     let reason = text(&filing.reason, MAX_REASON)?;
     if filing.reporter == Reporter::Player(filing.subject) {
         return Err(invalid("Players cannot report themselves"));
@@ -401,6 +454,7 @@ pub fn report(
         None => None,
     };
     if let Some(row) = &existing
+        && references.is_empty()
         && let Some(evidence) = row.value.duplicate(&filing, &reason)
     {
         return Ok(Filed {
@@ -409,7 +463,9 @@ pub fn report(
             evidence,
         });
     }
-    charge(tx, network, filing.reporter, filing.at)?;
+    if matches!(filing.reporter, Reporter::Player(_)) {
+        charge(tx, network, filing.reporter, filing.at)?;
+    }
     let (mut case, version) = match existing {
         Some(row) => (row.value, Some(row.version)),
         None => (
@@ -449,6 +505,15 @@ pub fn report(
             evidence,
         },
     )?;
+    for reference in references {
+        push(
+            &mut case,
+            filing.at,
+            EventKind::EvidenceReferenced {
+                reference: reference.clone(),
+            },
+        )?;
+    }
     let mut attached = BTreeSet::new();
     for mut snapshot in filing.evidence {
         let message = snapshot.evidence.dispatch.record.id;

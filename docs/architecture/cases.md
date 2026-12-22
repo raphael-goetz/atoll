@@ -29,6 +29,53 @@ reporter. Omit the IDs to request recent context as in game. Expired
 citations never cause unrelated recent messages to be preserved. A profile
 UI belongs to a later step.
 
+## Staff open a case
+
+`moderation.case.open` (grant `moderation.evidence`, carried by the built-in
+`moderator` and `duty.evidence` roles) records a staff statement about a
+player of the network with its reason and up to 16 literal evidence
+references (message IDs, log lines, screenshot links), each an
+`evidence_referenced` timeline entry after the statement. If the player
+already has an open case, the statement joins it. Staff statements are not
+rate limited. The returned `case_id` is what `sanction.issue` needs.
+
+`sanction.issue` refuses, with the field named in the message, a `case_id`
+that does not exist in the authenticated network (a case of another network
+is unknown here), a case about another player, and a `subject` that never
+joined the network.
+
+## Staff directory
+
+Live grants decide whether someone moderates; the per-network staff
+directory (`crates/atoll-moderation/src/decisions.rs`) only narrows how far.
+Limits are a rank, the longest timed sanction, scopes, kinds and the
+address-range opt-in.
+
+- An account that holds `moderation.sanction` in a network and has no entry
+  uses the role default: rank 1, at most 30 days, the whole network, every
+  kind, no address ranges. Assigning the `moderator` role is therefore the
+  only step; no directory write follows it.
+- An account that holds `moderation.staff` (built-in `admin` and `owner`)
+  acts with the manager limits (rank 1000, no duration limit, address
+  ranges). The directory cannot narrow a manager. The owner who creates a
+  network holds both grants there, so a creator has authority at once.
+  `atoll up` writes no directory entry.
+- `moderation.staff.list` (grant `moderation.read`), `moderation.staff.set`
+  and `moderation.staff.remove` (grant `moderation.staff`, staff sessions
+  only, human confirmation) manage explicit entries. Nobody changes their
+  own entry, an entry's rank must stay below the manager rank, and an entry
+  can never allow more than the manager holds. Removing an entry returns
+  the account to the role default and drops its character bindings.
+- Every directory change bumps the policy revision, which invalidates
+  pending sanction plans.
+
+A refusal names the limit that failed ("may not issue a ban", "may set
+restrictions of at most 600 seconds") and points at a staff member with a
+wider entry or at `moderation.staff.set`. Reversals (`sanction.revoke`,
+`sanction.reduce`) refuse anyone who took part in the original decision with
+"Independent reviewer required"; another moderator plans and applies the
+reversal, or confirms the requester's plan with `plan.approve`.
+
 Every statement passes these checks in one transaction:
 
 - Each reporter may file five reports in ten minutes.

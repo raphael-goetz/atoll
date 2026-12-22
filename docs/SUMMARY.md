@@ -7,6 +7,7 @@
 - [Installation](guide/installation.md)
 - [Quickstart](guide/quickstart.md)
 - [Upgrades and backups](guide/upgrades.md)
+- [Moderation team](guide/moderation.md)
 - [Troubleshooting](guide/troubleshooting.md)
 
 # Project

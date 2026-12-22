@@ -184,6 +184,93 @@ impl Mutation for FileReport {
     }
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Open {
+    /// Player reference of the subject in this network.
+    subject: PlayerRef,
+    /// Why staff open the case. Plain text, at most 256 characters.
+    reason: String,
+    /// Evidence references such as message IDs, log lines or screenshot
+    /// links, at most 16 of 256 characters each.
+    #[serde(default)]
+    evidence: Vec<String>,
+}
+
+struct OpenCase;
+
+impl Operation for OpenCase {
+    type Input = Open;
+    type Output = Filed;
+    const NAME: &'static str = "moderation.case.open";
+    const SUMMARY: &'static str = "Open a case about a player as staff";
+    const DESCRIPTION: &'static str = "Records your statement with its reason and evidence references and returns the case ID for sanction.issue. If the player already has an open case, the statement joins it.";
+    const RISK: Risk = Risk::Write;
+    const CAPABILITY: &'static str = EVIDENCE;
+    const IDEMPOTENT: bool = true;
+}
+
+fn known(ctx: &Context, network: NetworkId, subject: PlayerRef) -> Result<(), ApiError> {
+    if let Ok(players) = ctx.service::<std::sync::Arc<dyn crate::social::PlayerReferences>>()
+        && !players.known(network, subject)?
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            "subject: no player with this reference has joined this network. Copy the reference from the player's page",
+        ));
+    }
+    Ok(())
+}
+
+impl Mutation for OpenCase {
+    const PRIVATE_EVENTS: bool = true;
+
+    fn audit_target(output: &Filed, _: &Impact) -> String {
+        cases::audit_reference(output.case_id)
+    }
+
+    fn normalized_input(input: &Open, _: &Value) -> Result<Value, ApiError> {
+        encode(input)
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &Open,
+        _: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let (network, _) = staff(ctx)?;
+        known(ctx, network, input.subject)?;
+        if input.evidence.len() > cases::MAX_REFERENCES {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "evidence: cite at most 16 references",
+            ));
+        }
+        Ok(Preview {
+            observed: json!(input.subject),
+            impact: Impact {
+                changes: json!({"subject": input.subject, "evidence": input.evidence.len()}),
+                resources: vec!["moderation.cases".into()],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(&self, ctx: &Context, input: Open, tx: &mut WriteTx) -> Result<Filed, ApiError> {
+        let (network, account) = staff(ctx)?;
+        cases::open(
+            tx,
+            network,
+            account,
+            input.subject,
+            input.reason,
+            &input.evidence,
+            Timestamp::now(),
+        )
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
@@ -445,6 +532,7 @@ impl ReadOperation for Summary {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Summary)?;
     registry.register_mutation(FileReport)?;
+    registry.register_mutation(OpenCase)?;
     registry.register_read(Get)?;
     registry.register_read(List)?;
     registry.register_mutation(CaseEdit::<0>)?;

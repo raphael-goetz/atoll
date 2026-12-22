@@ -126,6 +126,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "webhooks.manage",
             "webhooks.replay",
             "moderation.assist.manage",
+            "moderation.staff",
         ],
     );
 

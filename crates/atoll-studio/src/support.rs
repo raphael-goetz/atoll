@@ -4,9 +4,12 @@
 //! shows only what the moderation registry records. It reads one aggregate
 //! operation that returns numbers, never text or identities. With a `case`
 //! parameter, as in the links of Discord notifications, the page also shows
-//! that case's AI moderation assist annotations ([assist]).
+//! that case's AI moderation assist annotations ([assist]). Below the board,
+//! the moderation staff directory ([staff]) lists ranks and limits, with an
+//! editor for accounts that may manage it.
 
 mod assist;
+mod staff;
 
 use atoll_ui::{
     Alert, AlertTone, Card, Chart, ChartKind, ChartSeries, EmptyKind, EmptyState, SeriesSlot,
@@ -70,6 +73,7 @@ pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element 
         },
         Some(Ok(summary)) => rsx! {
             {board(summary)}
+            staff::StaffDirectory {}
             if let Some(case) = case.filter(|c| c.starts_with("case_")) {
                 assist::CaseAssist { key: "{case}", case }
             }
