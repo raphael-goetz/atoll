@@ -17,9 +17,9 @@ An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 below. Markdown is excluded here too. Use **Run workflow** to check changes
 to a shared dependency against the engine before the weekly run.
 
-[bench.yml](../../.github/workflows/bench.yml) runs every night and on manual
-dispatch, never on a push. It compares the work counters and memory of every
-server distro at 20 bots with the committed baseline, see
+[bench.yml](../../.github/workflows/bench.yml) runs on manual dispatch only,
+until a baseline is committed. It compares the work counters and memory of every
+server distro at 20 bots with that baseline, see
 [Benchmarks per distro](../architecture/benchmarks.md#check-a-run-against-the-baseline).
 
 ## Run the checks locally

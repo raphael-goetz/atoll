@@ -104,6 +104,9 @@ pub(crate) struct Baseline {
     pub(crate) metrics: Vec<Metric>,
 }
 
+/// The metric a baseline must be able to gate.
+const CPU: &str = "cpu_ms_per_player_second";
+
 /// Fewer rounds say too little about how far a metric spreads.
 const LEAST_ROUNDS: usize = 3;
 
@@ -158,7 +161,7 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
         add(name, "idle_cores", Class::Timing, idle["cores"].as_f64());
         add(
             name,
-            "cpu_ms_per_player_second",
+            CPU,
             Class::Timing,
             process["cpu_ms_per_player_second"].as_f64(),
         );
@@ -320,11 +323,14 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
     }
     let mut servers = 0;
     for process in record["processes"].as_array().into_iter().flatten() {
+        let name = process["name"].as_str().unwrap_or("?");
+        if process.get("stats_span_s").is_some_and(Value::is_null) {
+            found.push(format!("the counters of {name} have no time span"));
+        }
         let Some(rate) = process.get("ticks_per_second") else {
             continue;
         };
         servers += 1;
-        let name = process["name"].as_str().unwrap_or("?");
         match rate.as_f64() {
             Some(rate) if rate >= TICK_RATE => {}
             Some(rate) => found.push(format!("{name} ran {rate:.1} ticks per second")),
@@ -477,6 +483,12 @@ impl Baseline {
         for (key, (class, runs)) in samples(records)? {
             let all: Vec<f64> = runs.values().flatten().copied().collect();
             let spread = spread(&all);
+            // Without this gate a check says nothing about CPU, but would pass.
+            ensure!(
+                spread <= REPRODUCIBLE || key.metric != CPU,
+                "{key} spread by {:.0} % and could not be gated: measure again on a quiet machine",
+                spread * 100.0
+            );
             metrics.push(Metric {
                 key,
                 class,
@@ -525,6 +537,8 @@ impl Baseline {
 pub(crate) struct Check {
     pub(crate) compared: usize,
     pub(crate) ungated: usize,
+    /// Largest tolerance of a compared metric: what the check cannot see.
+    pub(crate) widest: Option<(f64, Key)>,
     pub(crate) failures: Vec<String>,
     /// Memory and timing that fell by more than the tolerance: worth a new
     /// baseline. Work that fell is a failure, because less work is no gain.
@@ -583,6 +597,13 @@ pub(crate) fn check(
             continue;
         };
         outcome.compared += 1;
+        if outcome
+            .widest
+            .as_ref()
+            .is_none_or(|(widest, _)| metric.tolerance > *widest)
+        {
+            outcome.widest = Some((metric.tolerance, key.clone()));
+        }
         let all: Vec<f64> = runs.values().flatten().copied().collect();
         let value = median(&all);
         let room = metric.median * metric.tolerance + slack(&key.metric);
@@ -639,7 +660,15 @@ impl Check {
         } else {
             "FAILED"
         };
-        let _ = writeln!(text, "{verdict}: {} problems", self.failures.len());
+        let _ = write!(text, "{verdict}: {} problems", self.failures.len());
+        if let Some((tolerance, key)) = &self.widest {
+            let _ = write!(
+                text,
+                ", widest tolerance {:.1} % ({key})",
+                tolerance * 100.0
+            );
+        }
+        text.push('\n');
         text
     }
 }
@@ -785,6 +814,15 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
             })
             .collect();
         let _ = writeln!(text, "- {name}: {}", fields.join(", "));
+    }
+    if records
+        .iter()
+        .any(|record| !record["software"]["paper"].is_null())
+    {
+        let _ = writeln!(
+            text,
+            "\nPaper's and Velocity's memory is mostly the heap chosen for them, which they touch at the start."
+        );
     }
     if !records.is_empty() {
         shared(records, "settings")?;
@@ -947,7 +985,15 @@ mod tests {
         let mut baseline = Baseline::from_records(&runs())?;
         let outcome = check(&baseline, &runs(), &Class::ALL, &expected())?;
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-        assert!(outcome.report(&Class::ALL).contains("PASSED"));
+        let report = outcome.report(&Class::ALL);
+        assert!(
+            report.contains("PASSED: 0 problems, widest tolerance"),
+            "{report}"
+        );
+        assert!(
+            report.contains("% (lobby 20 server tick_p99_ms)"),
+            "{report}"
+        );
         find(&mut baseline, "packets_per_ps")?.median = 50.0;
         let outcome = check(&baseline, &runs(), &Class::ALL, &expected())?;
         assert_eq!(outcome.failures.len(), 1);
@@ -1039,6 +1085,11 @@ mod tests {
                 Value::Null,
                 "server reported no tick rate",
             ),
+            (
+                "/processes/0/stats_span_s",
+                Value::Null,
+                "counters of server have no time span",
+            ),
             ("/actions/skipped_ticks", json!(200), "too slow for 200"),
             ("/driver/cores", json!(3.3), "the driver used 3.3 cores"),
         ];
@@ -1081,6 +1132,18 @@ mod tests {
         assert!(text.contains("| 3 | 80 (80–80) | 100 (100–100) | 2.10 (2.00–2.20)"));
         assert!(Baseline::from_records(&records).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_baseline_without_a_cpu_gate_is_refused() {
+        let mut records = runs();
+        records.push(record("b", 2, 4.0, 30_000));
+        let error = Baseline::from_records(&records).map(|_| ()).unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("cpu_ms_per_player_second spread by"),
+            "{text}"
+        );
     }
 
     #[test]

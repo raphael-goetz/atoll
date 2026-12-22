@@ -67,6 +67,14 @@ fn delta(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, key: &str) -> f64
     b.get(key).copied().unwrap_or(0.0) - a.get(key).copied().unwrap_or(0.0)
 }
 
+/// Time between two states of a stats file. A process replaces its file twice a
+/// second, so this differs from the time between the snapshots.
+fn stats_span(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> Option<f64> {
+    let key = "atoll_stats_written_seconds";
+    let span = b.get(key)? - a.get(key)?;
+    (span > 0.0).then_some(span)
+}
+
 /// Quantiles of a cumulative histogram's change between two scrapes.
 fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -> Option<Value> {
     let prefix = format!("{name}_bucket{{le=\"");
@@ -234,6 +242,13 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
                 "cores": (to.user + to.system - from.user - from.system).max(0.0) / idle.seconds,
             });
         }
+        // Counters cover the span between the two files, not the window. Bring
+        // them to the window, by which everything else is divided.
+        let span = stats_span(a, b);
+        let scale = span.map_or(1.0, |span| seconds / span);
+        if !b.is_empty() {
+            entry["stats_span_s"] = json!(span);
+        }
         // A server always has this field. Without an answer it stays null.
         match proc.ticks {
             Ticks::None => {}
@@ -242,13 +257,15 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         }
         if let Some(ticks) = quantiles(a, b, "atoll_tick_work_seconds") {
             if proc.ticks == Ticks::Counted {
-                entry["ticks_per_second"] = json!(ticks["ticks"].as_f64().map(|n| n / seconds));
+                entry["ticks_per_second"] =
+                    json!(ticks["ticks"].as_f64().zip(span).map(|(n, span)| n / span));
             }
             entry["ticks"] = ticks;
-            entry["missed_deadlines"] = json!(delta(a, b, "atoll_tick_missed_deadlines_total"));
+            entry["missed_deadlines"] =
+                json!(delta(a, b, "atoll_tick_missed_deadlines_total") * scale);
         }
         if a.contains_key("atoll_proxy_client_packets_out_total") {
-            let d = |key: &str| delta(a, b, key);
+            let d = |key: &str| delta(a, b, key) * scale;
             let delivered = d("atoll_proxy_client_packets_out_total")
                 + d("atoll_proxy_backend_packets_out_total");
             entry["traffic"] = json!({
@@ -370,10 +387,12 @@ pub(crate) mod sample {
                      atoll_tick_work_seconds_bucket{{le=\"{}\"}} {ticks}\n\
                      atoll_tick_work_seconds_bucket{{le=\"+Inf\"}} {ticks}\n\
                      atoll_tick_work_seconds_sum {}\n\
-                     atoll_tick_missed_deadlines_total 0\n",
+                     atoll_tick_missed_deadlines_total 0\n\
+                     atoll_stats_written_seconds {}\n",
                     ticks / 2,
                     cpu * cpu / 1000.0,
                     0.6 * scale as f64,
+                    1000 + 15 * scale,
                 ))],
                 wire: WireStats {
                     frames_read: packets * scale,

@@ -280,7 +280,8 @@ impl Args {
         self.steps = true;
         self.scenarios = suite::DISTROS.map(String::from).to_vec();
         self.idle = 3;
-        self.warmup = 8;
+        // Builders walk up to 38 blocks to their place, almost nine seconds.
+        self.warmup = 12;
         self.duration = 12;
         self.arena_spacing = 16.0;
     }
@@ -495,8 +496,8 @@ fn paper_home(args: &Args, source: &Path, target: &Path, compression: &str) -> R
         &home.join("server.properties"),
         &[
             ("network-compression-threshold", compression),
-            ("view-distance", &distance),
-            ("simulation-distance", &distance),
+            ("view-distance", distance.as_str()),
+            ("simulation-distance", distance.as_str()),
             ("difficulty", "peaceful"),
         ],
     )?;
@@ -1163,7 +1164,7 @@ mod tests {
         // A narrowed run stays comparable, other timings do not.
         assert_eq!(nightly.settings(), args.settings());
         assert_ne!(
-            parse("--suite distros --warmup 1")?.settings(),
+            parse("--suite distros --warmup 13")?.settings(),
             args.settings()
         );
         Ok(())

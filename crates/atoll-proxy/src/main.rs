@@ -157,6 +157,18 @@ fn generate(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The time of writing, for the end of the stats file. A reader divides by the
+/// time between two files, not between two reads.
+fn written() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "# TYPE atoll_stats_written_seconds gauge\natoll_stats_written_seconds {:.3}\n",
+        now.as_secs_f64()
+    )
+}
+
 /// Benchmark hook, off unless `ATOLL_STATS_FILE` is set: replace the file with
 /// the current counters twice a second. It only reads metrics.
 async fn export_stats(path: PathBuf, render: impl Fn() -> String) {
@@ -164,8 +176,8 @@ async fn export_stats(path: PathBuf, render: impl Fn() -> String) {
     let mut every = tokio::time::interval(Duration::from_millis(500));
     loop {
         every.tick().await;
-        let written =
-            std::fs::write(&staging, render()).and_then(|()| std::fs::rename(&staging, &path));
+        let written = std::fs::write(&staging, render() + &written())
+            .and_then(|()| std::fs::rename(&staging, &path));
         if written.is_err() {
             tracing::warn!("Could not write the stats file");
         }

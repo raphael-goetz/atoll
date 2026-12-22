@@ -7,9 +7,9 @@ with Paper under the same load, and which CPU work should come next.
 on a shared development machine while other agents were compiling, before the
 changes under [Implementation status](#implementation-status). New memory, CPU
 and tick numbers per distro follow in [Benchmarks per distro](benchmarks.md)
-after a run on a quiet machine. The counters (packets, compressions,
-socket writes) do not depend on machine noise and the analysis of them still
-explains the design, for the build it was made with.
+after a run on a quiet machine. The analysis of the counters (packets,
+compressions, socket writes) still explains the design, for the build it was
+made with. They varied between the two rounds too.
 
 ## Reference run
 
@@ -84,7 +84,9 @@ after the joins and the warm-up:
   `/proc/<pid>/stat` on Linux. CPU ms per
   player-second is (Δuser + Δsys) / Σ(connected bots, sampled every second).
   `cores` is the CPU time divided by the window length.
-- Memory: resident set size at the end of the window.
+- Memory: resident set size at the end of the window. For Paper and Velocity
+  this is mostly the heap chosen for them: `-Xms` equals `-Xmx`, and
+  `AlwaysPreTouch` touches all of it at the start.
 - Ticks (Atoll): p50, p95 and p99 of the whole tick from the new
   `atoll_tick_work_seconds` histogram (64 geometric buckets in 20 % steps from
   20 µs, linear interpolation inside a bucket). Paper: `/mspt` over RCON (mean,
@@ -96,7 +98,8 @@ after the joins and the warm-up:
   so their read counters are the server's packets and bytes out.
 - Processes write their counters to the file named by `ATOLL_STATS_FILE`
   twice a second (`crates/atoll-proxy/src/main.rs`,
-  `crates/atoll-server/src/lib.rs`). Nothing is written without the variable.
+  `crates/atoll-server/src/lib.rs`), with the time of writing. Counters are
+  divided by the time between two files. Nothing is written without the variable.
 
 **Hardware.** Apple M1 (4 performance and 4 efficiency cores), 16 GB RAM,
 macOS. The scheduler can move a process between core types, which changes CPU

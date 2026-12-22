@@ -78,8 +78,8 @@ read-only, the way they serve a real map. The flight check is unchanged.
 - **Order.** A round runs every scenario once. Rounds repeat, so a slow phase of
   the machine reaches all scenarios instead of one.
 - **Steps.** A scenario starts its processes, waits one second and measures three
-  seconds without players. Then 20 bots join, warm up for 8 s and are measured
-  for 12 s. Then 80 more join the same processes, with the same warm-up and
+  seconds without players. Then 20 bots join, warm up for 12 s, because the
+  longest walk to a place takes nine, and are measured for 12 s. Then 80 more join the same processes, with the same warm-up and
   window. Memory at 100 bots therefore includes what the first step allocated.
 - **What was measured.** Every record names the Atoll commit with a digest of
   the binaries and, in a comparison, the versions and digests of Paper and
@@ -102,6 +102,8 @@ read-only, the way they serve a real map. The flight check is unchanged.
 - **Ticks** come from the server's `atoll_tick_work_seconds` histogram. A tick
   has 50 ms. A missed deadline is a tick that finished after the next one was
   due. A window has about 240 ticks.
+- **Counters** of a process come from a file that it replaces twice a second,
+  with the time of writing. They are divided by the time between two files.
 - **Work counters.** Packets and bytes are what the bots received. The compressed
   packets are those the bots inflated, so the sender compressed them. The proxy
   also counts its own frames, compressions and socket writes. The server has no
@@ -161,17 +163,19 @@ metric rises by more. A metric that spread by more than a third does not
 reproduce: it is listed with `"gated": false`, reported and never gated.
 
 No baseline is written from fewer than three rounds, or if one scenario and bot
-count has another number of rounds than the others.
+count has another number of rounds than the others, or if the CPU time of one
+process spread too much to be gated. The verdict of a check names the widest
+tolerance it used, because a smaller regression than that can pass.
 
 A decrease beyond the tolerance is printed for memory and timing, so that the
 baseline can be renewed. For work counters it fails the check: fewer packets
 mean that the load or the output changed. Record a new baseline if that was
 intended.
 
-- **Nightly.** [bench.yml](../../.github/workflows/bench.yml) checks the work
-  counters and memory at 20 bots on a hosted runner. It does not gate timing,
-  because other tenants share that machine. As long as there is no baseline it
-  only measures, and says so in a warning.
+- **On a hosted runner.** [bench.yml](../../.github/workflows/bench.yml) checks
+  the work counters and memory at 20 bots. It does not gate timing, because other
+  tenants share that machine. It starts by hand only, until a baseline is
+  committed. Then it can run every night.
 - **Timing** is checked only on hardware equal to the baseline's, which the
   command detects. Run it there with nothing else running, best before a release
   and after changes to the tick, the network path or the proxy. `--gate timing`

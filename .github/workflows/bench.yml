@@ -1,11 +1,12 @@
 name: Benchmarks
 
-# The nightly regression gate for work counters and memory. Hosted runners are
+# The regression gate for work counters and memory. Hosted runners are
 # shared machines, so CPU and tick times are recorded but never gated here. See
 # docs/architecture/benchmarks.md for the gate on a quiet machine.
+#
+# Manual start only: there is no committed baseline yet, so a nightly run would
+# cost a release build and gate nothing. Add a schedule with the baseline.
 on:
-  schedule:
-    - cron: '43 2 * * *'
   workflow_dispatch:
 
 permissions:
