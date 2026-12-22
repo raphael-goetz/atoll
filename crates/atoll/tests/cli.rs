@@ -1127,3 +1127,44 @@ fn a_command_that_looks_local_names_the_host_it_could_not_reach() {
         assert!(error.message.contains("sessions.json"), "{error}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_sign_in_never_guesses_the_server_when_the_file_cannot_be_trusted() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    signed_in(home.path(), &base, &password);
+    let path = home.path().join(".atoll/sessions.json");
+    let login = |args: &[&str]| {
+        let args = [&["auth", "login"], args].concat();
+        person(home.path(), &format!("{password}\n"), &args)
+    };
+
+    // An exposed file still says where the last sign-in was.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(printed(&login(&[]))["server"], json!(base));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // A damaged one does not, and neither does one that cannot be read.
+    std::fs::write(&path, "{").unwrap();
+    let error = refused(&login(&[]), 7);
+    assert!(error.message.contains("--server"), "{error}");
+    assert!(error.message.contains("ATOLL_SERVER"), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let error = refused(&login(&[]), 7);
+    assert!(error.message.contains("--server"), "{error}");
+    std::fs::remove_dir(&path).unwrap();
+
+    std::fs::write(&path, "{").unwrap();
+    let result = printed(&login(&["--server", &base]));
+    assert_eq!(result["server"], json!(base));
+    let lost = result["sessions_not_kept"].as_str().unwrap();
+    assert!(lost.contains("all other servers"), "{lost}");
+}

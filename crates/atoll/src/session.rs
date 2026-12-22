@@ -70,7 +70,7 @@ impl From<Unusable> for ApiError {
                 "Other users can read ~/.atoll/sessions.json. Run chmod 600 on it, then sign in again with atoll auth login"
             }
             Unusable::Damaged => {
-                "~/.atoll/sessions.json is damaged. Run atoll auth login to replace it"
+                "~/.atoll/sessions.json is damaged. Run atoll auth login --server <URL> to replace it"
             }
             Unusable::Unreadable => "Cannot read ~/.atoll/sessions.json",
         })
@@ -226,8 +226,16 @@ fn overriding() -> Option<&'static str> {
 
 async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiError> {
     let path = file()?;
-    // A damaged or exposed file must not block the sign-in that replaces it.
-    let server = server(matches, &Saved::read(&path).unwrap_or_default())?;
+    // A damaged or exposed file must not block the sign-in that replaces it,
+    // but the password goes to no address that is only a guess.
+    let server = match Saved::read(&path) {
+        Ok(saved) | Err(Unusable::Exposed(saved)) => server(matches, &saved)?,
+        Err(Unusable::Damaged | Unusable::Unreadable) => named(matches)?.ok_or_else(|| {
+            invalid(
+                "Cannot read the server of the last sign-in from ~/.atoll/sessions.json. Name the server with --server or ATOLL_SERVER; the sign-in then replaces the file",
+            )
+        })?,
+    };
     let handle = args
         .get_one::<String>("handle")
         .ok_or_else(|| invalid("Missing handle"))?;
