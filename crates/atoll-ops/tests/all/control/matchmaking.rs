@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use super::*;
 use atoll_control::queues::{Attachment, MatchPhase, run_once};
+use atoll_routing::matchmaking::Deferred;
 use atoll_social::{Change, commit, overview};
 use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction};
 
@@ -15,21 +16,24 @@ struct Room {
 
 impl Room {
     async fn new(dir: &TempDir) -> Self {
-        Self::with_kind(dir, "arena").await
+        Self::with_kind(dir, "arena", None).await
     }
 
-    async fn with_kind(dir: &TempDir, kind: &str) -> Self {
+    /// `game` is a component the group's template pins.
+    async fn with_kind(dir: &TempDir, kind: &str, game: Option<&[u8]>) -> Self {
         let host = Host::open(dir);
+        let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
         let unit = if kind == "arena" {
             "matches"
         } else {
             "exclusive_rounds"
         };
-        let f = Fixture::with_replicas(
+        let f = Fixture::with_game(
             &host,
             json!({"players":2,(unit):if kind=="arena" {2} else {1}}),
             kind,
             0,
+            game,
         )
         .await;
         let network = f.network;
@@ -123,6 +127,15 @@ impl Room {
         self.report_map(sequence, state, "empty").await;
     }
     async fn report_map(&self, sequence: Option<u64>, state: Option<&str>, map: &str) {
+        let ack = sequence.map(|s| json!({"sequence":s,"match_id":7}));
+        self.report_ack(ack, state, map).await;
+    }
+    /// The arena acknowledged the command without a match: it refused it.
+    async fn refuse(&self, sequence: u64, state: Option<&str>) {
+        self.report_ack(Some(json!({"sequence":sequence})), state, "empty")
+            .await;
+    }
+    async fn report_ack(&self, ack: Option<Value>, state: Option<&str>, map: &str) {
         let f = &self.f;
         let snapshot = f.node.poll(&self.host).await;
         let mut heartbeat = f.node.ready_heartbeat(&snapshot);
@@ -139,7 +152,7 @@ impl Room {
                 })
             })
             .collect();
-        runtime["arena"] = json!({"capacity":2,"matches":matches,"last_command":sequence.map(|s|json!({"sequence":s,"match_id":7}))});
+        runtime["arena"] = json!({"capacity":2,"matches":matches,"last_command":ack});
         f.node
             .client(&self.host)
             .change(control::NODE_HEARTBEAT, heartbeat)
@@ -352,7 +365,7 @@ async fn readiness_for_an_unpinned_map_is_refused() {
 #[tokio::test]
 async fn dedicated_round_needs_an_explicit_waiting_phase_and_owns_one_instance() {
     let dir = tempfile::tempdir().unwrap();
-    let room = Room::with_kind(&dir, "game").await;
+    let room = Room::with_kind(&dir, "game", None).await;
     room.advance();
     assert!(room.seats.inspect_queues().unwrap().matches.is_empty());
     let f = &room.f;
@@ -382,6 +395,100 @@ async fn dedicated_round_needs_an_explicit_waiting_phase_and_owns_one_instance()
         let (_, target) = room.seats.queue_position(key, true).unwrap().offer.unwrap();
         assert_eq!(target.replica, leases[0].instance.to_string());
     }
+}
+
+#[tokio::test]
+async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let group = serde_json::from_value(room.f.group["group_id"].clone()).unwrap();
+    let deferred = || {
+        let tickets = room.seats.inspect_queues().unwrap().tickets;
+        assert_eq!(tickets.len(), 2);
+        tickets.into_iter().map(|t| t.deferred).collect::<Vec<_>>()
+    };
+    let preparation = vec![Some(Deferred::Preparation); 2];
+    room.advance();
+    room.report(Some(1), Some("ready")).await;
+    room.advance();
+    let command = room.command().await;
+    assert_eq!(command["action"]["game"]["match_id"], 7);
+    assert_eq!(room.seats.inspect().unwrap().held, 0);
+
+    room.refuse(2, Some("ready")).await;
+    room.advance();
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!(view.matches[0].phase, MatchPhase::Closing);
+    let reason = view.matches[0].reason.clone().unwrap();
+    assert!(reason.contains("refused to run game build"), "{reason}");
+    assert_eq!(view.failures[&group].reason, reason);
+    assert_eq!(deferred(), preparation);
+
+    // The match is gone. Its reason stays while the queue tries again.
+    room.report(Some(3), None).await;
+    room.seats
+        .queue_positions(&room.keys.map(|key| (key, true)))
+        .unwrap();
+    for _ in 0..3 {
+        room.advance();
+    }
+    assert_eq!(room.command().await["sequence"], 4);
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().failures[&group].reason,
+        reason
+    );
+    assert_eq!(deferred(), preparation);
+
+    // An arena that runs the game clears it, and only then seats players.
+    room.report(Some(4), Some("ready")).await;
+    room.advance();
+    assert_eq!(room.command().await["action"]["game"]["match_id"], 7);
+    assert_eq!(room.seats.inspect().unwrap().held, 0);
+    room.report(Some(5), Some("ready")).await;
+    room.advance();
+    assert_eq!(room.seats.inspect().unwrap().held, 2);
+    assert!(room.seats.inspect_queues().unwrap().failures.is_empty());
+}
+
+#[tokio::test]
+async fn an_unanswered_game_assignment_ends_at_the_deadline_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    room.advance();
+    room.report(Some(1), Some("ready")).await;
+    room.advance();
+    let future = Timestamp::now()
+        .checked_add(Duration::from_secs(11))
+        .unwrap();
+    run_once(&room.host.store, room.f.network, future).unwrap();
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!(view.matches[0].phase, MatchPhase::Closing);
+    let reason = view.matches[0].reason.clone().unwrap();
+    assert!(reason.contains("in time"), "{reason}");
+    assert_eq!(room.seats.inspect().unwrap().held, 0);
+}
+
+#[tokio::test]
+async fn a_game_pinned_outside_an_arena_group_is_reported_instead_of_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "game", Some(b"component")).await;
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert!(view.matches.is_empty());
+    assert_eq!(view.failures.len(), 1);
+    assert!(
+        view.failures
+            .values()
+            .all(|f| f.reason.contains("needs an arena")),
+        "{:?}",
+        view.failures
+    );
+    assert!(
+        view.tickets
+            .iter()
+            .all(|t| t.deferred == Some(Deferred::Preparation))
+    );
 }
 
 #[tokio::test]
