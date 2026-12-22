@@ -374,7 +374,7 @@ impl Bench {
         controller
             .pass(&self.store, uptime, now)?
             .into_iter()
-            .map(|(_, environment, end)| {
+            .map(|(_, environment, end)| -> TestResult<Settled> {
                 assert_eq!(environment, "dev");
                 Ok(end?)
             })

@@ -100,10 +100,10 @@ pub(crate) struct Policy {
     /// Evidence of the latest gate that ended by itself.
     #[serde(default)]
     pub(crate) settled: Option<super::Settled>,
-    /// Candidates whose gate expired before their publication. Each one needs
+    /// Digests of candidates whose gate expired before their publication. Each one needs
     /// a new gate or an explicit decision to publish without one.
     #[serde(default)]
-    pub(crate) expired: BTreeSet<BlobId>,
+    pub(crate) expired: BTreeSet<String>,
 }
 
 pub(crate) type Scope = (NetworkId, String);
@@ -207,7 +207,7 @@ impl Policy {
                 restored: None,
             }),
         )?;
-        self.expired.remove(&candidate);
+        self.expired.remove(&candidate.to_string());
         Ok(baseline)
     }
 
@@ -255,7 +255,7 @@ pub(crate) fn check_rollout(
     }
     if check_guard(&policy, proposal.digest, drop_guard)? {
         let before = policy.clone();
-        policy.expired.remove(&proposal.digest);
+        policy.expired.remove(&proposal.digest.to_string());
         policy.save(tx, &scope)?;
         history::record(
             tx,
@@ -285,7 +285,7 @@ pub(crate) fn check_rollout(
 /// Whether this publication drops an expired guard. Without the explicit
 /// decision the candidate stays protected.
 pub(crate) fn check_guard(policy: &Policy, candidate: BlobId, drop_guard: bool) -> Result<bool> {
-    match (policy.expired.contains(&candidate), drop_guard) {
+    match (policy.expired.contains(&candidate.to_string()), drop_guard) {
         (true, false) => Err(conflict(
             "the guarded rollout of this candidate expired before its publication. Schedule it again with kraken.rollout.schedule, or publish with drop_guard set to true to reach every consumer at once",
         )),

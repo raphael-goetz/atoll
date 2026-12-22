@@ -207,7 +207,7 @@ impl LiveContent {
         if !same {
             last.warned = false;
         }
-        let packet = shown
+        let packet: Result<Option<Arc<[u8]>>, String> = shown
             .status(online, max, now)
             .map_err(|problem| problem.to_string())
             .and_then(|status| {

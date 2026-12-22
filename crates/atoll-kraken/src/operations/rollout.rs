@@ -54,7 +54,7 @@ impl RolloutState {
             completes_at: None,
             completion: policy.settled.map(|s| s.reason),
             completed: policy.settled,
-            expired: policy.expired.iter().map(ToString::to_string).collect(),
+            expired: policy.expired.iter().cloned().collect(),
         }
     }
 }

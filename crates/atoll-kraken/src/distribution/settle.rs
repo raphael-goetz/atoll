@@ -170,7 +170,7 @@ pub(crate) fn expire(
         return Ok(None);
     };
     if let Some(recovery) = &gate.recovery {
-        policy.expired.insert(recovery.candidate);
+        policy.expired.insert(recovery.candidate.to_string());
     }
     let settled = Settled {
         generation: gate.plan.generation,
