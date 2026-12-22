@@ -159,8 +159,17 @@ impl Network {
     }
 
     async fn start_with_args(data: &Path, offline: bool, args: &[&str]) -> Result<(Self, Ready)> {
+        Self::start_logged(data, offline, args, Stdio::inherit()).await
+    }
+
+    async fn start_logged(
+        data: &Path,
+        offline: bool,
+        args: &[&str],
+        log: Stdio,
+    ) -> Result<(Self, Ready)> {
         let (mut command, _fixture) = up(data, offline, true)?;
-        command.args(args);
+        command.args(args).stderr(log);
         let mut network = Self(command.spawn()?);
         let mut out = BufReader::new(network.0.stdout.as_mut().unwrap()).lines();
         let line = timeout(Duration::from_secs(110), out.next_line())
@@ -1212,8 +1221,19 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     let release = selection["release"]
         .as_str()
         .context("missing Kraken release")?;
-    let (network, ready) =
-        Network::start_with_args(data.path(), true, &["--lobby-pack", release]).await?;
+    let log = tempfile::NamedTempFile::new()?;
+    let (network, ready) = Network::start_logged(
+        data.path(),
+        true,
+        &["--lobby-pack", release],
+        log.reopen()?.into(),
+    )
+    .await?;
+    let started = fs::read_to_string(log.path())?;
+    ensure!(
+        started.contains("packs of published content are not offered"),
+        "{started}"
+    );
     let staff = ready.studio(&password).await?.with_scope(scope);
     let delivery = staff
         .read::<Value>("pack.delivery", &selection)
@@ -1268,6 +1288,28 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     ensure!(rows.len() == 2 && rows[0]["session"] != rows[1]["session"]);
     ensure!(rows[0]["outcome"] == "Declined" && rows[1]["outcome"] == "Loaded");
     ensure!(rows[1]["push"] == pack.uuid.to_string());
+
+    // The option also replaces the pack of a release that the lobby follows.
+    let glyphs = json!({"glyphs": {"gap": {"kind": "space", "advance": 7}}});
+    let next = publish_entry(&staff, "hub:title", "atoll.font", glyphs).await?;
+    ready.follow(&staff, Some("dev")).await?;
+    ready.serving_release(&staff, &next).await?;
+    let own = staff
+        .read::<Value>("pack.delivery", &json!({"release": next}))
+        .await?
+        .output;
+    ensure!(own["packs"][0]["sha1"] != layer["sha1"]);
+    let mut bot = Bot::connect(ready.public, collector("Override"))
+        .await
+        .context("joining the following lobby with an override")?;
+    let BotEvent::PackPush { pack, .. } = bot
+        .wait_for(|event| matches!(event, BotEvent::PackPush { .. }), WAIT)
+        .await?
+    else {
+        anyhow::bail!("missing override push");
+    };
+    ensure!(layer["sha1"] == pack.sha1);
+    bot.disconnect().await?;
     network.shutdown().await
 }
 

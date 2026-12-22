@@ -9,7 +9,7 @@ ZIP digest and push UUID are different identifiers.
 
 The bundled lobby [follows](content-delivery.md) the `dev` environment, and
 the proxy offers the pack of the release the lobby runs. No flag is needed.
-A lobby that runs no release can still offer one pack for testing. Stop the
+To offer one particular pack there instead, for example in a test, stop the
 local installation cleanly and restart it with the same data directory and
 an explicit offer.
 
@@ -26,8 +26,11 @@ published ZIP remains public.
 
 The override applies only to the trusted lobby group. It leaves the
 server's content cache, readiness, routing and ordinary seat deadline
-unchanged. A release the server runs takes precedence
-over the override. Required layers
+unchanged. While it is set, the lobby offers this pack even when it follows
+published content, and `atoll up` logs a warning at the start that packs of
+published content are not offered there. A server uses custom items, blocks
+and HUDs only for players who have the pack of the release it runs, so
+players of an overridden lobby see its fallbacks. Required layers
 must load before entry even for this presentation-only lobby. A declined
 offer disconnects that client. In Studio choose **Refresh applications**
 to see recent outcomes for this release. The in-memory observations reset

@@ -38,8 +38,8 @@ pub struct PackConfig {
     scope: String,
     base: PublicBaseUrl,
     recent: Mutex<VecDeque<CatalogEntry>>,
-    /// Optional pack for one trusted, otherwise vanilla lobby group. A release
-    /// advertised by a managed server always wins.
+    /// Pack that one trusted lobby group offers instead of the pack of the
+    /// release its servers advertise. Changes neither routing nor content.
     pub lobby_pack: Option<(GroupId, ReleaseId)>,
     /// Plain text shown by the vanilla client with each offer.
     pub prompt: Option<String>,
@@ -77,19 +77,18 @@ impl PackConfig {
     }
 
     fn pin(&self, backend: &crate::Backend) -> Result<Option<ReleaseId>, ProxyError> {
-        let advertised = backend
-            .release
-            .as_deref()
-            .map(str::parse)
-            .transpose()
-            .map_err(|_| ProxyError::PackUnavailable)?;
         if let Some((group, release)) = self.lobby_pack
             && backend.group == Some(group)
             && backend.lobby
         {
-            return Ok(advertised.or(Some(release)));
+            return Ok(Some(release));
         }
-        Ok(advertised)
+        backend
+            .release
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| ProxyError::PackUnavailable)
     }
 
     // None means that the release has no pack to offer.
@@ -658,7 +657,7 @@ mod tests {
     use atoll_store::Store;
 
     #[test]
-    fn lobby_pack_is_scoped_and_never_replaces_managed_content() -> anyhow::Result<()> {
+    fn lobby_pack_overrides_the_offer_of_its_own_group_only() -> anyhow::Result<()> {
         let data = tempfile::tempdir()?;
         let host = PackHost::new(Store::open(data.path())?);
         let mut settings = PackConfig::new(host, "test", PublicBaseUrl::default());
@@ -672,7 +671,8 @@ mod tests {
         assert!(backend.release.is_none());
         let managed = ReleaseId::generate();
         backend.release = Some(managed.to_string());
-        assert_eq!(settings.pin(&backend)?, Some(managed));
+        assert_eq!(settings.pin(&backend)?, Some(lobby));
+        assert_eq!(backend.release, Some(managed.to_string()));
         backend.lobby = false;
         assert_eq!(settings.pin(&backend)?, Some(managed));
         backend.lobby = true;

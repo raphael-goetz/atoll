@@ -50,7 +50,7 @@ pub(super) fn command() -> Command {
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
-            arg!(--"lobby-pack" <RELEASE> "Offer a published Java pack on the bundled lobby")
+            arg!(--"lobby-pack" <RELEASE> "Offer this published Java pack on the bundled lobby instead of the pack of its content")
                 .value_parser(value_parser!(atoll_types::ReleaseId)),
         )
         .arg(

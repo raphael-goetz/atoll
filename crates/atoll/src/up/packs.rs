@@ -1,6 +1,7 @@
 //! A single trusted network, catalog and address for Studio and Java.
 //! A server that follows Kraken content offers its own release's pack. An
-//! explicit lobby offer never changes the release of routing or content.
+//! explicit lobby offer replaces that pack on the bundled lobby, never the
+//! release of routing or content.
 use std::{net::SocketAddr, sync::Arc};
 
 use atoll_api::{Api, PackObservations, PublicBaseUrl, packs::PackLimits};
@@ -52,6 +53,10 @@ pub(super) async fn configure(
         tokio::task::spawn_blocking(move || catalog.get(&network, release, Target::Java26_4_1))
             .await
             .map_err(|_| unavailable("Pack lookup worker stopped"))??;
+        tracing::warn!(
+            %release,
+            "--lobby-pack is set: the lobby offers this pack, and packs of published content are not offered there"
+        );
     }
     let observations = PackObservations::new(seed.network_id);
     let service = service
