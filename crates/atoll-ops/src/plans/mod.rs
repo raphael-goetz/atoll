@@ -121,6 +121,20 @@ fn unconfirmed(ctx: &Context, plan_id: PlanId) -> ApiError {
     error
 }
 
+/// The refusal when the reviewer's session or a grant of it is gone. The
+/// caller's own credential is fine, so this is never a 401.
+fn lapsed(plan_id: PlanId) -> ApiError {
+    let mut error = ApiError::new(
+        ErrorCode::Forbidden,
+        "The confirmation of this plan is no longer valid",
+    )
+    .with_guidance(
+        "The reviewer signed out or lost a needed role. Ask a staff member to confirm the plan again with plan.approve and to stay signed in until it is applied. Your own credential is still valid.",
+    );
+    error.details["plan_id"] = json!(plan_id);
+    error
+}
+
 /// The canonical scope key of a principal as the value callers select.
 fn selectable(key: &str) -> Option<Scope> {
     match key.split_once(':')? {
@@ -666,14 +680,19 @@ pub(crate) fn verify_consent(
     }
     let authority = ctx.service::<Arc<dyn ReviewerAuthority>>()?;
     let check = |grant: &str| {
-        authority.verify(
-            tx,
-            &proof.reviewer,
-            proof.credential,
-            &proof.generation,
-            &proof.scope,
-            grant,
-        )
+        authority
+            .verify(
+                tx,
+                &proof.reviewer,
+                proof.credential,
+                &proof.generation,
+                &proof.scope,
+                grant,
+            )
+            .map_err(|error| match error.code {
+                ErrorCode::Unauthorized | ErrorCode::Forbidden => lapsed(plan_id),
+                _ => error,
+            })
     };
     check(capability)?;
     if let Some(review) = tx.get(REVIEWS, &plan_id)? {

@@ -1192,9 +1192,11 @@ async fn a_separate_human_session_can_confirm_an_agent_plan_until_rotation_or_re
         .registry
         .dispatch(&agent.fresh(), "network.deploy", call.clone())
         .await;
-    assert!(
-        matches!(stale, Err(e) if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden))
-    );
+    // The agent's own credential is valid, so this must not be a 401.
+    let stale = stale.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Forbidden);
+    let guidance = stale.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("plan.approve"), "{guidance}");
 
     let reviewer = staff(&rotated.token);
     f.change(&reviewer, "plan.approve", review).await.unwrap();

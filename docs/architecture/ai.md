@@ -240,7 +240,11 @@ atoll ops call role.create --input @role.json \
 
 `$PLAN_ID` and `$DIGEST` are `output.plan_id` and `output.digest` of the first
 result. The host refuses a digest that does not belong to the plan, a changed
-input and an expired plan. `atoll agent token create` takes the same `--plan`,
+input and an expired plan. If the script confirms a plan that another
+credential applies, its session must last until that apply: a confirmation
+counts only while the reviewer is signed in and holds the needed roles. After
+`atoll auth logout` the plan waits for a new confirmation.
+`atoll agent token create` takes the same `--plan`,
 `--apply` and `--approve-plan` options. An API or agent token cannot confirm.
 
 Every MCP call is audited, including dry-runs and plans. A row records the
