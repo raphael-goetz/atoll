@@ -203,9 +203,22 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
     Ok(found)
 }
 
-/// Why a record cannot be compared: a load that fell apart looks cheap.
+/// Largest difference between the wall clock and the monotonic clock over a
+/// window. Ordinary time synchronisation stays far below it.
+const CLOCK_STEP_MS: f64 = 100.0;
+
+/// Why a record cannot be compared: a load that fell apart looks cheap, and
+/// times from a machine whose clock jumps mean nothing.
 pub(crate) fn incomplete(record: &Value) -> Option<String> {
     let bots = record["bots"].as_u64().unwrap_or(0);
+    let step = record["clock_step_ms"].as_f64().unwrap_or(f64::INFINITY);
+    if step.abs() > CLOCK_STEP_MS {
+        return Some(format!(
+            "{} with {bots} bots, round {}: the system clock moved by {step:.0} ms during the window",
+            record["scenario"].as_str().unwrap_or("?"),
+            record["round"],
+        ));
+    }
     let count = |value: &Value| value.as_u64().unwrap_or(u64::MAX);
     let online = record["connected_min"].as_u64().unwrap_or(0);
     let failed = count(&record["failed_joins"]);
@@ -575,6 +588,19 @@ pub(crate) fn summary(records: &[Value]) -> Result<String> {
             rounds.len(),
         );
     }
+    // Paper has no tick histogram. Its own reports are the only tick times.
+    for record in records {
+        for (name, report) in record["reports"].as_object().into_iter().flatten() {
+            let _ = writeln!(
+                text,
+                "\n{} with {} bots, round {}, {name}: {}",
+                record["scenario"].as_str().unwrap_or("?"),
+                record["bots"],
+                record["round"],
+                report.as_str().unwrap_or("?").trim()
+            );
+        }
+    }
     Ok(text)
 }
 
@@ -588,7 +614,7 @@ mod tests {
         json!({
             "schema": SCHEMA, "run": run, "round": round,
             "scenario": "lobby", "bots": 20, "player_seconds": 300.0,
-            "connected_min": 20, "failed_joins": 0,
+            "connected_min": 20, "failed_joins": 0, "clock_step_ms": 0.4,
             "machine": {"cpu": "Example", "threads": 8, "os": "linux", "arch": "x86_64"},
             "settings": {"warmup_s": 10},
             "actions": {"disconnects": 0},
@@ -686,6 +712,10 @@ mod tests {
         let outcome = check(&baseline, &[kicked.clone()], &Class::ALL, &expected())?;
         assert_eq!(outcome.failures.len(), 1);
         assert!(Baseline::from_records(&[kicked]).is_err());
+        let mut jumped = record("c", 1, 2.0, 30_000);
+        jumped["clock_step_ms"] = json!(2900.0);
+        let outcome = check(&baseline, &[jumped], &Class::ALL, &expected())?;
+        assert!(outcome.failures[0].contains("clock moved by 2900 ms"));
         let outcome = check(&baseline, &[], &Class::ALL, &expected())?;
         assert!(outcome.failures.iter().all(|f| f.ends_with("no result")));
         assert!(!outcome.failures.is_empty());
@@ -717,6 +747,29 @@ mod tests {
         let mut old = record("a", 1, 2.0, 30_000);
         old["schema"] = Value::Null;
         assert!(metrics(&old).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_committed_baseline_covers_the_suite() -> Result<()> {
+        // The file is recorded on a quiet machine and may not exist yet.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/architecture/benchmarks/distros-baseline.json");
+        if !path.exists() {
+            return Ok(());
+        }
+        let baseline = Baseline::parse(&std::fs::read_to_string(path)?)?;
+        for scenario in crate::suite::DISTROS {
+            for class in Class::ALL {
+                assert!(
+                    baseline.metrics.iter().any(|m| m.key.scenario == scenario
+                        && m.key.bots == 20
+                        && m.class == class
+                        && m.gated),
+                    "{scenario} has no gated {class:?} metric"
+                );
+            }
+        }
         Ok(())
     }
 

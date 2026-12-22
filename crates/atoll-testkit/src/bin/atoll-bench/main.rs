@@ -24,7 +24,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering::Relaxed},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, bail};
@@ -75,10 +75,11 @@ Options (defaults in brackets):
   --port-base N        first local port for Atoll processes [25800]
   --java PATH          Java runtime for paper and velocity
   --paper-dir DIR      prepared Paper directory, direct scenario
-  --paper-proxied-dir DIR  prepared Paper directory behind Velocity
+  --paper-proxied-dir DIR  directory with the prepared Paper servers lobby and
+                       arena behind Velocity
   --velocity-dir DIR   prepared Velocity directory
   --paper-heap SIZE    Paper -Xms and -Xmx [2G]
-  --rcon-password PW   RCON password of the prepared Paper directories [atoll-bench-local]
+  --rcon-password-file FILE  RCON password of the prepared Paper directories
 ";
 
 #[derive(Clone, Debug)]
@@ -156,7 +157,7 @@ impl Args {
             paper_proxied_dir: None,
             velocity_dir: None,
             paper_heap: "2G".into(),
-            rcon_password: "atoll-bench-local".into(),
+            rcon_password: String::new(),
         };
         let mut input = input.peekable();
         if input.peek().is_some_and(|flag| flag == "--suite") {
@@ -211,7 +212,13 @@ impl Args {
                 "--paper-proxied-dir" => args.paper_proxied_dir = Some(value.into()),
                 "--velocity-dir" => args.velocity_dir = Some(value.into()),
                 "--paper-heap" => args.paper_heap = value,
-                "--rcon-password" => args.rcon_password = value,
+                // A file, because every local user can read an argument list.
+                "--rcon-password-file" => {
+                    args.rcon_password = std::fs::read_to_string(&value)
+                        .with_context(|| format!("reading {value}"))?
+                        .trim()
+                        .to_owned();
+                }
                 _ => bail!("unknown option {flag}, see --help"),
             }
         }
@@ -224,6 +231,17 @@ impl Args {
         // The processes run in their own directories.
         args.bin_dir = std::path::absolute(&args.bin_dir)?;
         args.work_dir = std::path::absolute(&args.work_dir)?;
+        for path in [
+            &mut args.java,
+            &mut args.paper_dir,
+            &mut args.paper_proxied_dir,
+            &mut args.velocity_dir,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *path = std::path::absolute(&*path)?;
+        }
         Ok(args)
     }
 
@@ -400,7 +418,7 @@ fn java_flags(heap: &str) -> Vec<String> {
     flags
 }
 
-fn paper(args: &Args, dir: &Path, name: &str, port: u16, rcon_port: u16) -> Result<Proc> {
+fn paper(args: &Args, dir: &Path, name: &str, rcon_port: u16) -> Result<Proc> {
     let java = args
         .java
         .as_deref()
@@ -412,7 +430,6 @@ fn paper(args: &Args, dir: &Path, name: &str, port: u16, rcon_port: u16) -> Resu
         (Ipv4Addr::LOCALHOST, rcon_port).into(),
         args.rcon_password.clone(),
     ));
-    let _ = port;
     Ok(proc)
 }
 
@@ -509,11 +526,11 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .paper_dir
                 .as_deref()
                 .context("--paper-dir is required")?;
-            let server = paper(args, source, "paper", 25711, 25712)?;
-            procs::wait_port(25711, Duration::from_secs(240)).await?;
+            let server = paper(args, source, "paper", base + 22)?;
+            procs::wait_port(base + 21, Duration::from_secs(240)).await?;
             Ok(Topology {
                 procs: vec![server],
-                entry: local(25711),
+                entry: local(base + 21),
                 servers: Vec::new(),
                 arena_server: None,
                 lenient: true,
@@ -529,8 +546,11 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .velocity_dir
                 .as_deref()
                 .context("--velocity-dir is required")?;
-            let server = paper(args, source, "paper", 25713, 25714)?;
-            procs::wait_port(25713, Duration::from_secs(240)).await?;
+            // The same shape as `atoll-proxy`: two servers that bots switch between.
+            let lobby = paper(args, &source.join("lobby"), "lobby", base + 24)?;
+            let arena = paper(args, &source.join("arena"), "arena", base + 26)?;
+            procs::wait_port(base + 23, Duration::from_secs(240)).await?;
+            procs::wait_port(base + 25, Duration::from_secs(240)).await?;
             let argv: Vec<String> = [
                 "-Xms512M",
                 "-Xmx512M",
@@ -546,12 +566,12 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             .map(String::from)
             .to_vec();
             let proxy = Proc::spawn("velocity", java, &argv, velocity_dir, None)?;
-            procs::wait_port(25721, Duration::from_secs(120)).await?;
+            procs::wait_port(base + 27, Duration::from_secs(120)).await?;
             Ok(Topology {
-                procs: vec![proxy, server],
-                entry: local(25721),
-                servers: Vec::new(),
-                arena_server: None,
+                procs: vec![proxy, lobby, arena],
+                entry: local(base + 27),
+                servers: vec!["lobby".into(), "arena".into()],
+                arena_server: Some("arena".into()),
                 lenient: true,
             })
         }
@@ -562,6 +582,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
 /// Everything read at one instant of a run.
 struct Snapshot {
     at: Instant,
+    wall: SystemTime,
     usage: Vec<Usage>,
     metrics: Vec<BTreeMap<String, f64>>,
     wire: WireStats,
@@ -570,10 +591,21 @@ struct Snapshot {
 fn snapshot(procs: &[Proc]) -> Result<Snapshot> {
     Ok(Snapshot {
         at: Instant::now(),
+        wall: SystemTime::now(),
         usage: procs.iter().map(Proc::usage).collect::<Result<_>>()?,
         metrics: procs.iter().map(Proc::metrics).collect(),
         wire: stats::snapshot(),
     })
+}
+
+/// How far the wall clock moved away from the monotonic clock. A machine whose
+/// clocks disagree cannot time anything.
+fn clock_step_ms(first: &Snapshot, last: &Snapshot) -> f64 {
+    let wall = match last.wall.duration_since(first.wall) {
+        Ok(forward) => forward.as_secs_f64(),
+        Err(back) => -back.duration().as_secs_f64(),
+    };
+    (wall - last.at.duration_since(first.at).as_secs_f64()) * 1000.0
 }
 
 fn delta(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, key: &str) -> f64 {
@@ -940,6 +972,7 @@ async fn measure(
         "round": step.round,
         "join_seconds": step.join_seconds,
         "window_s": seconds,
+        "clock_step_ms": clock_step_ms(&first, &last),
         "player_seconds": player_seconds,
         "connected_min": if minimum == usize::MAX { 0 } else { minimum },
         "failed_joins": tally.failed.load(Relaxed),
@@ -1052,6 +1085,9 @@ async fn main() -> Result<()> {
             bail!("{failed} sessions failed, no baseline written");
         }
         let text = serde_json::to_string_pretty(&Baseline::from_records(&records)?)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         write(path, &format!("{text}\n"))?;
     }
     if let Some(committed) = &committed {
