@@ -50,6 +50,10 @@ All Atoll and Paper servers in a comparison use the vanilla superflat preset,
 view distance 4, simulation distance 4, offline mode and loopback only. The bots
 ask for view distance 4. The
 [settings that differ](#settings-that-differ) are listed below.
+`--view-distance` sets another value for the servers and the bots of both sides.
+Every table of the comparison names the value in its caption. Four chunks leave
+out most of the terrain cost: a player at 10 chunks holds 441 chunks instead of
+81, with the memory, the chunk packets and the ticking area that go with it.
 Bots stay inside their arenas, so the terrain they see is generated during
 the joins and the warm-up, before the window. The proxy scenario uses the same flat terrain on both
 replicas, because the void lobby and arena distros kick walking bots for
@@ -287,7 +291,9 @@ directory with `--java` and `--paper-dir`, and the RCON password in a file with
 Velocity 4.4.1 build 1 and Temurin 25.0.5.1+2 for Linux x86_64. Every round uses
 the same heaps: `-Xms2G -Xmx2G` for each Paper server (`--paper-heap 2G`) and
 `-Xms512M -Xmx512M` for Velocity. `--steps` adds the 100-bot step to the running
-servers, so Java code is warm for longer. Its results follow.
+servers, so Java code is warm for longer. Its results follow, under the caption
+"View and simulation distance 4 on both sides. Terrain cost at larger distances
+is not part of this comparison."
 
 ### Settings that differ
 

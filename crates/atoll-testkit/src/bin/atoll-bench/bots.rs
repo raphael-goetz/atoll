@@ -75,6 +75,8 @@ pub(crate) struct Load {
     /// Feet height on the flat world. A bot that appears above it falls first.
     /// `None` where the height at which it appears is all that is known.
     pub(crate) ground: Option<f64>,
+    /// Chunks the bots ask for, like a client set to the server's own distance.
+    pub(crate) view_distance: i8,
 }
 
 impl Load {
@@ -339,12 +341,13 @@ pub(crate) async fn connect(
     addr: SocketAddr,
     name: String,
     role: Role,
-    lenient: bool,
+    load: &Load,
 ) -> Result<Bot, BotError> {
     let options = BotOptions {
         observe_blocks: role == Role::Build,
         connect_timeout: Duration::from_secs(30),
-        lenient,
+        lenient: load.lenient,
+        view_distance: load.view_distance,
         ..BotOptions::named(name)
     };
     let mut attempt = 0;
@@ -842,6 +845,7 @@ mod tests {
             arenas: 13,
             lenient: false,
             ground: Some(-60.0),
+            view_distance: 6,
         }
     }
 

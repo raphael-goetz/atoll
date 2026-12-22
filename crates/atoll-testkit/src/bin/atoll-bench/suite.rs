@@ -123,6 +123,12 @@ pub(crate) fn profile(scenario: &str) -> Option<Profile> {
 }
 
 impl Profile {
+    /// The profile's own view distance in chunks.
+    pub(crate) fn view_distance(&self) -> Result<u8> {
+        let distro: atoll_pumpkin::Distro = self.distro.parse().map_err(anyhow::Error::msg)?;
+        Ok(distro.settings().view_distance)
+    }
+
     /// Extra `[server]` settings for this scenario.
     pub(crate) fn config(&self, floor: Option<&Path>) -> Result<String> {
         Ok(match self.terrain {
@@ -195,6 +201,12 @@ mod tests {
                 .all(|name| profile(name).is_some() || *name == "atoll-proxy")
         );
         assert!(profile("paper").is_none());
+        let distances: Vec<u8> = ["lobby", "arena", "build", "survival", "dev"]
+            .into_iter()
+            .filter_map(profile)
+            .map(|profile| profile.view_distance())
+            .collect::<Result<_>>()?;
+        assert_eq!(distances, [6, 6, 10, 8, 6]);
         Ok(())
     }
 

@@ -75,6 +75,9 @@ pub struct BotOptions {
     /// closing the connection. Load runs against other servers use this and
     /// watch [`Reception::undecoded`].
     pub lenient: bool,
+    /// View radius in chunks that the client asks for. The server sends the
+    /// smaller one of this and its own.
+    pub view_distance: i8,
 }
 
 impl Default for BotOptions {
@@ -87,6 +90,7 @@ impl Default for BotOptions {
             observe_blocks: false,
             pack_responses: Vec::new(),
             lenient: false,
+            view_distance: 4,
         }
     }
 }

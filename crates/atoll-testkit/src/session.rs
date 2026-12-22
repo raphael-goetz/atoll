@@ -177,6 +177,7 @@ pub(super) async fn connect(
     play.observe_blocks = options.observe_blocks;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
+    play.view_distance = options.view_distance;
     let first_batch = play.first_batch.subscribe();
     let received = play.received.clone();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
@@ -240,6 +241,7 @@ struct Play {
     received: Arc<Received>,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
+    view_distance: i8,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
 }
@@ -262,6 +264,7 @@ impl Play {
             received: Arc::default(),
             pack_responses: Default::default(),
             lenient: false,
+            view_distance: 4,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
         }
@@ -290,7 +293,7 @@ impl Play {
 
     async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
         self.writer
-            .write(serverbound::client_information()?)
+            .write(serverbound::client_information_with(self.view_distance)?)
             .await?;
         loop {
             let frame = reader.read().await?;

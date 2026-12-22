@@ -59,9 +59,15 @@ pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
 /// Like a real client, the packet ends with the particle preference that the
 /// pinned codec does not model. Vanilla servers require it.
 pub fn client_information() -> Result<Vec<u8>, WireError> {
+    client_information_with(4)
+}
+
+/// The same settings with another view radius in chunks. Servers send the
+/// smaller one of this and their own.
+pub fn client_information_with(view_distance: i8) -> Result<Vec<u8>, WireError> {
     let mut packet = encode(&config::SClientInformationConfig {
         locale: "en_us",
-        view_distance: 4,
+        view_distance,
         chat_mode: VarInt(0),
         chat_colors: true,
         skin_parts: 0x7f,

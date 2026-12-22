@@ -38,8 +38,10 @@ raw records will be committed next to this page.
 
 ## Scenarios
 
-Each scenario runs the profile's own view distance, simulation distance, workers
-and capabilities ([Server distros](distros.md)). The load is defined in
+Each distro scenario runs the profile's own view distance, simulation distance,
+workers and capabilities ([Server distros](distros.md)). Its bots ask for that
+view distance: 6 chunks in `lobby`, `arena` and `dev`, 8 in `survival` and 10 in
+`build`. `atoll-proxy` uses 4 for both, like the comparison with Paper. The load is defined in
 [suite.rs](../../crates/atoll-testkit/src/bin/atoll-bench/suite.rs).
 
 | Scenario | World | Load |

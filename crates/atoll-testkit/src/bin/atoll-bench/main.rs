@@ -72,6 +72,8 @@ Options (defaults in brackets):
   --profile            also profile every process with macOS `sample`, or `perf`
                        on Linux where it is installed and works without root
   --revision TEXT      commit of the measured build [asked from Git]
+  --view-distance N    view and simulation distance of atoll, atoll-proxy, paper
+                       and velocity, and what their bots ask for [4]
   --bin-dir DIR        atoll-server and atoll-proxy [directory of this binary]
   --work-dir DIR       runtime directories [target/atoll-bench/work]
   --out DIR            results.jsonl, summary.md and profiles [target/atoll-bench]
@@ -124,6 +126,8 @@ struct Args {
     rcon_password: String,
     /// Commit of the measured Atoll build.
     revision: String,
+    /// View and simulation distance of `atoll`, `atoll-proxy`, `paper` and `velocity`.
+    view_distance: u8,
 }
 
 fn list<T: std::str::FromStr>(text: &str) -> Result<Vec<T>> {
@@ -171,6 +175,7 @@ impl Args {
             paper_heap: "2G".into(),
             rcon_password: String::new(),
             revision: String::new(),
+            view_distance: 4,
         };
         let mut words: Vec<String> = input.collect();
         // The suite sets defaults, so it applies first wherever it stands.
@@ -231,6 +236,7 @@ impl Args {
                 "--paper-proxied-dir" => args.paper_proxied_dir = Some(value.into()),
                 "--velocity-dir" => args.velocity_dir = Some(value.into()),
                 "--paper-heap" => args.paper_heap = value,
+                "--view-distance" => args.view_distance = value.parse()?,
                 "--revision" => args.revision = value,
                 // A file, because every local user can read an argument list.
                 "--rcon-password-file" => {
@@ -244,6 +250,9 @@ impl Args {
         }
         if args.duration < 10 || args.bots.contains(&0) || args.arena_size == 0 {
             bail!("use at least 10 measured seconds, one bot and one bot per arena");
+        }
+        if !(2..=32).contains(&args.view_distance) {
+            bail!("use a view distance between 2 and 32");
         }
         if !args.bots.is_sorted() {
             bail!("list the bot counts in ascending order");
@@ -295,6 +304,8 @@ impl Args {
             "switch_every_s": self.switch_every,
             "arena_size": self.arena_size,
             "arena_spacing": self.arena_spacing,
+            // The distros keep their own, see `suite_version`.
+            "view_distance": self.view_distance,
         })
     }
 
@@ -353,7 +364,10 @@ fn bot_name(index: usize) -> String {
 }
 
 /// Same terrain and distances as the reference Paper setup.
-const FLAT: &str = "world = \"flat\"\nview_distance = 4\nsimulation_distance = 4\n";
+fn flat(args: &Args) -> String {
+    let distance = args.view_distance;
+    format!("world = \"flat\"\nview_distance = {distance}\nsimulation_distance = {distance}\n")
+}
 
 /// Processes of one scenario and where the bots connect.
 struct Topology {
@@ -474,14 +488,15 @@ fn paper_software(args: &Args, home: &Path, log: &str, java: &Path) -> Result<Va
 
 /// A fresh Paper directory with the settings of the comparison. `compression`
 /// is the threshold in bytes, or -1 for none.
-fn paper_home(source: &Path, target: &Path, compression: &str) -> Result<PathBuf> {
+fn paper_home(args: &Args, source: &Path, target: &Path, compression: &str) -> Result<PathBuf> {
+    let distance = args.view_distance.to_string();
     let home = prepared::copy(source, target)?;
     prepared::set(
         &home.join("server.properties"),
         &[
             ("network-compression-threshold", compression),
-            ("view-distance", "4"),
-            ("simulation-distance", "4"),
+            ("view-distance", &distance),
+            ("simulation-distance", &distance),
             ("difficulty", "peaceful"),
         ],
     )?;
@@ -532,7 +547,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
     }
     match scenario {
         "atoll" => {
-            let server = atoll_server(args, dir, "server", base + 1, None, FLAT)?;
+            let server = atoll_server(args, dir, "server", base + 1, None, &flat(args))?;
             procs::wait_port(base + 1, Duration::from_secs(60)).await?;
             Ok(Topology {
                 procs: vec![server],
@@ -552,7 +567,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             write(&dir.join("forwarding.secret"), &format!("{secret}\n"))?;
             let forwarding = "[server.forwarding]\nsecret_file = \"forwarding.secret\"\ntrusted_proxies = [\"127.0.0.1\"]\n";
             // Flat terrain like the direct scenario: void distros kick walking bots for floating.
-            let terrain = format!("{FLAT}{forwarding}");
+            let terrain = format!("{}{forwarding}", flat(args));
             let lobby = atoll_server(args, dir, "lobby", base + 11, None, &terrain)?;
             let arena = atoll_server(args, dir, "arena", base + 12, None, &terrain)?;
             let staff: Vec<String> = (0..args.bots.iter().copied().max().unwrap_or(1))
@@ -601,7 +616,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .as_deref()
                 .context("--paper-dir is required")?;
             let java = args.java.as_deref().context("--java is required")?;
-            let home = paper_home(source, &dir.join("paper"), "256")?;
+            let home = paper_home(args, source, &dir.join("paper"), "256")?;
             let server = paper(args, &home, "paper", base + 22)?;
             procs::wait_port(base + 21, Duration::from_secs(240)).await?;
             Ok(Topology {
@@ -626,7 +641,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             // The same shape as `atoll-proxy`: two servers that bots switch between.
             // Uncompressed towards a proxy on the same host, as Paper's and
             // Velocity's documentation recommend and as Atoll does by default.
-            let home = |name: &str| paper_home(&source.join(name), &dir.join(name), "-1");
+            let home = |name: &str| paper_home(args, &source.join(name), &dir.join(name), "-1");
             let lobby = paper(args, &home("lobby")?, "lobby", base + 24)?;
             let arena = paper(args, &home("arena")?, "arena", base + 26)?;
             procs::wait_port(base + 23, Duration::from_secs(240)).await?;
@@ -756,6 +771,10 @@ async fn steps(
         arenas: grid.div_ceil(args.arena_size),
         lenient: topology.lenient,
         ground: suite::ground(scenario),
+        view_distance: i8::try_from(match profile {
+            Some(profile) => profile.view_distance()?,
+            None => args.view_distance,
+        })?,
     });
     let mix = match profile {
         Some(profile) => parse_mix(profile.mix)?,
@@ -773,9 +792,9 @@ async fn steps(
             let mut logins = JoinSet::new();
             for &index in wave {
                 let entry = topology.entry;
-                let (role, lenient) = (roles[index], load.lenient);
+                let (role, load) = (roles[index], load.clone());
                 logins.spawn(async move {
-                    let bot = bots::connect(entry, bot_name(index), role, lenient).await;
+                    let bot = bots::connect(entry, bot_name(index), role, &load).await;
                     (index, bot)
                 });
             }
