@@ -218,10 +218,13 @@ pub struct ActorStats {
     pub hits: u64,
     /// Clicks on a live hitbox ID that had no effect.
     pub refused: u64,
+    /// Clicks that met no box within reach at their first boundary and were
+    /// kept for a second one. Each also counts as accepted or refused later.
+    pub kept: u64,
 }
 
 const GAUGES: usize = 3;
-const TOTALS: usize = 17;
+const TOTALS: usize = 18;
 
 #[derive(Clone, Copy)]
 enum Total {
@@ -242,6 +245,7 @@ enum Total {
     HitboxUpdates,
     Hits,
     Refused,
+    Kept,
 }
 
 /// Engine metrics in the tick registry, mirrored for [`Actors::stats`].
@@ -274,6 +278,7 @@ impl Metrics {
                 registry.counter("atoll_actor_hitbox_updates_total")?,
                 registry.counter("atoll_actor_hits_total")?,
                 registry.counter("atoll_actor_hits_refused_total")?,
+                registry.counter("atoll_actor_clicks_kept_total")?,
             ],
             values: Default::default(),
         })
@@ -616,6 +621,7 @@ impl Actors {
             hitbox_updates: metrics.get(Total::HitboxUpdates),
             hits: metrics.get(Total::Hits),
             refused: metrics.get(Total::Refused),
+            kept: metrics.get(Total::Kept),
         }
     }
 

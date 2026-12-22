@@ -305,6 +305,7 @@ impl Inner {
         let (hits, refused) = settle(&mut clicks, events, |click| {
             decide(server, current, sessions, click)
         });
+        self.metrics.add(Total::Kept, clicks.len() as u64);
         state.clicks = clicks;
         self.metrics.add(Total::Hits, hits);
         self.metrics.add(Total::Refused, refused);

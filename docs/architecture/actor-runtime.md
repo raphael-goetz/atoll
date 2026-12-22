@@ -51,9 +51,12 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
   reach attribute, `REACH_MARGIN` and `APPROACH` (5.5 blocks, the way a
   sprint-flying player covers during the pose history) of the actor's boxes.
   Every other viewer gets the latest volume every `far_ticks` ticks (4 by
-  default), and at once on coming close. One animated actor with 8 moving boxes,
-  10 close and 90 distant viewers sends 260 position packets per tick on
-  average instead of 800. The hit check always uses the exact boxes of every
+  default), and at once on coming close. The
+  [bot test](../../crates/atoll-testkit/tests/all/hitboxes.rs) measured one actor
+  with 8 moving boxes over 40 ticks: 320 position packets for a close viewer
+  (8 per tick) and 80 for a distant one (2 per tick). Turning boxes change their
+  size too and took 640 and 160 packets. For 10 close and 90 distant viewers
+  that adds up to 260 position packets per tick instead of 800. The hit check always uses the exact boxes of every
   tick.
 - **Clicks:** the engine reports attacks and interactions on IDs outside the
   world (vendor patch P092). The ID only selects an actor. At the next tick
@@ -98,7 +101,7 @@ The tick registry exports gauges for live actors (`atoll_actors`), visible
 bones (`atoll_actor_bones`) and paired displays (`atoll_actor_displays`), and
 counters for spawned actors, display spawns, updates, removals, packets,
 bundles, events, ticks with actors, hitbox poses, hitbox spawns,
-removals and updates, accepted hits and refused clicks (`atoll_actor_*_total`). `Actors::stats` returns the same
+removals and updates, accepted hits, refused clicks and clicks kept for a second boundary (`atoll_actor_*_total`). `Actors::stats` returns the same
 values to tests and tools. The [bot test](../../crates/atoll-testkit/tests/all/actors.rs)
 asserts the behaviour through these counters and the decoded packets, without
 timing checks. A [proxy test](../../crates/atoll-testkit/tests/all/proxy/packs.rs)

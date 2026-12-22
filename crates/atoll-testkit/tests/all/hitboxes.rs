@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-use atoll_model::rig::{Audience, HitboxShape, Tracking};
+use atoll_model::{
+    AnimationClip, BoneAnimator, Interpolation, Keyframe, LoopMode,
+    rig::{Audience, HitboxShape, Tracking},
+};
 use atoll_pumpkin::{
     Distro, Engine, MatchTemplate, RunningEngine,
     actors::{
@@ -414,6 +417,180 @@ async fn other_world(server: &RunningEngine) -> Result {
     let stats = actors.stats();
     assert_eq!((stats.hits, stats.hitbox_spawns), (0, 0));
     assert!(events.try_recv().is_err(), "an event crossed worlds");
+    bot.disconnect().await?;
+    Ok(())
+}
+
+/// Lifts the arm evenly by a block per second.
+fn rise() -> AnimationClip {
+    let key = |time, height| Keyframe {
+        time,
+        interpolation: Interpolation::Linear,
+        data_points: vec![[0., height, 0.]],
+    };
+    AnimationClip {
+        name: "rise".into(),
+        length: 60.,
+        loop_mode: LoopMode::Loop,
+        override_previous: false,
+        blend_weight: 1.,
+        start_delay: 0.,
+        loop_delay: 0.,
+        animators: [(
+            "arm".into(),
+            BoneAnimator {
+                position: vec![key(0., 0.), key(60., 960.)],
+                ..BoneAnimator::default()
+            },
+        )]
+        .into(),
+    }
+}
+
+/// Counters as of the last complete tick.
+async fn sample(server: &RunningEngine) -> Result<ActorStats> {
+    let actors = server.actors();
+    let receipt = server.commands().try_enqueue(move |_| actors.stats())?;
+    Ok(receipt.wait().await?.1)
+}
+
+/// Box packets and ticks over ten rounds of the distant cadence.
+async fn measure(server: &RunningEngine) -> Result<(u64, u64)> {
+    let start = sample(server).await?;
+    loop {
+        let now = sample(server).await?;
+        let ticks = now.ticks - start.ticks;
+        if ticks >= 40 && ticks.is_multiple_of(4) {
+            return Ok((now.hitbox_updates - start.hitbox_updates, ticks));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_distant_viewer_costs_a_quarter_of_a_close_one() -> Result {
+    let run = run_scenario(async move |server| -> Result {
+        let mut bot = Bot::connect_embedded(server, BotOptions::named("Viewer")).await?;
+        server.run_console_command("gamemode creative @a").await?;
+        let start = bot.position();
+        let actors = server.actors();
+        let (_subscription, mut events) = subscribe(&actors);
+        for clip in [rise(), wave()] {
+            let name = clip.name.clone();
+            let mut spec = ActorSpec::new(rig()?, vec![clip], start);
+            spec.hitboxes = (0..8)
+                .map(|i| HitboxShape {
+                    min: [1. + f64::from(i) * 0.1, 0., -0.5],
+                    max: [1.5 + f64::from(i) * 0.1, 1., 0.5],
+                    node: Some(1),
+                })
+                .collect();
+            let id = actors.spawn(spec)?;
+            let me = PlayerId(bot.uuid());
+            trace(&mut events, id, 8, |hitbox| HitboxEvent::Paired(me, hitbox)).await?;
+            actors.play(id, &name)?;
+            let mut packets = Vec::new();
+            // Creative reach, margin and approach end at 11.5 blocks.
+            for distance in [0., 16.] {
+                let place = [start[0], start[1], start[2] + distance];
+                bot.move_to(place[0], place[1], place[2]).await?;
+                arrive(server, "Viewer", place).await?;
+                // Let the blend end and the viewer change its group.
+                let settled = sample(server).await?.ticks + 12;
+                while sample(server).await?.ticks < settled {}
+                let (updates, ticks) = measure(server).await?;
+                println!("{name}: {updates} box packets in {ticks} ticks at {distance} blocks");
+                packets.push((updates, ticks));
+            }
+            let [(close, a), (distant, b)] = packets[..] else {
+                return Err("two distances".into());
+            };
+            if name == "rise" {
+                // One position packet per box, every tick or every fourth.
+                assert_eq!((close, distant), (8 * a, 8 * b / 4));
+            } else {
+                // A turning box also changes its size.
+                assert!(close <= 16 * a && distant <= 16 * b / 4);
+                assert!(distant * a * 3 < close * b);
+            }
+            assert!(actors.remove(id));
+            trace(&mut events, id, 8, |hitbox| {
+                HitboxEvent::Removed(me, hitbox)
+            })
+            .await?;
+            bot.move_to(start[0], start[1], start[2]).await?;
+            arrive(server, "Viewer", start).await?;
+        }
+        bot.disconnect().await?;
+        Ok(())
+    });
+    timeout(Duration::from_secs(60), run).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_packet_after_the_boundary_still_gives_the_hit() -> Result {
+    let run = run_scenario(async move |server| {
+        timeout(Duration::from_secs(40), late_look(server)).await?
+    });
+    timeout(Duration::from_secs(50), run).await?
+}
+
+async fn late_look(server: &RunningEngine) -> Result {
+    let mut bot = Bot::connect_embedded(server, BotOptions::named("Late")).await?;
+    server.run_console_command("gamemode creative @a").await?;
+    let actors = server.actors();
+    let (_subscription, mut events) = subscribe(&actors);
+    let mut spec = ActorSpec::new(rig()?, vec![], bot.position());
+    spec.hitboxes = vec![ahead(2.)];
+    let id = actors.spawn(spec)?;
+    let target = actors.hitbox_entities(id)?[0];
+    let me = PlayerId(bot.uuid());
+    trace(&mut events, id, 1, |hitbox| HitboxEvent::Paired(me, hitbox)).await?;
+
+    // The engine cannot say when it has read a packet. So hold the tick after
+    // the first boundary until the look is written, and try again if the tick
+    // still read its packets before the look arrived.
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let before = sample(server).await?;
+        bot.look(180., 0.).await?;
+        bot.attack(target).await?;
+        loop {
+            let (open, opened) = tokio::sync::oneshot::channel();
+            let (written, wait) = std::sync::mpsc::channel();
+            let stats = actors.clone();
+            let receipt = server.commands().try_enqueue(move |_| {
+                let kept = stats.stats().kept > before.kept;
+                if kept && open.send(()).is_ok() {
+                    let _ = wait.recv_timeout(WAIT);
+                }
+                kept
+            })?;
+            if opened.await.is_ok() {
+                bot.look(0., 0.).await?;
+                let _ = written.send(());
+            }
+            if receipt.wait().await?.1 {
+                break;
+            }
+        }
+        let after = loop {
+            let now = sample(server).await?;
+            if now.hits + now.refused > before.hits + before.refused {
+                break now;
+            }
+        };
+        assert_eq!(after.kept, before.kept + 1, "kept exactly once");
+        if after.hits > before.hits {
+            break;
+        }
+        assert!(attempts < 50, "no look packet ever arrived in time");
+    }
+    println!("hit after {attempts} attempt(s)");
+    let hit = next_hit(&mut events).await?;
+    assert_eq!((hit.player, hit.hitbox.actor), (me, id));
+    assert_eq!(actors.stats().hits, 1);
+    assert!(events.try_recv().is_err(), "a kept click hit twice");
     bot.disconnect().await?;
     Ok(())
 }
