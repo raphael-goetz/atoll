@@ -266,11 +266,40 @@ struct Inputs {
     /// Build whose carrier table the next one extends.
     reserved: Option<PackManifest>,
     staged: Option<(HostedRelease, bool)>,
+    /// Build of an earlier release that this one will take, if not staged yet.
+    reusable: Option<HostedRelease>,
 }
 
-fn inputs(ctx: &Context, source: DiffTarget, target: Target) -> Result<Inputs, ApiError> {
-    kraken::actor(ctx)?;
-    Site::of(ctx)?.inputs(source, target)
+// Describe the build that exists, or the one that `pack.build` would make.
+fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult, ApiError> {
+    let source = site.inputs(source, target)?;
+    let p = target.profile();
+    let profile = Profile {
+        target,
+        format: format!("{}.{}", p.pack_format, p.minor),
+        max_bytes: p.max_bytes,
+        max_files: p.max_files,
+        playable: target == pinned(),
+    };
+    let staged = source.staged.as_ref().map(|(info, _)| info);
+    let (summary, diagnostics) = if let Some(info) = staged.or(source.reusable.as_ref()) {
+        let m = manifest(&site.store, info.manifest)?;
+        (Some(summary(&m, source.parent.as_ref())), vec![])
+    } else {
+        let (pack, diagnostics) = compile_inputs(site, &source, target)?;
+        (
+            pack.map(|p| summary(&p.manifest, source.parent.as_ref())),
+            diagnostics,
+        )
+    };
+    Ok(CheckResult {
+        profile,
+        edit_version: source.snapshot.edit_version,
+        pinned: source.staged.is_some(),
+        published: source.staged.is_some_and(|(_, published)| published),
+        summary,
+        diagnostics,
+    })
 }
 
 /// The authorized network whose frozen inputs a build may read.
@@ -395,7 +424,7 @@ fn read_inputs(
     source: DiffTarget,
     target: Target,
 ) -> Result<Inputs, ApiError> {
-    let (snapshot, base, reserved, staged) = store.read(|tx| {
+    let (snapshot, base, reserved, staged, reusable) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
         let base = predecessor(tx, cms, scope, snapshot.base, target, false)?;
         let reserved = predecessor(tx, cms, scope, snapshot.base, target, true)?;
@@ -407,7 +436,15 @@ fn read_inputs(
             },
             _ => None,
         };
-        Ok((snapshot, base, reserved, staged))
+        let earlier = match (source, &staged) {
+            (DiffTarget::Release(id), None) => reusable(tx, cms, scope, id, target)?,
+            _ => None,
+        };
+        let earlier = earlier
+            .map(|id| PackHost::inspect(tx, scope, id, target).map(|(info, _)| info))
+            .transpose()
+            .map_err(ApiError::from)?;
+        Ok((snapshot, base, reserved, staged, earlier))
     })?;
     let parent = base
         .map(|(id, digest)| manifest(store, digest).map(|m| (id, m)))
@@ -420,6 +457,7 @@ fn read_inputs(
         parent,
         reserved,
         staged,
+        reusable,
     })
 }
 
@@ -531,34 +569,8 @@ impl ReadOperation for Check {
     async fn execute(&self, ctx: &Context, input: CheckInput) -> Result<CheckResult, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
-            let target = input.target;
-            let source = inputs(&ctx, input.source, target)?;
-            let p = target.profile();
-            let profile = Profile {
-                target,
-                format: format!("{}.{}", p.pack_format, p.minor),
-                max_bytes: p.max_bytes,
-                max_files: p.max_files,
-                playable: target == pinned(),
-            };
-            let (summary, diagnostics) = if let Some((info, _)) = &source.staged {
-                let m = manifest(&ctx.service::<WriteServices>()?.store, info.manifest)?;
-                (Some(summary(&m, source.parent.as_ref())), vec![])
-            } else {
-                let (pack, diagnostics) = compile_inputs(&Site::of(&ctx)?, &source, target)?;
-                (
-                    pack.map(|p| summary(&p.manifest, source.parent.as_ref())),
-                    diagnostics,
-                )
-            };
-            Ok(CheckResult {
-                profile,
-                edit_version: source.snapshot.edit_version,
-                pinned: source.staged.is_some(),
-                published: source.staged.is_some_and(|(_, published)| published),
-                summary,
-                diagnostics,
-            })
+            kraken::actor(&ctx)?;
+            check(&Site::of(&ctx)?, input.source, input.target)
         })
         .await
         .map_err(worker_error)?
@@ -782,6 +794,15 @@ mod tests {
 
         let restored = f.restore(first);
         assert_ne!(restored, first);
+        // The check describes that pack too, not one from today's files.
+        let site = Site {
+            store: f.store.clone(),
+            cms: f.cms.clone(),
+            scope: f.scope(),
+        };
+        let report = check(&site, DiffTarget::Release(restored), pinned()).unwrap();
+        assert!(!report.pinned && report.diagnostics.is_empty());
+        assert_eq!(report.summary.unwrap().packs, a.packs);
         let again = f.follow(restored);
         assert_eq!(again.packs, a.packs);
         assert_eq!((again.manifest, again.registry), (a.manifest, a.registry));
