@@ -135,7 +135,8 @@ place there, in its own game mode, or to the spawn in the server's default
 mode if it has no place there. It stays a hidden spectator until it has
 arrived, so it never falls from where the spectator flew. From then on the
 server saves its actual place again. A character that logged in again since
-the observation is a normal player already and is not moved.
+the observation and is not a spectator keeps both its mode and its place; only
+a spectator without a recorded place goes to the spawn.
 Visibility follows the potions active at that moment, not the snapshot.
 
 Limits: the staff character uses a normal seat on the target's server, and

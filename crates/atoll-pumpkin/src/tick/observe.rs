@@ -238,8 +238,9 @@ impl TickContext<'_> {
     /// this server, at its own recorded place and in its recorded mode. A
     /// spectator without a record goes to the spawn in the default mode. The
     /// character stays a hidden spectator until it has arrived; false asks
-    /// the host to try again. A character that is no spectator stands where
-    /// it belongs, because the observation did not bring it here.
+    /// the host to try again. A character that logged in again and is no
+    /// spectator keeps both its mode and its place, because the observation
+    /// did not bring it here.
     fn leave_observer(&self, staff: Uuid, snapshot: &Snapshot, server: InstanceId) -> bool {
         let Some(player) = self.present(staff) else {
             return false;
