@@ -10971,7 +10971,7 @@
         "description": "A page of the stream.",
         "properties": {
           "gap": {
-            "description": "Messages after the requested cursor expired before this read.",
+            "description": "Messages after the requested cursor are missing: they expired, or the\nhost restarted and this page starts at the oldest message it has.",
             "type": "boolean"
           },
           "messages": {
@@ -10982,7 +10982,7 @@
             "type": "array"
           },
           "next": {
-            "description": "Cursor for the next request, also past skipped messages.",
+            "description": "Cursor for the next request, also past skipped messages. Lower than\nthe requested one when the history started over.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -97971,7 +97971,7 @@
     },
     "/v1/operations/observe.link": {
       "post": {
-        "description": "Returns a command to type in the game with the character you want to use for spectate and teleport. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "description": "Returns a command to type in the game with the character you want to use for spectate and teleport. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
         "operationId": "observe.link",
         "parameters": [
           {
