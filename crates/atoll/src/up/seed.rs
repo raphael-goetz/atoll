@@ -12,7 +12,8 @@ use atoll_auth::Authenticator;
 use atoll_control::{
     Capacity, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, Environment, Group,
     GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, PublishTemplate,
-    RegisterNode, ResourceProfile, Resources, Revision, SetContentPolicy, Template, WorldPolicy,
+    RegisterNode, ResourceProfile, Resources, Revision, SetContentPolicy, SetNodePorts, Template,
+    WorldPolicy,
 };
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configuration, configure};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
@@ -324,6 +325,59 @@ pub(super) async fn provision(
     })
 }
 
+/// Add a port range to the local node. The first start reserves two free
+/// ports, one lobby and its replacement during a rollout. They stay, because
+/// a running lobby keeps its port. Repeating the same range changes nothing.
+pub(super) async fn add_ports(
+    registry: &Registry,
+    auth: &Authenticator,
+    seed: &Seed,
+    range: PortRange,
+) -> Result<(), ApiError> {
+    let setup = auth.context(Principal::new(
+        "local-setup",
+        ["network.read", "network.write"],
+    ));
+    let scope = json!({"network_id": seed.network_id});
+    let nodes: Vec<Node> = read(registry, &setup, "node.list", scope).await?;
+    let node = nodes
+        .into_iter()
+        .find(|n| n.id == seed.node_id)
+        .ok_or_else(conflicting_installation)?;
+    let ports = widen(&node.ports, range);
+    if ports == node.ports {
+        return Ok(());
+    }
+    apply::<Node>(
+        registry,
+        &setup,
+        "node.ports.set",
+        SetNodePorts {
+            network_id: seed.network_id,
+            node_id: seed.node_id,
+            ports,
+        },
+    )
+    .await
+    .map(drop)
+}
+
+// Ranges may not overlap, so those that touch the new one merge into it.
+fn widen(ports: &[PortRange], mut range: PortRange) -> Vec<PortRange> {
+    let mut kept = Vec::with_capacity(ports.len() + 1);
+    for &old in ports {
+        if old.first <= range.last && range.first <= old.last {
+            range.first = range.first.min(old.first);
+            range.last = range.last.max(old.last);
+        } else {
+            kept.push(old);
+        }
+    }
+    kept.push(range);
+    kept.sort_by_key(|r| r.first);
+    kept
+}
+
 async fn local_node(
     registry: &Registry,
     setup: &Context,
@@ -468,6 +522,17 @@ async fn lobby(
 mod tests {
     use super::*;
     use atoll_control::{Instance, Phase, ScaleGroup};
+
+    #[test]
+    fn an_added_port_range_keeps_the_reserved_ports() {
+        let range = |first, last| PortRange { first, last };
+        let old = [range(50_000, 50_000), range(50_010, 50_010)];
+        let added = widen(&old, range(25_600, 25_631));
+        assert_eq!(added, [range(25_600, 25_631), old[0], old[1]]);
+        assert_eq!(widen(&added, range(25_600, 25_631)), added);
+        let merged = widen(&added, range(50_005, 50_020));
+        assert_eq!(merged, [added[0], old[0], range(50_005, 50_020)]);
+    }
 
     #[tokio::test]
     async fn existing_lobby_waits_for_current_inventory_before_retry() -> anyhow::Result<()> {

@@ -8,7 +8,7 @@
 //! template revision's own pin applies, which may be none.
 
 use atoll_kraken::Kraken;
-use atoll_store::{ReadTransaction, Store};
+use atoll_store::{ReadTransaction, Store, WriteTx};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, ReleaseId, Timestamp,
 };
@@ -16,7 +16,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{Boundary, Change, Group, Manifest, Prepared, forbidden, invalid, repository::Snapshot};
+use crate::{
+    Boundary, Change, Group, Manifest, Prepared, forbidden, invalid, repository::Snapshot,
+};
 
 /// Follow the current release of one Kraken environment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -24,6 +26,24 @@ use crate::{Boundary, Change, Group, Manifest, Prepared, forbidden, invalid, rep
 pub struct ContentPolicy {
     /// Kraken environment, such as `dev` or `production`.
     pub follow: String,
+    /// Why the environment's current release has not reached the group.
+    /// Absent once the group follows it, or while a rollout is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<FollowBlock>,
+}
+
+/// A followed release the controller could not pin.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FollowBlock {
+    /// Release the group should run.
+    pub release: ReleaseId,
+    /// Stable error category.
+    pub code: ErrorCode,
+    /// What an operator has to correct.
+    pub message: String,
+    /// The controller tries again on its own. Otherwise it waits for another
+    /// release or for `group.content.set`.
+    pub retrying: bool,
 }
 
 /// Set or clear the content release policy of one group.
@@ -67,7 +87,10 @@ impl Change for SetContentPolicy {
             .groups
             .get_mut(&self.group_id)
             .ok_or_else(|| crate::missing("Unknown group"))?;
-        let content = self.follow.clone().map(|follow| ContentPolicy { follow });
+        let content = self.follow.clone().map(|follow| ContentPolicy {
+            follow,
+            blocked: None,
+        });
         s.dirty = group.content != content;
         group.content = content;
         let output = group.clone();
@@ -132,7 +155,9 @@ pub(crate) fn assigned(
         || a.intent != crate::Intent::Run
         || a.phase(&s.observed).terminal()
     {
-        return Err(crate::conflict("Assignment changed during artifact transfer"));
+        return Err(crate::conflict(
+            "Assignment changed during artifact transfer",
+        ));
     }
     crate::maps::assigned_manifest(tx, &s.desired, a)
 }
@@ -158,6 +183,49 @@ pub struct FollowStep {
     pub release: ReleaseId,
 }
 
+/// Show on the group why its followed release was not pinned, or clear an
+/// earlier reason. Unchanged reasons do not write. For the installation's
+/// controller only, like the scaling pass.
+pub fn record_follow(
+    tx: &mut WriteTx,
+    (network_id, group_id): (NetworkId, GroupId),
+    blocked: Option<(ReleaseId, &ApiError)>,
+) -> Result<(), ApiError> {
+    let mut s = Snapshot::load(tx, network_id)?;
+    let Some(policy) = s
+        .desired
+        .groups
+        .get_mut(&group_id)
+        .and_then(|group| group.content.as_mut())
+    else {
+        return Ok(());
+    };
+    let blocked = blocked.map(|(release, error)| FollowBlock {
+        release,
+        code: error.code,
+        message: error.message.clone(),
+        retrying: !matches!(
+            error.code,
+            ErrorCode::InvalidInput | ErrorCode::NotFound | ErrorCode::Forbidden
+        ),
+    });
+    if policy.blocked == blocked {
+        return Ok(());
+    }
+    policy.blocked = blocked;
+    s.dirty = true;
+    s.prepare((), Impact::default()).commit(tx)
+}
+
+/// The controller's work for one pass.
+#[derive(Clone, Debug, Default)]
+pub struct Follows {
+    /// Groups that need another release.
+    pub steps: Vec<FollowStep>,
+    /// Groups that run the followed release but still show an old reason.
+    pub settled: Vec<(NetworkId, GroupId)>,
+}
+
 /// Groups whose followed environment points to a release other than their
 /// serving pin. A group waits while a canary, a running or halted rollout or
 /// a manual override is pending, so a failed rollout keeps the previous
@@ -166,10 +234,10 @@ pub fn pending_follows(
     tx: &impl ReadTransaction,
     store: &Store,
     now: Timestamp,
-) -> Result<Vec<FollowStep>, ApiError> {
-    let mut steps = Vec::new();
+) -> Result<Follows, ApiError> {
+    let mut follows = Follows::default();
     let Some(networks) = tx.get(crate::repository::NETWORKS, &())? else {
-        return Ok(steps);
+        return Ok(follows);
     };
     for &network_id in networks.value.keys() {
         let s = Snapshot::load(tx, network_id)?;
@@ -179,7 +247,10 @@ pub fn pending_follows(
                 continue;
             };
             if group.canary.is_some()
-                || group.rollout.as_ref().is_some_and(crate::Rollout::pauses_scaling)
+                || group
+                    .rollout
+                    .as_ref()
+                    .is_some_and(crate::Rollout::pauses_scaling)
                 || group.manual.is_some_and(|m| m.expires_at > now)
             {
                 continue;
@@ -192,29 +263,40 @@ pub fn pending_follows(
             };
             let serving = s.desired.manifest(group.template_id, group.revision)?;
             if serving.content_release == Some(release) {
+                if policy.blocked.is_some() {
+                    follows.settled.push((network_id, group.id));
+                }
+                continue;
+            }
+            if policy
+                .blocked
+                .as_ref()
+                .is_some_and(|b| b.release == release && !b.retrying)
+            {
                 continue;
             }
             let manifest = follow(&cms, serving, release)?;
-            let revision = s
-                .desired
-                .templates
-                .get(&group.template_id)
-                .and_then(|t| {
-                    t.revisions
-                        .iter()
-                        .find(|(_, m)| **m == manifest)
-                        .map(|(revision, _)| *revision)
-                });
+            let revision = s.desired.templates.get(&group.template_id).and_then(|t| {
+                t.revisions
+                    .iter()
+                    .find(|(_, m)| **m == manifest)
+                    .map(|(revision, _)| *revision)
+            });
             // A rollout to this pin that rolled back stays the last word until
-            // the environment moves again or an operator rolls the group.
+            // the environment moves again or an operator rolls the group. One
+            // that only a shutdown interrupted starts again.
             if revision.is_some()
                 && group.rollout.as_ref().is_some_and(|r| {
-                    r.status == crate::RolloutStatus::RolledBack && Some(r.to) == revision
+                    r.status == crate::RolloutStatus::RolledBack
+                        && Some(r.to) == revision
+                        && r.failure
+                            .as_ref()
+                            .is_none_or(|f| f.gate != crate::GateFailure::Interrupted)
                 })
             {
                 continue;
             }
-            steps.push(FollowStep {
+            follows.steps.push(FollowStep {
                 network_id,
                 group_id: group.id,
                 template_id: group.template_id,
@@ -225,7 +307,7 @@ pub fn pending_follows(
             });
         }
     }
-    Ok(steps)
+    Ok(follows)
 }
 
 // Pin the release and the pack it declares. A pack that only the previous
@@ -234,7 +316,10 @@ fn follow(cms: &Kraken, serving: &Manifest, release: ReleaseId) -> Result<Manife
     let mut manifest = serving.clone();
     let next = cms.release(release)?;
     let previous = match serving.content_release {
-        Some(id) => cms.release(id).ok().and_then(|r| r.artifacts.get("pack").copied()),
+        Some(id) => cms
+            .release(id)
+            .ok()
+            .and_then(|r| r.artifacts.get("pack").copied()),
         None => None,
     };
     manifest.pack = match next.artifacts.get("pack") {

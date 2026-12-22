@@ -735,18 +735,23 @@ impl Agent {
             }
         };
         // Provision the pinned content release before the server can start.
-        let provisioned =
-            match content::provision(&self.client, self.config.network_id, work, &directory).await
-            {
-                Ok(provisioned) => provisioned,
-                Err(error) => {
-                    warn!(instance = %a.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
-                    let retry = error.transient() && a.restarts < policy.restart_limit;
-                    return self
-                        .report(work, Phase::Failed, error.reason(), retry, None)
-                        .await;
-                }
-            };
+        let provisioned = match content::provision(
+            &self.client,
+            self.config.network_id,
+            work,
+            &directory,
+        )
+        .await
+        {
+            Ok(provisioned) => provisioned,
+            Err(error) => {
+                warn!(instance = %a.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
+                let retry = error.transient() && a.restarts < policy.restart_limit;
+                return self
+                    .report(work, Phase::Failed, error.reason(), retry, None)
+                    .await;
+            }
+        };
         if content::configure(&directory, provisioned.as_ref()).is_err() {
             return self
                 .report(work, Phase::Failed, "invalid_configuration", false, None)

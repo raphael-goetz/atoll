@@ -213,9 +213,13 @@ pub(crate) async fn provision(
         .read::<Option<ContentBundle>>(NODE_CONTENT, &request)
         .await?
         .output
-        .ok_or(ContentError::Rejected("assignment has no content release".into()))?;
+        .ok_or(ContentError::Rejected(
+            "assignment has no content release".into(),
+        ))?;
     if bundle.release != pin {
-        return Err(ContentError::Rejected("control handed out another release".into()));
+        return Err(ContentError::Rejected(
+            "control handed out another release".into(),
+        ));
     }
     let provisioned = Provisioned {
         release: bundle.release,
@@ -243,8 +247,10 @@ pub(crate) async fn provision(
         },
     };
     let mut client = provisioned.open(&data).await?;
-    let mut next: Option<ServerMessage> =
-        Some(serde_json::from_value(bundle.snapshot).map_err(|_| ContentError::Rejected("invalid snapshot frame".into()))?);
+    let mut next: Option<ServerMessage> = Some(
+        serde_json::from_value(bundle.snapshot)
+            .map_err(|_| ContentError::Rejected("invalid snapshot frame".into()))?,
+    );
     let mut staged = false;
     for _ in 0..MAX_ROUNDS {
         let Some(message) = next.take() else { break };
@@ -282,7 +288,8 @@ pub(crate) async fn provision(
             publish(&path, name, &bytes)?;
         }
     }
-    let record = serde_json::to_vec(&provisioned).map_err(|_| ContentError::Rejected("invalid record".into()))?;
+    let record = serde_json::to_vec(&provisioned)
+        .map_err(|_| ContentError::Rejected("invalid record".into()))?;
     publish(&data, PIN_FILE, &record)?;
     Ok(Some(provisioned))
 }

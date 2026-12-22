@@ -144,6 +144,10 @@ pub struct Instance {
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
+    /// Content release pinned for this lifetime. A running server reports the
+    /// release it verified as `runtime.release`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_release: Option<atoll_types::ReleaseId>,
     /// Latest matching observation.
     pub phase: Phase,
     /// Last matching live sample in the newest heartbeat, even if its lease has expired.
@@ -231,7 +235,13 @@ impl ListInstances {
         let mut latest = BTreeMap::new();
         for a in s.desired.assignments.values() {
             if self.group_id.is_none_or(|id| id == a.group_id) {
+                let manifest = s
+                    .desired
+                    .templates
+                    .get(&a.template_id)
+                    .and_then(|template| template.revisions.get(&a.revision));
                 let mut instance = Instance {
+                    content_release: manifest.and_then(|manifest| manifest.content_release),
                     group_kind: s.desired.groups.get(&a.group_id).map(|group| group.kind),
                     canary: s
                         .desired
@@ -245,11 +255,7 @@ impl ListInstances {
                         .rollout
                         .as_ref()
                         .is_some_and(|r| r.retiring(a)),
-                    spectator_limit: s
-                        .desired
-                        .templates
-                        .get(&a.template_id)
-                        .and_then(|template| template.revisions.get(&a.revision))
+                    spectator_limit: manifest
                         .and_then(|manifest| manifest.capacity.custom.get("spectators").copied()),
                     phase: a.phase(&s.observed),
                     live_at: None,
@@ -434,7 +440,11 @@ impl FetchArtifact {
 
     /// The running lifetime's manifest, for callers that authorize further
     /// pins of the same assignment, such as its content release.
-    pub fn assigned(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Manifest, ApiError> {
+    pub fn assigned(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Manifest, ApiError> {
         crate::content::assigned(
             tx,
             scope,

@@ -3,6 +3,7 @@
 //! - `node.content` hands a node the exact release its assignment pins, as
 //!   one sealed Kraken snapshot for a server consumer, plus the Java item
 //!   build when one is staged. Bytes still travel through `node.artifact`.
+//! - [needs_pack] tells whether players need a pack to join on a release.
 //! - [follow_content] is the installation controller's pass that moves
 //!   groups to the current release of the Kraken environment they follow.
 
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use atoll_control::{self as domain, Boundary, ProvisionContent};
 use atoll_kraken::{
     Kraken, ReleaseManifest,
-    builtin::{BLOCK, BindingCatalog, FONT, HUD, ITEM},
+    builtin::{BindingCatalog, PACK_SCHEMAS},
     distribution::{ConsumerKind, Grant},
 };
 use atoll_pack::{
@@ -74,7 +75,7 @@ fn grant(consumer: &str, release: &ReleaseManifest) -> Grant {
     // Visual definitions compile only for a consumer that offers packs. A
     // server reads items and blocks from the staged Java build instead.
     for schema in BindingCatalog::default().schemas() {
-        if ![ITEM, BLOCK, FONT, HUD].contains(&schema.id.as_str()) {
+        if !PACK_SCHEMAS.contains(&schema.id.as_str()) {
             grant = grant.allow_schema(&schema.id);
         }
     }
@@ -94,7 +95,11 @@ fn scope_of(network: NetworkId) -> String {
     format!("network:{network}")
 }
 
-fn items(tx: &impl ReadTransaction, network: NetworkId, release: ReleaseId) -> Result<Option<ItemBuild>, ApiError> {
+fn items(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    release: ReleaseId,
+) -> Result<Option<ItemBuild>, ApiError> {
     match PackHost::inspect(tx, &scope_of(network), release, JAVA) {
         Ok((build, _)) => Ok(Some(ItemBuild {
             manifest: build.manifest,
@@ -120,8 +125,10 @@ fn bundle(
     let hello = grant.hello();
     let snapshot = grant.pinned(&cms, &hello, id)?;
     let projection = snapshot.cursor.projection;
-    let frame = serde_json::to_value(atoll_kraken::distribution::ServerMessage::Snapshot(snapshot))
-        .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid Kraken snapshot"))?;
+    let frame = serde_json::to_value(atoll_kraken::distribution::ServerMessage::Snapshot(
+        snapshot,
+    ))
+    .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid Kraken snapshot"))?;
     let items = store.read(|tx| Ok(items(tx, input.network_id, id)?))?;
     Ok(Some(ContentBundle {
         release: id,
@@ -187,36 +194,49 @@ pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(Provision)
 }
 
-// A followed release with items or blocks pins once its Java build is
-// staged, so the servers never start a release without its registries.
-fn ready(store: &Store, step: &domain::FollowStep) -> Result<bool, ApiError> {
-    let release = Kraken::new(store.clone(), step.network_id).release(step.release)?;
-    if !release
+/// Whether a release has definitions that become part of a Java pack.
+/// Servers with only server-side content are joinable without one.
+pub fn needs_pack(store: &Store, network: NetworkId, release: ReleaseId) -> Result<bool, ApiError> {
+    Ok(Kraken::new(store.clone(), network)
+        .release(release)?
         .content
         .values()
-        .any(|row| row.schema == ITEM || row.schema == BLOCK)
-    {
-        return Ok(true);
-    }
-    Ok(store
-        .read(|tx| Ok(items(tx, step.network_id, step.release)?))?
-        .is_some())
+        .any(|row| PACK_SCHEMAS.contains(&row.schema.as_str())))
 }
 
-async fn change(registry: &Registry, ctx: &Context, name: &str, input: Value) -> Result<Value, ApiError> {
+// The servers read the item registry from the Java build, and players need
+// the public pack to join, so both exist before the release is pinned.
+fn prepare(store: &Store, step: &domain::FollowStep) -> Result<(), ApiError> {
+    if needs_pack(store, step.network_id, step.release)? {
+        crate::packs::publish_followed(store, step.network_id, step.release)?;
+    }
+    Ok(())
+}
+
+async fn change(
+    registry: &Registry,
+    ctx: &Context,
+    name: &str,
+    input: Value,
+) -> Result<Value, ApiError> {
     let mut call = Call {
         input,
         mode: Mode::Plan,
         plan_id: None,
     };
-    let plan: Plan = serde_json::from_value(registry.dispatch(&ctx.fresh(), name, call.clone()).await?)
-        .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid plan"))?;
+    let plan: Plan =
+        serde_json::from_value(registry.dispatch(&ctx.fresh(), name, call.clone()).await?)
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid plan"))?;
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
     registry.dispatch(&ctx.fresh(), name, call).await
 }
 
-async fn advance(registry: &Registry, ctx: &Context, step: domain::FollowStep, writable: bool) -> Result<(), ApiError> {
+async fn advance(
+    registry: &Registry,
+    ctx: &Context,
+    step: domain::FollowStep,
+) -> Result<(), ApiError> {
     let revision = match step.revision {
         Some(revision) => revision,
         None => {
@@ -241,7 +261,7 @@ async fn advance(registry: &Registry, ctx: &Context, step: domain::FollowStep, w
             "max_rss_bytes": 64u64 << 30, "min_tps_milli": 1
         }
     });
-    if writable {
+    if step.manifest.world == domain::WorldPolicy::Writable {
         settings["migration"] = json!("reversible");
     }
     change(
@@ -268,33 +288,50 @@ pub async fn follow_content(
     ctx: &Context,
 ) -> Result<BTreeMap<GroupId, ApiError>, ApiError> {
     if ctx.principal.kind() != PrincipalKind::Local || boundary(ctx)? != Boundary::Installation {
-        return Err(ApiError::new(ErrorCode::Forbidden, "Local controller required"));
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Local controller required",
+        ));
     }
     ctx.principal.authorize("network.write", None)?;
     let store = ctx.service::<WriteServices>()?.store.clone();
-    let pending = tokio::task::spawn_blocking(move || {
-        let steps = store.read(|tx| Ok(domain::pending_follows(tx, &store, Timestamp::now())?))?;
-        let mut due = Vec::new();
-        for step in steps {
-            let ready = ready(&store, &step);
-            let writable = step.manifest.world == domain::WorldPolicy::Writable;
-            due.push((step, writable, ready));
-        }
-        Ok::<_, ApiError>(due)
+    let worker = store.clone();
+    let (pending, settled) = tokio::task::spawn_blocking(move || {
+        let follows =
+            worker.read(|tx| Ok(domain::pending_follows(tx, &worker, Timestamp::now())?))?;
+        let steps: Vec<_> = follows
+            .steps
+            .into_iter()
+            .map(|step| {
+                let prepared = prepare(&worker, &step);
+                (step, prepared)
+            })
+            .collect();
+        Ok::<_, ApiError>((steps, follows.settled))
     })
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal, "Content worker stopped"))??;
     let mut errors = BTreeMap::new();
-    for (step, writable, ready) in pending {
-        let group = step.group_id;
-        let result = match ready {
-            Ok(false) => continue,
-            Ok(true) => advance(registry, ctx, step, writable).await,
+    let mut outcomes: Vec<_> = settled.into_iter().map(|key| (key, None)).collect();
+    for (step, prepared) in pending {
+        let (key, release) = ((step.network_id, step.group_id), step.release);
+        let result = match prepared {
+            Ok(()) => advance(registry, ctx, step).await,
             Err(error) => Err(error),
         };
-        if let Err(error) = result {
-            errors.insert(group, error);
-        }
+        outcomes.push((key, result.err().map(|error| (release, error))));
     }
-    Ok(errors)
+    // An operator sees the reason on the group, not only in this log.
+    tokio::task::spawn_blocking(move || {
+        for (key, blocked) in outcomes {
+            let reason = blocked.as_ref().map(|(release, error)| (*release, error));
+            store.write(|tx| Ok(domain::record_follow(tx, key, reason)?))?;
+            if let Some((_, error)) = blocked {
+                errors.insert(key.1, error);
+            }
+        }
+        Ok(errors)
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal, "Content worker stopped"))?
 }

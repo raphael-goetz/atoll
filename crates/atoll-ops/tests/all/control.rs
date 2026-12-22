@@ -3,6 +3,8 @@
 
 #[path = "control/actors.rs"]
 mod actors;
+#[path = "control/content.rs"]
+mod content;
 #[path = "control/deploy.rs"]
 mod deploy;
 #[path = "control/items.rs"]

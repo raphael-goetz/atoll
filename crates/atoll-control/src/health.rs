@@ -508,6 +508,7 @@ mod tests {
             canary: false,
             retiring: false,
             spectator_limit: None,
+            content_release: None,
             live_at: None,
             runtime: None,
             runtime_at: None,

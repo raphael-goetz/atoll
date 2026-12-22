@@ -12,13 +12,14 @@ lobby on its own. You never type a release ID or a hash.
    material, model and name.
 3. Request review (`kraken.review.request`), approve it
    (`kraken.review.approve`) and publish (`kraken.release.publish`).
-4. Build the Java pack (`pack.build`) and publish it (`pack.publish`).
-   Servers wait for this build before they switch to a release with items.
 
-Within a few seconds the controller publishes a lobby template revision
+You do not build or publish a resource pack by hand. Within a few seconds
+the controller builds and publishes the release's Java pack, publishes a lobby template revision
 with the new release and replaces the lobby with a rolling deploy. Players
 move to the new lobby; the old one drains. `instance.list` shows the
-release a server runs under `runtime.release`.
+release a server is assigned under `content_release` and the one it runs
+under `runtime.release`. Players get the pack when they join. A release
+with server-side content only, such as messages, needs no pack.
 
 To give the item to a player, call `item.deliver` with the instance, its
 generation, the release, the player and the item.
@@ -26,7 +27,7 @@ generation, the release, the player and the item.
 ## Roll back
 
 Restore an earlier release in Kraken (`kraken.release.restore`), then
-review, approve, publish and build it like any other release. The lobby
+review, approve and publish it like any other release. The lobby
 follows the new head back to the earlier content.
 
 ## Pin or follow
@@ -37,11 +38,40 @@ follows the new head back to the earlier content.
   the release of its current revision. Publish a template revision to pin
   another release by hand, or none to run vanilla.
 
+A lobby created before this version does not follow anything yet. Call
+`group.content.set` once with `follow` set to `dev`.
+
 ## When something goes wrong
+
+If the controller cannot use a release, for example because its pack does
+not build, no server is touched. `group.get` shows the release and the
+reason under `content.blocked`. Publish a corrected release, or call
+`group.content.set` again to retry the same one.
 
 A server that cannot fetch or verify its release does not start. Its
 status shows `failed` with a reason such as `content_unavailable`, and
-during a rollout the previous lobby keeps serving. A server that restarts
+during a rollout the previous lobby keeps serving. If you stop Atoll in
+the middle of a rollout, the next start restores the previous lobby and
+then begins the rollout again. A server that restarts
 while the control plane is away reuses the release it already verified.
 See [Content on deployed servers](../architecture/content-delivery.md) for
 the details.
+
+## More servers on one machine
+
+The first start reserves two loopback ports for game servers, one lobby
+and its replacement. Add a range before you create more groups:
+
+```sh
+atoll up --game-ports 25600-25631
+```
+
+`node.ports.set` changes the ranges of any node at runtime. It refuses to
+drop a port that a running instance uses.
+
+## Lobby commands
+
+Servers run with the settings of their template's
+[distro](../architecture/distros.md). The lobby and arena distros register
+no built-in game commands, so `/list` in the console of a lobby answers
+that the command is unknown.

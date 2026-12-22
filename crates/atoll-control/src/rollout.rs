@@ -184,6 +184,9 @@ pub enum GateFailure {
     Startup,
     /// The new lifetime failed or exited.
     Exited,
+    /// The new lifetime was drained or stopped on request, such as by a
+    /// shutdown of its host. This says nothing about the revision.
+    Interrupted,
     /// The old writer stopped without a verified checkpoint.
     Checkpoint,
     /// An operator requested the rollback.
@@ -648,8 +651,11 @@ fn gate(
     let Some(i) = instance.filter(|i| lifetime.matches(&i.assignment)) else {
         return Gate::Fail(GateFailure::Exited);
     };
-    if i.phase.terminal() || i.assignment.intent != Intent::Run {
+    if i.phase == Phase::Failed {
         return Gate::Fail(GateFailure::Exited);
+    }
+    if i.phase.terminal() || i.assignment.intent != Intent::Run {
+        return Gate::Fail(GateFailure::Interrupted);
     }
     if let Some(failure) = i.serving_runtime(now).and_then(|r| limits.failure(r)) {
         return Gate::Fail(failure.into());
@@ -869,7 +875,12 @@ pub(crate) fn check_report(
         .and_then(|g| g.rollout.as_ref())
         .is_some_and(|r| r.replacement(a));
     if replacement && phase.terminal() {
-        return roll_back(s, a.group_id, GateFailure::Exited, Some(Lifetime::of(a))).map(Some);
+        let gate = if phase == Phase::Stopped {
+            GateFailure::Interrupted
+        } else {
+            GateFailure::Exited
+        };
+        return roll_back(s, a.group_id, gate, Some(Lifetime::of(a))).map(Some);
     }
     Ok(None)
 }

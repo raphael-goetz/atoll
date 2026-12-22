@@ -40,6 +40,14 @@ pub(super) struct Prepared {
     registry: Arc<ItemRegistry>,
     manifest: BlobId,
     locale: String,
+    source: Arc<[u8]>,
+}
+
+impl Prepared {
+    /// The verified private registry artifact, which also holds the blocks.
+    pub(super) fn source(&self) -> Arc<[u8]> {
+        self.source.clone()
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -83,18 +91,20 @@ pub(super) async fn load(
         }
     };
     let path = data.join("items");
-    let registry = tokio::task::spawn_blocking(move || {
+    let (registry, source) = tokio::task::spawn_blocking(move || {
         if let Some(active) = active {
             let artifact = |name| active.artifact(name);
             match (artifact("manifest"), artifact("registry")) {
-                (Some(manifest), Some(registry)) => return verify(pin, manifest, registry),
+                (Some(manifest), Some(registry)) => {
+                    return Ok((verify(pin, manifest, registry)?, registry.into()));
+                }
                 (None, None) => {}
                 _ => bail!("incomplete Kraken item artifacts"),
             }
         }
         let manifest = read(&path.join("manifest.json")).context("reading item manifest")?;
         let registry = read(&path.join("registry.json")).context("reading item registry")?;
-        verify(pin, &manifest, &registry)
+        Ok::<_, anyhow::Error>((verify(pin, &manifest, &registry)?, registry.into()))
     })
     .await??;
     Ok(Some(Prepared {
@@ -102,6 +112,7 @@ pub(super) async fn load(
         registry: Arc::new(registry),
         manifest: pin,
         locale: settings.locale,
+        source,
     }))
 }
 

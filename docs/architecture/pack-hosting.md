@@ -7,9 +7,11 @@ ZIP digest and push UUID are different identifiers.
 
 ## Bundled lobby
 
-The first-run lobby has no runtime content pin. Publishing does not
-automatically opt the lobby into new content. Stop the local installation
-cleanly and restart it with the same data directory and an explicit offer.
+The bundled lobby [follows](content-delivery.md) the `dev` environment, and
+the proxy offers the pack of the release the lobby runs. No flag is needed.
+A lobby that runs no release can still offer one pack for testing. Stop the
+local installation cleanly and restart it with the same data directory and
+an explicit offer.
 
 ```sh
 atoll up --data-dir "$DATA" --lobby-pack "$RELEASE"
@@ -24,7 +26,8 @@ published ZIP remains public.
 
 The override applies only to the trusted lobby group. It leaves the
 server's content cache, readiness, routing and ordinary seat deadline
-unchanged. A conflicting runtime release blocks entry. Required layers
+unchanged. A release the server runs takes precedence
+over the override. Required layers
 must load before entry even for this presentation-only lobby. A declined
 offer disconnects that client. In Studio choose **Refresh applications**
 to see recent outcomes for this release. The in-memory observations reset
@@ -43,10 +46,11 @@ rejects an explicit lobby selection.
 ## Managed content and standalone proxies
 
 The runtime advertises the exact Kraken release verified in its server
-cache. Before selecting a managed template with `content_release`, prepare
-that cache using the [server configuration](../../crates/atoll-server/README.md)
-and publish a Java pack under the same network and release. A proxy with
-delivery enabled requires a published stack for each such pin. Changing
+cache. The node [provisions](content-delivery.md) that cache for a managed
+instance. A group that follows an environment gets its Java pack built and
+published by the controller. For a template that pins `content_release` by
+hand, publish the pack first. The proxy refuses entry to a release with
+pack content but no published pack. Changing
 the environment head does not replace a running instance's pin. The managed
 server still rejects a separate template `pack` activation requirement.
 

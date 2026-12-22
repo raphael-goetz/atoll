@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_content::{AssetHash, ContentId, Key};
-use atoll_kraken::operations::{DiffTarget, PackSnapshot};
+use atoll_kraken::{
+    Kraken,
+    operations::{DiffTarget, PackSnapshot},
+};
 use atoll_pack::{
     compiler::{AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile},
     host::PreparedBuild,
@@ -194,9 +197,80 @@ struct Inputs {
 
 fn inputs(ctx: &Context, source: DiffTarget, target: Target) -> Result<Inputs, ApiError> {
     kraken::actor(ctx)?;
-    let cms = kraken::service(ctx)?;
-    let store = &ctx.service::<WriteServices>()?.store;
-    let scope = &ctx.principal.scope;
+    Site::of(ctx)?.inputs(source, target)
+}
+
+/// The authorized network whose frozen inputs a build may read.
+struct Site {
+    store: Store,
+    cms: Kraken,
+    scope: String,
+}
+
+impl Site {
+    fn of(ctx: &Context) -> Result<Self, ApiError> {
+        Ok(Self {
+            store: ctx.service::<WriteServices>()?.store.clone(),
+            cms: kraken::service(ctx)?,
+            scope: ctx.principal.scope.clone(),
+        })
+    }
+
+    fn inputs(&self, source: DiffTarget, target: Target) -> Result<Inputs, ApiError> {
+        read_inputs(&self.store, &self.cms, &self.scope, source, target)
+    }
+
+    fn stage(&self, release: ReleaseId, target: Target) -> Result<PreparedBuild, ApiError> {
+        let source = self.inputs(DiffTarget::Release(release), target)?;
+        let (pack, issues) = compile_inputs(self, &source, target)?;
+        let pack = pack.ok_or_else(|| {
+            let mut err = ApiError::new(
+                ErrorCode::InvalidInput,
+                "Pack validation failed. Check the release for diagnostics.",
+            );
+            err.details = json!({"issues":issues});
+            err
+        })?;
+        Ok(PackHost::new(self.store.clone()).prepare_stage(&self.scope, release, &pack)?)
+    }
+}
+
+/// Build and publish the Java pack of a release that a server group follows.
+/// The release has passed Kraken's review, and players cannot join a server
+/// that runs it before its pack is public. An existing build is kept.
+pub(crate) fn publish_followed(
+    store: &Store,
+    network: atoll_types::NetworkId,
+    release: ReleaseId,
+) -> Result<(), ApiError> {
+    let site = Site {
+        store: store.clone(),
+        cms: Kraken::new(store.clone(), network),
+        scope: format!("network:{network}"),
+    };
+    let staged = store.read(|tx| Ok(PackHost::inspect(tx, &site.scope, release, pinned())))?;
+    match staged {
+        Ok((_, true)) => return Ok(()),
+        Ok((_, false)) => {}
+        Err(HostError::NotFound) => {
+            let build = site.stage(release, pinned())?;
+            store
+                .write(|tx| build.commit(tx))?
+                .ok_or(HostError::Conflict)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    PackHost::new(store.clone()).publish(&site.scope, release, pinned())?;
+    Ok(())
+}
+
+fn read_inputs(
+    store: &Store,
+    cms: &Kraken,
+    scope: &str,
+    source: DiffTarget,
+    target: Target,
+) -> Result<Inputs, ApiError> {
     let (snapshot, base, staged) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
         let base = predecessor(tx, scope, snapshot.base, target)?;
@@ -237,11 +311,10 @@ fn issue(
 }
 
 fn compile_inputs(
-    ctx: &Context,
+    site: &Site,
     inputs: &Inputs,
     target: Target,
 ) -> Result<(Option<CompiledPack>, Vec<Issue>), ApiError> {
-    let store = &ctx.service::<WriteServices>()?.store;
     // Bound the number of expanded asset sets resident in the embedded host.
     static COMPILER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _permit = COMPILER.try_lock().map_err(|_| {
@@ -253,7 +326,7 @@ fn compile_inputs(
     let snapshot = &inputs.snapshot;
     let mut bindings = BTreeMap::new();
     let mut assets = Assets {
-        blobs: store.blobs(),
+        blobs: site.store.blobs(),
         allowed: HashSet::new(),
     };
     for (name, &digest) in &snapshot.artifacts {
@@ -266,7 +339,7 @@ fn compile_inputs(
             assets.allowed.insert(digest);
         }
     }
-    let content = match kraken::service(ctx)?.hud_content(&snapshot.entries, bindings) {
+    let content = match site.cms.hud_content(&snapshot.entries, bindings) {
         Ok(content) => content,
         Err(e) if e.code == ErrorCode::InvalidInput => {
             let entry = e.details["id"].as_str().and_then(|id| id.parse().ok());
@@ -331,7 +404,7 @@ impl ReadOperation for Check {
                 let m = manifest(&ctx.service::<WriteServices>()?.store, info.manifest)?;
                 (Some(summary(&m, source.parent.as_ref())), vec![])
             } else {
-                let (pack, diagnostics) = compile_inputs(&ctx, &source, target)?;
+                let (pack, diagnostics) = compile_inputs(&Site::of(&ctx)?, &source, target)?;
                 (
                     pack.map(|p| summary(&p.manifest, source.parent.as_ref())),
                     diagnostics,
@@ -366,17 +439,8 @@ impl Operation for Stage {
 struct Staging(Result<PreparedBuild, ApiError>);
 
 fn stage(ctx: &Context, input: &Selection) -> Result<PreparedBuild, ApiError> {
-    let source = inputs(ctx, DiffTarget::Release(input.release), input.target)?;
-    let (pack, issues) = compile_inputs(ctx, &source, input.target)?;
-    let pack = pack.ok_or_else(|| {
-        let mut err = ApiError::new(
-            ErrorCode::InvalidInput,
-            "Pack validation failed. Check the release for diagnostics.",
-        );
-        err.details = json!({"issues":issues});
-        err
-    })?;
-    Ok(host(ctx)?.prepare_stage(&ctx.principal.scope, input.release, &pack)?)
+    kraken::actor(ctx)?;
+    Site::of(ctx)?.stage(input.release, input.target)
 }
 
 impl Mutation for Stage {

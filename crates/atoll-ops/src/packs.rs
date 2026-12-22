@@ -9,6 +9,7 @@ use atoll_pack::{
 };
 use atoll_store::{ReadTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, ReleaseId};
+pub(crate) use build::publish_followed;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

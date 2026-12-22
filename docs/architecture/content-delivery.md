@@ -8,7 +8,8 @@ immutable set of inputs.
    (`group.content.set`). The installation's controller checks every five
    seconds whether the environment's current release differs from the
    serving revision's `content_release`. If it does, the controller
-   publishes a template revision with that pin through `template.publish`
+   builds and publishes the release's Java pack when it has fonts, HUDs,
+   blocks or items, publishes a template revision with that pin through `template.publish`
    and starts a rolling deploy with `group.rollout.begin`, both with the
    normal review and audit path. Publish, promote and rollback all move the
    environment's head, so they all reach the group the same way. The
@@ -19,8 +20,7 @@ immutable set of inputs.
    feeds it to the Kraken SDK, which requests every missing artifact. The
    node fetches each one with `node.artifact`, its existing bounded fetch,
    and the SDK verifies and stages the release in the instance's data
-   directory. When `pack.build` staged a Java item build for the release,
-   the node also stores its manifest and registry under `items/`.
+   directory. When the release has a staged Java build, the node also stores its manifest and registry under `items/`.
 3. **Load.** The node writes a `[content]` section (consumer, environment,
    projection) and, with items, an `[items]` section (release, manifest
    pin) into the instance's `atoll.toml`. The server restores the view
@@ -34,11 +34,17 @@ in `group.get` and `group.list`. The template revision still holds the
 exact pin. Without a policy, a template revision's own `content_release`
 applies, so a fixed pin, or none, stays possible.
 
-A followed release that contains items or blocks is pinned only after its
-Java build is staged, so a server never starts a release without its
-registries. A release that targets another distro or requires a capability
-the distro lacks fails `template.publish` with the usual manifest error,
-and the controller logs it for the group.
+A followed release that contains fonts, HUDs, blocks or items is pinned
+only after its Java pack is published, so a server never starts without its
+registries and a player can always join. The proxy offers the pack of the
+release the instance runs. A release without such content is joinable
+without an offer.
+
+A release that cannot be used is not pinned: its pack does not build, it
+targets another distro, or it requires a capability the distro lacks. The
+group then shows `content.blocked` with the release, the error code, its
+message and whether the controller retries. Input errors are final for that
+release. Another release or another `group.content.set` clears them.
 
 ## Consumer identity
 
@@ -64,11 +70,23 @@ server does not become ready.
   ready, the health gate rolls the group back and the previous instances
   keep serving. The controller does not retry a pin whose rollout rolled
   back until the environment moves again.
+- **Host stopped during a rollout:** the rollout rolls back with the gate
+  `interrupted`, which says nothing about the release. The next start
+  restores the previous revision and the controller begins again.
 - **Another release in the data directory:** the node discards the cache
   first, so the server cannot restore a different slot.
 
 The instance status (`instance.list`, and so the CLI, MCP and Studio)
-reports the release a running server verified as `runtime.release`.
+reports the release assigned to the lifetime as `content_release` and the
+one a running server verified as `runtime.release`. Routing uses the
+assigned release while a heartbeat is outstanding, so players are not moved
+at a phase change.
+
+## Distro
+
+The node writes `server.distro` from the manifest. Pinned configuration
+that names another distro fails the instance with `distro_mismatch`. A
+running server reports `distro.<name>` among its capabilities.
 
 ## Code
 

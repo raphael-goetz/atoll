@@ -10,7 +10,7 @@ use std::{
 
 use atoll_pack::{
     compiler::Target as PackTarget,
-    host::{Delivery, HostedRelease, PackHost, PublicBaseUrl},
+    host::{Delivery, HostError, HostedRelease, PackHost, PublicBaseUrl},
     offer::{Action, Gate, Offer, PackSession, Phase, Response},
 };
 use atoll_types::{GroupId, ReleaseId};
@@ -38,11 +38,14 @@ pub struct PackConfig {
     scope: String,
     base: PublicBaseUrl,
     recent: Mutex<VecDeque<CatalogEntry>>,
-    /// Optional pack for one trusted, otherwise vanilla lobby group. Never
-    /// override a different release advertised by a managed server.
+    /// Optional pack for one trusted, otherwise vanilla lobby group. A release
+    /// advertised by a managed server always wins.
     pub lobby_pack: Option<(GroupId, ReleaseId)>,
     /// Plain text shown by the vanilla client with each offer.
     pub prompt: Option<String>,
+    /// Whether a release without a published pack has nothing to offer, so
+    /// players join it as they are. Without this, such a pin fails closed.
+    pub packless: Option<Arc<dyn Fn(ReleaseId) -> bool + Send + Sync>>,
     /// Exclusive deadline shared by all layers. Defaults to twenty seconds.
     pub timeout: Duration,
     /// Optional synchronous observer. Never block the connection owner here.
@@ -53,7 +56,7 @@ pub struct PackConfig {
 // scope, target and release. Never cache UUIDs, errors, or archive bytes.
 struct CatalogEntry {
     release: ReleaseId,
-    published: Arc<OnceCell<HostedRelease>>,
+    published: Arc<OnceCell<Option<HostedRelease>>>,
 }
 
 impl PackConfig {
@@ -67,6 +70,7 @@ impl PackConfig {
             recent: Mutex::default(),
             lobby_pack: None,
             prompt: None,
+            packless: None,
             timeout: Duration::from_secs(20),
             observe: None,
         }
@@ -83,15 +87,13 @@ impl PackConfig {
             && backend.group == Some(group)
             && backend.lobby
         {
-            if advertised.is_some_and(|id| id != release) {
-                return Err(ProxyError::PackUnavailable);
-            }
-            return Ok(Some(release));
+            return Ok(advertised.or(Some(release)));
         }
         Ok(advertised)
     }
 
-    async fn lookup(self: &Arc<Self>, release: ReleaseId) -> Result<Delivery, ProxyError> {
+    // None means that the release has no pack to offer.
+    async fn lookup(self: &Arc<Self>, release: ReleaseId) -> Result<Option<Delivery>, ProxyError> {
         let entry = {
             let mut recent = self
                 .recent
@@ -115,16 +117,22 @@ impl PackConfig {
             .get_or_try_init(|| async {
                 let config = self.clone();
                 tokio::task::spawn_blocking(move || {
-                    config
-                        .host
-                        .get(&config.scope, release, PackTarget::Java26_4_1)
+                    let target = PackTarget::Java26_4_1;
+                    match config.host.get(&config.scope, release, target) {
+                        Err(HostError::NotFound)
+                            if config.packless.as_ref().is_some_and(|none| none(release)) =>
+                        {
+                            Ok(None)
+                        }
+                        result => result.map(Some),
+                    }
                 })
                 .await
                 .map_err(|_| ProxyError::PackUnavailable)?
                 .map_err(|_| ProxyError::PackUnavailable)
             })
             .await?;
-        Ok(published.delivery(&self.base))
+        Ok(published.as_ref().map(|pack| pack.delivery(&self.base)))
     }
 }
 
@@ -504,7 +512,7 @@ impl Client {
                     return Err(ProxyError::Backend);
                 }
                 gate.verify().await?;
-                Some(delivery)
+                delivery
             }
             None => None,
         };
@@ -591,7 +599,7 @@ impl Client {
             return Ok(());
         }
         let delivery = match viewer.config.pin(next).map_err(|_| ProxyError::PackHeld)? {
-            Some(pin) => viewer.config.lookup(pin).await.map(Some),
+            Some(pin) => viewer.config.lookup(pin).await,
             None => Ok(None),
         };
         target.gate.verify().await?;
@@ -664,10 +672,7 @@ mod tests {
         assert!(backend.release.is_none());
         let managed = ReleaseId::generate();
         backend.release = Some(managed.to_string());
-        assert!(matches!(
-            settings.pin(&backend),
-            Err(ProxyError::PackUnavailable)
-        ));
+        assert_eq!(settings.pin(&backend)?, Some(managed));
         backend.lobby = false;
         assert_eq!(settings.pin(&backend)?, Some(managed));
         backend.lobby = true;
