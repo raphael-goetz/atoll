@@ -462,7 +462,10 @@ fn an_optional_replacement_during_play_keeps_the_old_layers_until_it_is_applied(
         session
             .register(release(1), &first, Phase::Configuration, NOW, END)
             .unwrap();
-        session.respond(SESSION, release(1), id(1), Loaded, NOW);
+        assert_eq!(
+            session.respond(SESSION, release(1), id(1), Loaded, NOW),
+            [Activate(release(1))]
+        );
         let next = [pack(2, 0, new_required)];
         let actions = session
             .register(release(2), &next, phase, NOW, END)
