@@ -786,3 +786,96 @@ async fn an_unfinished_edit_is_taken_back_before_the_last_save() -> Result {
     assert!(visit.begin_edit()?.history().await?.is_empty());
     Ok(())
 }
+
+/// Prints how long a large edit makes the game wait. Run it alone, with
+/// `--ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "a measurement, not a check"]
+async fn measure_a_large_edit() -> Result {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Plain", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    // The largest selection: 1,024 chunks, here with a display in each and
+    // about a million blocks.
+    let size = [512_u32, 4, 512];
+    let area = Selection::new([3200, 60, 3200], [3711, 63, 3711]);
+    let nbt = b"\x0a\x08\0\x02id\0\x17minecraft:block_display\0";
+    let displays = (0..1024_u32).map(|n| Display {
+        id: Uuid::from_u128(u128::from(n)),
+        position: [
+            f64::from(n % 32 * 16) + 8.5,
+            1.5,
+            f64::from(n / 32 * 16) + 8.5,
+        ],
+        yaw: 0.0,
+        pitch: 0.0,
+        data: Arc::from(&nbt[..]),
+        mirrors: true,
+        stacked: false,
+    });
+    let stone = Some(Cell::plain(STONE));
+    let clipboard = Clipboard::new(
+        size,
+        [0; 3],
+        vec![stone; size.into_iter().product::<u32>() as usize],
+        displays.collect(),
+    )?;
+    let paste = Operation::Paste {
+        clipboard: Arc::new(clipboard),
+        origin: area.min(),
+        transform: Transform::IDENTITY,
+        air: true,
+    };
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let start = Instant::now();
+    let paste = plan(&edit, area, paste).await?;
+    let paste = edit.prepare(paste, Arc::default()).await?;
+    println!("measured: prepare the paste {:?}", start.elapsed());
+    let start = Instant::now();
+    let pasted = edit.apply(paste, Arc::default()).await?;
+    println!(
+        "measured: apply {} changes {:?}",
+        pasted.changed,
+        start.elapsed()
+    );
+    assert_eq!(pasted.changed, area.volume() + 1024);
+    drop((edit, visit));
+    let now = Instant::now();
+    assert!(host.evict_idle(now).await?.is_none());
+    assert!(host.evict_idle(now + GRACE).await?.is_some());
+
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let (mut blocks, mut entities, mut longest) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let mut held = Vec::new();
+    for [x, z] in area.chunks() {
+        let start = Instant::now();
+        held.push(visit.engine.hold_build_chunk([x << 4, 0, z << 4]).await?);
+        blocks += start.elapsed();
+        let start = Instant::now();
+        visit.engine.load_edit_displays([x, z]).await?;
+        entities += start.elapsed();
+        longest = longest.max(start.elapsed());
+    }
+    println!(
+        "measured: load {} chunks: blocks {blocks:?}, entities {entities:?}, longest {longest:?}",
+        held.len()
+    );
+    let shown = visit.engine.edit_displays(area.min(), area.max());
+    assert_eq!(shown.len(), 1024);
+    drop(held);
+
+    // One block, with the whole world loaded before and saved in one tick.
+    let edit = visit.begin_edit()?;
+    let one = Selection::new(area.min(), area.min());
+    let clear = plan(&edit, one, Operation::Clear).await?;
+    let clear = edit.prepare(clear, Arc::default()).await?;
+    let start = Instant::now();
+    edit.apply(clear, Arc::default()).await?;
+    println!("measured: apply one change {:?}", start.elapsed());
+    Ok(())
+}

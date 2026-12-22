@@ -6,7 +6,10 @@
 //!
 //! Pass [`roots`] to every collection of the shared blob pool.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashSet},
+};
 
 use atoll_types::{OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -269,7 +272,7 @@ pub fn prune(
         Ok(())
     })?;
     // Newest first, so that the budget is spent on what is undone first.
-    rows.sort_unstable_by(|a, b| (b.0, b.1.3).cmp(&(a.0, a.1.3)));
+    rows.sort_unstable_by_key(|(at, key, ..)| Reverse((*at, key.3)));
     let mut kept: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut bytes = 0_u64;
     let mut dropped = 0;
