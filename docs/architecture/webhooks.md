@@ -123,7 +123,8 @@ the data directory. Restrict access to the service account. Unix systems
 reject a key file with any group or other permissions. Keep a protected
 backup of this file separate from the database backup and restore the
 matching file before opening a restored store. A newly generated node key
-cannot decrypt existing destinations.
+cannot decrypt existing destinations. The same holds for `webhook-urls.key`,
+which seals the addresses: keep and restore both files together.
 
 ## Configure a destination
 
@@ -171,9 +172,24 @@ Example creation input for a release receiver under a network scope
 ```
 
 Set at least one event type. An empty environment list selects every
-environment. The URL and description are visible to readers. Keep credentials
-and personal data out of both. Query parameters, user information and
-fragments are rejected. Only use endpoints approved for the selected data.
+environment. Query parameters, user information and fragments are rejected.
+Only use endpoints approved for the selected data.
+
+### The address is a secret
+
+The path of an address often is the credential, so Atoll treats every address
+as one. It is sealed with `webhook-urls.key` in the data directory, and the
+worker unseals it only to send. `webhook.get`, `webhook.list`, plans and
+previews show scheme and host, for example `https://receiver.example.invalid/…`.
+Nobody can read the full address back, so keep it where you got it.
+
+Two destinations on one host look the same in a list. Only the description
+tells them apart: name the receiver or the channel in it. Readers see the
+description, so keep credentials and personal data out of it.
+
+Destinations created by earlier versions may hold their address in plain text
+in the store and its backups. Reads hide it, and the next `webhook.update` of
+the destination seals it.
 
 Admins and owners have the three ordinary grants. Only an installation owner
 in an interactive staff session may create or change a private-network

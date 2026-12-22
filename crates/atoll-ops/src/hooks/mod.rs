@@ -48,8 +48,8 @@ struct Destination {
     previous: Vec<PreviousFilter>,
     secrets: secrets::Secrets,
     view: View,
-    /// The real URL of a destination whose URL is a credential. The view
-    /// then holds only its masked form.
+    /// The full address. The view then holds only its masked form. Absent on
+    /// records from before every address was sealed, until their next update.
     #[serde(default)]
     sealed_url: Option<crate::sealing::Sealed>,
 }
@@ -78,6 +78,7 @@ impl Destination {
 struct View {
     id: Id,
     owner: String,
+    /// Scheme and host only. The full address is never returned.
     url: String,
     description: String,
     events: BTreeSet<EventType>,

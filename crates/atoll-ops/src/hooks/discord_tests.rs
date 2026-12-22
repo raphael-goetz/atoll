@@ -10,7 +10,7 @@ use std::{
 };
 
 use atoll_moderation::cases::{self, Filed, Filing, Reporter};
-use atoll_store::{Event, EventStream, Storage, Store, WriteTx};
+use atoll_store::{Event, EventStream, Storage, Store, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, CaseId, NetworkId, TokenId, players::PlayerRef};
 use axum::{
     Router,
@@ -398,15 +398,11 @@ async fn staff_notes_and_reasons_reach_no_outbox_fact_and_no_delivery() {
     let (receiver, url) = fake_discord(0).await;
     let mut destinations = Vec::new();
     for format in ["discord", "atoll"] {
-        let mut input = json!({
+        let input = json!({
             "url": url, "description": "Moderation", "format": format,
             "events": ["case.opened", "case.escalated", "appeal.filed", "appeal.decided"],
             "allow_private": true, "development_http": true,
         });
-        // Only the Discord format hides the path that `apply` looks for.
-        if format == "atoll" {
-            input["url"] = json!(url.replace("synthetic", "envelope"));
-        }
         let created = apply(&registry, &ctx, "webhook.create", input).await;
         destinations.push(created["id"].clone());
     }
@@ -539,4 +535,63 @@ async fn transport_failures_never_reveal_the_address_of_a_discord_webhook() {
     for surface in &surfaces {
         assert!(!surface.contains(TOKEN), "the address leaked in {surface}");
     }
+}
+
+#[tokio::test]
+async fn every_format_hides_the_address_also_on_records_stored_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let ctx = context(&store, network);
+    let registry = Registry::standard().unwrap();
+    let (receiver, url) = fake_discord(0).await;
+    // The default format: an ordinary receiver with a token in its path.
+    let mut input = json!({
+        "url": url, "description": "Releases", "events": ["case.opened"],
+        "allow_private": true, "development_http": true,
+    });
+    let id = apply(&registry, &ctx, "webhook.create", input.clone()).await["id"].clone();
+    let stored = |store: &Store| {
+        let row = store.read(|tx| tx.scan(DESTINATIONS)).unwrap().remove(0);
+        serde_json::to_string(&row.1.value).unwrap()
+    };
+    assert!(!stored(&store).contains("synthetic"), "sealed at rest");
+
+    // Put the record into the form earlier versions wrote.
+    store
+        .write(|tx| {
+            let (key, row) = tx.scan(DESTINATIONS)?.remove(0);
+            let mut dest = row.value;
+            dest.sealed_url = None;
+            dest.view.url.clone_from(&url);
+            tx.put(DESTINATIONS, &key, &dest, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(stored(&store).contains("synthetic"));
+    let shown = async || {
+        let view = read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
+        let list = read(&registry, &ctx, "webhook.list", json!({})).await;
+        assert_eq!(view["url"], "http://127.0.0.1/…");
+        assert_eq!(list[0]["url"], view["url"]);
+        assert_eq!(list[0]["description"], "Releases");
+    };
+    shown().await;
+
+    // The next update seals it, and deliveries still find the receiver.
+    let fields = input.as_object_mut().unwrap();
+    fields.remove("allow_private");
+    fields.remove("development_http");
+    fields.insert("id".into(), id.clone());
+    apply(&registry, &ctx, "webhook.update", input).await;
+    assert!(
+        !stored(&store).contains("synthetic"),
+        "sealed by the update"
+    );
+    shown().await;
+    report(&store, network, PlayerRef::generate(), "Spams the lobby");
+    assert!(worker::ingest(&store).await.unwrap());
+    let now = Timestamp::now();
+    assert!(worker::deliver(&store, Arc::new(Audit), now).await.unwrap());
+    assert_eq!(receiver.bodies.lock().unwrap().len(), 1);
 }

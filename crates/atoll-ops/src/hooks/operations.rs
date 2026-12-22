@@ -87,7 +87,7 @@ query!(
         let mut views = Vec::new();
         tx.visit(DESTINATIONS, |_, row| {
             if row.value.scope == scope {
-                views.push(row.value.view);
+                views.push(endpoint::shown(row.value.view));
             }
             Ok(())
         })?;
@@ -101,7 +101,11 @@ query!(
     Target,
     View,
     "Inspect a webhook subscription and its delivery health",
-    |tx, scope, input| { Ok(destination(tx, &scope, input.id)?.value.view) }
+    |tx, scope, input| {
+        Ok(endpoint::shown(
+            destination(tx, &scope, input.id)?.value.view,
+        ))
+    }
 );
 
 query!(
@@ -136,8 +140,11 @@ query!(
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Config {
-    /// Public endpoint without embedded credentials or query parameters.
+    /// Full address without user information or query parameters. It is stored
+    /// sealed; reads and plans show only its scheme and host.
     url: String,
+    /// Shown to readers. Only the description tells two destinations on one
+    /// host apart, so name the receiver or channel. Never put a secret here.
     description: String,
     events: BTreeSet<EventType>,
     /// Empty selects all environments. Use "network" for maps and sanctions.
@@ -218,19 +225,15 @@ impl Config {
     /// The config as plans, previews and review copies may show it.
     fn public(&self) -> Result<Value, ApiError> {
         let mut value = encode(self)?;
-        if endpoint::secret(self.format) {
-            endpoint::hide(&mut value, &self.url);
-        }
+        value["url"] = json!(endpoint::masked(&self.url));
         Ok(value)
     }
 
-    /// Wire input for the plan fingerprint, with a secret URL replaced by
-    /// its digest so the plan still binds it.
+    /// Wire input for the plan fingerprint, with the address replaced by its
+    /// digest so the plan still binds it.
     fn wire(&self, wire: &Value) -> Value {
         let mut value = wire.clone();
-        if endpoint::secret(self.format) {
-            endpoint::hide(&mut value, &self.url);
-        }
+        endpoint::hide(&mut value, &self.url);
         value
     }
 
@@ -326,7 +329,10 @@ impl Mutation for Create {
             observed: Value::Null,
             impact: Impact {
                 changes: json!({"subscribe":input.config.public()?, "allow_private":input.allow_private, "development_http":input.development_http}),
-                warnings: vec!["The signing secret is shown only once.".into()],
+                warnings: vec![
+                    "The signing secret is shown only once.".into(),
+                    "The address is never shown again, only its scheme and host. Tell destinations on one host apart by their description.".into(),
+                ],
                 ..Impact::default()
             },
         })
@@ -367,7 +373,7 @@ impl Mutation for Create {
             sealed_url: None,
         };
         let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
-        endpoint::store(&data_dir, &mut dest, url)?;
+        endpoint::store(tx, &data_dir, &mut dest, &url)?;
         tx.put(DESTINATIONS, &id, &dest, Some(0))?;
         Ok(Issued {
             id,
@@ -551,7 +557,7 @@ impl Mutation for Update {
                 tx.delete(PENDING, &key, None)?;
             }
         }
-        endpoint::store(&data_dir, &mut dest, input.config.url)?;
+        endpoint::store(tx, &data_dir, &mut dest, &input.config.url)?;
         tx.put(DESTINATIONS, &input.id, &dest, None)?;
         Ok(Receipt::changed(input.id))
     }

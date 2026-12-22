@@ -44,14 +44,11 @@ Discord destinations keep the signature headers, retries with backoff, the
 24-hour age limit, dead letters and pause-after-three-failures of every other
 destination. A rate-limit answer (429) is retried like any other failure.
 
-A Discord webhook URL contains its token. For `format: "discord"` the URL is
-sealed with a node-local key file (`webhook-urls.key`) and only a masked form
-(`https://host/…`) is stored in the view. `webhook.get`, `webhook.list`, plans,
-previews, review copies and receipts show the masked form and a digest; the
-worker unseals the URL only to send. A failed attempt records a fixed word such
-as `connect` or `timeout`, never the text of the transport error. With the
-default `format: "atoll"` the URL is shown as entered, so a Discord webhook URL
-belongs only in a destination with `format: "discord"`.
+A Discord webhook URL contains its token. As with every destination, whatever
+its format, the address is sealed and shown only as scheme and host; see
+[webhooks.md](webhooks.md#the-address-is-a-secret). A failed attempt records a
+fixed word such as `connect` or `timeout`, never the text of the transport
+error.
 
 When all attempts fail, the delivery is marked `failed`, an audit row and an
 outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
