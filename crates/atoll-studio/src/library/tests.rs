@@ -49,3 +49,23 @@ fn only_the_host_answer_marks_a_file_uploaded() {
     assert_eq!(kinds_for("/model").2, "models");
     assert_eq!(kinds_for("/textures/all").2, "textures");
 }
+
+#[test]
+fn stored_textures_and_left_out_files_are_listed_by_path() {
+    let stored = dioxus::ssr::render_element(rsx! {
+        EmbeddedTextures { entry: json!({"textures":[{"path":"demo:textures/lantern/wood.png"}]}) }
+    });
+    assert!(
+        stored.contains("demo:textures/lantern/wood.png"),
+        "{stored}"
+    );
+    let left_out = dioxus::ssr::render_element(rsx! {
+        LeftOut { findings: json!([{"code":"skipped_workspace_data","path":"harbor/.atoll"},
+            {"code":"skipped_system_file","path":"__MACOSX"}]) }
+    });
+    assert!(left_out.contains("harbor/.atoll"), "{left_out}");
+    assert!(left_out.contains("added by an operating system"));
+    // Nothing to report renders nothing.
+    let empty = dioxus::ssr::render_element(rsx! { LeftOut { findings: json!([]) } });
+    assert!(!empty.contains("Left out"), "{empty}");
+}

@@ -15,8 +15,20 @@ copies hashes by hand.
 | `.json` | Java block or item model | Valid model JSON within the nesting and size limits |
 | `.bbmodel` | Blockbench project | Readable by the model importer; its findings (for example a texture it cannot find) are shown before you save |
 
-One file may be at most 32 MiB, and a network holds up to 512 MiB of assets.
+One file may be at most 32 MiB (a `.json` or `.bbmodel` 4 MiB, including
+embedded textures), and a network holds up to 512 MiB of assets.
 A file that fails a check is not stored, and the message says what is wrong.
+
+A `.bbmodel` with its textures embedded is all you need to upload. Atoll
+stores each embedded texture next to the model, for example
+`mynetwork:textures/lantern/wood.png` for `mynetwork:models/lantern.bbmodel`,
+and content that uses the model gets them without further steps.
+
+If the library path is already taken, the upload is refused. Choose another
+path, or tick **Replace an existing file at this path** (`--replace` on the
+command line). Replacing a Blockbench project also replaces its embedded
+textures. Content that already uses the old file keeps it until you choose the
+file again.
 
 ## In Studio
 
@@ -45,15 +57,21 @@ atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
 ```
 
 `upload` guesses the use from the file name; pass `--as item_texture`,
-`--as font` and so on to choose another.
+`--as font` and so on to choose another. Files are read and sent in parts of
+1 MiB, so a large world needs little memory, and only a part that takes longer
+than two minutes stops the upload.
 
 ## Limits worth knowing
 
-- An upload that nobody registers expires after one hour and its bytes are
-  removed.
+- An upload that nobody registers expires one hour after its last part and its
+  bytes are removed.
 - Each session runs at most two uploads at once.
 - World ZIPs may expand to at most 1 GiB and 32,768 files. Archives with
-  paths that leave the world folder, links or several worlds are refused.
+  paths that leave the world folder, links or several worlds are refused, and
+  the message names the entry.
+- Files that are not part of the world do not stop an import. The `.atoll/`
+  folder of an Atoll workspace and files an operating system adds
+  (`__MACOSX/`, `.DS_Store`, `Thumbs.db` and similar) are left out and listed.
 - Paths use your own namespace; `minecraft:` is reserved for the game.
 
 Agents and scripts use the same checks through the `upload.*` and `asset.*`

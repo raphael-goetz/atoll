@@ -267,6 +267,14 @@ impl Registry {
         })
     }
 
+    /// Extend the request deadline of an already registered operation whose
+    /// work grows with a file's size.
+    pub(crate) fn set_budget(&mut self, name: &str, budget: std::time::Duration) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.budget = Some(budget);
+        }
+    }
+
     fn insert<O: Operation>(
         &mut self,
         operation: O,

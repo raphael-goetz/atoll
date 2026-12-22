@@ -17,7 +17,7 @@ use atoll_store::{
     BlobError, BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
 };
 use atoll_types::{ApiError, ErrorCode, Timestamp};
-use atoll_world::{MapStore, UploadId};
+use atoll_world::{MapStore, SkipReason, UploadId, WorldError};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, Principal, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices,
+    Registry, Risk, WriteServices, assets::Finding,
 };
 
 atoll_types::define_id!(FileUploadId, "fup");
@@ -167,6 +167,13 @@ const STAGED: Table<UploadId, StagedWorld> = Table::new("uploads.staged_worlds",
 /// Long enough for a large import job to verify every batch.
 const STAGED_TTL: Duration = Duration::from_secs(24 * 3600);
 
+/// Joining, checking and staging a world of the largest size takes longer than
+/// an ordinary request. Stays below the lifetime of the change's plan.
+const FINISH_BUDGET: Duration = Duration::from_secs(240);
+
+/// Longest an upload may stay open, however often parts arrive.
+const OPEN_TTL: Duration = Duration::from_secs(24 * 3600);
+
 /// Result of a completed upload.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UploadReceipt {
@@ -182,6 +189,11 @@ pub struct UploadReceipt {
     pub expires_at: Option<Timestamp>,
     /// For a world: the staged map upload to pass to `map.import`.
     pub map_upload: Option<UploadId>,
+    /// For a world: parts of the archive that were left out, such as Atoll
+    /// workspace state and operating-system files (at most 64). They do not
+    /// block the import.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
 }
 
 /// Progress of an open chunked upload.
@@ -552,13 +564,15 @@ impl Uploads {
                 Ok(())
             })?;
             let _ = self.sweep(store);
+            let (map_upload, findings) = staged?;
             return Ok(UploadReceipt {
                 upload: None,
                 kind: UploadKind::World,
                 size: done.size,
                 digest: done.blob.to_string(),
                 expires_at: None,
-                map_upload: Some(staged?),
+                map_upload: Some(map_upload),
+                findings,
             });
         }
         Ok(UploadReceipt {
@@ -568,6 +582,7 @@ impl Uploads {
             digest: done.blob.to_string(),
             expires_at: Some(pending.expires),
             map_upload: None,
+            findings: Vec::new(),
         })
     }
 
@@ -728,6 +743,12 @@ fn append(
     }
     pending.parts.push(Part { blob, len });
     pending.received = received;
+    // A slow link keeps its upload while parts arrive, up to a day.
+    let limit = pending.created.checked_add(OPEN_TTL);
+    let next = Timestamp::now().checked_add(uploads.limits().ttl);
+    if let (Some(limit), Some(next)) = (limit, next) {
+        pending.expires = pending.expires.max(next.min(limit));
+    }
     tx.put(FILES, &upload, &pending, Some(row.version))?;
     Ok(state(upload, &pending, uploads))
 }
@@ -746,12 +767,45 @@ fn state(upload: FileUploadId, pending: &Pending, uploads: &Uploads) -> UploadSt
     }
 }
 
-fn stage_world(store: &Store, scope: &str, blob: BlobId) -> Result<UploadId, ApiError> {
+/// Say which entry of the uploader's own archive was refused, and why.
+fn world_refused(error: WorldError) -> ApiError {
+    let (path, reason) = match &error {
+        WorldError::Invalid { path, reason } => (path.clone(), (*reason).to_owned()),
+        WorldError::Nbt { path, source } => (path.clone(), source.to_string()),
+        WorldError::Zip(_) => ("upload".to_owned(), "damaged ZIP archive".to_owned()),
+        _ => return crate::maps::diagnostic(error),
+    };
+    let mut refused = invalid(if path == "upload" {
+        format!("The world ZIP was refused: {reason}")
+    } else {
+        format!("The world ZIP was refused at {path}: {reason}")
+    });
+    refused.details = json!({ "path": path, "reason": reason });
+    refused
+}
+
+fn stage_world(
+    store: &Store,
+    scope: &str,
+    blob: BlobId,
+) -> Result<(UploadId, Vec<Finding>), ApiError> {
     let file = upload_blobs(store)?
         .open_verified(blob)
         .map_err(|_| unavailable())?;
     let maps = MapStore::new(store.clone());
-    let prepared = maps.stage_zip(file).map_err(crate::maps::diagnostic)?;
+    let prepared = maps.stage_zip(file).map_err(world_refused)?;
+    let findings = prepared
+        .skipped()
+        .iter()
+        .map(|skipped| Finding {
+            code: match skipped.reason {
+                SkipReason::Workspace => "skipped_workspace_data",
+                SkipReason::System => "skipped_system_file",
+            }
+            .into(),
+            path: skipped.path.clone(),
+        })
+        .collect();
     let id = maps.stage_upload(scope, &prepared)?;
     let expires = Timestamp::now()
         .checked_add(STAGED_TTL)
@@ -768,7 +822,7 @@ fn stage_world(store: &Store, scope: &str, blob: BlobId) -> Result<UploadId, Api
         let _ = maps.discard_upload(scope, id);
         return Err(error.into());
     }
-    Ok(id)
+    Ok((id, findings))
 }
 
 /// Bytes of a finished asset upload for validation. Never more than the limit.
@@ -865,7 +919,7 @@ impl Operation for Begin {
     type Output = UploadState;
     const NAME: &'static str = "upload.begin";
     const SUMMARY: &'static str = "Open a chunked upload of an asset file or a world ZIP";
-    const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An unused upload expires after an hour.";
+    const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An upload expires an hour after its last chunk.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -1128,8 +1182,16 @@ fn decode_chunk(input: &AppendInput, limit: usize) -> Result<Vec<u8>, ApiError> 
     Ok(bytes)
 }
 
+fn incomplete(row: &Pending) -> ApiError {
+    invalid(format!(
+        "Received {} of {} bytes. Send the rest before finishing.",
+        row.received, row.declared
+    ))
+}
+
 /// Concatenated bytes staged in prepare, and for a world its staged map upload.
-struct Joined(Result<(BlobId, u64, Option<UploadId>), ApiError>);
+type StagedMap = Option<(UploadId, Vec<Finding>)>;
+struct Joined(Result<(BlobId, u64, StagedMap), ApiError>);
 
 impl Mutation for Finish {
     fn prepare(&self, ctx: &Context, input: &HandleInput) -> Result<Context, ApiError> {
@@ -1140,6 +1202,9 @@ impl Mutation for Finish {
                 .value;
             if row.done.is_some() || row.session != session_key(&ctx.principal) {
                 return Err(not_found());
+            }
+            if row.received != row.declared {
+                return Err(incomplete(&row));
             }
             let blobs = upload_blobs(&store)?;
             let mut files = Vec::with_capacity(row.parts.len());
@@ -1177,10 +1242,7 @@ impl Mutation for Finish {
             return Err(not_found());
         }
         if row.value.received != row.value.declared {
-            return Err(invalid(format!(
-                "Received {} of {} bytes. Send the rest before finishing.",
-                row.value.received, row.value.declared
-            )));
+            return Err(incomplete(&row.value));
         }
         Ok(Preview {
             observed: json!({ "version": row.version }),
@@ -1203,7 +1265,7 @@ impl Mutation for Finish {
         let mut pending = row.value;
         pending.parts.clear();
         pending.done = Some(Done { blob, size });
-        if let Some(map_upload) = map {
+        if let Some((map_upload, findings)) = map {
             // The ZIP is never needed again once the world is staged.
             tx.delete(FILES, &input.upload, Some(row.version))?;
             return Ok(UploadReceipt {
@@ -1213,6 +1275,7 @@ impl Mutation for Finish {
                 digest: blob.to_string(),
                 expires_at: None,
                 map_upload: Some(map_upload),
+                findings,
             });
         }
         tx.put(FILES, &input.upload, &pending, Some(row.version))?;
@@ -1223,6 +1286,7 @@ impl Mutation for Finish {
             digest: blob.to_string(),
             expires_at: Some(pending.expires),
             map_upload: None,
+            findings: Vec::new(),
         })
     }
 
@@ -1276,6 +1340,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Begin)?;
     registry.register_mutation(Append)?;
     registry.register_mutation(Finish)?;
+    registry.set_budget(Finish::NAME, FINISH_BUDGET);
     registry.register_mutation(Abort)?;
     registry.register_read(Get)?;
     // The host's job loop removes expired uploads and their bytes with the

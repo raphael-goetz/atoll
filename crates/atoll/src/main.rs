@@ -190,7 +190,8 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                         .long("as")
                         .value_name("USE")
                         .help("texture, item_texture, block_texture, font, sound, model or blockbench (guessed from the file name)"),
-                ),
+                )
+                .arg(arg!(--replace "Overwrite the asset already stored at this path")),
         )
         .subcommand(
             Command::new("import-world")
@@ -296,7 +297,12 @@ async fn execute(
                     invalid("Add --path, for example mynetwork:models/lantern.bbmodel")
                 })?;
                 remote
-                    .upload_asset(file, path, args.get_one::<String>("as").map(String::as_str))
+                    .upload_asset(
+                        file,
+                        path,
+                        args.get_one::<String>("as").map(String::as_str),
+                        args.get_flag("replace"),
+                    )
                     .await
             } else {
                 let name = args

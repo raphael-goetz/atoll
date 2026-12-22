@@ -47,6 +47,9 @@ fn world_zip() -> Vec<u8> {
         .unwrap();
     zip.write_all(b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0")
         .unwrap();
+    zip.start_file("harbor/.atoll/CURRENT", SimpleFileOptions::DEFAULT)
+        .unwrap();
+    zip.write_all(b"{}").unwrap();
     zip.finish().unwrap().into_inner()
 }
 
@@ -106,6 +109,19 @@ async fn one_command_uploads_an_asset_and_one_imports_a_world() {
     assert_eq!(asset["size"], texture.len());
     assert_eq!(asset["hash"], blake3::hash(&texture).to_hex().as_str());
 
+    // A taken path says how to overwrite it, and the flag does.
+    let taken = run(&["upload", "--path", "cli:textures/noise.png"], &noise);
+    assert!(!taken.status.success());
+    let message = String::from_utf8_lossy(&taken.stderr).into_owned()
+        + &String::from_utf8_lossy(&taken.stdout);
+    assert!(message.contains("cli:textures/noise.png"), "{message}");
+    assert!(message.contains("--replace"), "{message}");
+    let again = run(
+        &["upload", "--path", "cli:textures/noise.png", "--replace"],
+        &noise,
+    );
+    assert!(again.status.success(), "{again:?}");
+
     // A wrong kind is refused with the reason and exits nonzero.
     let refused = run(&["upload", "--path", "cli:sounds/lantern.ogg"], &model);
     assert!(!refused.status.success());
@@ -115,6 +131,10 @@ async fn one_command_uploads_an_asset_and_one_imports_a_world() {
     std::fs::write(&zip, world_zip()).unwrap();
     let imported = run(&["import-world", "--name", "Harbor"], &zip);
     assert!(imported.status.success(), "{imported:?}");
+    assert!(
+        String::from_utf8_lossy(&imported.stderr).contains("harbor/.atoll"),
+        "{imported:?}"
+    );
     let maps = scoped
         .read::<Value>("map.list", &json!({}))
         .await

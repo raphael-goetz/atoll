@@ -45,6 +45,7 @@ pub struct Client {
     scope: Option<Scope>,
     confirmation: Option<String>,
     approval_token: Option<String>,
+    timeout: Duration,
 }
 
 impl Client {
@@ -77,6 +78,7 @@ impl Client {
             scope: None,
             confirmation: None,
             approval_token: None,
+            timeout: Duration::from_secs(35),
         })
     }
 
@@ -97,6 +99,13 @@ impl Client {
     /// Select the exact scope for requests, including event authorization.
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.scope = Some(scope);
+        self
+    }
+
+    /// Wait up to `timeout` for each request instead of 35 seconds, for
+    /// example to send a file part over a slow link.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
         self
     }
 
@@ -375,7 +384,7 @@ impl Client {
             request.fetch_credentials_omit()
         };
         let response = request
-            .timeout(Duration::from_secs(35))
+            .timeout(self.timeout)
             .send()
             .await
             .map_err(|error| {

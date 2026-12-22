@@ -125,6 +125,7 @@ fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Elemen
         size,
     });
     let mut path = use_signal(|| library::suggest_path("custom", "models", &name));
+    let mut replace = use_signal(|| false);
     let can = cms
         .session
         .catalog
@@ -136,8 +137,10 @@ fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Elemen
         let client = (cms.session.client)();
         let source = library::Source::Bytes(loaded.0.bytes.clone());
         let target = path.peek().clone();
+        let overwrite = *replace.peek();
         spawn(async move {
-            let _ = library::upload_asset(client, phase, source, target, "blockbench".into()).await;
+            let kind = "blockbench".to_owned();
+            let _ = library::upload_asset(client, phase, source, target, kind, overwrite).await;
         });
     };
     rsx! {
@@ -147,6 +150,7 @@ fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Elemen
                 library::Phase::Done { result, .. } => rsx! {
                     p { role: "status", "Uploaded as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
                         " · " code { {result["hash"].as_str().unwrap_or_default().to_owned()} } }
+                    library::EmbeddedTextures { entry: result.clone() }
                     p { class: "ui-field-help", "Choose this path in an item, block or furniture model field." }
                 },
                 library::Phase::Sending { percent, .. } => rsx! {
@@ -157,6 +161,8 @@ fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Elemen
                     TextField { id: "ce-library-path", label: "Library path", value: path(),
                         hint: "Where content finds this model, for example mynetwork:models/lantern.bbmodel.",
                         on_edit: move |v| path.set(v) }
+                    atoll_ui::Checkbox { id: "ce-library-replace", label: library::REPLACE_LABEL, checked: replace(),
+                        hint: library::REPLACE_HINT, on_toggle: move |on| replace.set(on) }
                     if let library::Phase::Failed { message, .. } = &current {
                         p { class: "ui-field-error", role: "alert", "{message}" }
                     }

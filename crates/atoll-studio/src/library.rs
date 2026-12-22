@@ -5,13 +5,13 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, ChosenFile, ComboBox, FileDropzone, FileEntry, FileStatus, Glyph,
-    ReadState, TextField,
+    Button, ButtonVariant, Checkbox, ChosenFile, ComboBox, FileDropzone, FileEntry, FileStatus,
+    Glyph, ReadState, TextField,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -26,6 +26,12 @@ pub(crate) const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Largest world ZIP the host accepts.
 pub(crate) const MAX_WORLD_BYTES: u64 = 1 << 30;
+
+/// Label of the control that overwrites an existing library asset.
+pub(crate) const REPLACE_LABEL: &str = "Replace an existing file at this path";
+/// What replacing does to content that is already published.
+pub(crate) const REPLACE_HINT: &str =
+    "Content that already uses the old file keeps it until you choose the file again.";
 
 /// Where the bytes of an upload come from.
 #[derive(Clone)]
@@ -104,17 +110,20 @@ pub(crate) async fn send(
         json!({"kind": kind, "size": size, "name": name}),
     )
     .await?;
+    // Slow links and large worlds outlast an ordinary request.
+    let sender = client.clone().with_timeout(Duration::from_secs(120));
+    let finisher = client.clone().with_timeout(Duration::from_secs(300));
     let handle = begun["upload"].as_str().unwrap_or_default().to_owned();
     let result = async {
         let mut offset = 0;
         while offset < size {
             let end = (offset + PART_BYTES).min(size);
             let part = source.slice(offset, end).await?;
-            let state: Value = client.upload_part(&handle, offset, part).await?;
+            let state: Value = sender.upload_part(&handle, offset, part).await?;
             offset = state["received"].as_u64().unwrap_or(end);
             progress((offset.saturating_mul(100) / size).min(99) as u8);
         }
-        change(client, "upload.finish", json!({"upload": handle})).await
+        change(&finisher, "upload.finish", json!({"upload": handle})).await
     }
     .await;
     if result.is_err() {
@@ -198,12 +207,14 @@ impl Phase {
 }
 
 /// Upload, then register in the library. Drives `phase` through every step.
+/// With `replace`, an asset already at `path` is overwritten.
 pub(crate) async fn upload_asset(
     client: Client,
     mut phase: Signal<Phase>,
     source: Source,
     path: String,
     used_as: String,
+    replace: bool,
 ) -> Result<Value, ApiError> {
     let Some((name, size)) = phase.peek().file() else {
         return Err(browser("Choose a file first."));
@@ -229,7 +240,7 @@ pub(crate) async fn upload_asset(
         change(
             &client,
             "asset.register",
-            json!({"upload": receipt["upload"], "path": path, "used_as": used_as}),
+            json!({"upload": receipt["upload"], "path": path, "used_as": used_as, "replace": replace}),
         )
         .await
     }
@@ -283,6 +294,57 @@ pub(crate) fn suggest_path(namespace: &str, folder: &str, file: &str) -> String 
     format!("{namespace}:{folder}/{clean}")
 }
 
+/// Textures the host found inside a project and stored next to it.
+#[component]
+pub(crate) fn EmbeddedTextures(entry: Value) -> Element {
+    let paths: Vec<_> = entry["textures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["path"].as_str().map(str::to_owned))
+        .collect();
+    if paths.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        p { class: "ui-field-help", "Its embedded textures are in the library too and already belong to the model:" }
+        ul { class: "ce-finding-list",
+            for (i, path) in paths.into_iter().enumerate() { li { key: "{i}", code { "{path}" } } }
+        }
+    }
+}
+
+/// Parts of a world ZIP the host left out. They do not block the import.
+#[component]
+pub(crate) fn LeftOut(findings: Value) -> Element {
+    let rows: Vec<_> = findings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let why = match f["code"].as_str()? {
+                "skipped_workspace_data" => "private data of an Atoll workspace",
+                "skipped_system_file" => "added by an operating system",
+                _ => "not part of the world",
+            };
+            Some((f["path"].as_str()?.to_owned(), why))
+        })
+        .collect();
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { role: "status", class: "ce-findings",
+            p { "Left out of the import:" }
+            ul { class: "ce-finding-list",
+                for (i, (path, why)) in rows.into_iter().enumerate() {
+                    li { key: "{i}", class: "ce-finding", code { "{path}" } span { "{why}" } }
+                }
+            }
+        }
+    }
+}
+
 /// Choose a file and store it in the asset library. Calls `on_done` with
 /// the registered entry, which carries the `path` and `hash` to bind.
 #[component]
@@ -300,6 +362,7 @@ pub(crate) fn AssetUpload(
     let phase = use_signal(|| Phase::Idle);
     let mut source = use_signal(|| None::<Source>);
     let mut path = use_signal(String::new);
+    let mut replace = use_signal(|| false);
     let current = phase();
     let can = session
         .catalog
@@ -314,9 +377,10 @@ pub(crate) fn AssetUpload(
             return;
         };
         let kind = used_as(&name, &texture).to_owned();
+        let overwrite = *replace.peek();
         let client = (session.client)();
         spawn(async move {
-            if let Ok(entry) = upload_asset(client, phase, bytes, target, kind).await {
+            if let Ok(entry) = upload_asset(client, phase, bytes, target, kind, overwrite).await {
                 on_done.call(entry);
             }
         });
@@ -338,6 +402,7 @@ pub(crate) fn AssetUpload(
                     move |files: Vec<ChosenFile>| {
                         let Some(file) = files.into_iter().next() else { return };
                         path.set(suggest_path(&namespace, &folder, &file.name));
+                        replace.set(false);
                         source.set(Some(Source::chosen(&file)));
                         phase.set(Phase::Chosen { name: file.name.clone(), size: file.size });
                     }
@@ -347,6 +412,8 @@ pub(crate) fn AssetUpload(
                 TextField { id: "{id}-path", label: "Library path", value: path(),
                     hint: "Where content finds this file, for example mynetwork:models/lantern.bbmodel.",
                     on_edit: move |value| path.set(value) }
+                Checkbox { id: "{id}-replace", label: REPLACE_LABEL, checked: replace(), hint: REPLACE_HINT,
+                    on_toggle: move |on| replace.set(on) }
                 Button { label: "Upload to library", icon: Glyph::Plus, variant: ButtonVariant::Primary,
                     disabled: path().trim().is_empty(), on_press: start }
             }
@@ -354,6 +421,7 @@ pub(crate) fn AssetUpload(
                 p { role: "status", class: "ui-field-help",
                     "Stored as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
                 }
+                EmbeddedTextures { entry: result.clone() }
             }
         }
     }
@@ -472,6 +540,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
     let mut name = use_signal(String::new);
     let mut category = use_signal(String::new);
     let mut job = use_signal(|| None::<String>);
+    let mut left_out = use_signal(|| Value::Null);
     let current = phase();
     let can = session
         .catalog
@@ -486,6 +555,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
         let map_name = name.peek().trim().to_owned();
         let group = category.peek().trim().to_owned();
         job.set(None);
+        left_out.set(Value::Null);
         spawn(async move {
             phase.set(Phase::Sending {
                 name: file.clone(),
@@ -498,6 +568,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
                 })
                 .await?;
                 phase.set(Phase::Confirming { name: file.clone(), size });
+                left_out.set(receipt["findings"].clone());
                 let reference = change(&client, "map.import", json!({
                     "name": map_name,
                     "category": (!group.is_empty()).then_some(group),
@@ -550,7 +621,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
                 disabled: current.busy() || !can,
                 hint: if can { "Up to 1 GiB." } else { "Importing needs the maps.write permission." },
                 files: current.entry(),
-                on_remove: move |_| { phase.set(Phase::Idle); source.set(None); job.set(None); },
+                on_remove: move |_| { phase.set(Phase::Idle); source.set(None); job.set(None); left_out.set(Value::Null); },
                 on_choose: move |files: Vec<ChosenFile>| {
                     let Some(file) = files.into_iter().next() else { return };
                     if name.peek().trim().is_empty() {
@@ -560,6 +631,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
                     phase.set(Phase::Chosen { name: file.name.clone(), size: file.size });
                 } }
             if let Some(state) = job() { p { role: "status", "Import job: {state}" } }
+            LeftOut { findings: left_out() }
             Button { label: "Import world", icon: Glyph::Plus, variant: ButtonVariant::Primary,
                 disabled: !can || current.busy() || source.read().is_none() || name().trim().is_empty(),
                 on_press: start }

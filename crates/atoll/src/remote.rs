@@ -110,7 +110,16 @@ impl Remote {
     /// Plan and apply one change. The command itself is the operator's
     /// consent; a staff session also confirms the exact plan digest.
     async fn change(&self, name: &str, input: &Value) -> Result<Value, ApiError> {
-        let plan = self.client.plan(name, input).await?;
+        self.change_with(&self.client, name, input).await
+    }
+
+    async fn change_with(
+        &self,
+        client: &Client,
+        name: &str,
+        input: &Value,
+    ) -> Result<Value, ApiError> {
+        let plan = client.plan(name, input).await?;
         if !plan.impact.approvals.is_empty() {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
@@ -118,9 +127,9 @@ impl Remote {
             ));
         }
         let client = if self.staff_session {
-            self.client.clone().confirm(&plan.digest)
+            client.clone().confirm(&plan.digest)
         } else {
-            self.client.clone()
+            client.clone()
         };
         Ok(client
             .apply::<Value>(name, input, plan.plan_id, None)
@@ -134,6 +143,7 @@ impl Remote {
         file: &std::path::Path,
         path: &str,
         used_as: Option<&str>,
+        replace: bool,
     ) -> Result<Value, ApiError> {
         let name = file
             .file_name()
@@ -152,9 +162,18 @@ impl Remote {
         let receipt = self.send_file("asset", file, Some(name)).await?;
         self.change(
             "asset.register",
-            &serde_json::json!({"upload":receipt["upload"],"path":path,"used_as":used_as}),
+            &serde_json::json!({"upload":receipt["upload"],"path":path,"used_as":used_as,"replace":replace}),
         )
         .await
+        .map_err(|mut error| {
+            if !replace && error.details["replace"] == true {
+                error.message = format!(
+                    "An asset already uses the path {}. Choose another --path, or add --replace to overwrite it.",
+                    error.details["path"].as_str().unwrap_or(path)
+                );
+            }
+            error
+        })
     }
 
     /// Upload a world ZIP, stage it and import it as a new map.
@@ -166,6 +185,10 @@ impl Remote {
     ) -> Result<Value, ApiError> {
         let file_name = file.file_name().and_then(|n| n.to_str());
         let receipt = self.send_file("world", file, file_name).await?;
+        for finding in receipt["findings"].as_array().into_iter().flatten() {
+            let path = finding["path"].as_str().unwrap_or_default();
+            let _ = writeln!(io::stderr().lock(), "Left out of the import: {path}");
+        }
         let job = self
             .change(
                 "map.import",
@@ -208,6 +231,10 @@ impl Remote {
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "The host returned no upload"))?
             .to_owned();
         let progress = io::stderr().is_terminal();
+        let sender = self
+            .client
+            .clone()
+            .with_timeout(PART_TIMEOUT + Duration::from_secs(5));
         let mut parts = Parts::new(&mut reader);
         let mut offset = 0u64;
         loop {
@@ -223,7 +250,7 @@ impl Remote {
             let len = part.len() as u64;
             let sent = tokio::time::timeout(
                 PART_TIMEOUT,
-                self.client.upload_part::<Value>(&upload, offset, part),
+                sender.upload_part::<Value>(&upload, offset, part),
             )
             .await;
             match sent {
@@ -252,12 +279,18 @@ impl Remote {
         if progress {
             let _ = writeln!(io::stderr().lock());
         }
-        self.change("upload.finish", &serde_json::json!({"upload": upload}))
-            .await
-            .map_err(|mut error| {
-                error.message = format!("Upload {upload} could not finish: {}", error.message);
-                error
-            })
+        // The host checks and stages a whole world before it answers.
+        let finisher = self.client.clone().with_timeout(FINISH_TIMEOUT);
+        self.change_with(
+            &finisher,
+            "upload.finish",
+            &serde_json::json!({"upload": upload}),
+        )
+        .await
+        .map_err(|mut error| {
+            error.message = format!("Upload {upload} could not finish: {}", error.message);
+            error
+        })
     }
 
     /// Abort a half-sent upload and describe where it stopped.
@@ -306,6 +339,9 @@ fn confirm(name: &str, plan: &Plan) -> Result<(), ApiError> {
 const PART_BYTES: usize = 1024 * 1024;
 /// Longest one part may take, which tolerates links down to about 9 KiB/s.
 const PART_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Longest the host may take to check a complete file.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Reads a file part by part through one fixed buffer, so memory stays at
 /// [`PART_BYTES`] whatever the file size.

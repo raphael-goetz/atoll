@@ -106,6 +106,7 @@ mod library {
                     Source::Bytes(Rc::new(bytes)),
                     path,
                     "blockbench".into(),
+                    false,
                 )
                 .await;
             });
@@ -160,6 +161,8 @@ mod library {
         assert!(html.contains("sample-lantern.bbmodel"));
         let failed = drive(&staff, "Not A Path", "role=\"alert\"").await;
         assert!(!failed.contains("Uploaded"), "{failed}");
+        let taken = drive(&staff, "demo:models/lantern.bbmodel", "role=\"alert\"").await;
+        assert!(taken.contains("already uses the path"), "{taken}");
 
         // Parts through the route report real progress.
         let bytes = crate::content::sample::project().unwrap();

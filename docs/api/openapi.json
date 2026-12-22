@@ -3017,6 +3017,14 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "textures": {
+                "default": [],
+                "description": "Textures embedded in a Blockbench project, registered with it. Content\nthat uses the model gets them without binding them again.",
+                "items": {
+                  "$ref": "#/components/schemas/asset.get.Output/$defs/EmbeddedTexture"
+                },
+                "type": "array"
+              },
               "used_as": {
                 "$ref": "#/components/schemas/asset.get.Output/$defs/AssetUse",
                 "description": "Declared use."
@@ -3030,6 +3038,7 @@
               "size",
               "metadata",
               "findings",
+              "textures",
               "file_name",
               "registered_at",
               "registered_by"
@@ -3228,6 +3237,29 @@
               }
             ]
           },
+          "EmbeddedTexture": {
+            "description": "A texture that was embedded in a Blockbench project and is stored in the\nlibrary as an asset of its own.",
+            "properties": {
+              "hash": {
+                "description": "BLAKE3 digest of the PNG.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Library path of the stored PNG.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "Texture variable inside the project.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
           "Finding": {
             "description": "One finding of the validator, such as a model importer diagnostic.",
             "properties": {
@@ -3236,7 +3268,7 @@
                 "type": "string"
               },
               "path": {
-                "description": "JSON Pointer or field inside the file, if any.",
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
                 "type": "string"
               }
             },
@@ -3682,7 +3714,7 @@
           },
           "replace": {
             "default": false,
-            "description": "Replace an existing asset at this path.",
+            "description": "Replace an existing asset at this path, and the textures embedded in it.",
             "type": "boolean"
           },
           "upload": {
@@ -3967,6 +3999,29 @@
               }
             ]
           },
+          "EmbeddedTexture": {
+            "description": "A texture that was embedded in a Blockbench project and is stored in the\nlibrary as an asset of its own.",
+            "properties": {
+              "hash": {
+                "description": "BLAKE3 digest of the PNG.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Library path of the stored PNG.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "Texture variable inside the project.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
           "Finding": {
             "description": "One finding of the validator, such as a model importer diagnostic.",
             "properties": {
@@ -3975,7 +4030,7 @@
                 "type": "string"
               },
               "path": {
-                "description": "JSON Pointer or field inside the file, if any.",
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
                 "type": "string"
               }
             },
@@ -4144,6 +4199,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "textures": {
+            "default": [],
+            "description": "Textures embedded in a Blockbench project, registered with it. Content\nthat uses the model gets them without binding them again.",
+            "items": {
+              "$ref": "#/components/schemas/asset.register.Output/$defs/EmbeddedTexture"
+            },
+            "type": "array"
+          },
           "used_as": {
             "$ref": "#/components/schemas/asset.register.Output/$defs/AssetUse",
             "description": "Declared use."
@@ -4157,6 +4220,7 @@
           "size",
           "metadata",
           "findings",
+          "textures",
           "file_name",
           "registered_at",
           "registered_by"
@@ -71683,6 +71747,24 @@
             "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Finding": {
+            "description": "One finding of the validator, such as a model importer diagnostic.",
+            "properties": {
+              "code": {
+                "description": "Stable machine-readable code.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "path"
+            ],
+            "type": "object"
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
@@ -71725,6 +71807,14 @@
             ],
             "description": "When an unconsumed upload is removed."
           },
+          "findings": {
+            "default": [],
+            "description": "For a world: parts of the archive that were left out, such as Atoll\nworkspace state and operating-system files (at most 64). They do not\nblock the import.",
+            "items": {
+              "$ref": "#/components/schemas/upload.finish.Output/$defs/Finding"
+            },
+            "type": "array"
+          },
           "kind": {
             "$ref": "#/components/schemas/upload.finish.Output/$defs/UploadKind",
             "description": "What the bytes are for."
@@ -71764,7 +71854,8 @@
           "size",
           "digest",
           "expires_at",
-          "map_upload"
+          "map_upload",
+          "findings"
         ],
         "title": "UploadReceipt",
         "type": "object"
@@ -75597,7 +75688,7 @@
     },
     "/v1/operations/asset.register": {
       "post": {
-        "description": "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. A rejected file stores nothing.",
+        "description": "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.",
         "operationId": "asset.register",
         "parameters": [
           {
@@ -100709,7 +100800,7 @@
     },
     "/v1/operations/upload.begin": {
       "post": {
-        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An unused upload expires after an hour.",
+        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An upload expires an hour after its last chunk.",
         "operationId": "upload.begin",
         "parameters": [
           {

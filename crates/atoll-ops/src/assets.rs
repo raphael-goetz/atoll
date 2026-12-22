@@ -7,7 +7,10 @@
 //! nothing. Library hashes of a scope are the only blobs, besides a release's
 //! own artifacts, that the pack build may read for that scope.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use atoll_content::Key;
 use atoll_pack::assets::{
@@ -81,8 +84,21 @@ impl AssetUse {
 pub struct Finding {
     /// Stable machine-readable code.
     pub code: String,
-    /// JSON Pointer or field inside the file, if any.
+    /// JSON Pointer or field inside the file, or a path inside an archive.
     pub path: String,
+}
+
+/// A texture that was embedded in a Blockbench project and is stored in the
+/// library as an asset of its own.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EmbeddedTexture {
+    /// Texture variable inside the project.
+    pub variable: String,
+    /// Library path of the stored PNG.
+    pub path: String,
+    /// BLAKE3 digest of the PNG.
+    #[schemars(with = "String")]
+    pub hash: BlobId,
 }
 
 /// A registered asset.
@@ -103,6 +119,10 @@ pub struct AssetEntry {
     pub metadata: AssetMetadata,
     /// Warnings found during validation. They do not block registration.
     pub findings: Vec<Finding>,
+    /// Textures embedded in a Blockbench project, registered with it. Content
+    /// that uses the model gets them without binding them again.
+    #[serde(default)]
+    pub textures: Vec<EmbeddedTexture>,
     /// Original file name, if the uploader gave one.
     pub file_name: Option<String>,
     /// When the asset was registered.
@@ -249,29 +269,85 @@ fn declared(used_as: AssetUse, grid: Option<GlyphGrid>) -> Result<DeclaredKind<'
     })
 }
 
+/// One texture found inside a project, validated like an uploaded PNG.
+#[derive(Clone)]
+struct Embedded {
+    variable: String,
+    path: String,
+    record: AssetRecord,
+    bytes: Arc<Vec<u8>>,
+}
+
+/// Everything one registration stores, validated but not yet in the library.
+#[derive(Clone)]
+struct Checked {
+    record: AssetRecord,
+    findings: Vec<Finding>,
+    textures: Vec<Embedded>,
+}
+
+impl Checked {
+    fn bindings(&self) -> Vec<EmbeddedTexture> {
+        self.textures
+            .iter()
+            .map(|t| EmbeddedTexture {
+                variable: t.variable.clone(),
+                path: t.path.clone(),
+                hash: t.record.hash,
+            })
+            .collect()
+    }
+
+    /// Distinct textures; two variables may share one image.
+    fn files(&self) -> BTreeMap<&str, &Embedded> {
+        self.textures.iter().map(|t| (t.path.as_str(), t)).collect()
+    }
+}
+
 /// Validate bytes with the existing pipeline and the model importer. The
-/// pipeline publishes into `blobs`; pass the upload namespace to validate
-/// without storing anything new.
+/// pipeline publishes into `blobs`; pass the upload namespace, which the
+/// sweep collects, so that a rejected file stores nothing.
 fn validate(
     blobs: &atoll_store::BlobStore,
     bytes: &[u8],
+    path: &str,
     used_as: AssetUse,
     grid: Option<GlyphGrid>,
-) -> Result<(AssetRecord, Vec<Finding>), ApiError> {
-    let record = AssetPipeline::new(blobs)
+) -> Result<Checked, ApiError> {
+    let pipeline = AssetPipeline::new(blobs);
+    let record = pipeline
         .ingest(bytes, declared(used_as, grid)?, &Limits::default())
         .map_err(|mut error| {
             error.message = format!("The file was rejected: {}", error.message);
             error
         })?;
-    let mut findings = Vec::new();
-    if used_as == AssetUse::Blockbench {
-        let imported = atoll_model::import_bbmodel(bytes, |_| None).map_err(|error| {
-            let mut rejected = invalid(format!("The Blockbench project was rejected: {error}"));
-            rejected.details = json!({ "importer": error.to_string() });
-            rejected
-        })?;
-        findings.extend(imported.report.diagnostics.into_iter().take(64).map(|d| {
+    let mut checked = Checked {
+        record,
+        findings: Vec::new(),
+        textures: Vec::new(),
+    };
+    if used_as != AssetUse::Blockbench {
+        return Ok(checked);
+    }
+    let mut images = HashMap::new();
+    let imported = atoll_model::import_bbmodel(bytes, |source| {
+        let atoll_model::TextureSource::Embedded(png) = source else {
+            return None;
+        };
+        let hash: atoll_content::AssetHash = BlobId::digest(png).to_string().parse().ok()?;
+        images
+            .entry(hash.clone())
+            .or_insert_with(|| Arc::new(png.to_vec()));
+        Some(hash)
+    })
+    .map_err(|error| {
+        let mut rejected = invalid(format!("The Blockbench project was rejected: {error}"));
+        rejected.details = json!({ "importer": error.to_string() });
+        rejected
+    })?;
+    checked
+        .findings
+        .extend(imported.report.diagnostics.into_iter().take(64).map(|d| {
             Finding {
                 code: serde_json::to_value(d.code)
                     .ok()
@@ -280,8 +356,62 @@ fn validate(
                 path: d.path,
             }
         }));
+    let mut paths: HashMap<String, BlobId> = HashMap::new();
+    for (index, texture) in imported.model.textures.into_iter().enumerate() {
+        let Some(png) = texture.hash.as_ref().and_then(|hash| images.get(hash)) else {
+            continue;
+        };
+        let rejected = |error: ApiError| {
+            let mut error = error;
+            error.message = format!(
+                "The texture embedded at /textures/{index} was rejected: {}",
+                error.message
+            );
+            error
+        };
+        let record = pipeline
+            .ingest(png, declared(AssetUse::Texture, None)?, &Limits::default())
+            .map_err(rejected)?;
+        let mut target = texture_path(path, &texture.name, index, false);
+        if paths.get(&target).is_some_and(|hash| *hash != record.hash) {
+            target = texture_path(path, &texture.name, index, true);
+        }
+        check_path(&target, AssetUse::Texture).map_err(rejected)?;
+        paths.insert(target.clone(), record.hash);
+        checked.textures.push(Embedded {
+            variable: texture.id,
+            path: target,
+            record,
+            bytes: png.clone(),
+        });
     }
-    Ok((record, findings))
+    Ok(checked)
+}
+
+/// Library path of a texture embedded in the project at `model`, for example
+/// `demo:textures/lantern/wood.png` for `demo:models/lantern.bbmodel`.
+fn texture_path(model: &str, name: &str, index: usize, numbered: bool) -> String {
+    let (namespace, file) = model.split_once(':').unwrap_or(("", model));
+    let file = file.strip_suffix(".bbmodel").unwrap_or(file);
+    let folder = file.strip_prefix("models/").unwrap_or(file);
+    let lower = name.to_ascii_lowercase();
+    let stem: String = lower
+        .strip_suffix(".png")
+        .unwrap_or(&lower)
+        .chars()
+        .take(64)
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' | '-' => c,
+            _ => '_',
+        })
+        .collect();
+    let stem = match (stem.is_empty(), numbered) {
+        (true, _) => format!("texture_{index}"),
+        // A dot cannot occur in a cleaned name, so numbered names are unique.
+        (false, true) => format!("{stem}.{index}"),
+        (false, false) => stem,
+    };
+    format!("{namespace}:textures/{folder}/{stem}.png")
 }
 
 /// Register a finished upload in the asset library.
@@ -297,7 +427,7 @@ struct RegisterInput {
     /// Columns and rows of a font sheet.
     #[serde(default)]
     grid: Option<GlyphGrid>,
-    /// Replace an existing asset at this path.
+    /// Replace an existing asset at this path, and the textures embedded in it.
     #[serde(default)]
     replace: bool,
 }
@@ -310,13 +440,24 @@ impl Operation for Register {
     const NAME: &'static str = "asset.register";
     const SUMMARY: &'static str =
         "Validate an uploaded file and add it to the network's asset library";
-    const DESCRIPTION: &'static str = "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. A rejected file stores nothing.";
+    const DESCRIPTION: &'static str = "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.";
     const CAPABILITY: &'static str = "content.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
 }
 
-struct Validated(Result<(AssetRecord, Vec<Finding>, Option<String>), ApiError>);
+struct Validated(Result<(Checked, Option<String>), ApiError>);
+
+fn occupied(path: &str) -> ApiError {
+    let mut error = ApiError::new(
+        ErrorCode::Conflict,
+        format!(
+            "An asset already uses the path {path}. Choose another path, or set replace to overwrite it."
+        ),
+    );
+    error.details = json!({ "path": path, "replace": true });
+    error
+}
 
 fn existing(
     tx: &impl ReadTransaction,
@@ -326,15 +467,61 @@ fn existing(
     tx.get(ENTRIES, &(scope.to_owned(), path.to_owned()))
 }
 
+fn unavailable() -> ApiError {
+    ApiError::new(ErrorCode::Unavailable, "Upload storage failed")
+}
+
+/// Write one entry and its index row in the registering transaction.
+fn insert(
+    tx: &mut WriteTx,
+    scope: &str,
+    index: &mut Index,
+    entry: &AssetEntry,
+    replace: bool,
+) -> Result<(), ApiError> {
+    let key = (scope.to_owned(), entry.path.clone());
+    let previous = tx.get(ENTRIES, &key)?;
+    if previous.is_some() && !replace {
+        return Err(occupied(&entry.path));
+    }
+    tx.put(
+        ENTRIES,
+        &key,
+        entry,
+        previous.as_ref().map(|r| r.version).or(Some(0)),
+    )?;
+    if let Some(old) = index.paths.remove(&entry.path) {
+        index.bytes = index.bytes.saturating_sub(old.size);
+    }
+    index.bytes = index.bytes.saturating_add(entry.size);
+    index.paths.insert(
+        entry.path.clone(),
+        AssetSummary {
+            path: entry.path.clone(),
+            hash: entry.hash,
+            kind: entry.kind,
+            used_as: entry.used_as,
+            size: entry.size,
+        },
+    );
+    Ok(())
+}
+
 impl Mutation for Register {
     fn prepare(&self, ctx: &Context, input: &RegisterInput) -> Result<Context, ApiError> {
         let store = store(ctx)?;
         let validated = (|| {
             check_path(&input.path, input.used_as)?;
             let (bytes, name) = uploads::asset_bytes(&store, &ctx.principal, input.upload)?;
+            let staging = store.blobs().uploads().map_err(|_| unavailable())?;
+            let checked = validate(&staging, &bytes, &input.path, input.used_as, input.grid)?;
             // Only now, after validation, copy the bytes into shared storage.
-            let (record, findings) = validate(store.blobs(), &bytes, input.used_as, input.grid)?;
-            Ok((record, findings, name))
+            let shared = store.blobs();
+            shared.put(&bytes).map_err(|_| unavailable())?;
+            for texture in checked.files().values() {
+                shared.put(&texture.bytes).map_err(|_| unavailable())?;
+            }
+            Ok((checked, name))
         })();
         Ok(ctx.clone().with_service(Validated(validated)))
     }
@@ -356,47 +543,51 @@ impl Mutation for Register {
         let upload = uploads::observe(tx, &ctx.principal, input.upload)?;
         let current = existing(tx, scope, &input.path)?;
         if current.is_some() && !input.replace {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "An asset already uses this path. Choose another path or replace it.",
-            ));
+            return Err(occupied(&input.path));
         }
         let index = tx
             .get(INDEX, scope.as_str())?
             .map(|r| r.value)
             .unwrap_or_default();
-        if current.is_none() && index.paths.len() >= MAX_ASSETS {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!("A network can hold at most {MAX_ASSETS} assets"),
-            ));
-        }
         // Plans show findings before anything is stored. Never validate under
         // the write lock: an apply validated in `prepare`, before its write
         // transaction, and reuses that result here. A plan or dry run reads a
         // snapshot, which never blocks writers, and validates the bytes in the
         // upload namespace where they already are.
-        let (record, findings) = match ctx.service::<Validated>() {
-            Ok(Validated(result)) => {
-                let (record, findings, _) = result.clone()?;
-                (record, findings)
-            }
+        let checked = match ctx.service::<Validated>() {
+            Ok(Validated(result)) => result.clone()?.0,
             Err(_) => {
                 let store = store(ctx)?;
                 let (bytes, _) = uploads::asset_bytes(&store, &ctx.principal, input.upload)?;
-                let blobs = store
-                    .blobs()
-                    .uploads()
-                    .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Upload storage failed"))?;
-                validate(&blobs, &bytes, input.used_as, input.grid)?
+                let blobs = store.blobs().uploads().map_err(|_| unavailable())?;
+                validate(&blobs, &bytes, &input.path, input.used_as, input.grid)?
             }
         };
-        let replaced = current.as_ref().map_or(0, |row| row.value.size);
+        let mut paths = vec![input.path.clone()];
+        let mut added = usize::from(current.is_none());
+        let mut replaced = current.as_ref().map_or(0, |row| row.value.size);
+        let mut incoming = checked.record.size;
+        for (path, texture) in checked.files() {
+            match index.paths.get(path) {
+                Some(old) if old.hash == texture.record.hash => continue,
+                Some(_) if !input.replace => return Err(occupied(path)),
+                Some(old) => replaced = replaced.saturating_add(old.size),
+                None => added += 1,
+            }
+            incoming = incoming.saturating_add(texture.record.size);
+            paths.push(path.to_owned());
+        }
+        if index.paths.len().saturating_add(added) > MAX_ASSETS {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                format!("A network can hold at most {MAX_ASSETS} assets"),
+            ));
+        }
         let quota = uploads::Uploads::from_context(ctx).limits().asset_quota;
         if index
             .bytes
             .saturating_sub(replaced)
-            .saturating_add(record.size)
+            .saturating_add(incoming)
             > quota
         {
             return Err(ApiError::new(
@@ -411,18 +602,24 @@ impl Mutation for Register {
             observed: json!({
                 "upload": upload,
                 "current": current.map(|row| row.version),
-                "hash": record.hash.to_string(),
+                "hash": checked.record.hash.to_string(),
+                "textures": paths[1..]
+                    .iter()
+                    .map(|path| (path, index.paths.get(path).map(|old| old.hash.to_string())))
+                    .collect::<Vec<_>>(),
             }),
             impact: Impact {
                 changes: json!({
                     "path": input.path,
-                    "hash": record.hash.to_string(),
-                    "kind": record.kind,
-                    "size": record.size,
-                    "findings": findings,
+                    "hash": checked.record.hash.to_string(),
+                    "kind": checked.record.kind,
+                    "size": checked.record.size,
+                    "findings": checked.findings,
+                    "textures": checked.bindings(),
                 }),
-                resources: vec![input.path.clone()],
-                warnings: findings
+                resources: paths,
+                warnings: checked
+                    .findings
                     .iter()
                     .map(|f| format!("{} at {}", f.code, f.path))
                     .collect(),
@@ -437,53 +634,51 @@ impl Mutation for Register {
         input: RegisterInput,
         tx: &mut WriteTx,
     ) -> Result<AssetEntry, ApiError> {
-        let (record, findings, name) = ctx.service::<Validated>()?.0.clone()?;
+        let (checked, name) = ctx.service::<Validated>()?.0.clone()?;
         let scope = ctx.principal.scope.clone();
         uploads::consume(tx, &ctx.principal, input.upload)?;
-        let entry = AssetEntry {
-            path: input.path.clone(),
-            hash: record.hash,
-            kind: record.kind,
-            used_as: input.used_as,
-            size: record.size,
-            metadata: record.metadata,
-            findings,
-            file_name: name,
-            registered_at: Timestamp::now(),
-            registered_by: ctx.principal.id.clone(),
-        };
-        let key = (scope.clone(), input.path.clone());
-        let previous = tx.get(ENTRIES, &key)?;
-        if previous.is_some() && !input.replace {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "An asset already uses this path",
-            ));
-        }
-        tx.put(
-            ENTRIES,
-            &key,
-            &entry,
-            previous.as_ref().map(|r| r.version).or(Some(0)),
-        )?;
         let mut index = tx
             .get(INDEX, scope.as_str())?
             .map(|r| r.value)
             .unwrap_or_default();
-        if let Some(old) = index.paths.remove(&input.path) {
-            index.bytes = index.bytes.saturating_sub(old.size);
+        let entry = AssetEntry {
+            path: input.path,
+            hash: checked.record.hash,
+            kind: checked.record.kind,
+            used_as: input.used_as,
+            size: checked.record.size,
+            metadata: checked.record.metadata.clone(),
+            findings: checked.findings.clone(),
+            textures: checked.bindings(),
+            file_name: name,
+            registered_at: Timestamp::now(),
+            registered_by: ctx.principal.id.clone(),
+        };
+        for (path, texture) in checked.files() {
+            // The same image at the same path needs no second entry.
+            if index
+                .paths
+                .get(path)
+                .is_some_and(|old| old.hash == texture.record.hash)
+            {
+                continue;
+            }
+            let texture = AssetEntry {
+                path: path.to_owned(),
+                hash: texture.record.hash,
+                kind: texture.record.kind,
+                used_as: AssetUse::Texture,
+                size: texture.record.size,
+                metadata: texture.record.metadata.clone(),
+                findings: Vec::new(),
+                textures: Vec::new(),
+                file_name: None,
+                registered_at: entry.registered_at,
+                registered_by: entry.registered_by.clone(),
+            };
+            insert(tx, &scope, &mut index, &texture, input.replace)?;
         }
-        index.bytes = index.bytes.saturating_add(entry.size);
-        index.paths.insert(
-            input.path,
-            AssetSummary {
-                path: entry.path.clone(),
-                hash: entry.hash,
-                kind: entry.kind,
-                used_as: entry.used_as,
-                size: entry.size,
-            },
-        );
+        insert(tx, &scope, &mut index, &entry, input.replace)?;
         tx.put(INDEX, scope.as_str(), &index, None)?;
         Ok(entry)
     }
@@ -648,6 +843,8 @@ impl ReadOperation for Get {
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Register)?;
+    // A project with many embedded textures takes longer than one request.
+    registry.set_budget(Register::NAME, std::time::Duration::from_secs(120));
     registry.register_read(List)?;
     registry.register_read(Get)
 }

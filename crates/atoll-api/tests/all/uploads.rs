@@ -170,6 +170,16 @@ fn bbmodel() -> Vec<u8> {
     .unwrap()
 }
 
+/// The same lantern as one file: its texture is embedded in the project.
+fn bbmodel_with(texture: &[u8]) -> Vec<u8> {
+    let mut project: Value = serde_json::from_slice(&bbmodel()).unwrap();
+    project["textures"][0] = json!({
+        "id": "skin", "name": "Wood Side.png", "uv_width": 16, "uv_height": 16,
+        "source": format!("data:image/png;base64,{}", STANDARD.encode(texture)),
+    });
+    serde_json::to_vec(&project).unwrap()
+}
+
 fn world_zip(extra: &[(&str, &[u8])]) -> Vec<u8> {
     use zip::{ZipWriter, write::SimpleFileOptions};
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -311,6 +321,96 @@ async fn route_uploads_become_library_assets_that_reach_the_pack() {
         .unwrap()
         .output;
     assert_eq!(detail["used_by"][0]["key"], "demo:lantern", "{detail}");
+}
+
+#[tokio::test]
+async fn textures_embedded_in_a_project_are_stored_bound_and_packed() {
+    let host = host(UploadLimits {
+        grace: Duration::ZERO,
+        ..UploadLimits::default()
+    })
+    .await;
+    let (_, staff) = host.network("embedded").await;
+    let texture = png(16, 16);
+    let digest = blake3::hash(&texture).to_hex();
+    let send = async |project: Vec<u8>| -> Value {
+        let receipt: Value = staff
+            .upload("asset", Some("lantern.bbmodel"), project)
+            .await
+            .unwrap();
+        receipt["upload"].clone()
+    };
+    // Only the project file is uploaded.
+    let upload = send(bbmodel_with(&texture)).await;
+    let model = register(&staff, &upload, "demo:models/lantern.bbmodel", "blockbench").await;
+    let stored = "demo:textures/lantern/wood_side.png";
+    assert_eq!(
+        model["textures"],
+        json!([{"variable":"skin","path":stored,"hash":digest.as_str()}]),
+        "{model}"
+    );
+    assert!(
+        !model["findings"].to_string().contains("missing_texture"),
+        "{model}"
+    );
+    let list = staff
+        .read::<Value>("asset.list", &json!({"kind":"texture"}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["items"][0]["path"], stored);
+    assert_eq!(staff.asset_bytes(&digest).await.unwrap(), texture);
+
+    let reference = json!({"path":"demo:models/lantern.bbmodel","hash":model["hash"]});
+    let build = publish_item(&staff, &reference).await;
+    let manifest = manifest_text(&host, &build);
+    assert!(manifest.contains(digest.as_str()), "{manifest}");
+
+    // A changed project is refused at the taken path with the way out, and
+    // `replace` updates the project together with its texture.
+    let changed = png(32, 32);
+    let project = bbmodel_with(&changed);
+    let upload = send(project.clone()).await;
+    let input =
+        json!({"upload":upload,"path":"demo:models/lantern.bbmodel","used_as":"blockbench"});
+    let taken = try_change(&staff, "asset.register", input.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(taken.code, ErrorCode::Conflict);
+    assert!(
+        taken.message.contains("demo:models/lantern.bbmodel") && taken.message.contains("replace"),
+        "{taken:?}"
+    );
+    let mut input = input;
+    input["replace"] = json!(true);
+    let model = change(&staff, "asset.register", input).await;
+    let digest = blake3::hash(&changed).to_hex();
+    assert_eq!(model["textures"][0]["hash"], digest.as_str());
+    let list = staff
+        .read::<Value>("asset.list", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(list["total"], 2, "{list}");
+    assert_eq!(list["bytes"], project.len() + changed.len(), "{list}");
+
+    // A damaged embedded image rejects the project and stores nothing.
+    let upload = send(bbmodel_with(&texture[..texture.len() - 12])).await;
+    let refused = try_change(
+        &staff,
+        "asset.register",
+        json!({"upload":upload,"path":"demo:models/broken.bbmodel","used_as":"blockbench"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput, "{refused:?}");
+    let list = staff
+        .read::<Value>("asset.list", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(list["total"], 2, "{list}");
 }
 
 #[tokio::test]
@@ -644,9 +744,30 @@ async fn a_world_zip_is_imported_and_unsafe_archives_are_refused() {
     .await;
     let (_, staff) = host.network("worlds").await;
     let receipt: Value = staff
-        .upload("world", Some("harbor.zip"), world_zip(&[]))
+        .upload(
+            "world",
+            Some("harbor.zip"),
+            // What a workspace folder zipped on a desktop contains.
+            world_zip(&[
+                ("harbor/.atoll/CURRENT", b"{}"),
+                ("harbor/.atoll/checkpoints/ab/level.dat", b"older"),
+                ("harbor/region/._r.0.0.mca", b"resource fork"),
+                ("harbor/data/.DS_Store", b"x"),
+                ("__MACOSX/harbor/._level.dat", b"x"),
+            ]),
+        )
         .await
         .unwrap();
+    assert_eq!(
+        receipt["findings"],
+        json!([
+            {"code":"skipped_system_file","path":"__MACOSX"},
+            {"code":"skipped_workspace_data","path":"harbor/.atoll"},
+            {"code":"skipped_system_file","path":"harbor/data/.DS_Store"},
+            {"code":"skipped_system_file","path":"harbor/region/._r.0.0.mca"},
+        ]),
+        "{receipt}"
+    );
     let staged = receipt["map_upload"].clone();
     assert!(staged.is_string(), "{receipt}");
     let job = change(
@@ -681,6 +802,27 @@ async fn a_world_zip_is_imported_and_unsafe_archives_are_refused() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
+    // Every refusal names the entry it is about.
+    for (name, data) in [
+        ("harbor/../escape.dat", &b"x"[..]),
+        ("harbor/CON.dat", b"x"),
+        ("notes/readme.txt", b"x"),
+        ("harbor/old/level.dat", b"x"),
+        ("harbor/region/broken.mca", b"x"),
+        ("harbor/data/map_0.dat", b"not nbt"),
+    ] {
+        let error = staff
+            .upload::<Value>("world", None, world_zip(&[(name, data)]))
+            .await
+            .unwrap_err();
+        let relative = name.strip_prefix("harbor/").unwrap_or(name);
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
+        assert!(error.message.contains(relative), "{name}: {error:?}");
+        assert!(
+            error.details["path"].as_str().unwrap().ends_with(relative),
+            "{name}: {error:?}"
+        );
+    }
     let mut plain = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     plain
         .start_file("notes.txt", zip::write::SimpleFileOptions::DEFAULT)
@@ -722,6 +864,11 @@ async fn raw_parts_report_progress_and_refuse_gaps() {
         .await
         .unwrap();
     assert_eq!(state["received"], half);
+    // Every part renews the expiry, so a slow link can finish a large file.
+    let expiry = |state: &Value| -> atoll_types::Timestamp {
+        serde_json::from_value(state["expires_at"].clone()).unwrap()
+    };
+    assert!(expiry(&state) > expiry(&begun), "{state} {begun}");
     assert_eq!(state["finished"], false);
     // A gap or an overrun is refused and changes nothing.
     let gap = staff
