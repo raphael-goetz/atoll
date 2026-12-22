@@ -310,6 +310,15 @@ pub fn creative_paper(
     creative_stack(slot, 1, identity, model)
 }
 
+/// Encode a plain creative stack of `count` stone blocks.
+pub fn creative_block(slot: i16, count: u8) -> Result<Vec<u8>, WireError> {
+    use pumpkin_data::item::Item;
+    use pumpkin_protocol::java::server::play::SSetCreativeSlot;
+
+    let stack = ItemStack::new(count, &Item::STONE);
+    crate::encode(&SSetCreativeSlot::new(slot, stack.into()))
+}
+
 /// Encode a creative paper stack of `count` items. Slot `-1` drops it.
 /// The count, identity and model are whatever the client claims.
 pub fn creative_stack(

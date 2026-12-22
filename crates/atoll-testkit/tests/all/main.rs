@@ -4,6 +4,7 @@ mod actors;
 mod arena;
 mod blocks;
 mod distros;
+mod edits;
 mod embedded;
 mod items;
 mod proxy;

@@ -1014,6 +1014,7 @@ dependencies = [
  "hex",
  "md5",
  "reqwest 0.13.5",
+ "serde",
  "serde_json",
  "sysinfo",
  "tempfile",

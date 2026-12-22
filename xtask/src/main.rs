@@ -60,7 +60,7 @@ fn main() -> Result<()> {
 }
 
 /// Build the shipped release binaries and the bot driver, then run the CPU
-/// benchmark with the remaining arguments. See docs/architecture/performance.md.
+/// benchmark with the remaining arguments. See docs/architecture/benchmarks.md.
 fn bench(root: &Path, args: &[&str]) -> Result<()> {
     let status = Command::new(env!("CARGO"))
         .args([

@@ -4,18 +4,22 @@
 //! turn, chat, fight in small arenas and switch servers through the proxy,
 //! and records per process: user and system CPU time per connected
 //! player-second, resident memory, tick percentiles, traffic and work
-//! counters. See `docs/architecture/performance.md` for the method.
+//! counters. See `docs/architecture/benchmarks.md` for the method and the
+//! committed results per distro.
 //!
 //! ```text
+//! atoll-bench --suite distros
+//! atoll-bench --suite distros --check docs/architecture/benchmarks/distros-baseline.json
 //! atoll-bench --scenarios atoll,atoll-proxy --bots 20,100 --repeat 3
 //! ```
 
+mod baseline;
 mod bots;
 mod procs;
+mod suite;
 
 use std::{
     collections::BTreeMap,
-    fmt::Write as _,
     io::Write as _,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -25,6 +29,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use atoll_wire::stats::{self, WireStats};
+use baseline::{Baseline, Class};
 use bots::{Load, Role, Tally};
 use procs::{Proc, Usage};
 use serde_json::{Value, json};
@@ -38,20 +43,35 @@ const HELP: &str = "\
 atoll-bench: play-like CPU benchmark
 
 Options (defaults in brackets):
-  --scenarios LIST     atoll, atoll-proxy, paper, velocity [atoll,atoll-proxy]
-  --bots LIST          bot counts per run [20,100]
+  --suite NAME         distros: every server distro and the proxy, with the
+                       settings of the committed baseline. Other options
+                       override single settings
+  --scenarios LIST     lobby, arena, build, survival, survival-terrain, dev,
+                       atoll, atoll-proxy, paper, velocity [atoll,atoll-proxy]
+  --bots LIST          bot counts, ascending. A suite adds bots to the running
+                       processes, other runs start new ones per count [20,100]
   --repeat N           rounds; each round runs every scenario once, interleaved [3]
-  --warmup SECS        load before measuring [20]
-  --duration SECS      measured window [60]
-  --mix LIST           role weights [walk=30,sprint=15,jump=15,fight=30,idle=10]
+  --rounds A-B         run only these rounds, to split a long run
+  --run LABEL          names this full run in the results [1]
+  --idle SECS          measure the processes without players first [0, suite 3]
+  --warmup SECS        load before measuring [20, suite 8]
+  --duration SECS      measured window [60, suite 12]
+  --mix LIST           role weights for the scenarios without their own
+                       [walk=30,sprint=15,jump=15,fight=30,idle=10]
   --chat-every SECS    mean seconds between chat messages per bot, 0 = off [30]
   --switch-every SECS  mean seconds between proxy switches per bot, 0 = off [60]
   --arena-size N       bots per arena [8]
-  --arena-spacing B    blocks between arena centres [24]
-  --profile            also record a macOS `sample` profile of every process
+  --arena-spacing B    blocks between arena centres [24, suite 16]
+  --profile            also profile every process with macOS `sample`, or `perf`
+                       on Linux where it is installed and works without root
   --bin-dir DIR        atoll-server and atoll-proxy [directory of this binary]
   --work-dir DIR       runtime directories [target/atoll-bench/work]
   --out DIR            results.jsonl, summary.md and profiles [target/atoll-bench]
+  --results LIST       start nothing, read these results.jsonl files instead
+  --check FILE         compare with a baseline and fail on a regression
+  --gate LIST          metric classes to check: work, memory, timing [all on
+                       the baseline's hardware, elsewhere work,memory]
+  --write-baseline FILE  write the results as a new baseline
   --port-base N        first local port for Atoll processes [25800]
   --java PATH          Java runtime for paper and velocity
   --paper-dir DIR      prepared Paper directory, direct scenario
@@ -63,6 +83,14 @@ Options (defaults in brackets):
 
 #[derive(Clone, Debug)]
 struct Args {
+    suite: bool,
+    rounds: Option<(usize, usize)>,
+    run: Option<String>,
+    idle: u64,
+    results: Vec<PathBuf>,
+    check: Option<PathBuf>,
+    gate: Option<Vec<Class>>,
+    write_baseline: Option<PathBuf>,
     scenarios: Vec<String>,
     bots: Vec<usize>,
     repeat: usize,
@@ -97,9 +125,17 @@ fn list<T: std::str::FromStr>(text: &str) -> Result<Vec<T>> {
 }
 
 impl Args {
-    fn parse() -> Result<Self> {
+    fn parse(input: impl Iterator<Item = String>) -> Result<Self> {
         let exe = std::env::current_exe()?;
         let mut args = Self {
+            suite: false,
+            rounds: None,
+            run: None,
+            idle: 0,
+            results: Vec::new(),
+            check: None,
+            gate: None,
+            write_baseline: None,
             scenarios: vec!["atoll".into(), "atoll-proxy".into()],
             bots: vec![20, 100],
             repeat: 3,
@@ -122,7 +158,14 @@ impl Args {
             paper_heap: "2G".into(),
             rcon_password: "atoll-bench-local".into(),
         };
-        let mut input = std::env::args().skip(1);
+        let mut input = input.peekable();
+        if input.peek().is_some_and(|flag| flag == "--suite") {
+            input.next();
+            match input.next().as_deref() {
+                Some("distros") => args.distros(),
+                other => bail!("unknown suite {}, use distros", other.unwrap_or("")),
+            }
+        }
         while let Some(flag) = input.next() {
             if flag == "--profile" {
                 args.profile = true;
@@ -136,6 +179,19 @@ impl Args {
                 .next()
                 .with_context(|| format!("{flag} needs a value"))?;
             match flag.as_str() {
+                "--suite" => bail!("--suite comes first, the other options override it"),
+                "--rounds" => {
+                    let (first, last) = value.split_once('-').unwrap_or((&value, &value));
+                    args.rounds = Some((first.parse()?, last.parse()?));
+                }
+                "--run" => args.run = Some(value),
+                "--idle" => args.idle = value.parse()?,
+                "--results" => args.results = list(&value)?,
+                "--check" => args.check = Some(value.into()),
+                "--gate" => {
+                    args.gate = Some(value.split(',').map(Class::parse).collect::<Result<_>>()?);
+                }
+                "--write-baseline" => args.write_baseline = Some(value.into()),
                 "--scenarios" => args.scenarios = list(&value)?,
                 "--bots" => args.bots = list(&value)?,
                 "--repeat" => args.repeat = value.parse()?,
@@ -162,22 +218,71 @@ impl Args {
         if args.duration < 10 || args.bots.contains(&0) || args.arena_size == 0 {
             bail!("use at least 10 measured seconds, one bot and one bot per arena");
         }
+        if !args.bots.is_sorted() {
+            bail!("list the bot counts in ascending order");
+        }
+        // The processes run in their own directories.
+        args.bin_dir = std::path::absolute(&args.bin_dir)?;
+        args.work_dir = std::path::absolute(&args.work_dir)?;
         Ok(args)
     }
 
-    fn role(&self, index: usize) -> Role {
-        let total: u32 = self.mix.iter().map(|(_, w)| w).sum();
-        // Spread the roles evenly, so every arena gets fighters and walkers.
-        let slot = ((index as u64 * 7919) % u64::from(total.max(1))) as u32;
-        let mut acc = 0;
-        for (role, weight) in &self.mix {
-            acc += weight;
-            if slot < acc {
-                return *role;
-            }
-        }
-        Role::Idle
+    /// Settings of the committed baseline.
+    fn distros(&mut self) {
+        self.suite = true;
+        self.scenarios = suite::DISTROS.map(String::from).to_vec();
+        self.idle = 3;
+        self.warmup = 8;
+        self.duration = 12;
+        self.arena_spacing = 16.0;
     }
+
+    /// Everything that changes the load or the window. Two runs with different
+    /// settings are not comparable. The bot counts are part of every key instead.
+    fn settings(&self) -> Value {
+        let mix: Vec<String> = self
+            .mix
+            .iter()
+            .map(|(role, weight)| format!("{}={weight}", role.name()))
+            .collect();
+        json!({
+            "suite_version": self.suite.then_some(suite::VERSION),
+            "idle_s": self.idle,
+            "warmup_s": self.warmup,
+            "window_s": self.duration,
+            "mix": mix.join(","),
+            "chat_every_s": self.chat_every,
+            "switch_every_s": self.switch_every,
+            "arena_size": self.arena_size,
+            "arena_spacing": self.arena_spacing,
+        })
+    }
+
+    /// Bot counts of one session of a scenario: all of them on the same
+    /// processes in a suite, one per session otherwise.
+    fn sessions(&self, scenario: &str) -> Vec<Vec<usize>> {
+        let most = suite::profile(scenario).map_or(usize::MAX, |profile| profile.max_bots);
+        let counts: Vec<usize> = self.bots.iter().copied().filter(|n| *n <= most).collect();
+        if self.suite && !counts.is_empty() {
+            vec![counts]
+        } else {
+            counts.into_iter().map(|count| vec![count]).collect()
+        }
+    }
+}
+
+/// The role of a bot, spread evenly so that every arena gets each kind.
+fn role(mix: &[(Role, u32)], index: usize) -> Role {
+    let total: u32 = mix.iter().map(|(_, w)| w).sum();
+    let slot = ((index as u64 * 7919) % u64::from(total.max(1))) as u32;
+    let mut acc = 0;
+    for (role, weight) in mix {
+        acc += weight;
+        if slot < acc {
+            return *role;
+        }
+    }
+    Role::Idle
 }
 
 fn parse_mix(text: &str) -> Result<Vec<(Role, u32)>> {
@@ -311,9 +416,31 @@ fn paper(args: &Args, dir: &Path, name: &str, port: u16, rcon_port: u16) -> Resu
     Ok(proc)
 }
 
-async fn start(args: &Args, scenario: &str, dir: &Path) -> Result<Topology> {
+async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) -> Result<Topology> {
     let base = args.port_base;
     let local = |port: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if let Some(profile) = suite::profile(scenario) {
+        let body = profile.config(floor)?;
+        if profile.operators {
+            // Spawn protection stops everybody else from building near spawn.
+            let access = dir.join("server-data/data");
+            std::fs::create_dir_all(&access)?;
+            let operators: Vec<Value> = (0..args.bots.last().copied().unwrap_or(0))
+                .map(bot_name)
+                .map(|name| json!({ "uuid": offline_uuid(&name), "name": name, "level": 4 }))
+                .collect();
+            write(&access.join("ops.json"), &json!(operators).to_string())?;
+        }
+        let server = atoll_server(args, dir, "server", base + 1, Some(profile.distro), &body)?;
+        procs::wait_port(base + 1, Duration::from_secs(60)).await?;
+        return Ok(Topology {
+            procs: vec![server],
+            entry: local(base + 1),
+            servers: Vec::new(),
+            arena_server: None,
+            lenient: false,
+        });
+    }
     match scenario {
         "atoll" => {
             let server = atoll_server(args, dir, "server", base + 1, None, FLAT)?;
@@ -498,76 +625,177 @@ fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -
     }))
 }
 
-async fn run(args: &Args, scenario: &str, bots: usize, round: usize) -> Result<Value> {
-    let dir = args.work_dir.join(format!("{scenario}-{bots}"));
+/// Processes without players over the idle window.
+struct Idle {
+    seconds: f64,
+    first: Snapshot,
+    last: Snapshot,
+}
+
+/// One start of a scenario's processes, with its bot counts as rising steps.
+async fn session(
+    args: &Args,
+    scenario: &str,
+    counts: &[usize],
+    round: usize,
+    floor: Option<&Path>,
+    save: &mut dyn FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    let label = counts.first().copied().unwrap_or(0);
+    let dir = args.work_dir.join(format!("{scenario}-{label}"));
     fresh_dir(&dir)?;
-    eprintln!("[bench] {scenario} with {bots} bots, round {round}: starting");
-    let mut topology = start(args, scenario, &dir).await?;
-    let result = measure(args, scenario, bots, round, &mut topology).await;
+    eprintln!("[bench] {scenario} with {counts:?} bots, round {round}: starting");
+    let mut topology = start(args, scenario, &dir, floor).await?;
+    let result = steps(args, scenario, counts, round, &mut topology, save).await;
     for proc in topology.procs.drain(..) {
         proc.stop(Duration::from_secs(20)).await;
     }
     result
 }
 
-async fn measure(
+async fn steps(
     args: &Args,
     scenario: &str,
-    bots: usize,
+    counts: &[usize],
     round: usize,
     topology: &mut Topology,
-) -> Result<Value> {
+    save: &mut dyn FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    let idle = if args.idle > 0 {
+        // Startup work ends before the idle window begins.
+        sleep(Duration::from_secs(1)).await;
+        let first = snapshot(&topology.procs)?;
+        sleep(Duration::from_secs(args.idle)).await;
+        let last = snapshot(&topology.procs)?;
+        Some(Idle {
+            seconds: last.at.duration_since(first.at).as_secs_f64(),
+            first,
+            last,
+        })
+    } else {
+        None
+    };
+    let most = counts.last().copied().unwrap_or(0);
+    let grid = if args.suite {
+        most.max(suite::GRID_BOTS)
+    } else {
+        most
+    };
+    let profile = suite::profile(scenario);
     let load = Arc::new(Load {
-        chat_every: args.chat_every,
+        chat_every: profile.map_or(args.chat_every, |profile| profile.chat_every),
         switch_every: args.switch_every,
         servers: topology.servers.clone(),
         arena_server: topology.arena_server.clone(),
         arena_size: args.arena_size,
         arena_spacing: args.arena_spacing,
-        arenas: bots.div_ceil(args.arena_size),
+        arenas: grid.div_ceil(args.arena_size),
         lenient: topology.lenient,
     });
+    let mix = match profile {
+        Some(profile) => parse_mix(profile.mix)?,
+        None => args.mix.clone(),
+    };
     let tally = Arc::new(Tally::default());
     let (stop, halt) = watch::channel(false);
     let mut players = JoinSet::new();
-    let joined = Instant::now();
-    // Join in waves of ten, like a crowd arriving, without overlapping logins too much.
-    for wave in (0..bots).collect::<Vec<_>>().chunks(10) {
-        let mut logins = JoinSet::new();
-        for &index in wave {
-            let entry = topology.entry;
-            let lenient = load.lenient;
-            logins.spawn(
-                async move { (index, bots::connect(entry, bot_name(index), lenient).await) },
-            );
-        }
-        while let Some(login) = logins.join_next().await {
-            match login? {
-                (index, Ok(bot)) => {
-                    players.spawn(bots::play(
-                        index,
-                        bot,
-                        args.role(index),
-                        load.clone(),
-                        tally.clone(),
-                        halt.clone(),
-                    ));
-                }
-                (index, Err(error)) => {
-                    eprintln!("[bench] bot {index} could not join: {error}");
-                    tally.failed.fetch_add(1, Relaxed);
+    let mut present = 0;
+    let mut result = Ok(());
+    for &bots in counts {
+        let joined = Instant::now();
+        // Join in waves of ten, like a crowd arriving, without overlapping logins too much.
+        for wave in (present..bots).collect::<Vec<_>>().chunks(10) {
+            let mut logins = JoinSet::new();
+            for &index in wave {
+                let entry = topology.entry;
+                let lenient = load.lenient;
+                logins.spawn(async move {
+                    (index, bots::connect(entry, bot_name(index), lenient).await)
+                });
+            }
+            while let Some(login) = logins.join_next().await {
+                match login? {
+                    (index, Ok(bot)) => {
+                        players.spawn(bots::play(
+                            index,
+                            bot,
+                            role(&mix, index),
+                            load.clone(),
+                            tally.clone(),
+                            halt.clone(),
+                        ));
+                    }
+                    (index, Err(error)) => {
+                        eprintln!("[bench] bot {index} could not join: {error}");
+                        tally.failed.fetch_add(1, Relaxed);
+                    }
                 }
             }
         }
+        let join_seconds = joined.elapsed().as_secs_f64();
+        present = bots;
+        let step = Step {
+            scenario,
+            bots,
+            round,
+            join_seconds,
+        };
+        result = match measure(args, &step, idle.as_ref(), topology, &tally).await {
+            Ok(record) => save(record),
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
+            break;
+        }
     }
-    let join_seconds = joined.elapsed().as_secs_f64();
+    let _ = stop.send(true);
+    let stopping = Instant::now();
+    while players.join_next().await.is_some() {
+        if stopping.elapsed() > Duration::from_secs(10) {
+            players.abort_all();
+        }
+    }
+    result
+}
+
+/// One bot count of a session.
+struct Step<'a> {
+    scenario: &'a str,
+    bots: usize,
+    round: usize,
+    join_seconds: f64,
+}
+
+/// Actions of all bots so far.
+fn actions(tally: &Tally) -> [(&'static str, u64); 8] {
+    [
+        ("moves", tally.moves.load(Relaxed)),
+        ("attacks", tally.attacks.load(Relaxed)),
+        ("edits", tally.edits.load(Relaxed)),
+        ("edit_acks", tally.edit_acks.load(Relaxed)),
+        ("chats", tally.chats.load(Relaxed)),
+        ("switches", tally.switches.load(Relaxed)),
+        ("switch_failures", tally.switch_failures.load(Relaxed)),
+        ("corrections", tally.corrections.load(Relaxed)),
+    ]
+}
+
+async fn measure(
+    args: &Args,
+    step: &Step<'_>,
+    idle: Option<&Idle>,
+    topology: &mut Topology,
+    tally: &Tally,
+) -> Result<Value> {
+    let Step { scenario, bots, .. } = *step;
     bots::settle(Duration::from_secs(5), || {
         tally.connected.load(Relaxed) + tally.failed.load(Relaxed) >= bots
     })
     .await;
     eprintln!(
-        "[bench] {} of {bots} bots joined in {join_seconds:.1} s, warming up {} s",
+        "[bench] {} of {bots} bots joined in {:.1} s, warming up {} s",
         tally.connected.load(Relaxed),
+        step.join_seconds,
         args.warmup
     );
     sleep(Duration::from_secs(args.warmup)).await;
@@ -577,17 +805,23 @@ async fn measure(
         }
     }
     let first = snapshot(&topology.procs)?;
+    let before = actions(tally);
     let mut profiles = Vec::new();
     if args.profile {
         std::fs::create_dir_all(&args.out)?;
         for proc in &topology.procs {
-            let file = args
-                .out
-                .join(format!("profile-{scenario}-{bots}-{}.txt", proc.name));
-            if let Some(child) =
-                procs::profile(proc.pid, args.duration.saturating_sub(5).max(5), &file)
-            {
-                profiles.push(child);
+            let extension = if cfg!(target_os = "macos") {
+                "txt"
+            } else {
+                "perf"
+            };
+            let file = args.out.join(format!(
+                "profile-{scenario}-{bots}-{}.{extension}",
+                proc.name
+            ));
+            match procs::profile(proc.pid, args.duration.saturating_sub(5).max(5), &file) {
+                Ok(child) => profiles.push((proc.name.clone(), child)),
+                Err(error) => eprintln!("[bench] no profile of {}: {error:#}", proc.name),
             }
         }
     }
@@ -601,6 +835,7 @@ async fn measure(
         player_seconds += online as f64;
     }
     let last = snapshot(&topology.procs)?;
+    let after = actions(tally);
     let mut reports = BTreeMap::new();
     for proc in &topology.procs {
         if let Some((addr, password)) = &proc.rcon {
@@ -611,15 +846,15 @@ async fn measure(
             }
         }
     }
-    let _ = stop.send(true);
-    let stopping = Instant::now();
-    while players.join_next().await.is_some() {
-        if stopping.elapsed() > Duration::from_secs(10) {
-            players.abort_all();
+    let mut profiled = false;
+    for (name, mut child) in profiles {
+        match child.wait() {
+            Ok(status) if status.success() => profiled = true,
+            Ok(status) => eprintln!(
+                "[bench] no profile of {name}: the profiler exited with {status}, it may need more rights"
+            ),
+            Err(error) => eprintln!("[bench] no profile of {name}: {error}"),
         }
-    }
-    for mut child in profiles {
-        let _ = child.wait();
     }
     let seconds = last.at.duration_since(first.at).as_secs_f64();
     let mut processes = Vec::new();
@@ -634,7 +869,15 @@ async fn measure(
             "cpu_ms_per_player_second": (user + system) * 1000.0 / player_seconds.max(1.0),
             "cores": (user + system) / seconds,
             "rss_mib": last.usage[i].rss_kib as f64 / 1024.0,
+            "peak_rss_mib": last.usage[i].peak_kib.map(|kib| kib as f64 / 1024.0),
         });
+        if let Some(idle) = idle {
+            let (from, to) = (idle.first.usage[i], idle.last.usage[i]);
+            entry["idle"] = json!({
+                "rss_mib": to.rss_kib as f64 / 1024.0,
+                "cores": (to.user + to.system - from.user - from.system).max(0.0) / idle.seconds,
+            });
+        }
         if let Some(ticks) = quantiles(a, b, "atoll_tick_work_seconds") {
             entry["ticks"] = ticks;
             entry["missed_deadlines"] = json!(delta(a, b, "atoll_tick_missed_deadlines_total"));
@@ -683,12 +926,19 @@ async fn measure(
         .iter()
         .filter_map(|p| p["cpu_ms_per_player_second"].as_f64())
         .sum();
+    let mut acted = json!({ "disconnects": tally.disconnected.load(Relaxed) });
+    for ((name, before), (_, after)) in before.into_iter().zip(after) {
+        acted[name] = json!(after - before);
+    }
     Ok(json!({
+        "schema": baseline::SCHEMA,
+        "run": args.run.as_deref().unwrap_or("1"),
+        "machine": procs::machine(),
+        "settings": args.settings(),
         "scenario": scenario,
         "bots": bots,
-        "round": round,
-        "join_seconds": join_seconds,
-        "warmup_s": args.warmup,
+        "round": step.round,
+        "join_seconds": step.join_seconds,
         "window_s": seconds,
         "player_seconds": player_seconds,
         "connected_min": if minimum == usize::MAX { 0 } else { minimum },
@@ -697,135 +947,196 @@ async fn measure(
         "processes": processes,
         "bots_read": bots_read,
         "bots_written": bots_written,
-        "actions": {
-            "moves": tally.moves.load(Relaxed),
-            "attacks": tally.attacks.load(Relaxed),
-            "chats": tally.chats.load(Relaxed),
-            "switches": tally.switches.load(Relaxed),
-            "switch_failures": tally.switch_failures.load(Relaxed),
-            "corrections": tally.corrections.load(Relaxed),
-            "disconnects": tally.disconnected.load(Relaxed),
-        },
+        "actions": acted,
         "reports": reports,
-        "profiled": args.profile,
+        "profiled": profiled,
     }))
 }
 
-fn median_spread(values: &mut [f64]) -> String {
-    if values.is_empty() {
-        return "n/a".into();
-    }
-    values.sort_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    let median = if values.len().is_multiple_of(2) {
-        (values[middle - 1] + values[middle]) / 2.0
-    } else {
-        values[middle]
-    };
-    if values.len() == 1 {
-        return format!("{median:.3}");
-    }
-    format!(
-        "{median:.3} ({:.3}–{:.3})",
-        values[0],
-        values[values.len() - 1]
-    )
-}
-
-fn summary(records: &[Value]) -> String {
-    let mut groups: BTreeMap<(String, u64), Vec<&Value>> = BTreeMap::new();
-    for record in records {
-        let key = (
-            record["scenario"].as_str().unwrap_or_default().to_owned(),
-            record["bots"].as_u64().unwrap_or_default(),
-        );
-        groups.entry(key).or_default().push(record);
-    }
-    let mut text = String::from(
-        "| Scenario | Bots | Runs | Process | CPU ms per player-second, median (min–max) | RSS MiB | Tick p50 / p95 / p99 ms |\n|---|---|---|---|---|---|---|\n",
-    );
-    for ((scenario, bots), runs) in groups {
-        let names: Vec<String> = runs[0]["processes"]
-            .as_array()
-            .map(|p| {
-                p.iter()
-                    .filter_map(|e| e["name"].as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for name in names {
-            let pick = |field: &dyn Fn(&Value) -> Option<f64>| -> Vec<f64> {
-                runs.iter()
-                    .filter_map(|run| {
-                        run["processes"]
-                            .as_array()?
-                            .iter()
-                            .find(|p| p["name"] == name.as_str())
-                            .and_then(field)
-                    })
-                    .collect()
-            };
-            let mut cpu = pick(&|p| p["cpu_ms_per_player_second"].as_f64());
-            let mut rss = pick(&|p| p["rss_mib"].as_f64());
-            let mut p50 = pick(&|p| p["ticks"]["p50_ms"].as_f64());
-            let mut p95 = pick(&|p| p["ticks"]["p95_ms"].as_f64());
-            let mut p99 = pick(&|p| p["ticks"]["p99_ms"].as_f64());
-            let ticks = if p50.is_empty() {
-                "see reports".to_owned()
-            } else {
-                format!(
-                    "{} / {} / {}",
-                    median_spread(&mut p50),
-                    median_spread(&mut p95),
-                    median_spread(&mut p99)
-                )
-            };
-            let _ = writeln!(
-                text,
-                "| {scenario} | {bots} | {} | {name} | {} | {} | {ticks} |",
-                runs.len(),
-                median_spread(&mut cpu),
-                median_spread(&mut rss),
-            );
+/// Read earlier results, keeping the runs and scenarios this call asks for.
+fn load(args: &Args) -> Result<Vec<Value>> {
+    let mut records = Vec::new();
+    for path in &args.results {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let record: Value = serde_json::from_str(line)
+                .with_context(|| format!("invalid record in {}", path.display()))?;
+            let wanted = args
+                .scenarios
+                .iter()
+                .any(|name| record["scenario"] == name.as_str())
+                && args.bots.iter().any(|bots| record["bots"] == *bots)
+                && args.run.as_deref().is_none_or(|run| record["run"] == run);
+            if wanted {
+                records.push(record);
+            }
         }
     }
-    text
+    Ok(records)
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() -> Result<()> {
-    let args = Args::parse()?;
+/// Run every scenario once per round, interleaved. Returns the records and
+/// how many sessions failed.
+async fn measure_all(args: &Args) -> Result<(Vec<Value>, usize)> {
     std::fs::create_dir_all(&args.out)?;
     std::fs::create_dir_all(&args.work_dir)?;
+    let floor = if args.scenarios.iter().any(|name| {
+        suite::profile(name).is_some_and(|profile| profile.terrain == suite::Terrain::Floor)
+    }) {
+        eprintln!("[bench] publishing the floor for the void distros");
+        let dir = args.work_dir.join("floor");
+        fresh_dir(&dir)?;
+        Some(suite::publish_floor(&dir, args.port_base).await?)
+    } else {
+        None
+    };
     let results = args.out.join("results.jsonl");
     let mut records = Vec::new();
-    for round in 1..=args.repeat {
-        for &bots in &args.bots {
-            for scenario in &args.scenarios {
-                match run(&args, scenario, bots, round).await {
-                    Ok(record) => {
-                        let mut file = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&results)?;
-                        writeln!(file, "{record}")?;
-                        eprintln!(
-                            "[bench] {scenario} {bots} bots: {:.3} CPU ms per player-second in total",
-                            record["total_cpu_ms_per_player_second"]
-                                .as_f64()
-                                .unwrap_or(f64::NAN)
-                        );
-                        records.push(record);
-                    }
-                    Err(error) => {
-                        eprintln!("[bench] {scenario} with {bots} bots failed: {error:#}")
-                    }
+    let mut failed = 0;
+    let (from, to) = args.rounds.unwrap_or((1, args.repeat));
+    for round in from..=to {
+        for scenario in &args.scenarios {
+            for counts in args.sessions(scenario) {
+                let mut save = |record: Value| -> Result<()> {
+                    let mut file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&results)?;
+                    writeln!(file, "{record}")?;
+                    eprintln!(
+                        "[bench] {scenario} {} bots: {:.3} CPU ms per player-second in total",
+                        record["bots"],
+                        record["total_cpu_ms_per_player_second"]
+                            .as_f64()
+                            .unwrap_or(f64::NAN)
+                    );
+                    records.push(record);
+                    Ok(())
+                };
+                if let Err(error) =
+                    session(args, scenario, &counts, round, floor.as_deref(), &mut save).await
+                {
+                    eprintln!("[bench] {scenario} with {counts:?} bots failed: {error:#}");
+                    failed += 1;
                 }
             }
         }
     }
-    let table = summary(&records);
-    write(&args.out.join("summary.md"), &table)?;
+    Ok((records, failed))
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
+async fn main() -> Result<()> {
+    let args = Args::parse(std::env::args().skip(1))?;
+    // Read it first: a wrong path should not cost a whole run.
+    let committed = match &args.check {
+        Some(path) => Some(Baseline::parse(
+            &std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?,
+        )?),
+        None => None,
+    };
+    let (records, failed) = if args.results.is_empty() {
+        measure_all(&args).await?
+    } else {
+        (load(&args)?, 0)
+    };
+    let table = baseline::summary(&records)?;
+    if args.results.is_empty() {
+        write(&args.out.join("summary.md"), &table)?;
+    }
     print!("{table}");
+    if let Some(path) = &args.write_baseline {
+        if failed > 0 {
+            bail!("{failed} sessions failed, no baseline written");
+        }
+        let text = serde_json::to_string_pretty(&Baseline::from_records(&records)?)?;
+        write(path, &format!("{text}\n"))?;
+    }
+    if let Some(committed) = &committed {
+        let classes = args
+            .gate
+            .clone()
+            .unwrap_or_else(|| committed.classes(&procs::machine()));
+        if !classes.contains(&Class::Timing) {
+            println!("Timing is not checked: it needs the baseline's hardware, idle otherwise.");
+        }
+        let expected: Vec<(String, u64)> = args
+            .scenarios
+            .iter()
+            .flat_map(|scenario| {
+                args.sessions(scenario)
+                    .into_iter()
+                    .flatten()
+                    .map(|bots| (scenario.clone(), bots as u64))
+            })
+            .collect();
+        let outcome = baseline::check(committed, &records, &classes, &expected)?;
+        print!("{}", outcome.report(&classes));
+        if !outcome.failures.is_empty() {
+            bail!(
+                "the run regressed against {} metrics",
+                outcome.failures.len()
+            );
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} sessions failed");
+    }
+    if let Some(reason) = records.iter().find_map(baseline::incomplete) {
+        bail!("the load was incomplete: {reason}");
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Args> {
+        Args::parse(line.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn a_suite_keeps_processes_between_steps_and_can_be_narrowed() -> Result<()> {
+        let args = parse("--suite distros")?;
+        assert_eq!(args.sessions("lobby"), [vec![20, 100]]);
+        assert_eq!(args.sessions("survival-terrain"), [vec![20]]);
+        let nightly = parse("--suite distros --bots 20 --gate work,memory")?;
+        assert_eq!(nightly.sessions("dev"), [vec![20]]);
+        assert_eq!(nightly.gate, Some(vec![Class::Work, Class::Memory]));
+        // A narrowed run stays comparable, other timings do not.
+        assert_eq!(nightly.settings(), args.settings());
+        assert_ne!(
+            parse("--suite distros --warmup 1")?.settings(),
+            args.settings()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn single_scenarios_start_new_processes_per_count() -> Result<()> {
+        assert_eq!(parse("")?.sessions("atoll"), [vec![20], vec![100]]);
+        for wrong in [
+            "--suite nightly",
+            "--bots 20 --suite distros",
+            "--bots 100,20",
+            "--gate speed",
+            "--duration",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn roles_follow_the_weights() -> Result<()> {
+        let mix = parse_mix("build=50,walk=20,sprint=10,jump=10,idle=10")?;
+        let builders = (0..100).filter(|i| role(&mix, *i) == Role::Build).count();
+        assert_eq!(builders, 50);
+        let first = (0..20).filter(|i| role(&mix, *i) == Role::Build).count();
+        assert!((8..=12).contains(&first), "{first} builders in 20");
+        Ok(())
+    }
 }

@@ -103,6 +103,15 @@ impl Bot {
         Ok(())
     }
 
+    /// Break a block at once, as creative mode does with a single start action.
+    pub async fn break_block(&self, position: [i32; 3], sequence: i32) -> Result<(), BotError> {
+        let mut packet = vec![PLAYER_ACTION, 0];
+        packet.extend(target(position)?);
+        packet.push(1);
+        write_varint(&mut packet, sequence)?;
+        self.send(packet, Change::None).await
+    }
+
     /// Use the selected main-hand item against the center of the top face.
     pub async fn use_item_on(&self, position: [i32; 3], sequence: i32) -> Result<(), BotError> {
         let mut packet = vec![USE_ITEM_ON, 0];

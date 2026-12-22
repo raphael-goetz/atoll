@@ -25,15 +25,21 @@ pub(crate) enum Role {
     Sprint,
     Jump,
     Fight,
+    /// Fly long straight lines as a spectator does.
+    Fly,
+    /// Place a block and break it again, twice a second. Needs creative mode.
+    Build,
     Idle,
 }
 
 impl Role {
-    pub(crate) const ALL: [Role; 5] = [
+    pub(crate) const ALL: [Role; 7] = [
         Role::Walk,
         Role::Sprint,
         Role::Jump,
         Role::Fight,
+        Role::Fly,
+        Role::Build,
         Role::Idle,
     ];
 
@@ -43,6 +49,8 @@ impl Role {
             Role::Sprint => "sprint",
             Role::Jump => "jump",
             Role::Fight => "fight",
+            Role::Fly => "fly",
+            Role::Build => "build",
             Role::Idle => "idle",
         }
     }
@@ -71,6 +79,9 @@ pub(crate) struct Tally {
     pub(crate) disconnected: AtomicUsize,
     pub(crate) moves: AtomicU64,
     pub(crate) attacks: AtomicU64,
+    pub(crate) edits: AtomicU64,
+    /// Edits the server answered. Every place and every break has its own sequence.
+    pub(crate) edit_acks: AtomicU64,
     pub(crate) chats: AtomicU64,
     pub(crate) switches: AtomicU64,
     pub(crate) switch_failures: AtomicU64,
@@ -130,6 +141,12 @@ impl Rng {
 
 const WALK: f64 = 0.2158;
 const SPRINT: f64 = 0.2806;
+/// Spectator flight without sprinting covers about half a block per tick.
+const FLY: f64 = 0.5;
+/// Flying bots stay in a square of this half width around the origin and at
+/// this height above their spawn, so the terrain in view settles.
+const FLY_RANGE: f64 = 64.0;
+const FLY_HEIGHT: f64 = 8.0;
 const FORWARD: i8 = 1;
 const JUMP_FLAG: i8 = 16;
 const SPRINT_FLAG: i8 = 64;
@@ -169,6 +186,8 @@ struct Motion {
     airborne: bool,
     idle_ticks: u32,
     sprinting: bool,
+    /// Edit sequence sent last. Odd ones place, even ones break.
+    sequence: i32,
 }
 
 /// Drive one connected bot until `stop` turns true or the connection ends.
@@ -206,6 +225,7 @@ pub(crate) async fn play(
         airborne: false,
         idle_ticks: 0,
         sprinting: false,
+        sequence: 0,
     };
     tally.connected.fetch_add(1, Relaxed);
     if role == Role::Fight {
@@ -221,6 +241,14 @@ pub(crate) async fn play(
             middle = center(here);
         }
         tally.register((server.clone(), arena), index, bot.entity_id());
+    }
+    // An empty hand would turn every edit into a no-op.
+    if role == Role::Build
+        && (bot.creative_block(36, 64).await.is_err() || bot.select_hotbar(0).await.is_err())
+    {
+        tally.disconnected.fetch_add(1, Relaxed);
+        tally.connected.fetch_sub(1, Relaxed);
+        return;
     }
     let mut ticker = interval(Duration::from_millis(50));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -248,6 +276,9 @@ pub(crate) async fn play(
                     motion.ground = position[1];
                     motion.airborne = false;
                     tally.corrections.fetch_add(1, Relaxed);
+                }
+                Ok(BotEvent::BlockAck(_)) => {
+                    tally.edit_acks.fetch_add(1, Relaxed);
                 }
                 Ok(_) | Err(TryRecvError::Lagged(_)) => {}
                 Err(TryRecvError::Empty) => break,
@@ -363,6 +394,40 @@ async fn act(
                 tally.attacks.fetch_add(1, Relaxed);
             }
         }
+        Role::Fly => {
+            let goal = *motion.waypoint.get_or_insert_with(|| {
+                [
+                    (rng.unit() * 2.0 - 1.0) * FLY_RANGE,
+                    (rng.unit() * 2.0 - 1.0) * FLY_RANGE,
+                ]
+            });
+            let climb = motion.ground + FLY_HEIGHT - motion.position[1];
+            motion.position[1] += climb.clamp(-FLY, FLY);
+            moved = walk_toward(motion, goal, FLY);
+            if !moved {
+                motion.waypoint = None;
+            }
+        }
+        Role::Build => {
+            // Each builder has a column beside the arena, where nobody walks.
+            let lane = (index % 8) as f64 - 3.5;
+            moved = walk_toward(motion, [middle[0] + 5.5, middle[1] + lane], WALK);
+            if !moved && rng.next().is_multiple_of(10) {
+                let below = [
+                    (middle[0] + 7.5).floor() as i32,
+                    motion.ground.floor() as i32 - 1,
+                    (middle[1] + lane).floor() as i32,
+                ];
+                motion.sequence += 1;
+                if motion.sequence % 2 == 1 {
+                    bot.use_item_on(below, motion.sequence).await?;
+                } else {
+                    let placed = [below[0], below[1] + 1, below[2]];
+                    bot.break_block(placed, motion.sequence).await?;
+                }
+                tally.edits.fetch_add(1, Relaxed);
+            }
+        }
         Role::Walk | Role::Sprint | Role::Jump => {
             if motion.rest > 0 {
                 motion.rest -= 1;
@@ -409,7 +474,8 @@ async fn act(
     }
     if moved {
         motion.idle_ticks = 0;
-        bot.step(motion.position, motion.yaw, motion.pitch, !motion.airborne)
+        let grounded = !motion.airborne && role != Role::Fly;
+        bot.step(motion.position, motion.yaw, motion.pitch, grounded)
             .await?;
         tally.moves.fetch_add(1, Relaxed);
     } else {
@@ -417,7 +483,7 @@ async fn act(
         // Clients repeat their position at least once a second.
         if motion.idle_ticks >= 20 {
             motion.idle_ticks = 0;
-            bot.step(motion.position, motion.yaw, motion.pitch, true)
+            bot.step(motion.position, motion.yaw, motion.pitch, role != Role::Fly)
                 .await?;
         }
     }
