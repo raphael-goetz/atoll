@@ -11,26 +11,28 @@ Authenticate with `Scope::Network`. Staff identities are account IDs. Players
 are opaque, network-local `PlayerRef` values from [the player registry](../atoll-auth/src/players/mod.rs).
 A delegated identity carries its delegator's account ID.
 
-The host installs a trusted `decisions::NetworkPolicy` in the same store using
-`decisions::configure` during setup. Read the current record with
-`decisions::configuration` and supply its version on replacement, or zero on
-first setup. A policy edit invalidates pending plans. Keep the directory
-current when staff roles or verified character bindings change.
+The [staff directory](../../docs/architecture/cases.md#staff-directory) of a
+network starts empty. Staff with a live `moderation.sanction` grant then use
+`RoleLimits::role_default`, and accounts with `moderation.staff` use
+`RoleLimits::manager`. Managers narrow or widen one account with the
+`moderation.staff.*` operations. A host can still install a whole
+`decisions::NetworkPolicy` with `decisions::configure`: read the current
+record with `decisions::configuration` and supply its version, or zero on
+first setup. A directory edit invalidates pending plans.
 Resolve the subject through the authenticated network's player registry
 before proposing a decision. A reference alone does not establish membership.
 For a kick, select the live epoch from that same session authority. The edge
 checks the epoch again at delivery.
 
-- Assign each staff account its moderation role's `RoleLimits`. Rank zero
-  belongs to ordinary players. List every staff character in `bindings`,
-  including staff with no sanction duties. Give protected roles without
-  issuing authority an empty scope list.
+- An entry holds an account's `RoleLimits`. Rank zero belongs to
+  ordinary players. A host lists staff characters in `bindings`; lower ranks
+  cannot sanction them.
 - A network scope covers the whole network. Other entries match exact group,
   server or channel IDs. A group assignment cannot issue a server-wide
   sanction by asserting that the server belongs to the group.
 - Limits apply to requester and confirmer independently, in addition to
-  [live capability checks](../atoll-auth/src/roles.rs). Missing configuration,
-  self-targeting and equal or higher rank deny the decision. A timed action
+  [live capability checks](../atoll-auth/src/roles.rs). Self-targeting and equal
+  or higher rank deny the decision. A timed action
   must fit the role's duration ceiling. Open-ended bans, mutes and confinement
   require `moderation.permanent` for both parties, including on review.
 - A role must opt in to address selectors. Generate a selector using
@@ -56,7 +58,7 @@ checks the epoch again at delivery.
 List and search examine up to 32 issue positions per request. Pass
 `next_after` as `after` until absent, including after an empty filtered page.
 Use the [wire contracts](../atoll-types/src/sanctions.rs) for inputs.
-Select an existing case reference, a brief staff reason and an independent
+Select an existing case about the player (`moderation.case.open` creates one), a brief staff reason and an independent
 player-facing explanation. The explanation snapshots localized Kraken message
 markup with resolved substitutions and a packaged fallback. Future CMS edits
 cannot change the recorded copy.

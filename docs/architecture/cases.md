@@ -31,7 +31,7 @@ UI belongs to a later step.
 
 Every statement passes these checks in one transaction:
 
-- Each reporter may file five reports in ten minutes.
+- Each player may file five reports in ten minutes.
 - A report about a player with an open case joins that case. An identical
   repeat from the same reporter changes nothing. A newly cited source
   makes another statement eligible even if the reason is unchanged.
@@ -42,12 +42,65 @@ Every statement passes these checks in one transaction:
   audience and pass the BLAKE3 check. The writer binds the preserved copy
   to the final case ID, which can differ from the provisional statement ID.
 
+## Staff open a case
+
+`moderation.case.open` (grant `moderation.evidence`, carried by the built-in
+`moderator` and `duty.evidence` roles) records a staff statement about a
+player of the network with its reason and up to 16 literal evidence
+references (message IDs, log lines, screenshot links), each an
+`evidence_referenced` timeline entry after the statement. If the player
+already has an open case, the statement joins it. Staff statements are not
+rate limited. References follow the evidence rules: readers without
+`moderation.evidence` do not see them, and they are cleared with the
+preserved snapshots when the evidence period ends. The returned `case_id`
+is what `sanction.issue` needs.
+
+`sanction.issue` refuses, with the field named in the message, a `case_id`
+that does not exist in the authenticated network (a case of another network
+is unknown here), a case about another player, and a `subject` that never
+joined the network.
+
+## Staff directory
+
+Live grants decide whether someone moderates; the per-network staff
+directory (`crates/atoll-moderation/src/decisions.rs`) only narrows how far.
+Limits are a rank, the longest timed sanction, scopes, kinds and the
+address-range opt-in.
+
+- An account that holds `moderation.sanction` in a network and has no entry
+  uses the role default: rank 1, at most 30 days, the whole network, every
+  kind, no address ranges. Assigning the `moderator` role is therefore the
+  only step; no directory write follows it.
+- An account that holds `moderation.staff` (built-in `admin` and `owner`)
+  acts with the manager limits (rank 1000, no duration limit, address
+  ranges). The directory cannot narrow a manager. The owner who creates a
+  network holds both grants there, so a creator has authority at once.
+  `atoll up` writes no directory entry.
+- `moderation.staff.list`, `moderation.staff.set` and
+  `moderation.staff.remove` (grant `moderation.staff`) manage explicit
+  entries. Changes need a staff session and human confirmation. Nobody
+  changes their own entry, an entry's rank must stay below the manager rank, and an entry
+  can never allow more than the manager holds. `set` refuses an account
+  that does not exist. Removing an entry returns the account to the role
+  default and drops its character bindings.
+- Every directory change bumps the policy revision, which invalidates
+  pending sanction plans.
+
+A refusal names the limit that failed ("may not issue a ban", "may set
+restrictions of at most 600 seconds") and points at a staff member with a
+wider entry or at `moderation.staff.set`. Reversals (`sanction.revoke`,
+`sanction.reduce`) refuse anyone who took part in the original decision with
+"Independent reviewer required"; another moderator plans and applies the
+reversal, or confirms the requester's plan with `plan.approve`. Appeal
+decisions use the same limits for both parties.
+
 ## Handle a case
 
 | Operation | Grant | Effect |
 | --- | --- | --- |
 | `moderation.case.list` | `moderation.read` | Newest cases, optionally by `status`, with evidence withheld |
 | `moderation.case.get` | `moderation.read` | Timeline in revision order. Evidence and its integrity also need `moderation.evidence` |
+| `moderation.case.open` | `moderation.evidence` | Open a case as staff, or add a statement to the open case |
 | `moderation.case.claim` | `moderation.read` | Take an open case |
 | `moderation.case.comment` | `moderation.read` | Add a staff note |
 | `moderation.case.resolve` | `moderation.read` and `moderation.sanction` | Confirm closure as the assignee with `no_action` or a sanction for this subject and case |
@@ -62,8 +115,8 @@ its claim gets the case unchanged. An example claim follows.
 {"id": "case_01J0000000000000000000000", "expected_revision": 1, "change": "claim"}
 ```
 
-The timeline records `reported`, `evidence_attached`, `claimed`, `commented`,
-`resolved`, `appeal_filed` and `appeal_decided` events. A case with a
+The timeline records `reported`, `evidence_attached`, `evidence_referenced`,
+`claimed`, `commented`, `resolved`, `appeal_filed` and `appeal_decided` events. A case with a
 pending appeal cannot be resolved with `moderation.case.resolve`; the appeal
 decision closes it. Resolution clears the open-case index, so a later
 report opens a new case. The registry and in-game writer use the same
