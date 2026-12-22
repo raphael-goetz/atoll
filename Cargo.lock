@@ -981,6 +981,7 @@ dependencies = [
 name = "atoll-studio"
 version = "0.0.0"
 dependencies = [
+ "atoll-ai",
  "atoll-api",
  "atoll-auth",
  "atoll-chat",

@@ -17,6 +17,12 @@ timed sanctions of at most 30 days, every kind, the whole network. Permanent
 sanctions additionally need `moderation.permanent`, which only the owner
 role holds.
 
+The built-in role `integration.discord` is not for the team. It belongs to the
+account that issues the API token of your Discord integration. Moderators and
+supporters cannot confirm Discord links;
+[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link)
+explains why and how to set the integration up.
+
 ## Handle a player
 
 1. Find the player reference: `player.lookup {name}`.

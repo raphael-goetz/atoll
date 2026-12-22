@@ -122,6 +122,27 @@ recovery time.
 
 ## Upgrade
 
+### Before the upgrade: Discord integrations need their own account
+
+The roles `supporter` and `moderator` no longer hold `discord.link`, and
+neither do tokens that such accounts issued. Signed-in sessions, the owner's
+included, can no longer confirm a link. If your Discord integration used one of
+these, every confirmation is refused after the upgrade. Create an account for
+the integration, assign it the role `integration.discord` without a scope and
+issue a new token from it, as described in
+[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
+
+### Before the upgrade: webhook addresses are no longer shown
+
+`webhook.get` and `webhook.list` return only scheme and host of an address, for
+example `https://receiver.example.invalid/…`. Change scripts that read the full
+address, and keep the addresses somewhere else. They are sealed with a second
+key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
+Atoll's backups hold both; if you copy files by hand, copy both. See
+[the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
+
+### Steps
+
 1. Download and verify the new archive as in the [quickstart](quickstart.md).
 2. Run `atoll ops call backup.create --plan`, apply it, and wait until
    `backup.status` shows the new generation. `backup.verify` must report no
@@ -136,6 +157,15 @@ recovery time.
    `/etc/atoll` and run `systemctl daemon-reload`.
 5. Start Atoll. `atoll --version` prints the version, source revision and
    build target.
+
+### After the upgrade: save a local model provider again
+
+A model provider at a loopback or private address, so every local provider,
+now needs a permission that only an owner of the whole installation has. One
+saved by an earlier version is not contacted until an owner opens **Tern
+settings** in each network concerned, checks the address and saves it again.
+Until then Tern says so and AI moderation assist is off; it resumes by itself
+after the save. A provider at a public address keeps working.
 
 ### Store versions and migrations
 

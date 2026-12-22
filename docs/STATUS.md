@@ -1,9 +1,30 @@
 # Project status
 
-_Last updated 22 December 2026, evening. It describes `main`; work on open branches is not included._
+_Last updated 23 December 2026, after midnight. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 23 December
+
+- **Tern, second part (96)**. Admins and owners set the provider up on the
+  [Tern settings](architecture/ai.md#the-provider-form-in-studio) page and test the connection there. A
+  saved key never moves to another address. Only an owner of the whole installation can save a loopback
+  or private address, and every local model has one; a local provider that was saved earlier must be
+  [saved again](guide/upgrades.md) after the update. An item may now have no model of its own and
+  then looks like its material. On a network started with `atoll up`, against a scripted local endpoint,
+  Tern answered a question, proposed one change that was applied after its review, and drafted an item
+  that opened in the item editor. Studio offers only the Item kind. A menu draft worked through the API
+  once `kraken.schema.install_interactions` had run; a mob draft needs a rigged model entry. No test
+  used a real provider or a real key.
+- **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
+  [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
+  moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
+  and shown as scheme and host only, and `webhook.update` keeps what it leaves out. Both changes need a
+  step [before the upgrade](guide/upgrades.md).
+- **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
+  steers them [from a file](guide/test-bots.md): they chat, walk, use items and run commands. The staff
+  console was checked with it, without a Java client.
 
 ## Landed on 22 December
 
@@ -43,8 +64,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   drafts an item, mob or menu, or proposes one change, using a provider with your own key or a local
   model. It acts with the rights of the signed-in user, and nothing applies before that user confirms
   the plan. Token and cost limits stop it. The built-in builder, developer, admin and owner roles may
-  use it; admins and owners configure it. Studio has no settings page for it, so call
-  `assistant.configure` from the operations console. The document lists
+  use it; admins and owners configure it. The document lists
   [what is not built](architecture/ai.md#not-built-yet).
 - **Discord notifications and AI moderation assist (88 part, 89 part, 90 part)**. A
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
@@ -53,8 +73,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   is not usable yet, and live support conversations do not exist.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
-  results. A two-team example plays a full round in the tests. Kits do not reach the player's inventory
-  yet, and an arena does not store [results](architecture/game-host.md#progress-and-results).
+  results. A two-team example plays a full round in the tests.
 - **Backups and service secrets (97, part)**. [Encrypted backups](guide/upgrades.md) run on a schedule
   into a local repository, with retention and a separate recovery key. `atoll restore` rebuilds an
   installation in an empty folder. An automated drill destroys and restores one. The step is not
@@ -62,9 +81,22 @@ an unmodified Java client, and several do not reach a network started with `atol
 - **Release checks and large servers (15, 98)**. The release workflow no longer fails because of the
   informational systemd security score. A server lock is no longer inherited by unrelated processes.
   Server executables may have up to [2 GiB](architecture/operations.md#runtime-artifact-limit).
-- **Engine patches without a user yet (86, 45)**. The engine can let staff observe unseen and can
-  report attacks on hitboxes. Nothing calls these [patches](../vendor/PATCHES.md) yet. A saved item
-  display now keeps its item.
+- **Live staff console (86)**. Studio lists who is online on a network and follows public chat, and
+  both pages update by themselves. Staff link their own Minecraft character with a code and
+  `/link confirm`, then spectate a player or teleport next to them as a hidden spectator. The
+  character returns to where it stood when they stop or when the player leaves. The
+  [document](architecture/staff-console.md) has the steps and the limits. All of this was seen on a
+  network started with `atoll up`, with protocol bots as players. Nobody on the death screen is
+  observed.
+- **Example games (93)**. Capture with two teams, an elimination ring and a lobby parkour with best
+  times are built only on the [SDK](../crates/atoll-game-sdk/README.md). The control plane
+  [keeps finished rounds](architecture/game-host.md#delivery-and-durable-results), so a best time
+  survives a restart of the arena, and `game.results.list` and `game.results.best` read them. Bots play
+  all three in the tests, one of them through a queue and the proxy. No operation brings a game build
+  to a real installation yet; see [below](#not-usable-yet-on-a-real-installation).
+- **Engine patches without a user yet (45, 76)**. The engine can report attacks on hitboxes and can
+  load the entities of a chunk that a host holds. Nothing calls these [patches](../vendor/PATCHES.md)
+  yet. A saved item display now keeps its item.
 
 ## Landed on 21 December
 
@@ -194,7 +226,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 ## Open roadmap work by area
 
-"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 36, 72, 73, 88, 89 and 96 count
+"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 36, 72, 73, 88 and 89 count
 as not started there, but a large part of their code is on main (see
 [22 December](#landed-on-22-december)). Read it before you begin one of them.
 
@@ -204,9 +236,9 @@ as not started there, but a large part of their code is on main (see
 | Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD, 40 menus (actions outside the game, network values) | 36 item behaviors (code on main), 38 furniture, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Maps and building | | 76 build tooling |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 86 live staff console, 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
-| Games | | 93 example games, 94 scaffolder |
-| AI workflow | | 96 Tern (first part on main) |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
+| Games | | 94 scaffolder |
+| AI workflow | 96 Tern (Studio drafts items only) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -217,24 +249,14 @@ the problem.
 
 ### Access and privacy
 
-- **Staff can link any Discord account to a player.** The built-in supporter and moderator roles may
-  confirm a link and type the Discord account ID themselves; nothing proves that the player owns that
-  account. They need the player's code, and no installation can issue one yet, so nobody can use this
-  today. Do not treat a link as proof of identity. A fix is written and not merged yet.
-- **Webhook addresses are shown in full.** `webhook.get`, `webhook.list` and the plans show the whole
-  address of a destination in the default format to everyone who may read webhooks, including an agent
-  with that grant. A `webhook.update` of a Discord destination that leaves out `format` switches it to
-  the default format, which stores and shows its token in plain text. Always send `format` and the full
-  address in an update, and give `webhooks.read` to nobody who may not know the addresses. A fix is
-  written and not merged yet.
+- **A Discord link does not prove who owns the Discord account.** `discord.link.confirm` takes the
+  account ID as given. Staff sessions can no longer call it; only an API token of the integration can.
+  Whoever holds such a token and learns a player's code can still bind any Discord account to that
+  player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
+  proof of identity.
 - **AI summaries can reveal preserved chat.** `moderation.assist.get` asks only for `moderation.assist`,
   although a summary can be made from chat that needs `moderation.evidence`. The built-in roles always
   grant both. Do the same in custom roles.
-- **Tern sends a saved key to a changed address.** `assistant.configure` accepts `keep_key` together with
-  a new provider address, so an admin can have the key sent to a server of their choice. Give
-  `assistant.manage` only to people who may know the key. A fix is written and not merged yet.
-- **Tern's local provider can point into the internal network.** Whoever holds `assistant.manage` can
-  make the host send requests to any private or link-local address. A fix is written and not merged yet.
 - **A configured HTTP proxy sees local requests.** With `HTTP_PROXY` set, the command line sends plain
   HTTP requests for the local host, session token included, through that proxy. Set
   `NO_PROXY=127.0.0.1,localhost`. A fix is written and not merged yet.
@@ -278,7 +300,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   is refused by a managed server even then. A fix is written and not merged yet.
 - **Distro profiles are not applied (23 to 27, 54).** The node ignores the distro named in a template
   unless its configuration names it too. The bundled lobby runs without the lobby profile, and an arena
-  group cannot run matches. A fix is written and not merged yet.
+  group cannot run matches. Without the profile, mobs spawn in the lobby: on 22 December slimes killed
+  two players who stood still there within two minutes. A fix is written and not merged yet.
 - **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
   on it fails, because no operation publishes a server executable or its configuration.
 - **At most two local servers.** `atoll up` reserves two ports for game servers, and nothing can widen

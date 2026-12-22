@@ -87,7 +87,7 @@ query!(
         let mut views = Vec::new();
         tx.visit(DESTINATIONS, |_, row| {
             if row.value.scope == scope {
-                views.push(row.value.view);
+                views.push(endpoint::shown(row.value.view));
             }
             Ok(())
         })?;
@@ -101,7 +101,11 @@ query!(
     Target,
     View,
     "Inspect a webhook subscription and its delivery health",
-    |tx, scope, input| { Ok(destination(tx, &scope, input.id)?.value.view) }
+    |tx, scope, input| {
+        Ok(endpoint::shown(
+            destination(tx, &scope, input.id)?.value.view,
+        ))
+    }
 );
 
 query!(
@@ -136,8 +140,11 @@ query!(
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Config {
-    /// Public endpoint without embedded credentials or query parameters.
+    /// Full address without user information or query parameters. It is stored
+    /// sealed; reads and plans show only its scheme and host.
     url: String,
+    /// Shown to readers. Only the description tells two destinations on one
+    /// host apart, so name the receiver or channel. Never put a secret here.
     description: String,
     events: BTreeSet<EventType>,
     /// Empty selects all environments. Use "network" for maps and sanctions.
@@ -168,8 +175,53 @@ struct Subscribe {
 #[serde(deny_unknown_fields)]
 struct Edit {
     id: Id,
-    #[serde(flatten)]
-    config: Config,
+    /// Full new address. Omit it to keep the stored one: reads show only
+    /// scheme and host, so an address copied from a read is refused.
+    #[serde(default)]
+    url: Option<String>,
+    /// Shown to readers. Only the description tells two destinations on one
+    /// host apart, so name the receiver or channel. Never put a secret here.
+    description: String,
+    events: BTreeSet<EventType>,
+    /// Omit it to keep the stored set; an empty list selects all environments.
+    /// Use "network" for maps and sanctions.
+    #[serde(default)]
+    environments: Option<BTreeSet<String>>,
+    /// Body format. Omit it to keep the stored one.
+    #[serde(default)]
+    format: Option<super::redact::Format>,
+    /// HTTPS address of Studio for links in moderation notifications. Omit it
+    /// to keep the stored one; an empty text removes it.
+    #[serde(default)]
+    studio_url: Option<String>,
+}
+
+impl Edit {
+    /// The complete configuration after this edit, and whether deliveries
+    /// would go to another address or change their format.
+    fn merge(&self, ctx: &Context, dest: &Destination) -> Result<(Config, bool), ApiError> {
+        let stored = endpoint::target(ctx.service::<WriteServices>()?.store.data_dir(), dest)?;
+        let url = self.url.clone().unwrap_or_else(|| stored.clone());
+        let format = self.format.unwrap_or(dest.view.format);
+        let moved = url != stored || format != dest.view.format;
+        let studio_url = match self.studio_url.as_deref() {
+            None => dest.view.studio_url.clone(),
+            Some("") => None,
+            Some(link) => Some(link.to_owned()),
+        };
+        let config = Config {
+            url,
+            description: self.description.clone(),
+            events: self.events.clone(),
+            environments: self
+                .environments
+                .clone()
+                .unwrap_or_else(|| dest.view.environments.clone()),
+            format,
+            studio_url,
+        };
+        Ok((config, moved))
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -218,20 +270,8 @@ impl Config {
     /// The config as plans, previews and review copies may show it.
     fn public(&self) -> Result<Value, ApiError> {
         let mut value = encode(self)?;
-        if endpoint::secret(self.format) {
-            endpoint::hide(&mut value, &self.url);
-        }
+        value["url"] = json!(endpoint::masked(&self.url));
         Ok(value)
-    }
-
-    /// Wire input for the plan fingerprint, with a secret URL replaced by
-    /// its digest so the plan still binds it.
-    fn wire(&self, wire: &Value) -> Value {
-        let mut value = wire.clone();
-        if endpoint::secret(self.format) {
-            endpoint::hide(&mut value, &self.url);
-        }
-        value
     }
 
     fn validate(&self, ctx: &Context, private: bool, development: bool) -> Result<(), ApiError> {
@@ -239,6 +279,12 @@ impl Config {
             && (ctx.principal.kind() != PrincipalKind::Staff || !ctx.principal.allows(PRIVATE))
         {
             return Err(denied());
+        }
+        // URL libraries percent-encode the mask of an address they re-serialize.
+        if self.url.contains('…') || self.url.to_ascii_lowercase().contains("%e2%80%a6") {
+            return Err(invalid(
+                "url: … stands for the hidden part of an address. Give the full address; webhook.update keeps the stored one if you leave url out",
+            ));
         }
         if development && !private
             || self.url.contains('?')
@@ -298,7 +344,7 @@ impl Mutation for Create {
     const ONE_TIME_OUTPUT: bool = true;
 
     fn normalized_input(input: &Subscribe, wire: &Value) -> Result<Value, ApiError> {
-        Ok(input.config.wire(wire))
+        Ok(endpoint::hide(wire, Some(&input.config.url)))
     }
 
     fn prepare(&self, ctx: &Context, _: &Subscribe) -> Result<Context, ApiError> {
@@ -326,7 +372,10 @@ impl Mutation for Create {
             observed: Value::Null,
             impact: Impact {
                 changes: json!({"subscribe":input.config.public()?, "allow_private":input.allow_private, "development_http":input.development_http}),
-                warnings: vec!["The signing secret is shown only once.".into()],
+                warnings: vec![
+                    "The signing secret is shown only once.".into(),
+                    "The address is never shown again, only its scheme and host. Tell destinations on one host apart by their description.".into(),
+                ],
                 ..Impact::default()
             },
         })
@@ -367,7 +416,7 @@ impl Mutation for Create {
             sealed_url: None,
         };
         let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
-        endpoint::store(&data_dir, &mut dest, url)?;
+        endpoint::store(tx, &data_dir, &mut dest, &url)?;
         tx.put(DESTINATIONS, &id, &dest, Some(0))?;
         Ok(Issued {
             id,
@@ -477,12 +526,12 @@ operation!(
     Receipt,
     MANAGE,
     Write,
-    "Replace the endpoint and filters without changing the owner or network allowance"
+    "Replace the description and filters, and the address or format if given, without changing the owner or network allowance"
 );
 
 impl Mutation for Update {
     fn normalized_input(input: &Edit, wire: &Value) -> Result<Value, ApiError> {
-        Ok(input.config.wire(wire))
+        Ok(endpoint::hide(wire, input.url.as_deref()))
     }
 
     fn related_grants(input: &Edit, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
@@ -499,28 +548,26 @@ impl Mutation for Update {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let row = destination(tx, &ctx.principal.scope, input.id)?;
+        let (config, moved) = input.merge(ctx, &row.value)?;
         let view = row.value.view;
-        input
-            .config
-            .validate(ctx, view.allow_private, view.development_http)?;
-        let mut result = preview(input.id, row.version, input.config.public()?)?;
-        result.impact.warnings.push("A new URL cancels outstanding deliveries. Narrowing filters cancels deliveries outside the new subscription.".into());
+        config.validate(ctx, view.allow_private, view.development_http)?;
+        let mut changes = config.public()?;
+        changes["address_or_format_changed"] = json!(moved);
+        let mut result = preview(input.id, row.version, changes)?;
+        result.impact.warnings.push("A new address or format cancels outstanding deliveries. Narrowing filters cancels deliveries outside the new subscription.".into());
         Ok(result)
     }
 
     fn apply(&self, ctx: &Context, input: Edit, tx: &mut WriteTx) -> Result<Receipt, ApiError> {
         let mut dest = destination(tx, &ctx.principal.scope, input.id)?.value;
         let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
-        let moved = endpoint::target(&data_dir, &dest)? != input.config.url
-            || dest.view.format != input.config.format;
+        let (config, moved) = input.merge(ctx, &dest)?;
         let view = &mut dest.view;
         super::worker::require_idle(input.id)?;
         if moved {
             dest.after = tx.outbox_tail()?;
             dest.previous.clear();
-        } else if view.events != input.config.events
-            || view.environments != input.config.environments
-        {
+        } else if view.events != config.events || view.environments != config.environments {
             let cursor = tx.get(CURSOR, &())?.ok_or_else(internal)?.value;
             dest.previous.retain(|f| f.through > cursor);
             let through = tx.outbox_tail()?;
@@ -532,11 +579,11 @@ impl Mutation for Update {
                 });
             }
         }
-        view.description = input.config.description;
-        view.events = input.config.events;
-        view.environments = input.config.environments;
-        view.format = input.config.format;
-        view.studio_url = input.config.studio_url;
+        view.description = config.description;
+        view.events = config.events;
+        view.environments = config.environments;
+        view.format = config.format;
+        view.studio_url = config.studio_url;
         for key in pending(tx, input.id)? {
             let mut item = tx.get(DELIVERIES, &key)?.ok_or_else(internal)?.value;
             if moved || !view.accepts(&item.event) {
@@ -551,7 +598,7 @@ impl Mutation for Update {
                 tx.delete(PENDING, &key, None)?;
             }
         }
-        endpoint::store(&data_dir, &mut dest, input.config.url)?;
+        endpoint::store(tx, &data_dir, &mut dest, &config.url)?;
         tx.put(DESTINATIONS, &input.id, &dest, None)?;
         Ok(Receipt::changed(input.id))
     }

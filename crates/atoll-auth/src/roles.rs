@@ -16,6 +16,9 @@ use atoll_types::{ApiError, ErrorCode};
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
 const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
 
+/// Built-in role of the account behind the Discord integration's API token.
+pub(crate) const DISCORD_INTEGRATION: &str = "integration.discord";
+
 static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     let mut roles = BTreeMap::new();
     let mut add = |name: &'static str, extra: &[&str]| {
@@ -44,12 +47,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("viewer", &[]);
     add(
         "supporter",
-        &[
-            "support.read",
-            "support.respond",
-            "players.read",
-            "discord.link",
-        ],
+        &["support.read", "support.respond", "players.read"],
     );
     add(
         "moderator",
@@ -61,7 +59,6 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "moderation.observe",
             "players.read",
             "players.sessions",
-            "discord.link",
             "moderation.assist",
         ],
     );
@@ -79,6 +76,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
+    // Not a staff role: for the account that issues the API token of the
+    // network's own Discord integration. Whoever may confirm a code can bind
+    // any Discord account to its player, so no staff duty carries this grant.
+    add(DISCORD_INTEGRATION, &["discord.link"]);
     add(
         "builder",
         &[
@@ -149,6 +150,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "ops.production",
             "content.import",
             "webhooks.private",
+            "assistant.private",
             "auth.agent_policy",
             "moderation.permanent",
             "audit.export",
@@ -166,6 +168,12 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     );
     roles
 });
+
+/// Grants to reach loopback and private addresses from this host. Only an
+/// owner of the whole installation holds them, never a custom or scoped role.
+pub(crate) fn private_target(grant: &str) -> bool {
+    matches!(grant, "webhooks.private" | "assistant.private")
+}
 
 pub(crate) fn roles(state: &impl ReadTransaction) -> Result<Vec<Role>, ApiError> {
     let mut all: Vec<_> = BUILTINS.values().cloned().collect();
@@ -206,7 +214,7 @@ pub(crate) fn validate_new(state: &impl ReadTransaction, role: &Role) -> Result<
     if role.name.len() > 64
         || !role.name.split('-').all(valid_segment)
         || role.capabilities.len() > 256
-        || role.capabilities.contains("webhooks.private")
+        || role.capabilities.iter().any(|grant| private_target(grant))
         || !role.capabilities.iter().all(|grant| valid_grant(grant))
     {
         return Err(ApiError::new(
@@ -242,7 +250,7 @@ pub(crate) fn grants(
         }
         let role = role(state, &assignment.role)?;
         effective.extend(role.capabilities.into_iter().filter(|grant| {
-            if grant == "webhooks.private" {
+            if private_target(grant) {
                 return !scoped && assignment.role == "owner";
             }
             !(scoped && (grant.starts_with("auth.") || grant.starts_with("audit.")))
@@ -273,6 +281,7 @@ mod tests {
         assert!(!has("viewer", "webhooks.read"));
         for &name in BUILTINS.keys() {
             assert_eq!(has(name, "webhooks.private"), name == "owner");
+            assert_eq!(has(name, "assistant.private"), name == "owner");
             assert_eq!(has(name, "ops.production"), name == "owner");
             assert!(
                 BUILTINS[name]
@@ -360,6 +369,25 @@ mod tests {
         for role in ["viewer", "supporter", "moderator"] {
             assert!(!has(role, "assistant.use"), "{role}");
         }
+    }
+
+    #[test]
+    fn only_the_integration_role_and_the_delegating_owner_confirm_discord_links() {
+        // The owner keeps the grant because role.assign and token.create only
+        // hand on what the acting account holds.
+        for (&name, role) in BUILTINS.iter() {
+            assert_eq!(
+                role.capabilities.contains("discord.link"),
+                ["integration.discord", "owner"].contains(&name),
+                "{name}"
+            );
+        }
+        // Beyond the grants every role has, the integration can do nothing else.
+        let extra: Vec<_> = BUILTINS["integration.discord"]
+            .capabilities
+            .difference(&BUILTINS["viewer"].capabilities)
+            .collect();
+        assert_eq!(extra, ["discord.link"]);
     }
 
     #[test]
