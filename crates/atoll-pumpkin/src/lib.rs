@@ -60,7 +60,7 @@ pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
-pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, Menus};
+pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};

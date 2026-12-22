@@ -29,7 +29,7 @@ use pumpkin_inventory::{
     slot::NormalSlot,
 };
 use pumpkin_protocol::java::server::play::SlotActionType;
-use pumpkin_util::text::TextComponent;
+use pumpkin_util::{GameMode, text::TextComponent};
 use serde_json::Value as Json;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -102,6 +102,17 @@ pub enum MenuError {
     /// The view is malformed: rows, slot index, count or item.
     #[error("invalid menu view: {0}")]
     Invalid(&'static str),
+}
+
+/// What this server knows about a viewer, for text bound in a menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuViewer {
+    /// Current profile name.
+    pub name: String,
+    /// The viewer is in spectator mode.
+    pub spectator: bool,
+    /// Players on this server, the viewer included.
+    pub server_online: usize,
 }
 
 /// Cloneable handle to the menu runtime of one engine.
@@ -258,16 +269,28 @@ impl ScreenHandler for MenuHandler {
 }
 
 impl Menus {
-    fn player(&self, viewer: PlayerId) -> Result<Arc<Player>, MenuError> {
-        let server = self
-            .server
+    fn server(&self) -> Result<Arc<Server>, MenuError> {
+        self.server
             .upgrade()
             .ok_or(MenuError::Engine(EngineError::InvalidConfig(
                 "engine stopped",
-            )))?;
-        server
+            )))
+    }
+
+    fn player(&self, viewer: PlayerId) -> Result<Arc<Player>, MenuError> {
+        self.server()?
             .get_player_by_uuid(viewer.0)
             .ok_or(MenuError::Offline)
+    }
+
+    /// Current values for text bound to this viewer.
+    pub fn viewer(&self, viewer: PlayerId) -> Result<MenuViewer, MenuError> {
+        let player = self.player(viewer)?;
+        Ok(MenuViewer {
+            name: player.gameprofile.name.clone(),
+            spectator: player.gamemode.load() == GameMode::Spectator,
+            server_online: self.server()?.get_player_count(),
+        })
     }
 
     /// Open a menu, replacing any open window. Returns view revision 1.

@@ -1,6 +1,6 @@
 //! Kraken `atoll.menu` entries of the pinned release as engine windows, the
-//! reserved `menu.open` and `menu.close` console lines (`atoll:menu `) and
-//! the click actions they bind.
+//! reserved `menu.open` and `menu.close` console lines (`atoll:menu `), the
+//! viewer's values in bound text, paging controls and the click actions.
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use atoll_content::{
     ContentId, HudRegistry, ItemRegistry, SPACE_FONT,
-    rich_text::{Values, normalize_locale},
+    rich_text::{Value, Values, normalize_locale},
     space_advances,
 };
 use atoll_kraken::{
@@ -22,10 +22,19 @@ use atoll_ops::{
     menu_live::{Command, PREFIX},
 };
 use atoll_pack::compiler::{release_hud_registry, release_registries};
-use atoll_pumpkin::{MenuEvent, MenuEventKind, MenuStack, MenuView, Menus, RunningEngine};
-use atoll_types::{PlayerId, ReleaseId};
+use atoll_pumpkin::{
+    MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus, RunningEngine,
+};
+use atoll_types::{PlayerId, ReleaseId, Timestamp};
 use serde_json::{Value as Json, json};
 use tracing::{info, warn};
+
+/// Paging action IDs, above every slot index.
+const PREVIOUS: u32 = 100;
+const NEXT: u32 = 101;
+
+/// Finds a menu in the pinned release.
+type Lookup = Box<dyn Fn(ContentId) -> Option<Menu> + Send>;
 
 struct Open {
     menu: ContentId,
@@ -35,7 +44,7 @@ struct Open {
 }
 
 struct State {
-    view: View,
+    menus: Lookup,
     items: Option<ItemRegistry>,
     huds: Option<HudRegistry>,
     open: BTreeMap<PlayerId, Open>,
@@ -107,14 +116,118 @@ fn window(
     }
 }
 
+/// The viewer bindings this server can supply. Network-wide counts, the rank
+/// and the queue position are not known here, so text using them is refused.
+fn bindings(viewer: MenuViewer, now: Timestamp) -> Values {
+    let online = i64::try_from(viewer.server_online).unwrap_or(i64::MAX);
+    [
+        ("player", Value::Text(viewer.name)),
+        ("spectator", Value::Bool(viewer.spectator)),
+        ("server_online", Value::Int(online)),
+        (
+            "time",
+            Value::Text(now.into_jiff().strftime("%H:%M").to_string()),
+        ),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
+}
+
+/// Add arrows to the neighbouring pages in the last row: previous at the
+/// left, next at the right, each in the free slot closest to its corner. A
+/// last row without room gets one more row below it. Returns false if all
+/// six rows are full and an arrow is missing.
+fn add_paging(view: &mut MenuView, page: usize, pages: usize) -> bool {
+    let arrows = [
+        page.checked_sub(1)
+            .map(|to| (PREVIOUS, "book.page_button.previous", to)),
+        (page + 1 < pages).then_some((NEXT, "book.page_button.next", page + 1)),
+    ];
+    let needed = arrows.iter().flatten().count();
+    let free = |view: &MenuView| -> Vec<u8> {
+        let end = view.rows * 9;
+        (end.saturating_sub(9)..end)
+            .filter(|i| view.slots.iter().all(|slot| slot.index != *i))
+            .collect()
+    };
+    let mut slots = free(view);
+    if slots.len() < needed && view.rows < 6 {
+        view.rows += 1;
+        slots = free(view);
+    }
+    let mut complete = true;
+    for (action, key, to) in arrows.into_iter().flatten() {
+        let index = if action == PREVIOUS {
+            (!slots.is_empty()).then(|| slots.remove(0))
+        } else {
+            slots.pop()
+        };
+        let Some(index) = index else {
+            complete = false;
+            continue;
+        };
+        view.slots.push(MenuStack {
+            index,
+            item: "minecraft:arrow".into(),
+            model: None,
+            count: 1,
+            // The client translates its own key, in its own language.
+            name: json!({"text": "", "extra": [
+                {"translate": key}, {"text": format!(" ({}/{pages})", to + 1)}
+            ]}),
+            action: Some(action),
+        });
+    }
+    complete
+}
+
 impl State {
-    fn page(&self, menu: ContentId, page: usize, locale: &str) -> Result<RenderedPage> {
-        let menu = self
-            .view
-            .get::<Menu>(menu)
-            .context("menu not in the active release")?;
-        menu.render_page(page, locale, &Values::new())
-            .map_err(|_| anyhow::anyhow!("menu page cannot be rendered"))
+    fn menu(&self, id: ContentId) -> Result<Menu> {
+        (self.menus)(id).context("menu not in the active release")
+    }
+
+    /// Render a page with the viewer's current values.
+    fn render(
+        &self,
+        menus: &Menus,
+        player: PlayerId,
+        menu: ContentId,
+        page: usize,
+        locale: &str,
+    ) -> Result<MenuView> {
+        let menu = self.menu(menu)?;
+        let values = bindings(menus.viewer(player)?, Timestamp::now());
+        let rendered = menu.render_page(page, locale, &values).map_err(|p| {
+            anyhow::anyhow!("menu page cannot be rendered: {}: {}", p.path, p.message)
+        })?;
+        let mut view = window(&rendered, self.items.as_ref(), self.huds.as_ref(), locale);
+        if !add_paging(&mut view, page, menu.pages.len()) {
+            warn!(page, "menu page has no free slot for its paging controls");
+        }
+        Ok(view)
+    }
+
+    /// Switch the window a viewer clicked in to another page or menu. A
+    /// viewer who closed it in the meantime does not get it back.
+    fn turn(
+        &mut self,
+        menus: &Menus,
+        player: PlayerId,
+        menu: ContentId,
+        page: usize,
+    ) -> Result<()> {
+        let locale = &self.open.get(&player).context("no menu open")?.locale;
+        let view = self.render(menus, player, menu, page, locale)?;
+        let revision = match menus.update(player, &view) {
+            Err(MenuError::NotOpen) => return Ok(()),
+            result => result?,
+        };
+        if let Some(open) = self.open.get_mut(&player) {
+            open.menu = menu;
+            open.page = page;
+            open.revision = revision;
+        }
+        Ok(())
     }
 
     fn show(
@@ -125,8 +238,7 @@ impl State {
         page: usize,
         locale: String,
     ) -> Result<()> {
-        let rendered = self.page(menu, page, &locale)?;
-        let view = window(&rendered, self.items.as_ref(), self.huds.as_ref(), &locale);
+        let view = self.render(menus, player, menu, page, &locale)?;
         let revision = match self.open.get(&player) {
             Some(_) => menus
                 .update(player, &view)
@@ -159,19 +271,25 @@ impl State {
                 self.open.remove(&event.player);
             }
             MenuEventKind::Refused => {}
+            MenuEventKind::Action(PREVIOUS) => {
+                let (menu, page) = (open.menu, open.page);
+                let page = page.checked_sub(1).context("no previous page")?;
+                self.turn(menus, event.player, menu, page)?;
+            }
+            MenuEventKind::Action(NEXT) => {
+                let (menu, page) = (open.menu, open.page + 1);
+                self.turn(menus, event.player, menu, page)?;
+            }
             MenuEventKind::Action(index) => {
-                let rendered = self.page(open.menu, open.page, &open.locale)?;
-                let action = rendered
-                    .slots
-                    .iter()
-                    .find(|slot| u32::from(slot.index) == index)
+                let action = self
+                    .menu(open.menu)?
+                    .pages
+                    .get(open.page)
+                    .and_then(|page| page.slots.iter().find(|s| u32::from(s.index) == index))
                     .and_then(|slot| slot.action.clone())
                     .context("action not bound at this revision")?;
                 match action {
-                    Action::OpenMenu { menu } => {
-                        let locale = open.locale.clone();
-                        self.show(menus, event.player, menu, 0, locale)?;
-                    }
+                    Action::OpenMenu { menu } => self.turn(menus, event.player, menu, 0)?,
                     other => {
                         // Operation, game event, kit and reward dispatch are
                         // not wired to the menu runtime yet.
@@ -203,9 +321,20 @@ pub(crate) fn install(
         .map(release_hud_registry)
         .transpose()
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let view = view.clone();
+    let lookup = Box::new(move |id| view.get::<Menu>(id).cloned());
+    Ok(start(engine, lookup, items, huds))
+}
+
+fn start(
+    engine: &RunningEngine,
+    lookup: Lookup,
+    items: Option<ItemRegistry>,
+    huds: Option<HudRegistry>,
+) -> Commands {
     let (menus, mut events) = engine.install_menus();
     let state = Arc::new(Mutex::new(State {
-        view: view.clone(),
+        menus: lookup,
         items,
         huds,
         open: BTreeMap::new(),
@@ -219,9 +348,9 @@ pub(crate) fn install(
             }
         }
     });
-    Ok(Commands {
+    Commands {
         runtime: Some((menus, state)),
-    })
+    }
 }
 
 impl Commands {
@@ -263,7 +392,215 @@ impl Commands {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
+    use atoll_testkit::{Bot, BotEvent, BotOptions};
+    use atoll_wire::menus::{ClickMode, WindowPacket, WindowStack};
+    use tokio::time::{Instant, sleep};
+
     use super::*;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    struct Window {
+        id: i32,
+        state: i32,
+        slots: Vec<Option<WindowStack>>,
+    }
+
+    impl Window {
+        fn name(&self, slot: usize) -> Option<&str> {
+            self.slots.get(slot)?.as_ref()?.name.as_deref()
+        }
+    }
+
+    async fn contents(bot: &mut Bot) -> Result<Window> {
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Window(WindowPacket::Content { slots, .. }) if slots.len() > 36),
+                WAIT,
+            )
+            .await?;
+        match event {
+            BotEvent::Window(WindowPacket::Content {
+                window,
+                state,
+                slots,
+                ..
+            }) => Ok(Window {
+                id: window,
+                state,
+                slots,
+            }),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Click a slot until contents with this text in slot 0 arrive. The
+    /// answer to a refused click carries the state for the next attempt.
+    async fn click_to(bot: &mut Bot, mut window: Window, slot: i16, text: &str) -> Result<Window> {
+        loop {
+            bot.click_window(window.id, window.state, slot, 0, ClickMode::Pickup)
+                .await?;
+            window = contents(bot).await?;
+            if window.name(0) == Some(text) {
+                return Ok(window);
+            }
+        }
+    }
+
+    async fn online(engine: &RunningEngine, count: usize) {
+        let started = Instant::now();
+        while engine.online_players().len() != count && started.elapsed() < WAIT {
+            sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(engine.online_players().len(), count);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pages_bind_the_viewer_and_turn_through_their_controls() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            data_dir: dir.path().to_owned(),
+            port: 0,
+            online_mode: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            world: WorldKind::Flat,
+            ..Default::default()
+        })
+        .await?;
+        let (shop, ranks, item) = (
+            ContentId::generate(),
+            ContentId::generate(),
+            ContentId::generate(),
+        );
+        let text = |packaged: &str| json!({"translations": {}, "packaged": packaged});
+        let menu = |pages: Json| -> Result<Menu> {
+            Ok(serde_json::from_value(json!({
+                "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+                "pages": pages,
+            }))?)
+        };
+        let menus = BTreeMap::from([
+            (
+                shop,
+                menu(json!([
+                    {"title": text("Shop of <player>"), "rows": 1, "slots": [
+                        {"index": 0, "item": item, "label": text("<player>: <server_online:int> online")},
+                        {"index": 8, "item": item, "label": text("Info")}]},
+                    {"title": text("Page two"), "rows": 1, "slots": [
+                        {"index": 4, "item": item, "label":
+                            {"translations": {"de": "Silber"}, "packaged": "Silver"}}]}
+                ]))?,
+            ),
+            (
+                ranks,
+                menu(json!([{"title": text("Rank <rank>"), "rows": 1, "slots": [
+                    {"index": 0, "item": item, "label": text("Info")}]}]))?,
+            ),
+        ]);
+        let lookup = Box::new(move |id| menus.get(&id).cloned());
+        let mut commands = start(&engine, lookup, None, None);
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
+        online(&engine, 2).await;
+        let player = PlayerId(bot.uuid());
+        let open = |menu| -> Result<String> {
+            let command = Command::Open {
+                player,
+                menu,
+                page: 0,
+                locale: Some("de".into()),
+            };
+            Ok(format!("{PREFIX}{}", serde_json::to_string(&command)?))
+        };
+
+        // A binding this server cannot supply names its field.
+        let refused = commands.handle(&open(ranks)?, |_| None).unwrap_err();
+        assert!(refused.to_string().contains("/pages/0/title"), "{refused}");
+
+        assert!(commands.handle(&open(shop)?, |_| None)?);
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Shop of Viewer"),
+            WAIT,
+        )
+        .await?;
+        let first = contents(&mut bot).await?;
+        assert_eq!(first.slots.len(), 9 + 36);
+        assert_eq!(first.name(0), Some("Viewer: 2 online"));
+        // The authored corner stays. The control takes the slot beside it.
+        assert_eq!(first.name(8), Some("Info"));
+        assert_eq!(first.name(7), Some("Next Page (2/2)"));
+
+        let second = click_to(&mut bot, first, 7, "Previous Page (1/2)").await?;
+        assert_eq!(second.name(4), Some("Silber"));
+        assert_eq!(second.slots.iter().flatten().count(), 2);
+
+        // Turning back renders the values of that moment.
+        other.disconnect().await?;
+        online(&engine, 1).await;
+        let back = click_to(&mut bot, second, 0, "Viewer: 1 online").await?;
+        assert_eq!(back.name(7), Some("Next Page (2/2)"));
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn paging_controls_never_cover_authored_slots() {
+        let full = |rows: u8| MenuView {
+            title: json!({"text": ""}),
+            rows,
+            slots: (0..rows * 9)
+                .map(|index| MenuStack {
+                    index,
+                    item: "minecraft:paper".into(),
+                    model: None,
+                    count: 1,
+                    name: json!({"text": ""}),
+                    action: None,
+                })
+                .collect(),
+        };
+        let controls = |view: &MenuView| -> Vec<(u8, u32)> {
+            view.slots
+                .iter()
+                .filter_map(|slot| Some((slot.index, slot.action?)))
+                .collect()
+        };
+        // A full last row grows by one, except on the sixth.
+        let mut view = full(2);
+        assert!(add_paging(&mut view, 1, 3));
+        assert_eq!(
+            (view.rows, controls(&view)),
+            (3, vec![(18, PREVIOUS), (26, NEXT)])
+        );
+        let mut view = full(6);
+        assert!(!add_paging(&mut view, 1, 3));
+        assert_eq!((view.rows, controls(&view)), (6, vec![]));
+        // A single page gets no controls and no extra row.
+        let mut view = full(1);
+        assert!(add_paging(&mut view, 0, 1));
+        assert_eq!((view.rows, controls(&view)), (1, vec![]));
+    }
+
+    #[test]
+    fn bindings_match_the_declared_viewer_types() {
+        let viewer = MenuViewer {
+            name: "Viewer".into(),
+            spectator: true,
+            server_online: 3,
+        };
+        let catalog = atoll_kraken::builtin::BindingCatalog::default();
+        let types = catalog.types(atoll_kraken::builtin::Scope::Viewer);
+        let values = bindings(viewer, "2026-12-22T09:05:59Z".parse().unwrap());
+        for (name, value) in &values {
+            assert_eq!(types.get(name), Some(&value.kind()), "{name}");
+        }
+        assert_eq!(values["time"], Value::Text("09:05".into()));
+    }
 
     #[test]
     fn shifts_compose_exact_signed_movements() {

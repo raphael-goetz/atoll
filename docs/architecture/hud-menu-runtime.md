@@ -112,8 +112,32 @@ and a page `background` glyph from its font registry. The title starts with
 the background bitmap shifted eight pixels left, then the cursor returns for
 the localized title. Each clickable slot uses its index as the action ID. The
 runtime ignores events for older revisions. `open_menu` actions open the other
-menu's first page. Operation, game event, kit and reward actions are logged and
+menu's first page, unless the viewer closed the window meanwhile. Operation, game event, kit and reward actions are logged and
 not dispatched yet.
+
+Text can use the viewer bindings a server knows itself. They are read whenever
+a page is rendered: on opening and on every page switch, not while a page
+stays open.
+
+| Binding | Value |
+| --- | --- |
+| `player` | Profile name |
+| `spectator` | Whether the viewer is in spectator mode |
+| `server_online` | Players on this server, the viewer included |
+| `time` | UTC wall clock as `HH:MM` |
+
+A page that uses another binding of the catalog (`online`, `group_online`,
+`server`, `group`, `rank`, `queue_position`, `maintenance`) does not open. The
+instance log names the field.
+
+A menu with several pages gets arrows to the neighbouring pages in the last
+row: previous at the left, next at the right, each in the free slot closest to
+its corner. Authored slots are never covered. A last row without room gets one
+more row below it, which a page background drawn for the authored row count does
+not cover. With all six rows full the arrow is left out and logged.
+The arrows are vanilla items, so they work without the pack. Their names use
+the client's own translation of "Next Page" and the page number, so they follow
+the client's language and not a locale given to `menu.open`.
 
 `menu.open` (menu, page, optional locale) and `menu.close`
 (`crates/atoll-ops/src/menu_live.rs`) queue reserved console lines
@@ -127,9 +151,9 @@ registered version is a conflict.
 
 ### Not done yet
 
-- Viewer bindings: pages render with no values, so menu text with
-  placeholders fails to render on servers.
-- Paging controls: pages switch only through `menu.open` with a page number.
+- Bindings from outside this server (network and group counts, names, rank,
+  queue position, maintenance) and refreshing bound text in an open page.
+- Paging controls cannot be styled or placed by the author.
 - Dispatch of operation, game event, kit and reward actions.
 - A live release update does not refresh open menus (step 50 hot reload).
 - The default action catalog grants no action permissions, so menus created
