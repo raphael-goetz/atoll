@@ -216,13 +216,13 @@ mod tests {
     fn movement_checks_the_whole_stack_and_creative_writes_reject_nested_copies() {
         use crate::items::{Hook, Installed, ItemHook, ItemRuntime};
         use pumpkin_data::data_component_impl::{BundleContentsImpl, ItemModelImpl};
-        use std::sync::{Arc, Mutex, RwLock};
+        use std::sync::{Arc, RwLock};
 
         let release = Installed::prepare(None, Arc::new(registry()), "en").unwrap();
         let original = release.stack(id(1), 1).unwrap();
         let hook = Hook(Arc::new(ItemRuntime {
             registry: RwLock::new(Some(Arc::new(release))),
-            listeners: Mutex::new(Vec::new()),
+            ..ItemRuntime::default()
         }));
         assert!(hook.allow_move(&original));
         assert!(!hook.allow_creative(&original));

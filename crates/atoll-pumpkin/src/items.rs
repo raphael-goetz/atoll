@@ -555,6 +555,7 @@ fn refusal(player: &Player, action: ItemActionKind, item: ContentId) -> ItemEven
 }
 
 /// Definitions and listeners shared by the hook and the login handler.
+#[derive(Default)]
 pub(crate) struct ItemRuntime {
     registry: RwLock<Option<Arc<Installed>>>,
     listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
@@ -884,11 +885,7 @@ impl EventRwHandler<PlayerLoginEvent> for Login {
 
 /// Install the hook and join refresh once per server.
 pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
-    let runtime = Arc::new(ItemRuntime {
-        registry: RwLock::new(None),
-        listeners: Mutex::new(Vec::new()),
-        clicks: Clicks::default(),
-    });
+    let runtime = Arc::<ItemRuntime>::default();
     if server
         .item_hook
         .set(Arc::new(Hook(Arc::clone(&runtime))))
