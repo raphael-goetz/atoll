@@ -70,9 +70,18 @@ pub(crate) struct Settings {
     /// Without it such an address is never contacted.
     #[serde(default)]
     private_target: bool,
+    /// Someone allowed the library listing for a remote provider.
+    #[serde(default)]
+    share_library: bool,
 }
 
 impl Settings {
+    /// May a draft prompt list files of the asset library? A local provider
+    /// keeps them on the operator's machines.
+    fn lists_library(&self) -> bool {
+        self.provider.kind == ProviderKind::Local || self.share_library
+    }
+
     /// May a request go to this resolved address?
     fn permits(&self, ip: IpAddr) -> bool {
         match hooks::reach(ip) {
@@ -166,6 +175,8 @@ pub struct Status {
     pub provider: Option<ProviderSettings>,
     /// Whether a key is stored.
     pub key_configured: bool,
+    /// Whether draft prompts may list library files for a remote provider.
+    pub share_library: bool,
     /// Prices used for reservations.
     pub pricing: Pricing,
     /// Budgets and bounds.
@@ -179,6 +190,7 @@ pub struct Status {
 }
 
 fn status(settings: Option<Settings>, usage: Ledger) -> Status {
+    let share_library = settings.as_ref().is_some_and(|s| s.share_library);
     let (provider, key_configured, pricing, limits) = match settings {
         Some(s) => (Some(s.provider), s.key.is_some(), s.pricing, s.limits),
         None => (None, false, Pricing::default(), Limits::default()),
@@ -188,6 +200,7 @@ fn status(settings: Option<Settings>, usage: Ledger) -> Status {
         remaining_cost_micros: usage.remaining_cost(&limits),
         provider,
         key_configured,
+        share_library,
         pricing,
         limits,
         usage,
@@ -240,6 +253,11 @@ pub struct ConfigureInput {
     /// scheme, host and port of the endpoint stay the same.
     #[serde(default)]
     pub keep_key: bool,
+    /// Allow draft prompts to list names, hashes and kinds of library files
+    /// for a remote provider. Off unless set. A local provider always gets
+    /// the listing.
+    #[serde(default)]
+    pub share_library: bool,
     /// Prices for reservations. Ignored for local providers.
     #[serde(default)]
     pub pricing: Pricing,
@@ -367,6 +385,7 @@ impl Mutation for Configure {
             "provider": input.provider,
             "api_key": key,
             "keep_key": input.keep_key,
+            "share_library": input.share_library,
             "pricing": input.pricing,
             "limits": input.limits,
         }))
@@ -408,13 +427,18 @@ impl Mutation for Configure {
             && provider.kind == ProviderKind::Remote
         {
             warnings.push(format!(
-                "Prompts and the selected content schema will be sent to {}",
+                "Prompts, Tern's instructions, the content schema of a draft and earlier answers of the same turn will be sent to {}",
                 provider
                     .validate()
                     .ok()
                     .and_then(|url| url.host_str().map(str::to_owned))
                     .unwrap_or_default()
             ));
+            warnings.push(if input.share_library {
+                format!("Item and mob drafts also send the names, hashes and kinds of up to {ASSET_ROWS} files of the asset library")
+            } else {
+                "File names of the asset library are not sent".into()
+            });
             if input.limits.cost_budget_micros == 0 {
                 warnings.push("The cost budget is zero, so no request will be sent".into());
             }
@@ -443,6 +467,7 @@ impl Mutation for Configure {
                 changes: json!({
                     "provider": input.provider,
                     "key": key,
+                    "share_library": input.share_library,
                     "pricing": input.pricing,
                     "limits": input.limits,
                 }),
@@ -497,6 +522,7 @@ impl Mutation for Configure {
             pricing: input.pricing,
             limits: input.limits,
             private_target,
+            share_library: input.share_library,
         };
         let key_configured = settings.key.is_some();
         tx.put(
@@ -744,6 +770,21 @@ impl LibraryModels {
 const ASSET_ROWS: usize = 40;
 const ASSET_BYTES: usize = 4096;
 
+/// Replaces [asset_context] when the listing is not shared with a remote
+/// provider. Says nothing about what the library holds.
+fn unlisted_context(kind: DraftKind) -> String {
+    match kind {
+        DraftKind::Item => {
+            " The network's asset library is not listed here: leave out the model field."
+        }
+        DraftKind::Mob => {
+            " The network's asset library is not listed here; leave asset references out and add a question asking the author for the model."
+        }
+        DraftKind::Menu => "",
+    }
+    .into()
+}
+
 /// Library assets a draft of this kind can reference, bounded in rows and
 /// bytes so the prompt stays within its budget.
 fn asset_context(store: &atoll_store::Store, scope: &str, kind: DraftKind) -> String {
@@ -952,7 +993,11 @@ impl ReadOperation for TakeTurn {
         // A draft can only reference a model that exists in the library.
         let models = LibraryModels::load(&store, &ctx.principal.scope)?;
         let assets = kind.map_or_else(String::new, |k| {
-            asset_context(&store, &ctx.principal.scope, k)
+            if settings.lists_library() {
+                asset_context(&store, &ctx.principal.scope, k)
+            } else {
+                unlisted_context(k)
+            }
         });
         let deadline = Instant::now() + remaining;
         let private = settings.private_target;
@@ -1290,6 +1335,7 @@ mod tests {
             pricing: Pricing::default(),
             limits: Limits::default(),
             private_target,
+            share_library: false,
         }
     }
 

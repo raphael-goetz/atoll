@@ -9,8 +9,8 @@
 
 use atoll_types::{NetworkId, OperationDescriptor, PlanId};
 use atoll_ui::{
-    ASSISTANT_NAME, Alert, AlertTone, Button, ButtonVariant, Card, Choice, Destination, EmptyKind,
-    EmptyState, Glyph, Select, Spinner, TextField, TextKind,
+    ASSISTANT_NAME, Alert, AlertTone, Button, ButtonVariant, Card, Checkbox, Choice, Destination,
+    EmptyKind, EmptyState, Glyph, Select, Spinner, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -63,6 +63,8 @@ pub(crate) struct Status {
     provider: Option<Provider>,
     key_configured: bool,
     #[serde(default)]
+    share_library: bool,
+    #[serde(default)]
     pricing: Value,
     #[serde(default)]
     limits: Value,
@@ -88,6 +90,8 @@ pub(crate) struct Form {
     pub(crate) model: String,
     pub(crate) key: String,
     pub(crate) key_action: KeyAction,
+    /// Name library files to a remote provider.
+    pub(crate) share_library: bool,
     pub(crate) token_budget: String,
     pub(crate) cost_budget: String,
     /// Prices per million tokens, in the currency of the cost budget.
@@ -163,6 +167,7 @@ impl Form {
             model: provider.model,
             key: String::new(),
             key_action: KeyAction::Keep,
+            share_library: status.share_library,
             token_budget: status.limits["token_budget"]
                 .as_u64()
                 .unwrap_or(200_000)
@@ -204,6 +209,9 @@ impl Form {
             "pricing": {"prompt_micros_per_1k": prompt, "completion_micros_per_1k": completion},
         });
         let remote = self.kind == "remote";
+        if remote {
+            input["share_library"] = json!(self.share_library);
+        }
         let moved = self.key_moved(status);
         if remote && moved && self.key.is_empty() {
             return Err("Enter the key for the new address.".into());
@@ -470,6 +478,9 @@ fn ProviderForm(
                                 on_edit: move |v| form.write().key = v }
                         }
                     }
+                    Checkbox { id: "tern-settings-library", label: "Send names of library files", checked: f.share_library,
+                        hint: "Lets drafts use your models. Sends names, hashes and kinds of up to 40 files of the asset library to this provider, never their contents.".to_string(),
+                        on_toggle: move |on| form.write().share_library = on }
                     TextField { id: "tern-settings-cost", label: "Cost budget", kind: TextKind::Number,
                         value: f.cost_budget.clone(),
                         hint: "Total spending allowed. Zero keeps paid requests off.".to_string(),
@@ -553,6 +564,7 @@ mod tests {
                 model: "m".into(),
             }),
             key_configured: key,
+            share_library: false,
             pricing: json!({"prompt_micros_per_1k":1,"completion_micros_per_1k":2}),
             limits: json!({"max_completion_tokens":2048,"max_prompt_bytes":32768,"token_budget":200000,
                 "cost_budget_micros":5000000,"max_rounds":12,"max_repairs":2}),
@@ -569,6 +581,10 @@ mod tests {
         let kept = form.input(&saved).unwrap();
         assert_eq!(kept["keep_key"], true);
         assert!(kept.get("api_key").is_none());
+        // Naming library files is a choice the person makes.
+        assert_eq!(kept["share_library"], false);
+        form.share_library = true;
+        assert_eq!(form.input(&saved).unwrap()["share_library"], true);
         form.key_action = KeyAction::Replace;
         assert!(form.input(&saved).is_err());
         form.key = "sk-new".into();

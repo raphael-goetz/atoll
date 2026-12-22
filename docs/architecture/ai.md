@@ -329,8 +329,25 @@ write, so concurrent turns cannot overspend the network budget together.
 The reported usage then replaces the reservation. Without a usage report,
 or when a request fails after it may have been accepted, the reservation
 stays charged, is counted under `uncertain_micros` and is never retried
-automatically. A turn sends only the system instructions, the selected
-content schema and the user's prompt. No project content leaves the host.
+automatically.
+
+A turn sends this to the provider, and nothing else:
+
+- Tern's fixed instructions and the user's prompt.
+- In Draft mode the JSON Schema of the content kind.
+- In a repair round, the model's earlier answers of the same turn and the
+  reason each was rejected.
+- In an item or mob draft, the names, BLAKE3 hashes and kinds of up to 40
+  files of the network's asset library, never their contents. A remote
+  provider gets this listing only after someone with `assistant.manage` sets
+  `share_library` in `assistant.configure` (**Send names of library files**
+  in Studio). It is off by default; drafts then leave asset references out. A
+  local provider always gets it.
+
+A remote provider also receives the API key in the `Authorization` header.
+Moderation assist uses the same provider and has its own
+[approval for evidence](moderation-integrations.md). The preview of
+`assistant.configure` names what will be sent and to which host.
 
 ### The provider form in Studio
 
@@ -344,7 +361,9 @@ key is saved, after **Replace key**, or when the scheme, host or port of the
 base address differs from the saved one: a kept key never moves to another
 address, and `assistant.configure` refuses that at `/api_key`. The page never receives the key: it
 only shows "A key is saved", and the typed key is cleared from page state
-before Save sends it. **Remove key** drops it on the next save, which only
+before Save sends it. Save and Turn off first show the effects of the change,
+such as what is sent to a remote provider and that moderation assist shares
+it, and wait for **Apply**. **Remove key** drops it on the next save, which only
 succeeds for a local endpoint. **Test connection** calls `assistant.test`,
 which sends one small request to the saved provider and answers in plain
 words: working, nothing at this address, wrong key, unknown model or wrong
@@ -408,7 +427,7 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    registry operation installs it yet.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
-   above zero), save, then press **Test connection**.
+   above zero), save, review the effects and apply, then press **Test connection**.
 4. Open **Tern** in the header, choose Draft, the Item kind and the environment,
    and describe the content. Review the plan, apply it, then apply the
    staging plan. Inspect the result under Kraken drafts.
@@ -428,7 +447,6 @@ covering them.
 | AI-034 | Semantic diff, target preview and checks in the assistant panel |
 | AI-035 | Disposable test worlds for generated content |
 | AI-036 | Editing a proposal and rerunning checks in the panel |
-| AI-038 | Approval for sending project material to a remote provider. Tern sends none yet |
 | AI-042 | Opt-in Rust inference worker |
 | AI-043 | Verification report levels |
 | AI-044 | Release gates for assistant output |

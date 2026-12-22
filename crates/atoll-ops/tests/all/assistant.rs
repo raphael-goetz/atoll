@@ -621,17 +621,9 @@ async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
     );
 }
 
-#[tokio::test]
-async fn an_item_draft_prompt_lists_the_network_assets() {
+/// Register `demo:models/ember.json` in the network's library.
+async fn upload_model(user: &User<'_>) -> Value {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let f = Fixture::new();
-    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
-        .await
-        .unwrap();
-    let mut grants = ALL.to_vec();
-    grants.push("content.write");
-    let user = f.user(&grants);
-    user.configure(local(&fake)).await;
     // The model arrives through the chunked upload operations, as an agent's would.
     let model = br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/ember"}}"#;
     let begun = user
@@ -648,13 +640,25 @@ async fn an_item_draft_prompt_lists_the_network_assets() {
         .change("upload.finish", json!({"upload":begun["upload"]}))
         .await
         .unwrap();
-    let asset = user
-        .change(
-            "asset.register",
-            json!({"upload":receipt["upload"],"path":"demo:models/ember.json","used_as":"model"}),
-        )
+    user.change(
+        "asset.register",
+        json!({"upload":receipt["upload"],"path":"demo:models/ember.json","used_as":"model"}),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_item_draft_prompt_lists_the_network_assets() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
         .await
         .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let user = f.user(&grants);
+    user.configure(local(&fake)).await;
+    let asset = upload_model(&user).await;
     user.turn(json!({"mode":"draft","kind":"item","environment":"dev",
         "prompt":"An ember blade"}))
         .await
@@ -825,4 +829,61 @@ async fn an_older_item_schema_stops_a_draft_before_the_model_is_called() {
         .await
         .unwrap();
     assert!(!drafts.to_string().contains("draft_id"), "{drafts}");
+}
+
+#[tokio::test]
+async fn library_files_are_named_to_a_remote_provider_only_with_permission() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([
+        answer("demo:ember_blade", f.item()),
+        answer("demo:ember_blade", f.item()),
+    ])
+    .await
+    .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let user = f.user(&grants);
+    let asset = upload_model(&user).await;
+    let hash = asset["hash"].as_str().unwrap();
+    let mut remote = json!({
+        "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,
+        "limits":{"max_completion_tokens":200,"max_prompt_bytes":65536,"token_budget":1000000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    });
+    let draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"An ember blade"});
+    let warnings = async |input: &Value| {
+        user.call("assistant.configure", Mode::Plan, input.clone())
+            .await
+            .unwrap()["impact"]["warnings"]
+            .to_string()
+    };
+
+    // Off unless someone turns it on.
+    assert!(
+        warnings(&remote)
+            .await
+            .contains("File names of the asset library are not sent")
+    );
+    user.configure(remote.clone()).await;
+    user.turn(draft.clone()).await.unwrap();
+    let prompt = fake.requests()[0].body.to_string();
+    assert!(!prompt.contains("demo:models/ember.json") && !prompt.contains(hash));
+    assert!(prompt.contains("leave out the model field"), "{prompt}");
+
+    remote["share_library"] = json!(true);
+    assert!(
+        warnings(&remote)
+            .await
+            .contains("names, hashes and kinds of up to 40 files")
+    );
+    user.configure(remote).await;
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["share_library"], true);
+    user.turn(draft).await.unwrap();
+    let prompt = fake.requests()[1].body.to_string();
+    assert!(prompt.contains("demo:models/ember.json") && prompt.contains(hash));
 }

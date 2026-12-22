@@ -739,6 +739,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     assert!(!html.contains(MARKER));
     for effect in [
         "will be sent to 127.0.0.1",
+        "File names of the asset library are not sent",
         "AI moderation assist uses the same provider",
     ] {
         assert!(html.contains(effect), "{effect}");
