@@ -165,7 +165,7 @@ reproduce: it is listed with `"gated": false`, reported and never gated.
 
 No baseline is written from fewer than three rounds, or if one scenario and bot
 count has another number of rounds than the others, or if the CPU time of one
-process spread too much to be gated. The verdict of a check names the widest
+process, or the packets or bytes per player-second, spread too much to be gated. The verdict of a check names the widest
 tolerance it used, because a smaller regression than that can pass.
 
 A decrease beyond the tolerance is printed for memory and timing, so that the

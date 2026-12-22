@@ -104,8 +104,13 @@ pub(crate) struct Baseline {
     pub(crate) metrics: Vec<Metric>,
 }
 
-/// The metric a baseline must be able to gate.
 const CPU: &str = "cpu_ms_per_player_second";
+const PACKETS: &str = "packets_per_ps";
+const BYTES: &str = "bytes_per_ps";
+
+/// Metrics a baseline must be able to gate. Without them a check says nothing
+/// about the cost or the output, but would pass.
+const REQUIRED: [&str; 3] = [CPU, PACKETS, BYTES];
 
 /// Fewer rounds say too little about how far a metric spreads.
 const LEAST_ROUNDS: usize = 3;
@@ -196,8 +201,8 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
         }
     }
     for (metric, field) in [
-        ("packets_per_ps", "packets"),
-        ("bytes_per_ps", "wire_bytes"),
+        (PACKETS, "packets"),
+        (BYTES, "wire_bytes"),
         ("inflated_packets_per_ps", "inflated_packets"),
         ("inflated_bytes_per_ps", "inflated_bytes"),
     ] {
@@ -483,9 +488,8 @@ impl Baseline {
         for (key, (class, runs)) in samples(records)? {
             let all: Vec<f64> = runs.values().flatten().copied().collect();
             let spread = spread(&all);
-            // Without this gate a check says nothing about CPU, but would pass.
             ensure!(
-                spread <= REPRODUCIBLE || key.metric != CPU,
+                spread <= REPRODUCIBLE || !REQUIRED.contains(&key.metric.as_str()),
                 "{key} spread by {:.0} % and could not be gated: measure again on a quiet machine",
                 spread * 100.0
             );
@@ -1148,6 +1152,18 @@ mod tests {
             text.contains("cpu_ms_per_player_second spread by"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_baseline_without_a_gate_for_the_output_is_refused() {
+        for (field, metric) in [("packets", PACKETS), ("wire_bytes", BYTES)] {
+            let mut records = runs();
+            // Fewer by more than a third of the median.
+            records[1]["bots_read"][field] = json!(5_000);
+            let error = Baseline::from_records(&records).map(|_| ()).unwrap_err();
+            let text = error.to_string();
+            assert!(text.contains(&format!("{metric} spread by")), "{text}");
+        }
     }
 
     #[test]

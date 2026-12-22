@@ -61,8 +61,8 @@ Options (defaults in brackets):
   --rounds A-B         run only these rounds, to split a long run
   --run LABEL          names this full run in the results [1]
   --idle SECS          measure the processes without players first [0, suite 3]
-  --warmup SECS        load before measuring [20, suite 8]
-  --duration SECS      measured window [60, suite 12]
+  --warmup SECS        load before measuring [20, suite 12]
+  --duration SECS      measured window, at least 60 with Paper [60, suite 12]
   --mix LIST           role weights for the scenarios without their own
                        [walk=30,sprint=15,jump=15,fight=30,idle=10]
   --chat-every SECS    mean seconds between chat messages per bot, 0 = off [30]
@@ -250,6 +250,14 @@ impl Args {
         }
         if args.duration < 10 || args.bots.contains(&0) || args.arena_size == 0 {
             bail!("use at least 10 measured seconds, one bot and one bot per arena");
+        }
+        let paper = ["paper", "velocity", "velocity-fast"];
+        let asked = |name: &String| paper.contains(&name.as_str());
+        if args.results.is_empty() && args.duration < 60 && args.scenarios.iter().any(asked) {
+            bail!(
+                "measure Paper for at least 60 seconds: it reports its tick rate as an average \
+                 over one minute, which would hold a part of the warm-up"
+            );
         }
         if !(2..=32).contains(&args.view_distance) {
             bail!("use a view distance between 2 and 32");
@@ -1233,6 +1241,20 @@ mod tests {
         ] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn paper_is_measured_for_the_minute_it_reports() -> Result<()> {
+        for scenario in ["paper", "velocity", "atoll,velocity-fast"] {
+            let short = parse(&format!("--scenarios {scenario} --duration 59"));
+            let reason = short.err().context("accepted")?.to_string();
+            assert!(reason.contains("at least 60 seconds"), "{reason}");
+            parse(&format!("--scenarios {scenario} --duration 60"))?;
+        }
+        parse("--scenarios atoll,atoll-proxy --duration 30")?;
+        // Reading earlier results measures nothing.
+        parse("--scenarios paper --duration 30 --results a.jsonl")?;
         Ok(())
     }
 
