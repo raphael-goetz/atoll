@@ -29,7 +29,7 @@ use atoll_game_host::{
     RoundOutcome, RoundRecord,
 };
 use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, TickContext};
-use atoll_types::InstanceId;
+use atoll_types::{InstanceId, PlayerId};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -173,6 +173,8 @@ pub struct MatchGames {
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<(MatchId, Vec<Effect>)>>,
+    // Guest handles of the players in `matches`. Lock `matches` first.
+    handles: Mutex<HashMap<(MatchId, PlayerId), u32>>,
 }
 
 /// What one step did.
@@ -195,6 +197,7 @@ impl MatchGames {
             results,
             matches: Mutex::default(),
             pending: Mutex::default(),
+            handles: Mutex::default(),
         });
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
         Ok(games)
@@ -210,6 +213,10 @@ impl MatchGames {
         &self.host
     }
 
+    fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
+        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<MatchId, GameMatch>> {
         self.matches.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -218,8 +225,26 @@ impl MatchGames {
     /// game of that match, closing it first, and continues its round number.
     pub fn attach(&self, id: MatchId, seed: u64, game: &str) -> Result<(), MatchError> {
         let instance = self.host.create_match(id.0, seed, game)?;
-        replace(&mut self.lock(), id, instance);
+        self.replace(&mut self.lock(), id, instance);
         Ok(())
+    }
+
+    /// Put a game into a match. Its rounds follow those of the game it
+    /// replaces, so that no result key repeats within the match. Handles belong
+    /// to the replaced game: the next step gives its players new ones.
+    fn replace(
+        &self,
+        matches: &mut BTreeMap<MatchId, GameMatch>,
+        id: MatchId,
+        mut game: GameMatch,
+    ) {
+        if let Some(previous) = matches.get(&id) {
+            game.continue_from(previous.round());
+        }
+        if let Some(mut previous) = matches.insert(id, game) {
+            previous.close();
+        }
+        self.handles().retain(|(of, _), _| *of != id);
     }
 
     /// Run a build in a match by component digest. A match without a game
@@ -238,7 +263,7 @@ impl MatchGames {
             return Ok(());
         }
         let instance = self.host.create_match_on(id.0, seed, build)?;
-        replace(&mut matches, id, instance);
+        self.replace(&mut matches, id, instance);
         Ok(())
     }
 
@@ -277,9 +302,11 @@ impl MatchGames {
 
     /// Close the game of a match, for example when the arena closes it.
     pub fn detach(&self, id: MatchId) {
-        if let Some(mut game) = self.lock().remove(&id) {
+        let mut matches = self.lock();
+        if let Some(mut game) = matches.remove(&id) {
             game.close();
         }
+        self.handles().retain(|(of, _), _| *of != id);
     }
 
     /// Start the next round of a match's game.
@@ -302,6 +329,27 @@ impl MatchGames {
         if let Some(game) = self.lock().get_mut(&id) {
             game.signal(name, payload);
         }
+    }
+
+    /// Deliver a signal from a player to the running match they are in. The
+    /// match must run the build with this component digest. The payload is the
+    /// player's handle in that match, in decimal.
+    pub fn signal_from(&self, player: PlayerId, component: &str, name: &str) -> anyhow::Result<()> {
+        let mut matches = self.lock();
+        let (id, game) = matches
+            .iter_mut()
+            .find(|(_, game)| {
+                game.status() == &MatchStatus::Running && game.players().contains(&player.0)
+            })
+            .context("the player is in no match with a running game")?;
+        anyhow::ensure!(
+            game.build().digest() == component,
+            "the player's match runs another game or build"
+        );
+        let handle = self.handles().get(&(*id, player)).copied();
+        let handle = handle.context("the player has no handle in this match")?;
+        game.signal(name, &handle.to_string());
+        Ok(())
     }
 
     /// Run `inspect` on a match's game.
@@ -378,13 +426,16 @@ impl MatchGames {
                 .filter(|uuid| !uuids.contains(uuid))
             {
                 game.player_left(gone);
+                self.handles().remove(&(*id, PlayerId(gone)));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
             for player in present
                 .iter()
                 .filter(|player| !known.contains(&player.uuid))
             {
-                game.player_joined(player.uuid, &player.name);
+                if let Some(handle) = game.player_joined(player.uuid, &player.name) {
+                    self.handles().insert((*id, PlayerId(player.uuid)), handle);
+                }
             }
             for player in present {
                 game.set_position(player.uuid, player.position);
@@ -412,17 +463,6 @@ impl MatchGames {
                 }
             }
         })
-    }
-}
-
-/// Put a game into a match. Its rounds follow those of the game it replaces,
-/// so that no result key repeats within the match.
-fn replace(matches: &mut BTreeMap<MatchId, GameMatch>, id: MatchId, mut game: GameMatch) {
-    if let Some(previous) = matches.get(&id) {
-        game.continue_from(previous.round());
-    }
-    if let Some(mut previous) = matches.insert(id, game) {
-        previous.close();
     }
 }
 
