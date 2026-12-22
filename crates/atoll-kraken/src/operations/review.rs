@@ -259,7 +259,7 @@ pub struct Publish {
     #[schemars(with = "String")]
     candidate: BlobId,
     /// Publish to every consumer at once although the guarded rollout of this
-    /// candidate expired. Only accepted for such a candidate.
+    /// draft expired. Only accepted for such a draft.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     drop_guard: bool,
 }
@@ -313,9 +313,9 @@ impl Change for Publish {
         let gate = rollout::Policy::load(tx, &scope)?;
         let mut current = gate.clone();
         settle::expire(tx, &scope, &mut current, Timestamp::now())?;
-        if rollout::check_guard(&current, self.candidate, self.drop_guard)? {
+        if rollout::check_guard(&current, item.id, self.drop_guard)? {
             impact.warnings.push(
-                "The guarded rollout of this candidate expired. This publication reaches every consumer at once, without a canary and without automatic recovery."
+                "The guarded rollout of this draft expired. This publication reaches every consumer at once, without a canary and without automatic recovery."
                     .into(),
             );
         }

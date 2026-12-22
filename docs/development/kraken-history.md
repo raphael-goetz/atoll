@@ -129,7 +129,7 @@ good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why
 | `rejected` | 30 minutes, with rejections below the threshold | The baseline is published again. |
 | `not_tried` | 30 minutes without an activation by the canary | The baseline is published again. |
 | `no_consumer` | 30 seconds, if no server or proxy ever followed the environment | Nobody tried the content release. The baseline is published again. |
-| `not_published` | 24 hours after scheduling, without a publication | Other candidates can be published. This one stays guarded. |
+| `not_published` | 24 hours after scheduling, without a publication | Other drafts can be published. This one stays guarded. |
 | `cancelled` | A person finished the gate before its start time | The baseline is published again. |
 
 The times after a publication count from the latest of the publication, a later
@@ -139,9 +139,9 @@ instead. A halted gate stays until a person decides, and it does not block a
 replacement. The host checks gates every five seconds and records
 `kraken.rollout.settle` in the history.
 
-A candidate whose gate expired as `not_published` appears under `expired` in
-`kraken.rollout.get`. Schedule it again, or publish it with
-`"drop_guard": true`. The plan then warns that every consumer gets the release
+A draft whose gate expired as `not_published` appears under `expired` in
+`kraken.rollout.get` and stays guarded when it is submitted again. Schedule it
+again, discard it, or publish it with `"drop_guard": true`. The plan then warns that every consumer gets the release
 at once.
 
 Use `Hub::schedule_guarded` for the same automatic behavior in Rust.

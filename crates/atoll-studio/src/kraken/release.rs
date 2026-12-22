@@ -157,9 +157,9 @@ struct Gate {
 }
 
 impl Gate {
-    /// The guard of this candidate expired before its publication.
-    fn lost(&self, candidate: &str) -> bool {
-        self.expired.iter().any(|known| known == candidate)
+    /// A guard of this draft expired before its publication.
+    fn lost(&self, draft: &str) -> bool {
+        self.expired.iter().any(|known| known == draft)
     }
 }
 

@@ -231,7 +231,7 @@ fn an_expired_guard_is_dropped_only_by_a_labelled_decision() {
         ordinary.input("dev"),
         json!({"draft_id":"draft","candidate":"candidate"})
     );
-    let dropped = publish(&["candidate"]);
+    let dropped = publish(&["draft"]);
     assert_eq!(dropped.input("dev")["drop_guard"], true);
     assert_eq!(dropped.label("dev"), "Publish without guard to dev");
 }

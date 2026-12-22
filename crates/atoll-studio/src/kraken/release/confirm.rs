@@ -66,9 +66,9 @@ impl Action {
 
     fn label(&self, target: &str) -> String {
         match self {
-            Self::Publish {
-                candidate, gate, ..
-            } if gate.lost(candidate) => format!("Publish without guard to {target}"),
+            Self::Publish { draft, gate, .. } if gate.lost(draft) => {
+                format!("Publish without guard to {target}")
+            }
             Self::Publish { .. } => format!("Publish to {target}"),
             Self::Promote { .. } => format!("Submit promotion to {target}"),
             Self::Restore { .. } => format!("Submit restore for {target}"),
@@ -97,7 +97,7 @@ impl Action {
                 gate,
             } => {
                 let mut input = json!({"draft_id":draft,"candidate":candidate});
-                if gate.lost(candidate) {
+                if gate.lost(draft) {
                     input["drop_guard"] = json!(true);
                 }
                 input
@@ -143,8 +143,8 @@ impl Action {
                 p { "Candidate " code { "{candidate}" } }
                 if let Some(schedule) = gate.plan.as_ref().filter(|p| p.generation > gate.generation) {
                     p { "Delivery · " {schedule.audience()} }
-                } else if gate.lost(candidate) {
-                    p { class: "ui-field-error", "The guard of this candidate expired. Schedule it again, or publish to every consumer at once." }
+                } else if gate.lost(draft) {
+                    p { class: "ui-field-error", "The guard of this draft expired. Schedule it again, or publish to every consumer at once." }
                 } else if gate.plan.is_some() && gate.restored.is_none() {
                     p { "The existing guard will hold delivery. Finish that rollout separately to resume updates." }
                 } else {

@@ -272,6 +272,7 @@ impl Change for DiscardDraft {
         impact.recovery = vec!["Recreate the proposal in a new draft.".into()];
         Ok(Prepared::new(json!(item), impact, move |tx| {
             tx.put(draft::DRAFTS, &(n, closed.id), &closed, None)?;
+            crate::distribution::rollout::forget(tx, n, &closed)?;
             Ok(DraftSummary::from(&closed))
         })
         .tracking(history::Resource::Draft(self.draft_id)))

@@ -33,9 +33,9 @@ pub struct RolloutState {
     /// The latest gate that ended by itself or was cancelled after its
     /// publication, until another is scheduled.
     completed: Option<Settled>,
-    /// Candidates whose gate expired before their publication. Each one needs
-    /// a new gate, or `drop_guard` in `kraken.release.publish`.
-    expired: Vec<String>,
+    /// Drafts whose gate expired before their publication. Each one needs a
+    /// new gate, or `drop_guard` in `kraken.release.publish`.
+    expired: Vec<DraftId>,
 }
 
 impl RolloutState {
@@ -54,7 +54,7 @@ impl RolloutState {
             completes_at: None,
             completion: policy.settled.map(|s| s.reason),
             completed: policy.settled,
-            expired: policy.expired.iter().cloned().collect(),
+            expired: policy.expired.iter().copied().collect(),
         }
     }
 }

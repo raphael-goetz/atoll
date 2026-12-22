@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Acknowledgement, Grant, Hub, Phase, grant::denied};
 use crate::{
-    Candidate, ReleaseManifest, Result, draft,
+    Candidate, DraftId, ReleaseManifest, Result, draft,
     history::{self, Attribution},
     publish,
     release::{GENERATIONS, conflict, environment, release},
@@ -36,6 +36,9 @@ pub struct Rollout {
 pub struct Recovery {
     /// Approved deployment digest.
     pub candidate: BlobId,
+    /// Draft of the candidate. Older gates may lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftId>,
     /// Prior compatible release.
     pub baseline: ReleaseId,
     /// Account authorizing recovery when scheduling the canary.
@@ -100,10 +103,10 @@ pub(crate) struct Policy {
     /// Evidence of the latest gate that ended by itself.
     #[serde(default)]
     pub(crate) settled: Option<super::Settled>,
-    /// Digests of candidates whose gate expired before their publication. Each one needs
-    /// a new gate or an explicit decision to publish without one.
+    /// Drafts whose gate expired before their publication. Each one needs a
+    /// new gate or an explicit decision to publish without one.
     #[serde(default)]
-    pub(crate) expired: BTreeSet<String>,
+    pub(crate) expired: BTreeSet<DraftId>,
 }
 
 pub(crate) type Scope = (NetworkId, String);
@@ -201,13 +204,14 @@ impl Policy {
             plan,
             Some(Recovery {
                 candidate,
+                draft: Some(item.id),
                 baseline: id,
                 authorized_by: actor,
                 authorized_at: Some(Timestamp::now()),
                 restored: None,
             }),
         )?;
-        self.expired.remove(&candidate.to_string());
+        self.expired.remove(&item.id);
         Ok(baseline)
     }
 
@@ -253,9 +257,9 @@ pub(crate) fn check_rollout(
     if super::settle::expire(tx, &scope, &mut policy, Timestamp::now())?.is_some() {
         super::settle::save(tx, &scope, &before, &policy)?;
     }
-    if check_guard(&policy, proposal.digest, drop_guard)? {
+    if check_guard(&policy, proposal.draft, drop_guard)? {
         let before = policy.clone();
-        policy.expired.remove(&proposal.digest.to_string());
+        policy.expired.remove(&proposal.draft);
         policy.save(tx, &scope)?;
         history::record(
             tx,
@@ -283,17 +287,31 @@ pub(crate) fn check_rollout(
 }
 
 /// Whether this publication drops an expired guard. Without the explicit
-/// decision the candidate stays protected.
-pub(crate) fn check_guard(policy: &Policy, candidate: BlobId, drop_guard: bool) -> Result<bool> {
-    match (policy.expired.contains(&candidate.to_string()), drop_guard) {
+/// decision the draft stays protected, also when it is submitted again.
+pub(crate) fn check_guard(policy: &Policy, draft: DraftId, drop_guard: bool) -> Result<bool> {
+    match (policy.expired.contains(&draft), drop_guard) {
         (true, false) => Err(conflict(
-            "the guarded rollout of this candidate expired before its publication. Schedule it again with kraken.rollout.schedule, or publish with drop_guard set to true to reach every consumer at once",
+            "the guarded rollout of this draft expired before its publication. Schedule it again with kraken.rollout.schedule, or publish with drop_guard set to true to reach every consumer at once",
         )),
         (false, true) => Err(invalid(
-            "this candidate has no expired guard. Publish without drop_guard",
+            "this draft has no expired guard. Publish without drop_guard",
         )),
         (dropped, _) => Ok(dropped),
     }
+}
+
+/// A discarded draft can never be published, so its expired guard ends.
+pub(crate) fn forget(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    item: &draft::Draft,
+) -> atoll_store::Result<()> {
+    let scope = (network, item.environment.clone());
+    let mut policy = Policy::load(tx, &scope)?;
+    if policy.expired.remove(&item.id) {
+        policy.save(tx, &scope)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn check_settings(

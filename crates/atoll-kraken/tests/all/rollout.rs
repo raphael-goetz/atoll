@@ -544,7 +544,7 @@ async fn an_expired_guard_still_protects_its_own_candidate() -> TestResult {
     assert!(bench.pass_at(&mut controller, 0, hours(23))?.is_empty());
     let ended = bench.pass_at(&mut controller, 0, hours(25))?;
     assert_eq!(ended[0].reason, SettleReason::NotPublished);
-    assert_eq!(bench.state()?["expired"], json!([next.digest]));
+    assert_eq!(bench.state()?["expired"], json!([next.draft]));
     let error = refused(publish(false)?)?;
     assert_eq!(error.code, ErrorCode::Conflict);
     assert!(error.message.contains("drop_guard"), "{error:?}");
@@ -593,16 +593,86 @@ async fn an_expired_guard_still_protects_its_own_candidate() -> TestResult {
 }
 
 #[tokio::test]
-async fn an_expired_guard_does_not_stop_other_candidates() -> TestResult {
+async fn an_expired_guard_follows_its_draft_past_other_releases() -> TestResult {
     let bench = Bench::new()?;
     let mut controller = Controller::new();
-    bench.guard("friday", None)?;
+    let friday = bench.guard("friday", None)?;
     let other = submit(&bench.cms, bench.actor, "other")?;
     assert_eq!(
         bench.pass_at(&mut controller, 0, hours(25))?[0].reason,
         SettleReason::NotPublished
     );
+    // The expired gate no longer stops anyone else.
     bench.cms.publish(other.draft, other.digest, bench.actor)?;
+
+    // The first candidate is stale now. A new submission gets a new digest.
+    let resubmit = || -> TestResult<Candidate> {
+        let draft = bench.cms.draft(friday.draft)?;
+        Ok(bench.cms.submit_draft(draft.id, draft.edit_version)?)
+    };
+    let monday = resubmit()?;
+    assert_ne!(monday.digest, friday.digest);
+    let refused = bench
+        .cms
+        .publish(monday.draft, monday.digest, bench.actor)
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains("drop_guard"), "{refused:?}");
+
+    let staff = Actor {
+        account: bench.actor,
+        agent: None,
+        staff: true,
+    };
+    let dropped: Publish = serde_json::from_value(json!({
+        "draft_id": monday.draft, "candidate": monday.digest, "drop_guard": true
+    }))?;
+    bench.store.read(|tx| {
+        let plan = dropped.preview(tx, &bench.cms, staff)?;
+        assert!(!plan.impact.warnings.is_empty());
+        Ok(())
+    })?;
+
+    // A new gate protects the new submission.
+    let plan = Rollout {
+        generation: bench.generation()? + 1,
+        ..plan()
+    };
+    bench
+        .hub
+        .schedule_guarded(plan, monday.digest, bench.actor)?;
+    bench
+        .cms
+        .publish(monday.draft, monday.digest, bench.actor)?;
+    assert!(bench.hub.rollout()?.is_some());
+    assert_eq!(bench.state()?["expired"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn discarding_a_draft_ends_its_expired_guard() -> TestResult {
+    let bench = Bench::new()?;
+    let next = bench.guard("friday", None)?;
+    bench.pass_at(&mut Controller::new(), 0, hours(25))?;
+    assert_eq!(bench.state()?["expired"], json!([next.draft]));
+    let version = bench.cms.draft(next.draft)?.edit_version;
+    let discard: DiscardDraft =
+        serde_json::from_value(json!({"draft_id": next.draft, "expected": version}))?;
+    let staff = Actor {
+        account: bench.actor,
+        agent: None,
+        staff: true,
+    };
+    bench.store.write(|tx| {
+        discard.preview(tx, &bench.cms, staff)?.commit_audited(
+            tx,
+            &bench.cms,
+            "kraken.draft.discard",
+            Attribution::account(bench.actor),
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(bench.state()?["expired"], json!([]));
     Ok(())
 }
 

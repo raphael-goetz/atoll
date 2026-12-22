@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use super::rollout::{CONSUMERS, POLICY, Policy, STATUS, Scope};
 use crate::{
-    Kraken, ReleaseManifest, Result,
+    DraftStatus, Kraken, ReleaseManifest, Result,
+    draft::DRAFTS,
     history::{self, Attribution},
+    publish,
     release::{AUDIT, GENERATIONS, conflict, environment, release},
     restore,
     schema::invalid,
@@ -46,7 +48,7 @@ pub enum SettleReason {
     /// the release. The baseline is published again.
     NoConsumer,
     /// The approved candidate was not published in time. The environment is
-    /// open for others. The candidate itself needs a new gate or an explicit
+    /// open for others. The draft itself needs a new gate or an explicit
     /// decision to publish without one.
     NotPublished,
     /// A person cancelled the published release before its start time. The
@@ -154,7 +156,7 @@ fn wait(alone: bool) -> Duration {
 }
 
 /// Turn a gate whose candidate was not published in time into a lasting guard
-/// of only this candidate. The caller saves the policy.
+/// of only this draft, whatever candidate it submits next. The caller saves the policy.
 pub(crate) fn expire(
     tx: &impl ReadTransaction,
     scope: &Scope,
@@ -170,7 +172,17 @@ pub(crate) fn expire(
         return Ok(None);
     };
     if let Some(recovery) = &gate.recovery {
-        policy.expired.insert(recovery.candidate.to_string());
+        let draft = match recovery.draft {
+            Some(draft) => draft,
+            None => publish::candidate(tx, scope.0, recovery.candidate)?.draft,
+        };
+        // A draft that was discarded under its open gate needs no guard.
+        let open = tx
+            .get(DRAFTS, &(scope.0, draft))?
+            .is_some_and(|row| row.value.status != DraftStatus::Discarded);
+        if open {
+            policy.expired.insert(draft);
+        }
     }
     let settled = Settled {
         generation: gate.plan.generation,
