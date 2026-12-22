@@ -108,6 +108,7 @@ mod tests {
         )
         .await?
         .context("no verified release")?;
+        let pinned = (active.view.clone(), active.release);
 
         let engine = Engine::start(EngineConfig {
             data_dir: root.path().join("engine"),
@@ -119,9 +120,9 @@ mod tests {
         })
         .await?;
         assert!(!install(&engine, None)?);
-        assert!(install(&engine, Some(&active))?);
+        assert!(install(&engine, Some(&pinned))?);
         // One release per run.
-        assert!(install(&engine, Some(&active)).is_err());
+        assert!(install(&engine, Some(&pinned)).is_err());
         let at = [3, -60, 0];
         engine.load_chunk(0, 0, true).await?;
         let logical = LogicalBlockState {
