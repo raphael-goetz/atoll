@@ -552,3 +552,18 @@ fn pages_render_in_the_viewer_locale_with_bound_values() {
     assert_eq!((second.rows, second.slots[0].index), (2, 9));
     assert!(menu.render_page(2, "en", &values).is_err());
 }
+
+#[test]
+fn items_that_open_a_menu_are_distinct_typed_references() {
+    let schema = schema(&BindingCatalog::default(), MENU);
+    let item = json!("cnt_01J00000000000000000000042");
+    let mut menu = example(GUIDE, 1);
+    let without = local(&schema, &menu, &|_| true).unwrap();
+    menu["opened_by"] = json!([item]);
+    let edges = local(&schema, &menu, &|_| true).unwrap();
+    assert_eq!(edges.len(), without.len() + 1);
+    let edge = edges.iter().find(|e| e.path == "/opened_by/0").unwrap();
+    assert_eq!((edge.schema.as_str(), json!(edge.id)), (ITEM, item.clone()));
+    menu["opened_by"] = json!([item, item]);
+    assert!(local(&schema, &menu, &|_| true).is_err());
+}

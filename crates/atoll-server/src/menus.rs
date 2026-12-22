@@ -23,18 +23,42 @@ use atoll_ops::{
 };
 use atoll_pack::compiler::{release_hud_registry, release_registries};
 use atoll_pumpkin::{
-    MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus, RunningEngine,
+    MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus, OPEN_PERMISSION,
+    RunningEngine,
+    items::{ItemActionKind, ItemEvent, ItemListener},
 };
 use atoll_types::{PlayerId, ReleaseId, Timestamp};
 use serde_json::{Value as Json, json};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 /// Paging action IDs, above every slot index.
 const PREVIOUS: u32 = 100;
 const NEXT: u32 = 101;
 
-/// Finds a menu in the pinned release.
-type Lookup = Box<dyn Fn(ContentId) -> Option<Menu> + Send>;
+/// Menus of the pinned release.
+#[derive(Default)]
+struct Content {
+    menus: BTreeMap<ContentId, Menu>,
+}
+
+/// Turns the allowed use of an item into a request to open its menu. The
+/// request leaves the engine's network task before anything is rendered.
+struct ItemUse {
+    menus: BTreeMap<ContentId, ContentId>,
+    requests: mpsc::UnboundedSender<(PlayerId, ContentId)>,
+}
+
+impl ItemListener for ItemUse {
+    fn on_item(&self, event: &ItemEvent) {
+        if event.action == ItemActionKind::Use
+            && event.refused.is_none()
+            && let Some(menu) = self.menus.get(&event.item)
+        {
+            let _ = self.requests.send((PlayerId(event.player), *menu));
+        }
+    }
+}
 
 struct Open {
     menu: ContentId,
@@ -44,7 +68,7 @@ struct Open {
 }
 
 struct State {
-    menus: Lookup,
+    content: Content,
     items: Option<ItemRegistry>,
     huds: Option<HudRegistry>,
     open: BTreeMap<PlayerId, Open>,
@@ -181,18 +205,41 @@ fn add_paging(view: &mut MenuView, page: usize, pages: usize) -> bool {
     complete
 }
 
+fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl State {
-    fn new(menus: Lookup, items: Option<ItemRegistry>, huds: Option<HudRegistry>) -> Self {
+    fn new(content: Content, items: Option<ItemRegistry>, huds: Option<HudRegistry>) -> Self {
         Self {
-            menus,
+            content,
             items,
             huds,
             open: BTreeMap::new(),
         }
     }
 
-    fn menu(&self, id: ContentId) -> Result<Menu> {
-        (self.menus)(id).context("menu not in the active release")
+    fn menu(&self, id: ContentId) -> Result<&Menu> {
+        self.content
+            .menus
+            .get(&id)
+            .context("menu not in the active release")
+    }
+
+    /// Open the first page for a player who used an item.
+    fn open_with_item(&mut self, menus: &Menus, player: PlayerId, menu: ContentId) -> Result<()> {
+        ensure!(
+            menus.allows(player, OPEN_PERMISSION),
+            "player may not open menus"
+        );
+        let locale = menus.viewer(player)?.locale;
+        self.show(
+            menus,
+            player,
+            menu,
+            0,
+            locale.unwrap_or_else(|| "en".into()),
+        )
     }
 
     /// Render a page with the viewer's current values.
@@ -298,7 +345,13 @@ impl State {
                     .and_then(|slot| slot.action.clone())
                     .context("action not bound at this revision")?;
                 match action {
-                    Action::OpenMenu { menu } => self.turn(menus, event.player, menu, 0)?,
+                    Action::OpenMenu { menu } => {
+                        ensure!(
+                            menus.allows(event.player, OPEN_PERMISSION),
+                            "player may not open menus"
+                        );
+                        self.turn(menus, event.player, menu, 0)?;
+                    }
                     other => {
                         // Operation, game event, kit and reward dispatch are
                         // not wired to the menu runtime yet.
@@ -330,25 +383,54 @@ pub(crate) fn install(
         .map(release_hud_registry)
         .transpose()
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let view = view.clone();
-    let lookup = Box::new(move |id| view.get::<Menu>(id).cloned());
-    Ok(start(engine, lookup, items, huds))
+    let content = Content {
+        menus: view
+            .iter::<Menu>()
+            .map(|(id, menu)| (id, menu.clone()))
+            .collect(),
+    };
+    Ok(start(engine, content, items, huds))
 }
 
 fn start(
     engine: &RunningEngine,
-    lookup: Lookup,
+    content: Content,
     items: Option<ItemRegistry>,
     huds: Option<HudRegistry>,
 ) -> Commands {
     let (menus, mut events) = engine.install_menus();
-    let state = Arc::new(Mutex::new(State::new(lookup, items, huds)));
+    let (requests, mut uses) = mpsc::unbounded_channel();
+    // The map is ordered, so the oldest of two menus with the same item wins.
+    let mut by_item = BTreeMap::new();
+    for (id, menu) in &content.menus {
+        for item in &menu.opened_by {
+            if let Some(first) = by_item.insert(*item, *id) {
+                warn!(%item, menu = %first, ignored = %id, "item already opens another menu");
+                by_item.insert(*item, first);
+            }
+        }
+    }
+    engine.subscribe_items(Arc::new(ItemUse {
+        menus: by_item,
+        requests,
+    }));
+    let state = Arc::new(Mutex::new(State::new(content, items, huds)));
     let (pump, shared) = (menus.clone(), Arc::clone(&state));
     tokio::spawn(async move {
-        while let Some(event) = events.recv().await {
-            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Err(error) = state.event(&pump, event) {
-                warn!(%error, "menu action rejected");
+        loop {
+            // Clicks go first, so they meet the view they were made against.
+            let result = tokio::select! {
+                biased;
+                event = events.recv() => {
+                    let Some(event) = event else { return };
+                    lock(&shared).event(&pump, event).context("menu action")
+                }
+                Some((player, menu)) = uses.recv() => {
+                    lock(&shared).open_with_item(&pump, player, menu).context("menu item")
+                }
+            };
+            if let Err(error) = result {
+                warn!(error = format!("{error:#}"), "menu request rejected");
             }
         }
     });
@@ -371,7 +453,7 @@ impl Commands {
         };
         let command = serde_json::from_str::<Command>(payload).context("invalid menu command")?;
         let (menus, state) = self.runtime.as_ref().context("no content release")?;
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = lock(state);
         match command {
             Command::Open {
                 player,
@@ -464,6 +546,31 @@ mod tests {
         contents(bot).await
     }
 
+    /// Reports whether each item use was allowed.
+    struct Uses(mpsc::UnboundedSender<bool>);
+
+    impl ItemListener for Uses {
+        fn on_item(&self, event: &ItemEvent) {
+            if event.action == ItemActionKind::Use {
+                let _ = self.0.send(event.refused.is_none());
+            }
+        }
+    }
+
+    async fn next_window(bot: &mut Bot) -> Result<i32> {
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Window(WindowPacket::Open { .. })),
+                WAIT,
+            )
+            .await?;
+        let BotEvent::Window(WindowPacket::Open { window, title, .. }) = event else {
+            unreachable!()
+        };
+        assert_eq!(title, "Shop");
+        Ok(window)
+    }
+
     async fn engine(dir: &std::path::Path) -> Result<RunningEngine> {
         Ok(Engine::start(EngineConfig {
             data_dir: dir.to_owned(),
@@ -520,8 +627,7 @@ mod tests {
                     {"index": 0, "item": item, "label": text("Info")}]}]))?,
             ),
         ]);
-        let lookup = Box::new(move |id| menus.get(&id).cloned());
-        let mut commands = start(&engine, lookup, None, None);
+        let mut commands = start(&engine, Content { menus }, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
         online(&engine, 2).await;
@@ -580,8 +686,10 @@ mod tests {
                 {"index": 0, "item": item, "label": {"translations": {}, "packaged": name}}]})
         };
         let menu = menu(json!([page("One"), page("Two")]))?;
-        let lookup = Box::new(move |id| (id == shop).then(|| menu.clone()));
-        let mut state = State::new(lookup, None, None);
+        let content = Content {
+            menus: BTreeMap::from([(shop, menu)]),
+        };
+        let mut state = State::new(content, None, None);
         let (menus, mut events) = engine.install_menus();
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
@@ -607,6 +715,85 @@ mod tests {
             window = contents(&mut bot).await?;
         }
         assert_eq!(state.open.get(&player).map(|open| open.page), Some(1));
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn using_an_item_opens_its_menu_only_with_permission() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (compass, pass, shop) = (
+            ContentId::generate(),
+            ContentId::generate(),
+            ContentId::generate(),
+        );
+        let hash = "a".repeat(64);
+        let entry = |id: ContentId, key: &str, permission: Option<&str>| {
+            json!({"id": id, "key": key, "schema_version": 1, "definition": {"kind": "item", "data": {
+                "material": "minecraft:compass", "display_name": [{"text": "Menu"}],
+                "model": {"path": "demo:models/menu.json", "hash": hash},
+                "permission": permission
+            }}})
+        };
+        let set = serde_json::from_value(json!({
+            "assets": {"demo:models/menu.json": hash},
+            "entries": [entry(compass, "demo:compass", None), entry(pass, "demo:pass", Some("demo:vip"))]
+        }))?;
+        let selectors = BTreeMap::from([
+            (compass, "demo:compass".parse()?),
+            (pass, "demo:pass".parse()?),
+        ]);
+        let registry = ItemRegistry::compile(&set, &selectors)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        engine.install_items(Arc::new(registry), "en").await?;
+        let mut menu = menu(json!([
+            {"title": {"translations": {}, "packaged": "Shop"}, "rows": 1, "slots": [
+                {"index": 0, "item": compass, "label": {"translations": {}, "packaged": "Gold"}}]}
+        ]))?;
+        menu.opened_by = vec![compass, pass];
+        let menus = BTreeMap::from([(shop, menu)]);
+        let _commands = start(&engine, Content { menus }, None, None);
+        let (sender, mut used) = mpsc::unbounded_channel();
+        engine.subscribe_items(Arc::new(Uses(sender)));
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        let mut denied = Bot::connect(engine.local_addr(), BotOptions::named("Denied")).await?;
+        online(&engine, 2).await;
+        for item in [pass, compass] {
+            engine.give_item(bot.uuid(), item, 1).await?;
+        }
+        engine.give_item(denied.uuid(), compass, 1).await?;
+
+        // Without the item's node nothing opens. Window IDs count up from 1,
+        // so the first allowed use shows that no window came before it.
+        bot.use_item(0, 1).await?;
+        assert_eq!(timeout(WAIT, used.recv()).await?, Some(false));
+        bot.select_hotbar(1).await?;
+        bot.use_item(0, 2).await?;
+        assert_eq!(timeout(WAIT, used.recv()).await?, Some(true));
+        assert_eq!(next_window(&mut bot).await?, 1);
+        bot.close_window(1).await?;
+
+        // With the node the same item opens the menu.
+        engine.set_player_permission(bot.uuid(), "demo:vip", true);
+        bot.select_hotbar(0).await?;
+        bot.use_item(0, 3).await?;
+        assert_eq!(timeout(WAIT, used.recv()).await?, Some(true));
+        assert_eq!(next_window(&mut bot).await?, 2);
+        bot.close_window(2).await?;
+
+        // A player who may not open menus gets nothing from an allowed item.
+        // Requests are handled in order: the other bot's window comes later.
+        engine.set_player_permission(denied.uuid(), OPEN_PERMISSION, false);
+        denied.use_item(0, 1).await?;
+        assert_eq!(timeout(WAIT, used.recv()).await?, Some(true));
+        bot.use_item(0, 4).await?;
+        assert_eq!(next_window(&mut bot).await?, 3);
+        engine.set_player_permission(denied.uuid(), OPEN_PERMISSION, true);
+        denied.use_item(0, 2).await?;
+        assert_eq!(next_window(&mut denied).await?, 1);
+        denied.disconnect().await?;
         bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())
@@ -656,6 +843,7 @@ mod tests {
             name: "Viewer".into(),
             spectator: true,
             server_online: 3,
+            locale: None,
         };
         let catalog = atoll_kraken::builtin::BindingCatalog::default();
         let types = catalog.types(atoll_kraken::builtin::Scope::Viewer);

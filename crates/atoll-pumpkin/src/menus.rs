@@ -32,7 +32,11 @@ use pumpkin_inventory::{
     slot::NormalSlot,
 };
 use pumpkin_protocol::java::server::play::SlotActionType;
-use pumpkin_util::{GameMode, text::TextComponent};
+use pumpkin_util::{
+    GameMode,
+    permission::{Permission, PermissionDefault},
+    text::TextComponent,
+};
 use serde_json::Value as Json;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -108,6 +112,10 @@ pub enum MenuError {
     Invalid(&'static str),
 }
 
+/// Permission node to open a menu with an item or from another menu. Granted
+/// by default. Deny it per player with [`RunningEngine::set_player_permission`].
+pub const OPEN_PERMISSION: &str = "atoll:menu.open";
+
 /// What this server knows about a viewer, for text bound in a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuViewer {
@@ -117,6 +125,8 @@ pub struct MenuViewer {
     pub spectator: bool,
     /// Players on this server, the viewer included.
     pub server_online: usize,
+    /// Client locale as a canonical tag such as `de-AT`.
+    pub locale: Option<String>,
 }
 
 /// Cloneable handle to the menu runtime of one engine.
@@ -156,6 +166,11 @@ fn window(rows: u8) -> Option<WindowType> {
         6 => WindowType::Generic9x6,
         _ => return None,
     })
+}
+
+fn locale(player: &Player) -> Option<String> {
+    let raw = player.config.load().locale.replace('_', "-");
+    atoll_content::rich_text::normalize_locale(&raw)
 }
 
 fn component(json: &Json) -> Result<TextComponent, MenuError> {
@@ -295,7 +310,19 @@ impl Menus {
             name: player.gameprofile.name.clone(),
             spectator: player.gamemode.load() == GameMode::Spectator,
             server_online: self.server()?.get_player_count(),
+            locale: locale(&player),
         })
+    }
+
+    /// Whether an online player holds a permission node now.
+    pub fn allows(&self, viewer: PlayerId, node: &str) -> bool {
+        let (Ok(server), Ok(player)) = (self.server(), self.player(viewer)) else {
+            return false;
+        };
+        let level = player.permission_lvl.load();
+        server
+            .permission_manager
+            .has_permission(&viewer.0, node, level)
     }
 
     fn next_revision(&self) -> u64 {
@@ -403,13 +430,20 @@ impl Menus {
 impl RunningEngine {
     /// The client locale of an online player as a canonical tag such as `de-AT`.
     pub fn player_locale(&self, player: PlayerId) -> Option<String> {
-        let player = self.server.get_player_by_uuid(player.0)?;
-        let raw = player.config.load().locale.replace('_', "-");
-        atoll_content::rich_text::normalize_locale(&raw)
+        locale(&*self.server.get_player_by_uuid(player.0)?)
     }
 
     /// Start the menu runtime. Events of every menu arrive on the receiver.
     pub fn install_menus(&self) -> (Menus, mpsc::UnboundedReceiver<MenuEvent>) {
+        // A second installation finds the node registered already.
+        let _ = self
+            .server
+            .permission_manager
+            .register_permission(Permission::new(
+                OPEN_PERMISSION,
+                "Open a menu with an item or from another menu",
+                PermissionDefault::Allow,
+            ));
         let (events, receiver) = mpsc::unbounded_channel();
         (
             Menus {

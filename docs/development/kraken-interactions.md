@@ -59,6 +59,11 @@ grid. Omit an icon's action for decoration. An optional `background` has a
 `font` content ID and a `glyph` name that must select a bitmap in that
 exact font revision. Page navigation is local to the inventory.
 
+Optional `opened_by` lists up to 16 distinct [custom items](custom-items.md)
+by content ID, for example `"opened_by": ["cnt_01J00000000000000000000001"]`.
+A player who uses one of them opens the menu. The item's own `permission` node
+decides who may use it.
+
 ## NPC
 
 Save this guide under `hub:guide` with schema `atoll.npc`. The first reply
