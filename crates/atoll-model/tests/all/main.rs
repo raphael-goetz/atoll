@@ -3,5 +3,6 @@
 mod animation;
 mod bake;
 mod corpus;
+mod hitbox;
 mod import;
 mod rig;
