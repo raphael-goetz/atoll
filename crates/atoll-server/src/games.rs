@@ -215,17 +215,16 @@ impl MatchGames {
     }
 
     /// Run the active build of `game` in an arena match. Replaces a previous
-    /// game of that match, closing it first.
+    /// game of that match, closing it first, and continues its round number.
     pub fn attach(&self, id: MatchId, seed: u64, game: &str) -> Result<(), MatchError> {
         let instance = self.host.create_match(id.0, seed, game)?;
-        if let Some(mut previous) = self.lock().insert(id, instance) {
-            previous.close();
-        }
+        replace(&mut self.lock(), id, instance);
         Ok(())
     }
 
     /// Run a build in a match by component digest. A match without a game
-    /// starts it at once. A running game switches at its next safe point.
+    /// starts it at once. A running game switches at its next safe point. A
+    /// game that ended is replaced, and the new one continues its round number.
     pub fn assign(&self, id: MatchId, seed: u64, digest: &str) -> Result<(), MatchError> {
         let build = self
             .host
@@ -239,9 +238,7 @@ impl MatchGames {
             return Ok(());
         }
         let instance = self.host.create_match_on(id.0, seed, build)?;
-        if let Some(mut previous) = matches.insert(id, instance) {
-            previous.close();
-        }
+        replace(&mut matches, id, instance);
         Ok(())
     }
 
@@ -415,6 +412,17 @@ impl MatchGames {
                 }
             }
         })
+    }
+}
+
+/// Put a game into a match. Its rounds follow those of the game it replaces,
+/// so that no result key repeats within the match.
+fn replace(matches: &mut BTreeMap<MatchId, GameMatch>, id: MatchId, mut game: GameMatch) {
+    if let Some(previous) = matches.get(&id) {
+        game.continue_from(previous.round());
+    }
+    if let Some(mut previous) = matches.insert(id, game) {
+        previous.close();
     }
 }
 

@@ -2,7 +2,9 @@
 
 use std::{error::Error, fs, path::Path, sync::Arc, time::Duration};
 
-use atoll_game_host::{Capability, EndReason, GameManifest, HostPolicy, MatchStatus, testing};
+use atoll_game_host::{
+    Capability, EndReason, GameManifest, HostPolicy, MatchStatus, RoundOutcome, testing,
+};
 use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate};
 use atoll_server::games::MatchGames;
 use atoll_testkit::{Bot, BotEvent, BotOptions};
@@ -228,6 +230,65 @@ async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> 
     assert!(record.key.starts_with(&format!("{instance}/3/capture/")));
 
     driver.abort();
+    games.detach(id);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_game_assigned_again_after_a_failure_does_not_repeat_result_keys() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let bytes = fs::read(&guests.first)?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let results = root.path().join("results");
+    let instance = InstanceId::generate();
+    games.results().set_dir(results.clone(), (instance, 1));
+    let (build, _) = games
+        .host()
+        .activate(manifest("fixture").with_setting("mode", "trap"), &bytes)?;
+    let digest = build.digest();
+    let id = server
+        .create_match(MatchTemplate {
+            map: "duel".into(),
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+
+    // The guest fails in round 1, on its first tick.
+    games.assign(id, 1, &digest)?;
+    games.start_round(id);
+    let driver = games.spawn(server.commands());
+    let deadline = std::time::Instant::now() + WAIT;
+    while games.status(id) == Some(MatchStatus::Running) {
+        assert!(std::time::Instant::now() < deadline, "the guest never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    driver.abort();
+
+    // The same build again in the same match, and once more by name.
+    games.assign(id, 2, &digest)?;
+    games.start_round(id);
+    games.end_round(id, RoundOutcome::Finished);
+    games.attach(id, 3, "fixture")?;
+    games.start_round(id);
+    games.end_round(id, RoundOutcome::Finished);
+    assert_eq!(games.with(id, |game| game.unsettled().count()), Some(0));
+
+    let mut keys = Vec::new();
+    for entry in fs::read_dir(&results)? {
+        let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(entry?.path())?)?;
+        keys.push(record.key);
+    }
+    keys.sort();
+    let match_key = format!("{instance}/1/fixture/{digest}/{}", id.0);
+    let expected: Vec<_> = (1..=3)
+        .map(|round| format!("{match_key}/{round}"))
+        .collect();
+    assert_eq!(keys, expected);
     games.detach(id);
     server.shutdown().await?;
     Ok(())

@@ -203,6 +203,13 @@ impl GameMatch {
         self.round
     }
 
+    /// Count rounds on from `round`, for a game that replaces another one in
+    /// the same match. Records are named by match and round, so a second round
+    /// one would be taken for a repetition of the first.
+    pub fn continue_from(&mut self, round: u32) {
+        self.round = self.round.max(round);
+    }
+
     /// Whether a round is in progress.
     pub fn round_active(&self) -> bool {
         self.store.data().data.round_active

@@ -155,7 +155,8 @@ to `MatchGames`. The control plane assigns a build to one match with the
 digest is in the blob store and queues `ArenaAction::Game`. The server
 resolves the digest among loaded builds. A match without a game starts it at
 once; a running game switches at its next safe point (`GameMatch::assign`),
-whatever the build's reload policy.
+whatever the build's reload policy. A game assigned after the previous one
+ended continues its round number, so result keys never repeat in a match.
 
 ## Delivery and durable results
 
