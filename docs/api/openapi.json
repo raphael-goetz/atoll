@@ -75619,6 +75619,7 @@
             "type": "boolean"
           },
           "description": {
+            "description": "Shown to readers. Only the description tells two destinations on one\nhost apart, so name the receiver or channel. Never put a secret here.",
             "type": "string"
           },
           "development_http": {
@@ -75656,7 +75657,7 @@
             ]
           },
           "url": {
-            "description": "Public endpoint without embedded credentials or query parameters.",
+            "description": "Full address without user information or query parameters. It is stored\nsealed; reads and plans show only its scheme and host.",
             "type": "string"
           }
         },
@@ -75959,6 +75960,7 @@
             ]
           },
           "url": {
+            "description": "Scheme and host only. The full address is never returned.",
             "type": "string"
           }
         },
@@ -76532,6 +76534,7 @@
                 ]
               },
               "url": {
+                "description": "Scheme and host only. The full address is never returned.",
                 "type": "string"
               }
             },
@@ -76878,15 +76881,19 @@
         "additionalProperties": false,
         "properties": {
           "description": {
+            "description": "Shown to readers. Only the description tells two destinations on one\nhost apart, so name the receiver or channel. Never put a secret here.",
             "type": "string"
           },
           "environments": {
-            "default": [],
-            "description": "Empty selects all environments. Use \"network\" for maps and sanctions.",
+            "default": null,
+            "description": "Omit it to keep the stored set; an empty list selects all environments.\nUse \"network\" for maps and sanctions.",
             "items": {
               "type": "string"
             },
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "uniqueItems": true
           },
           "events": {
@@ -76897,29 +76904,39 @@
             "uniqueItems": true
           },
           "format": {
-            "$ref": "#/components/schemas/webhook.update.Input/$defs/Format",
-            "default": "atoll",
-            "description": "Body format: the signed Atoll envelope or a Discord message."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/webhook.update.Input/$defs/Format"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Body format. Omit it to keep the stored one."
           },
           "id": {
             "$ref": "#/components/schemas/webhook.update.Input/$defs/OperationId"
           },
           "studio_url": {
             "default": null,
-            "description": "HTTPS address of Studio for links in moderation notifications.",
+            "description": "HTTPS address of Studio for links in moderation notifications. Omit it\nto keep the stored one; an empty text removes it.",
             "type": [
               "string",
               "null"
             ]
           },
           "url": {
-            "description": "Public endpoint without embedded credentials or query parameters.",
-            "type": "string"
+            "default": null,
+            "description": "Full new address. Omit it to keep the stored one: reads show only\nscheme and host, so an address copied from a read is refused.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "id",
-          "url",
           "description",
           "events"
         ],
@@ -82212,7 +82229,7 @@
     },
     "/v1/operations/discord.link.confirm": {
       "post": {
-        "description": "For the network's Discord integration. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refusal returns the same message.",
+        "description": "For the network's Discord integration, with its API token; signed-in sessions are refused. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refused code returns the same message.",
         "operationId": "discord.link.confirm",
         "parameters": [
           {
@@ -109165,7 +109182,7 @@
     },
     "/v1/operations/webhook.update": {
       "post": {
-        "description": "Replace the endpoint and filters without changing the owner or network allowance",
+        "description": "Replace the description and filters, and the address or format if given, without changing the owner or network allowance",
         "operationId": "webhook.update",
         "parameters": [
           {
@@ -109288,7 +109305,7 @@
             "session": []
           }
         ],
-        "summary": "Replace the endpoint and filters without changing the owner or network allowance",
+        "summary": "Replace the description and filters, and the address or format if given, without changing the owner or network allowance",
         "x-capability": "webhooks.manage",
         "x-idempotent": false,
         "x-risk": "write",

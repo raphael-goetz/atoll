@@ -122,6 +122,27 @@ recovery time.
 
 ## Upgrade
 
+### Before the upgrade: Discord integrations need their own account
+
+The roles `supporter` and `moderator` no longer hold `discord.link`, and
+neither do tokens that such accounts issued. Signed-in sessions, the owner's
+included, can no longer confirm a link. If your Discord integration used one of
+these, every confirmation is refused after the upgrade. Create an account for
+the integration, assign it the role `integration.discord` without a scope and
+issue a new token from it, as described in
+[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
+
+### Before the upgrade: webhook addresses are no longer shown
+
+`webhook.get` and `webhook.list` return only scheme and host of an address, for
+example `https://receiver.example.invalid/…`. Change scripts that read the full
+address, and keep the addresses somewhere else. They are sealed with a second
+key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
+Atoll's backups hold both; if you copy files by hand, copy both. See
+[the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
+
+### Steps
+
 1. Download and verify the new archive as in the [quickstart](quickstart.md).
 2. Run `atoll ops call backup.create --plan`, apply it, and wait until
    `backup.status` shows the new generation. `backup.verify` must report no
