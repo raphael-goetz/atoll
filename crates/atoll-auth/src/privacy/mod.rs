@@ -12,6 +12,7 @@ mod edits;
 mod files;
 mod handlers;
 mod integrations;
+mod results;
 mod retention;
 mod sanctions;
 
@@ -80,6 +81,7 @@ impl Default for Registry {
             atoll_moderation::cases::privacy::TABLES,
             atoll_moderation::appeals::privacy::TABLES,
             atoll_social::privacy::TABLES,
+            atoll_control::privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             atoll_ops::discord::TABLES,
             atoll_ops::assist::TABLES,

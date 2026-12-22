@@ -27,6 +27,8 @@ pub(super) fn project_rows(mut rows: Value, fields: &[&str]) -> Result<Value, Ap
 
 pub(super) fn builtins() -> Vec<Source> {
     vec![
+        // Winners are matched by name, so erase results before the profile.
+        super::results::source(),
         Source {
             name: "players",
             tables: players::PLAYER_TABLES,

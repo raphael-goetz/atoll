@@ -209,6 +209,7 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
         distro: LOBBY.into(),
         content_release: None,
         game: None,
+        game_manifest: None,
         pack: None,
         map: None,
         world: WorldPolicy::ReadOnly,

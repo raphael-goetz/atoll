@@ -19,8 +19,10 @@ Wasmtime store and one component instance. The design follows
 The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
-per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`, `kits`,
-`stats` and `results`.
+per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`,
+`positions`, `kits`, `stats` and `results`. `positions` answers a player's
+position at the start of the current tick from the roster the arena driver
+reads at the tick boundary.
 Players are match-scoped `u32` handles issued on join and never reused within
 the match, so a guest cannot name a player of another match, and a handle of
 a player who left answers `invalid-handle`.
@@ -74,29 +76,38 @@ budget deterministic, so a replay of the same inputs ends at the same point.
 
 Host calls never touch the engine. They validate arguments and handles and
 queue typed effects (`Broadcast`, `Message`, `Teleport`, `SetBlock`, `Score`)
-in call order. `MatchGames::step`, run every 50 ms by `MatchGames::spawn`:
+in call order. `MatchGames::step`, repeated by `MatchGames::spawn`:
 
-1. reads each match's players through the pre-tick command queue,
+1. submits one command to the pre-tick queue. At the next tick boundary it
+   applies the effects of the previous step, using `TickContext` actions that
+   only reach the named match's world, and reads each match's players,
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then `tick` and the due timers in due-tick and
-   insertion order,
-3. applies all effects through the queue at the next tick boundary, using
-   `TickContext` actions that only reach the named match's world.
+   insertion order, and keeps the effects for the next step.
+
+A step waits for one tick boundary, so games tick at the engine's rate as long
+as the guests of all matches finish within a tick.
 
 Guest code never runs on the engine's tick thread. Scores stay in the host
 until scoreboards are rendered.
 
 ## Progress and results
 
-`kits`, `stats` and `results` record validated state in the match and queue
-no engine effect:
+`stats` and `results` record validated state in the match; `kits` also
+queues an engine effect:
 
-- `kits.equip` replaces a player's loadout (`GameMatch::loadout`). Slots are
-  0 to 40, distinct, with namespaced item IDs and stacks of 1 to 99. A
-  player's loadout is released when they leave or the match ends.
+- `kits.equip` replaces a player's loadout (`GameMatch::loadout`) and queues
+  `Effect::Equip`, which the arena driver applies with
+  `TickContext::equip_in_match`: the player's inventory is cleared, the kit
+  stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
+  inventory is sent to the client. Slots are distinct, with namespaced item
+  IDs and stacks of 1 to 99. A player's loadout is released when they leave
+  or the match ends.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
+  A round changes at most 768 statistics, counted by player and name.
 - `results.commit` accepts one result per round, only while the round runs,
-  with placements of current players.
+  with at most 256 placements of current players. Control accepts the same
+  numbers, so every sealed record fits into one report.
 
 When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord`: match, game, build digest, round,
@@ -104,8 +115,8 @@ outcome, the committed result (none on abort) and the round's statistic
 changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
 record the sink refuses stays in the match outbox in order, at most 64, until
 `GameMatch::retry_settlement` or the next round end succeeds; without a sink
-records wait there for `take_unsettled`. `RoundRecord::key` is the
-idempotency key for storage. The guest never reaches storage itself.
+records wait there for `take_unsettled`. `RoundRecord::key` names the round
+within one process; a sink that shares storage adds the process to it. The guest never reaches storage itself.
 
 The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
@@ -144,15 +155,105 @@ to `MatchGames`. The control plane assigns a build to one match with the
 digest is in the blob store and queues `ArenaAction::Game`. The server
 resolves the digest among loaded builds. A match without a game starts it at
 once; a running game switches at its next safe point (`GameMatch::assign`),
-whatever the build's reload policy.
+whatever the build's reload policy. A game assigned after the previous one
+ended continues its round number, so result keys never repeat in a match.
+
+## Delivery and durable results
+
+A template pins a game with two content-addressed manifest fields:
+`manifest.game` (the component) and `manifest.game_manifest` (its JSON
+`GameManifest`). Both are direct pins, so control verifies them in the blob
+store when the revision is published and before each generation opens, and
+the node fetches and verifies them like every other pin. While preparing an
+attempt the node stages them as `<digest>.wasm` and `<digest>.json` in the
+instance's `data/games`, replacing what an earlier generation staged; a
+revision without a game removes the directory. The arena loads every staged
+build at startup and fails the start if one is rejected, so a generation
+never opens without the game it was assigned. `arena.match.game` runs the
+build in a match by its digest.
+
+The arena driver gives the game host a `ResultFiles` sink: each sealed
+`RoundRecord` becomes one JSON file in the instance's `data/results`, written
+to a temporary file, synced and renamed. The node agent submits them with
+`node.results` (reporting grant), one report per instance and tick with up to
+32 records and 160 KiB, and deletes each file once control stored it. If
+control refuses a report as invalid, the node submits its records one at a
+time and moves a record that is refused alone to `data/refused` with an error
+in its log. Other errors keep the files for the next tick; the remaining
+instances still report. The arena seals its instance ID and
+generation into the record key, because match numbers start again in every
+server process. Control stores every record once under its key
+(`control.game_results`), so a resubmission after a lost response or a crash
+stores nothing new. It refuses a key that names another instance than the
+reporting one, a generation that has not started, and a build that no
+revision of the instance's template pins, or that is pinned with a
+`game_manifest` of another game name.
+
+`game.results.list` returns the records newest first with group, instance and
+generation, filtered by group or game. `game.results.best` reads each player's
+best round total of one statistic of a game over every stored round that
+finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
+records its run times this way (`best_ticks`). Both need `players.read`,
+because they return player IDs with places and statistics. Like every player
+grant it counts only in the exact network scope, not installation-wide. Because the records
+live in control, a best time survives restarts of the arena that played it.
+
+The lobby parkour runs as a game on an arena match, not on the lobby: the
+game host and its driver start only on arena servers, which own matches,
+rosters and per-match worlds; a lobby has none of these. A parkour arena
+match holds up to 21 players, each on their own timed run. A finished run
+costs three effects and the host allows 64 per callback, so more players could
+lose teleports and messages when many act in the same tick. A player who joins
+a full course is told so and takes the next free place. Set the arena's
+players per match to at most 21.
+
+A queue plays the game its arena group's template pins. When a match lease
+of a matchmaking room creates a match on an arena whose template revision
+has `manifest.game`, the lease sends `ArenaAction::Game` with that build
+after the creation acknowledgement and seats nobody until the arena
+acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
+the start begins the game's round. If the arena refuses the build, or does
+not answer within the room's `prepare_seconds`, the lease records the reason
+on its match (`matches[].reason` in `queue.inspect`), closes the match and
+returns the tickets with `Preparation`, which the proxy shows as "Game
+unavailable. Retrying." The queue tries again; `failures` in `queue.inspect`
+keeps the reason per group, with the time it first occurred, until an arena
+of the group runs the game. A game pinned by a template whose group is not an
+arena never gets a match and is reported the same way. The server logs why it
+refused a command.
+
+To run a game from a queue:
+
+1. Put the component, its `GameManifest` JSON and the arena's server
+   configuration (TOML) into the control blob store.
+   No operation, command or Studio page does this yet.
+2. `template.create`, then `template.publish` with `distro = "arena"`,
+   `game`, `game_manifest` and `capacity.matches` of at least 1. A `game`
+   without `game_manifest` publishes, but the arena stages no build and
+   refuses it. The configuration needs `[server.arena]` and
+   `[server.forwarding]`. A remote node reads the proxy's forwarding key from
+   `forwarding.secret` in the instance's data directory.
+3. `group.create` with `kind = "arena"` and that template revision. A later
+   revision reaches the group like any other template change.
+4. `queue.settings.set` with a room that maps a public host name to the group
+   and has `matchmaking` rules (teams, team size, time limits). Read the
+   current revision with `queue.settings.get` first.
+
+Players who join through that host name wait in the proxy until the roster is
+complete and are then handed over to the match. The room names the group, not
+the game: the group's template decides which game it plays.
+
+Operator console lines (`instance.console.send`) control matches of a
+managed arena that has no proxy in front: `game place <match> <uuid>...`
+places players into a match before they join, and `game start <match>`
+starts the match and the next round of its game.
 
 ## Not yet covered
-
-- Delivery of game components to a managed arena process: the node agent
-  does not stage `games/` yet, and the runtime still refuses templates that
-  pin `manifest.game`.
 - Synchronous decisions for cancellable actions (GM-005), engine events from
   items and rigs, and scoreboard rendering.
-- Applying loadouts to engine inventories, and a `ProgressSink` backed by the
-  server's store (the arena driver does not set one yet).
+- Placement into matches and round starts in a managed arena without the
+  proxy use console lines (`game place`, `game start`).
+- Game settings come from the staged JSON manifest only. Nothing turns a
+  published Kraken game definition (typed settings, kit, map and locale
+  references) into those settings yet.
 - Live state migration between builds (GM-009).

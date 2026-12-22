@@ -11,6 +11,8 @@ mod items;
 mod matchmaking;
 #[path = "control/placement.rs"]
 mod placement;
+#[path = "control/results.rs"]
+mod results;
 #[path = "control/rollout.rs"]
 mod rollout;
 #[path = "control/scaling.rs"]
@@ -332,6 +334,17 @@ impl Fixture {
     }
 
     async fn with_replicas(host: &Host, capacity: Value, distro: &str, replicas: u32) -> Self {
+        Self::with_game(host, capacity, distro, replicas, None).await
+    }
+
+    /// A template that pins `game` under the name `ring`, or none.
+    async fn with_game(
+        host: &Host,
+        capacity: Value,
+        distro: &str,
+        replicas: u32,
+        game: Option<atoll_store::BlobId>,
+    ) -> Self {
         let op = host.operator();
         let created = op
             .change(
@@ -354,13 +367,17 @@ impl Fixture {
                 json!({"network_id":network,"name":"hub"}),
             )
             .await;
+        let named = game.map(|_| {
+            let manifest = br#"{"game":"ring","version":"1"}"#;
+            host.store.blobs().put(manifest).unwrap()
+        });
         let template = json!({
             "network_id":network,"template_id":template["id"],
             "manifest":{
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
                 "configuration":host.store.blobs().put(b"config").unwrap(),
                 "content_release":release(&host.store, network),
-                "protocol":779,"distro":distro,"capacity":capacity,
+                "protocol":779,"distro":distro,"game":game,"game_manifest":named,"capacity":capacity,
                 "resources":{
                     "steady":{"cpu_millis":200,"memory_mib":256},
                     "startup":{"cpu_millis":300,"memory_mib":512}

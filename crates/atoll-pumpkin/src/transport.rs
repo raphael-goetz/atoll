@@ -169,7 +169,8 @@ async fn confirm(
             && player.client.java().is_some_and(|java| java.id == id)
             && !player.client.closed()
         {
-            if player.is_spectator() != seat.spectator {
+            let observing = player.is_observing();
+            if !observing && player.is_spectator() != seat.spectator {
                 let mode = if seat.spectator {
                     GameMode::Spectator
                 } else {
@@ -183,6 +184,10 @@ async fn confirm(
             if crate::arrival::loaded(server, seat.player, Some(id)) {
                 if placement.is_some_and(|p| !p.current()) {
                     return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                if observing {
+                    // A first visit has its own place only from here on.
+                    player.keep_state();
                 }
                 return seat.confirm.await;
             }

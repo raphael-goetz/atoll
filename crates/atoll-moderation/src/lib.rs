@@ -13,6 +13,7 @@ pub mod decisions;
 pub mod edge;
 pub mod feed;
 pub mod notify;
+pub mod observe;
 pub mod policy;
 pub mod stats;
 pub use decisions::privacy;
