@@ -358,7 +358,7 @@ async fn backend_chat_commands_pass_the_proxy_pipeline_once() -> Result {
     // `/say` and `/teammsg` if nothing stopped them.
     let alpha_id = Profile::offline("Alpha").id;
     let root = dir.path().join("lobby");
-    let config = crate::forwarded_config(&root, &key, trusted)?;
+    let config = forwarded_config(&root, &key, trusted)?;
     std::fs::create_dir_all(config.data_dir.join("data"))?;
     std::fs::write(
         config.data_dir.join("data/ops.json"),
