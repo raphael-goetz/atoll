@@ -119,7 +119,8 @@ fn choices(list: &[(&str, &str)]) -> Vec<Choice> {
 ///
 /// Context (mode, kind and environment) stays visible above the composer.
 /// The Apply button appears only under a plan and is disabled while one
-/// is applying or when a human approval is still required.
+/// is applying, while a turn is pending or when a human approval is still
+/// required. Nothing can be sent while a plan is applying.
 #[component]
 pub fn AssistantPanel(
     id: String,
@@ -164,7 +165,8 @@ pub fn AssistantPanel(
     let drafting = mode == "draft";
     let disabled_reason = usage
         .is_none()
-        .then(|| format!("{ASSISTANT_NAME} is off for this network."));
+        .then(|| format!("{ASSISTANT_NAME} is off for this network."))
+        .or_else(|| applying.then(|| "Wait until the plan is applied.".to_owned()));
     let blocked = plan.as_ref().is_some_and(|p| !p.approvals.is_empty());
     let approvals = plan
         .as_ref()
@@ -219,7 +221,7 @@ pub fn AssistantPanel(
                     footer: rsx! {
                         div { class: "ui-row",
                             Button { id: "{id}-apply", label: "Apply", variant: ButtonVariant::Primary, on_press: move |_| on_apply.call(()),
-                                disabled: blocked, pending: applying.then(|| "Applying".to_string()),
+                                disabled: blocked || pending, pending: applying.then(|| "Applying".to_string()),
                                 described_by: format!("{id}-plan-note") }
                             Button { id: "{id}-discard", label: "Discard", variant: ButtonVariant::Ghost, on_press: move |_| on_discard.call(()),
                                 disabled: applying }
@@ -242,6 +244,8 @@ pub fn AssistantPanel(
                     p { id: "{id}-plan-note", class: "ui-caption",
                         if blocked {
                             "A reviewer with {approvals} must approve this plan before it can be applied."
+                        } else if pending {
+                            "You can apply after {ASSISTANT_NAME} has answered. A new plan replaces this one."
                         } else {
                             "Nothing changes until you apply. Expires {plan.expires}. Content stays in a draft for review."
                         }

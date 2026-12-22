@@ -361,7 +361,9 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         .as_ref()
         .and_then(|status| status.as_ref().ok().and_then(usage_view));
     let send = move |text: String| {
-        if pending() || text.trim().is_empty() {
+        // The answer to a turn and the result of an apply both move the flow.
+        // Running them at once would mix two proposals.
+        if pending() || applying() || text.trim().is_empty() {
             return;
         }
         let turn_mode = mode();
@@ -399,7 +401,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         let Some(current) = flow.read().planned.clone() else {
             return;
         };
-        if applying() {
+        if applying() || pending() {
             return;
         }
         applying.set(true);

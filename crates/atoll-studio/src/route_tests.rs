@@ -850,6 +850,82 @@ async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
     server.abort();
 }
 
+#[tokio::test]
+async fn a_turn_and_an_apply_never_overlap() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    let operate = json!({"operation":"kraken.draft.create",
+        "input":{"environment":"dev","name":"Overlap check","brief":{"source":null}},
+        "summary":"Open an empty draft"});
+    let fake = FakeProvider::start([
+        Reply::Answer(operate.to_string()),
+        Reply::Answer(json!({"answer":"First answer"}).to_string()),
+        Reply::Answer(operate.to_string()),
+    ])
+    .await
+    .unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+        "/overview?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+    interact(&mut dom, "tern-mode-option-operate", None);
+    interact(&mut dom, "tern-prompt", Some("Open an empty draft"));
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "the first plan", |html| {
+        html.contains("Nothing changes until you apply")
+    })
+    .await;
+
+    // Apply does nothing while a turn is pending.
+    interact(&mut dom, "tern-mode-option-ask", None);
+    interact(&mut dom, "tern-prompt", Some("A question"));
+    interact(&mut dom, "tern-prompt-send", None);
+    assert!(dioxus::ssr::render(&dom).contains("You can apply after Tern has answered"));
+    interact(&mut dom, "tern-apply", None);
+    assert!(!dioxus::ssr::render(&dom).contains("Applying"));
+    let html = settle(&mut dom, "the answer", |html| html.contains("First answer")).await;
+    assert!(!html.contains("Applied.") && !html.contains("could not finish"));
+
+    // Send does nothing while a plan is applying.
+    interact(&mut dom, "tern-mode-option-operate", None);
+    interact(&mut dom, "tern-prompt", Some("Open an empty draft"));
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "the second plan", |html| {
+        html.contains("Nothing changes until you apply")
+    })
+    .await;
+    interact(&mut dom, "tern-prompt", Some("Too early"));
+    interact(&mut dom, "tern-apply", None);
+    assert!(dioxus::ssr::render(&dom).contains("Wait until the plan is applied."));
+    interact(&mut dom, "tern-prompt-send", None);
+    let html = settle(&mut dom, "the applied plan", |html| {
+        html.contains("Applied.")
+    })
+    .await;
+    assert!(!html.contains("Tern is working") && !html.contains("could not finish"));
+    assert_eq!(fake.requests().len(), 3, "the early prompt was not sent");
+    server.abort();
+}
+
 /// The model's reply in the Draft flow below; the manual browser check uses
 /// the same object (see the step report).
 fn draft_reply() -> Value {
