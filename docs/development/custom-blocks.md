@@ -204,5 +204,7 @@ the `block.allocations` operation. It lists every active appearance with its
 carrier slot, the Java state that servers send and, for custom note, mushroom,
 tripwire and slab slots, the reserved state that genuine vanilla blocks are
 shown as. The [bot tests](../../crates/atoll-testkit/tests/blocks.rs) place
-blocks through real Java packets, restart the world, swap releases and compare
-chunk, single and section forms at section boundaries.
+and mine blocks through real Java packets, check the drop, sounds and the
+removal after a restart, swap releases and compare chunk, single and section
+forms at section boundaries. Bots must stand outside spawn protection (16
+blocks by default) unless they are operators.
