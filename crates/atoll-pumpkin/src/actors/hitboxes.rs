@@ -300,26 +300,46 @@ impl Inner {
         sessions: &BTreeMap<ViewerId, Session>,
         events: &mut Vec<HitboxEvent>,
     ) {
-        let mut accepted = BTreeSet::new();
-        for mut click in std::mem::take(&mut state.clicks) {
-            match decide(server, state, sessions, &mut click) {
-                None => state.clicks.push(click),
-                Some(Ok(hit)) => {
-                    let attack = click.action == Interaction::Attack;
-                    if accepted.insert((click.viewer, click.actor, attack)) {
-                        self.metrics.add(Total::Hits, 1);
-                        events.push(HitboxEvent::Hit(hit));
-                    } else {
-                        self.metrics.add(Total::Refused, 1);
-                    }
-                }
-                Some(Err(refusal)) => {
-                    tracing::debug!(actor = click.actor.0, %refusal, "Actor click refused");
-                    self.metrics.add(Total::Refused, 1);
+        let mut clicks = std::mem::take(&mut state.clicks);
+        let current: &State = state;
+        let (hits, refused) = settle(&mut clicks, events, |click| {
+            decide(server, current, sessions, click)
+        });
+        state.clicks = clicks;
+        self.metrics.add(Total::Hits, hits);
+        self.metrics.add(Total::Refused, refused);
+    }
+}
+
+/// Apply one boundary's decisions. Clicks without a decision stay in the
+/// queue. Returns how many were accepted and refused.
+fn settle(
+    clicks: &mut Vec<Click>,
+    events: &mut Vec<HitboxEvent>,
+    mut decide: impl FnMut(&mut Click) -> Option<Result<ActorHit, Refusal>>,
+) -> (u64, u64) {
+    let mut accepted = BTreeSet::new();
+    let (mut hits, mut refused) = (0, 0);
+    clicks.retain_mut(|click| {
+        match decide(click) {
+            None => return true,
+            Some(Ok(hit)) => {
+                let attack = click.action == Interaction::Attack;
+                if accepted.insert((click.viewer, click.actor, attack)) {
+                    hits += 1;
+                    events.push(HitboxEvent::Hit(hit));
+                } else {
+                    refused += 1;
                 }
             }
+            Some(Err(refusal)) => {
+                tracing::debug!(actor = click.actor.0, %refusal, "Actor click refused");
+                refused += 1;
+            }
         }
-    }
+        false
+    });
+    (hits, refused)
 }
 
 /// `None` if the click has to wait for the next boundary.
@@ -367,4 +387,94 @@ fn decide(
         action: click.action,
         distance: hit.distance,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use atoll_model::rig::{HitboxShape, WorldId};
+
+    use super::*;
+
+    const ACTOR: ActorId = ActorId(1);
+    const VIEWER: ViewerId = ViewerId(1);
+
+    fn view(yaw: f32) -> Sight {
+        Sight::new([0.; 3], yaw, 0.).unwrap()
+    }
+
+    fn click(yaw: f32) -> Click {
+        Click {
+            viewer: VIEWER,
+            actor: ACTOR,
+            action: Interaction::Attack,
+            aim: Aim::new(view(yaw)),
+            reach: 3.,
+        }
+    }
+
+    /// One boundary at which the player looks along `yaw`.
+    fn boundary(clicks: &mut Vec<Click>, yaw: f32) -> (Vec<HitboxEvent>, (u64, u64)) {
+        let shape = HitboxShape {
+            min: [-0.5, -0.5, 2.],
+            max: [0.5, 0.5, 3.],
+            node: None,
+        };
+        let mut boxes = Hitboxes::new(ACTOR, WorldId(0), 0, vec![shape]).unwrap();
+        boxes.pair(BTreeSet::from([VIEWER]));
+        let origin = Affine::trs([0.; 3], [0.; 3], [1.; 3]);
+        boxes.advance(origin, &[]).unwrap();
+        let mut events = Vec::new();
+        let counts = settle(clicks, &mut events, |click| {
+            let action = click.action;
+            let result = click.aim.judge(Some(view(yaw)), |sights| {
+                boxes.check(&Attempt {
+                    viewer: VIEWER,
+                    actor: ACTOR,
+                    world: WorldId(0),
+                    sights,
+                    reach: 3.,
+                    permitted: true,
+                })
+            })?;
+            Some(result.map(|hit| ActorHit {
+                tick: 0,
+                player: PlayerId(Uuid::nil()),
+                hitbox: HitboxId {
+                    actor: ACTOR,
+                    index: hit.hitbox,
+                },
+                action,
+                distance: hit.distance,
+            }))
+        });
+        (events, counts)
+    }
+
+    #[test]
+    fn a_kept_click_stays_queued_and_hits_once_at_the_next_boundary() {
+        // The box is at yaw 0. The look packet arrives after the boundary.
+        let mut clicks = vec![click(180.)];
+        assert_eq!(boundary(&mut clicks, 180.), (vec![], (0, 0)));
+        assert_eq!(clicks.len(), 1, "the click was dropped");
+        let (events, counts) = boundary(&mut clicks, 0.);
+        assert!(matches!(events[..], [HitboxEvent::Hit(_)]));
+        assert_eq!(counts, (1, 0));
+        assert_eq!(boundary(&mut clicks, 0.), (vec![], (0, 0)));
+
+        // A real miss is counted once, at the second boundary.
+        let mut clicks = vec![click(180.)];
+        assert_eq!(boundary(&mut clicks, 180.).1, (0, 0));
+        assert_eq!(boundary(&mut clicks, 180.).1, (0, 1));
+        assert!(clicks.is_empty());
+    }
+
+    #[test]
+    fn a_kept_and_a_new_click_give_one_hit_at_the_same_boundary() {
+        let mut clicks = vec![click(180.)];
+        assert_eq!(boundary(&mut clicks, 180.).1, (0, 0));
+        clicks.push(click(0.));
+        let (events, counts) = boundary(&mut clicks, 0.);
+        assert_eq!((events.len(), counts), (1, (1, 1)));
+        assert!(clicks.is_empty());
+    }
 }
