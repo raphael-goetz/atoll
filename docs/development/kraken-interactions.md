@@ -59,6 +59,11 @@ grid. Omit an icon's action for decoration. An optional `background` has a
 `font` content ID and a `glyph` name that must select a bitmap in that
 exact font revision. Page navigation is local to the inventory.
 
+Optional `opened_by` lists up to 16 distinct [custom items](custom-items.md)
+by content ID, for example `"opened_by": ["cnt_01J00000000000000000000001"]`.
+A player who uses one of them opens the menu. The item's own `permission` node
+decides who may use it.
+
 ## NPC
 
 Save this guide under `hub:guide` with schema `atoll.npc`. The first reply
@@ -125,16 +130,20 @@ authored payload cannot supply a capability or register an operation.
 
 | Action kind | Destination fields | Default required capability |
 | --- | --- | --- |
-| `open_menu` | `menu` content ID | `menus.open` |
-| `emit_event` | `game` content ID and declared `event` | `games.emit` |
+| `open_menu` | `menu` content ID | `cms.write` |
+| `emit_event` | `game` content ID and declared `event` | `cms.write` |
 | `give_kit` | `kit` content ID | `kits.give` |
 | `give_reward` | `reward` content ID | `rewards.give` |
 | `transfer` | `network` settings content ID and logical `route` | `routes.transfer` |
 | `run_operation` | `operation` registry name and `parameters` object | Individually registered, none by default |
 
+The built-in developer and admin roles hold `cms.write`. No built-in role holds
+`kits.give`, `rewards.give` or `routes.transfer`, because no server carries out
+those actions yet. A fresh installation refuses them when a menu is saved.
+
 For each destination kind, the capability applies to all correctly typed
 destinations in the pinned graph until the first explicit registration for
-that kind. Use `set_permission(DestinationKind::OpenMenu, "cms.write")` to
+that kind. Use `set_permission(DestinationKind::OpenMenu, "menus.open")` to
 change the menu authoring capability. With `register_menu`, `register_event`,
 `register_kit`, `register_reward` or `register_route`, only listed destinations
 of that kind are allowed, each with its own capability. Register up to 256

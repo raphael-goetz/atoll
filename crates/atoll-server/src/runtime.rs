@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
-    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
+    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
@@ -55,10 +55,7 @@ fn capabilities(
         required.connection_limit == 0 || config.max_players == required.connection_limit,
         "runtime connection limit differs from assignment"
     );
-    ensure!(
-        !required.game && !required.pack,
-        "game or pack activation is unavailable"
-    );
+    ensure!(!required.pack, "pack activation is unavailable");
     let names: BTreeSet<String> = config
         .enabled_capabilities()
         .into_iter()
@@ -216,27 +213,30 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
-    // Game builds staged next to the instance data. Delivery of a template's
-    // pinned component by the node agent is not wired yet. Only an arena with
+    // Game builds and manifests the node agent staged from the template's pins.
+    // Only an arena with
     // at least one valid staged build starts the game host and its driver:
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
         let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
-        let activated = games.load_dir(&staged)?;
+        let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
     } else {
         None
     };
+    let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
     let engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
+        let staff = staff.clone();
         Engine::start_managed(
             server,
             Arc::new(move |socket, key| {
+                let staff = staff.clone();
                 Box::pin(async move {
-                    let pending = handoff::accept(socket, key, assignment).await?;
+                    let pending = staff.accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
                         slot: pending
                             .claim()
@@ -256,9 +256,10 @@ async fn serve(
     }
     .context("starting server")?;
     let mut engine = items::install(engine, prepared, Some(report)).await?;
+    staff.serve(&engine);
     crate::blocks::install(&engine, pinned.as_ref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
-    actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
+    actors.menu = crate::menus::install(&engine, pinned.as_ref(), games.clone())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -403,6 +404,9 @@ async fn supervise(
                             _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
                     };
+                    if let Err(error) = &result {
+                        warn!("arena command refused: {error:#}");
+                    }
                     if let Some(arena) = &mut report.arena {
                         arena.last_command = Some(ArenaAck {
                             sequence: command.sequence,
@@ -678,8 +682,9 @@ mod tests {
         required.connection_limit += 1;
         assert!(capabilities(&config, &required, false).is_err());
         required.connection_limit = config.max_players;
+        // Staged game builds are validated when the arena loads them.
         required.game = true;
-        assert!(capabilities(&config, &required, false).is_err());
+        assert!(capabilities(&config, &required, false).is_ok());
         required.game = false;
         required.pack = true;
         assert!(capabilities(&config, &required, true).is_err());

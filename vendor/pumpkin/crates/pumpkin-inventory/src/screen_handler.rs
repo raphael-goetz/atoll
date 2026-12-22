@@ -315,6 +315,12 @@ pub trait ScreenHandler: Send + Sync {
         true
     }
 
+    /// Whether spectators may click here. Only for a screen that never moves
+    /// a stack.
+    fn serves_spectators(&self) -> bool {
+        false
+    }
+
     /// Gets a reference to the screen handler behaviour.
     fn get_behaviour(&self) -> &ScreenHandlerBehaviour;
 

@@ -64,7 +64,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ✅ |
 | 38 | Furniture | Display plus interaction entities, collision, rotation, persistence | 35 | ⬜ |
 | 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | 🔄 |
-| 40 | Menus | Textured inventory menus, pagination, localization, bound to CMS data | 39 | ⬜ |
+| 40 | Menus | Textured inventory menus, pagination, localization, bound to CMS data | 39 | 🔄 |
 
 ## Phase 5: Content II, models, mobs, scenes (M5 "ModelEngine-class mobs")
 
@@ -135,7 +135,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 83 | Chat pipeline | Channels, filters, rate limits, delivery outcomes, evidence buffers | 82 | 🔄 |
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ✅ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ✅ |
-| 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ⬜ |
+| 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ✅ |
 | 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ⬜ |
 | 88 | Discord and webhooks | Notifications, account linking, redaction, retries | 67, 84 | ⬜ |
 | 89 | AI moderation assist | Optional toxicity triage and case summaries; never sanctions on its own | 84 | ⬜ |
@@ -147,7 +147,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 |---|---|---|---|---|
 | 91 | Game host | Wasmtime component host with capabilities, budgets and hot reload; the match is the unit of execution | 23 | ✅ |
 | 92 | Game SDK and stdlib | Permissive guest SDK with macros and a standard library: lifecycle, teams, kits, objectives, cooldowns, stats | 91 | ✅ |
-| 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ⬜ |
+| 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ✅ |
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
 | 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |

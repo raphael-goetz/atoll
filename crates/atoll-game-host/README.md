@@ -18,8 +18,8 @@ for effect in game.take_effects() {
 }
 ```
 
-- Capabilities: `messages`, `teleport`, `blocks`, `timers`, `scores`, `kits`,
-  `stats`, `results`. A build
+- Capabilities: `messages`, `teleport`, `blocks`, `timers`, `scores`,
+  `positions`, `kits`, `stats`, `results`. A build
   that requests or imports one the policy does not permit is rejected. A call
   to one the manifest did not request answers `denied` and is recorded.
 - Budgets: fuel per callback, memory and table limits, host calls, effects,
