@@ -23,6 +23,7 @@ atoll-control.workspace = true
 atoll-game-host = { path = "../atoll-game-host" }
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-model.workspace = true
+atoll-moderation.workspace = true
 atoll-node.workspace = true
 atoll-ops.workspace = true
 atoll-pack.workspace = true

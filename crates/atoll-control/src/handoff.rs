@@ -5,12 +5,20 @@
 //! load acknowledgement so the Java stream remains unmodified. All proofs bind
 //! the challenge and exact claim, including the epoch and replica generation.
 //! No address or callback host can be supplied by a Minecraft client.
+//!
+//! The same preface can instead carry one signed staff request, such as a step
+//! of an observation, which the server answers before closing the socket.
 
-use std::{io, net::Ipv4Addr, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
 
 use atoll_routing::seats::{Claim, Role};
 use atoll_types::{InstanceId, Timestamp};
 use hmac::{Hmac, KeyInit, Mac};
+use serde::{Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -20,6 +28,8 @@ use tokio::{
 
 const SETUP: Duration = Duration::from_secs(2);
 const MAX_OFFER: usize = 2048;
+/// Marks a staff request in the length field, far above any valid offer.
+const STAFF: u16 = 0x8000;
 
 fn refused() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "seat handoff refused")
@@ -164,14 +174,105 @@ impl Pending {
     }
 }
 
+/// What an authenticated proxy wants on a new connection.
+pub enum Arrival {
+    /// A player's reserved seat. The Java login follows on the same socket.
+    Seat(Box<Pending>),
+    /// One staff request. Answer it with [StaffRequest::reply] and close.
+    Staff(StaffRequest),
+}
+
+/// A staff request authenticated against this server's assignment. The
+/// server's fresh challenge covers it, so it cannot be replayed.
+pub struct StaffRequest {
+    nonce: [u8; 32],
+    body: Vec<u8>,
+}
+
+impl StaffRequest {
+    /// The decoded request.
+    pub fn read<T: DeserializeOwned>(&self) -> io::Result<T> {
+        serde_json::from_slice(&self.body).map_err(|_| refused())
+    }
+
+    /// Send the signed answer.
+    pub async fn reply(
+        self,
+        socket: &mut TcpStream,
+        secret: &[u8],
+        answer: &impl Serialize,
+    ) -> io::Result<()> {
+        let body = serde_json::to_vec(answer).map_err(|_| refused())?;
+        let len = u16::try_from(body.len()).map_err(|_| refused())?;
+        timeout(SETUP, async {
+            socket.write_u16(len).await?;
+            socket.write_all(&body).await?;
+            let mac = tag(secret, 6, &self.nonce, &body)?;
+            socket.write_all(&mac.finalize().into_bytes()).await?;
+            socket.shutdown().await
+        })
+        .await?
+    }
+}
+
+/// Send one staff request to a managed server and wait for its signed
+/// answer. Both ends prove the forwarding key for this exact generation.
+pub async fn staff<T: DeserializeOwned>(
+    endpoint: SocketAddr,
+    secret: &[u8],
+    target: &atoll_routing::Target,
+    request: &impl Serialize,
+) -> io::Result<T> {
+    timeout(SETUP, async {
+        if !endpoint.ip().is_loopback() {
+            return Err(refused());
+        }
+        let mut socket = TcpStream::connect(endpoint).await?;
+        socket.set_nodelay(true)?;
+        let mut nonce = [0; 32];
+        socket.read_exact(&mut nonce).await?;
+        let identity = serde_json::to_vec(target).map_err(|_| refused())?;
+        verify(&mut socket, tag(secret, 1, &nonce, &identity)?).await?;
+        let body = serde_json::to_vec(request).map_err(|_| refused())?;
+        if body.len() > MAX_OFFER {
+            return Err(refused());
+        }
+        socket.write_u16(STAFF | body.len() as u16).await?;
+        socket.write_all(&body).await?;
+        let mac = tag(secret, 5, &nonce, &body)?;
+        socket.write_all(&mac.finalize().into_bytes()).await?;
+        let len = usize::from(socket.read_u16().await?);
+        if len > MAX_OFFER {
+            return Err(refused());
+        }
+        let mut answer = vec![0; len];
+        socket.read_exact(&mut answer).await?;
+        verify(&mut socket, tag(secret, 6, &nonce, &answer)?).await?;
+        serde_json::from_slice(&answer).map_err(|_| refused())
+    })
+    .await?
+}
+
 /// Authenticate the proxy on an accepted Java socket against this child's
 /// independently registered assignment. Velocity still authenticates the
-/// profile on this same socket after the handoff.
+/// profile on this same socket after the handoff. Refuses staff requests.
 pub async fn accept(
     socket: &mut TcpStream,
     secret: &[u8],
     assignment: (InstanceId, u64),
 ) -> io::Result<Pending> {
+    match receive(socket, secret, assignment).await? {
+        Arrival::Seat(pending) => Ok(*pending),
+        Arrival::Staff(_) => Err(refused()),
+    }
+}
+
+/// Like [accept], for a server that also carries out staff requests.
+pub async fn receive(
+    socket: &mut TcpStream,
+    secret: &[u8],
+    assignment: (InstanceId, u64),
+) -> io::Result<Arrival> {
     timeout(SETUP, async {
         if assignment.1 == 0 || !socket.peer_addr()?.ip().is_loopback() {
             return Err(refused());
@@ -189,12 +290,18 @@ pub async fn accept(
             .write_all(&tag(secret, 1, &nonce, &identity)?.finalize().into_bytes())
             .await?;
 
-        let len = usize::from(socket.read_u16().await?);
+        let len = socket.read_u16().await?;
+        let staff = len & STAFF != 0;
+        let len = usize::from(len & !STAFF);
         if len > MAX_OFFER {
             return Err(refused());
         }
         let mut body = vec![0; len];
         socket.read_exact(&mut body).await?;
+        if staff {
+            verify(socket, tag(secret, 5, &nonce, &body)?).await?;
+            return Ok(Arrival::Staff(StaffRequest { nonce, body }));
+        }
         verify(socket, tag(secret, 2, &nonce, &body)?).await?;
         let (port, claim): (u16, Claim) = serde_json::from_slice(&body).map_err(|_| refused())?;
         if port == 0 || target != claim.target || claim.expires_at <= Timestamp::now() {
@@ -205,11 +312,11 @@ pub async fn accept(
         stream
             .write_all(&tag(secret, 3, &nonce, &body)?.finalize().into_bytes())
             .await?;
-        Ok(Pending {
+        Ok(Arrival::Seat(Box::new(Pending {
             claim,
             stream,
             mac: tag(secret, 4, &nonce, &body)?,
-        })
+        })))
     })
     .await?
 }
@@ -373,6 +480,55 @@ mod tests {
             drop(pending);
             assert!(proof.arrived().await.is_err());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn staff_requests_need_the_key_and_generation_and_never_become_a_seat() -> io::Result<()>
+    {
+        let instance = InstanceId::generate();
+        let secret = key()?;
+        let target = |generation| Target {
+            replica: instance.to_string(),
+            generation,
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let endpoint = listener.local_addr()?;
+        let staff_target = target(1);
+        let (answer, ()) = tokio::try_join!(
+            staff::<String>(endpoint, &secret, &staff_target, &"ready"),
+            async {
+                let (mut socket, _) = listener.accept().await?;
+                let Arrival::Staff(request) = receive(&mut socket, &secret, (instance, 1)).await?
+                else {
+                    return Err(refused());
+                };
+                assert_eq!(request.read::<String>()?, "ready");
+                request.reply(&mut socket, &secret, &"done").await
+            }
+        )?;
+        assert_eq!(answer, "done");
+        for (presented, generation) in [(key()?, 1), (secret, 2)] {
+            let expected = target(generation);
+            let (sent, received) = tokio::join!(
+                staff::<String>(endpoint, &presented, &expected, &"ready"),
+                async {
+                    let (mut socket, _) = listener.accept().await?;
+                    receive(&mut socket, &secret, (instance, 1)).await
+                }
+            );
+            assert!(sent.is_err() && received.is_err());
+        }
+        // A caller that only seats players refuses the request.
+        let expected = target(1);
+        let (sent, seat) = tokio::join!(
+            staff::<String>(endpoint, &secret, &expected, &"ready"),
+            async {
+                let (mut socket, _) = listener.accept().await?;
+                accept(&mut socket, &secret, (instance, 1)).await
+            }
+        );
+        assert!(sent.is_err() && seat.is_err());
         Ok(())
     }
 }

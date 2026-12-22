@@ -251,6 +251,12 @@ pub enum BotEvent {
     },
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
+    /// The server changed this client's game mode (0 survival, 1 creative,
+    /// 2 adventure, 3 spectator).
+    GameMode(u8),
+    /// The server attached the camera to this entity ID. The bot's own ID
+    /// means its own view.
+    Camera(i32),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
     /// The bot's own world, game mode, health or camera changed, or the server
