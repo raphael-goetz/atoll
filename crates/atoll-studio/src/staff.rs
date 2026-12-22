@@ -739,7 +739,10 @@ pub(super) fn ChatScreen() -> Element {
                     on_edit: move |text| draft.write().player = text }
                 Button { id: "chat-apply", label: "Apply filters", submit: true }
             }
-            Stream { key: "{network}/{generation}", filter: filter() }
+            // Only a list compares keys. Another filter must start another stream.
+            for filter in [filter()] {
+                Stream { key: "{network}/{generation}", filter }
+            }
         }
     }
 }

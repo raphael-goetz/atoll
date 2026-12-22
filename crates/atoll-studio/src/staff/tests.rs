@@ -256,6 +256,78 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     host.server.abort();
 }
 
+#[tokio::test]
+async fn applying_a_chat_filter_starts_the_stream_again_with_it() {
+    use std::rc::Rc;
+
+    use dioxus::dioxus_core::{AttributeValue, ElementId, Event, Mutation};
+    use dioxus_html::{
+        PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, set_event_converter,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, mut pipeline) = serve(&store).await;
+    let audience = Everyone(vec![PlayerRef::generate(), PlayerRef::generate()]);
+    let (wanted, other) = (audience.0[0], audience.0[1]);
+    say(&mut pipeline, wanted, &audience, "ahoy from the dock");
+    say(&mut pipeline, other, &audience, "nothing to see here");
+
+    let path = format!("/chat?network={}", host.network);
+    let history: Rc<dyn dioxus_history::History> =
+        Rc::new(dioxus_history::MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(host.owner.clone());
+    let mut ids = std::collections::BTreeMap::<String, ElementId>::new();
+    let mut note = |edits: Vec<Mutation>| {
+        for edit in edits {
+            if let Mutation::SetAttribute {
+                name: "id",
+                value: AttributeValue::Text(name),
+                id,
+                ..
+            } = edit
+            {
+                ids.insert(name, id);
+            }
+        }
+    };
+    note(dom.rebuild_to_vec().edits);
+    let limit = std::time::Duration::from_secs(8);
+    tokio::time::timeout(limit, async {
+        while !dioxus::ssr::render(&dom).contains("Live · 2 messages") {
+            dom.wait_for_work().await;
+            note(dom.render_immediate_to_vec().edits);
+        }
+    })
+    .await
+    .unwrap();
+
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let fire = |dom: &mut VirtualDom, name: &str, control: &str, value: String| {
+        let form = SerializedFormData::new(value, Vec::new());
+        let data = PlatformEventData::new(Box::new(form));
+        let event = Event::new(Rc::new(data) as Rc<dyn std::any::Any>, true);
+        dom.runtime().handle_event(name, event, ids[control]);
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    };
+    fire(&mut dom, "input", "chat-player", wanted.to_string());
+    fire(&mut dom, "submit", "chat-apply", String::new());
+    let filtered = tokio::time::timeout(limit, async {
+        while !dioxus::ssr::render(&dom).contains("Live · 1 messages") {
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    })
+    .await;
+    let html = dioxus::ssr::render(&dom);
+    assert!(filtered.is_ok(), "the filter changed nothing: {html}");
+    assert!(html.contains("ahoy from the dock"));
+    assert!(!html.contains("nothing to see here"));
+    host.server.abort();
+}
+
 async fn render(client: &Client, path: &str, wait_for: &str) -> String {
     use std::rc::Rc;
     let history: Rc<dyn dioxus_history::History> =
