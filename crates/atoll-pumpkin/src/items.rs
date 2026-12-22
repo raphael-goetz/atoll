@@ -675,7 +675,7 @@ impl ItemRuntime {
         if let Some((group, ticks)) = accepted.cooldown
             && !accepted.consumable
         {
-            self.clicks.note(player, group, ticks, u8::from(on_block));
+            self.clicks.note(player, group, ticks, on_block);
         }
         self.emit(&accepted.event);
         // An accepted custom block interaction belongs to the host. Placing

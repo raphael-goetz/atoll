@@ -148,6 +148,14 @@ impl Client {
         })
     }
 
+    /// Only the first packet of a click on a block. A stock client sends no
+    /// second one if it predicts a success, such as at a door.
+    async fn use_on(&mut self, block: [i32; 3]) -> Result<()> {
+        self.sequence += 1;
+        self.bot.use_item_on(block, self.sequence).await?;
+        Ok(())
+    }
+
     async fn use_item(&mut self) -> Result<()> {
         self.sequence += 1;
         self.bot.use_item(0, self.sequence).await?;
@@ -157,8 +165,7 @@ impl Client {
     /// What a stock client sends for one right click on a block when it
     /// predicts that the item places nothing.
     async fn click_block(&mut self, block: [i32; 3]) -> Result<()> {
-        self.sequence += 1;
-        self.bot.use_item_on(block, self.sequence).await?;
+        self.use_on(block).await?;
         self.use_item().await
     }
 
@@ -318,6 +325,19 @@ impl<'a> Stage<'a> {
             self.engine.commands().try_enqueue(|_| ())?.wait().await?;
         }
         Ok(())
+    }
+
+    /// A stone block that the actor reaches without looking at it.
+    async fn stone(&self) -> Result<[i32; 3]> {
+        let [x, y, z] = self.actor.bot.position().map(|v| v.floor() as i32);
+        let block = [x + 1, y - 1, z];
+        self.engine
+            .run_console_command(&format!(
+                "setblock {} {} {} minecraft:stone",
+                block[0], block[1], block[2]
+            ))
+            .await?;
+        Ok(block)
     }
 
     /// Wait for one decision and keep the ones before it out of the way.
@@ -661,14 +681,7 @@ async fn equip_is_denied_allowed_and_repeated_without_any_cooldown() -> Result<(
 async fn one_click_on_a_block_is_one_use() -> Result<()> {
     run_scenario(async |engine: &RunningEngine| {
         let mut stage = Stage::new(engine).await?;
-        let [x, y, z] = stage.actor.bot.position().map(|v| v.floor() as i32);
-        let block = [x + 1, y - 1, z];
-        engine
-            .run_console_command(&format!(
-                "setblock {} {} {} minecraft:stone",
-                block[0], block[1], block[2]
-            ))
-            .await?;
+        let block = stage.stone().await?;
         for (item, count) in [(WAND, 1), (FANG, 3), (BLADE, 1), (SNACK, 3)] {
             stage.give(item, count).await?;
         }
@@ -709,9 +722,7 @@ async fn one_click_on_a_block_is_one_use() -> Result<()> {
         let seen = stage.step().await?;
         assert_eq!(seen.events, [(Use, id(FANG)?, None)]);
         stage.actor.bot.select_hotbar(2).await?;
-        stage.actor.sequence += 1;
-        let sequence = stage.actor.sequence;
-        stage.actor.bot.use_item_on(block, sequence).await?;
+        stage.actor.use_on(block).await?;
         let seen = stage.step().await?;
         assert_eq!(seen.events, [(Use, id(BLADE)?, None)]);
         seen.started("port:blade");
@@ -729,6 +740,50 @@ async fn one_click_on_a_block_is_one_use() -> Result<()> {
             [(Use, id(SNACK)?, None), (Consume, id(SNACK)?, None)]
         );
         assert_eq!(seen.slots.get(&3).map(|stack| stack.count), Some(2));
+        stage.finish().await
+    })
+    .await
+}
+
+/// The next number alone does not make two packets one click. No marker is
+/// sent between them here, because it would use up that number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_use_after_a_finished_click_is_a_new_use() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let block = stage.stone().await?;
+        stage.give(FANG, 1).await?;
+        let pearls = stage.give(PEARL, 2).await?;
+        stage.step().await?;
+
+        // A door takes the first click, the second one goes into the air.
+        for refused in [Some(Permission), None] {
+            stage.permit(FANG, refused.is_none());
+            stage.actor.use_on(block).await?;
+            assert_eq!(stage.until(Use).await?.refused, refused);
+            stage.ticks(4).await?;
+            stage.actor.use_item().await?;
+            let seen = stage.step().await?;
+            assert_eq!(seen.events, [(Use, id(FANG)?, refused)]);
+        }
+
+        // A client that waits out a short cooldown between the two packets
+        // gets no use that nobody hears of.
+        stage.permit(PEARL, true);
+        stage.actor.bot.select_hotbar(1).await?;
+        stage.actor.use_on(block).await?;
+        assert_eq!(stage.until(Use).await?.refused, None);
+        assert_eq!(
+            engine.inventory(stage.actor.bot.uuid())?.get(&1),
+            Some(&pearls)
+        );
+        stage.ticks(30).await?;
+        stage.actor.use_item().await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(PEARL)?, None)]);
+        let cooldown = ("port:pearl".to_owned(), 20);
+        assert_eq!(seen.cooldowns, [cooldown.clone(), cooldown]);
+        assert_eq!(seen.slots.get(&1).map(|stack| stack.count), Some(1));
         stage.finish().await
     })
     .await

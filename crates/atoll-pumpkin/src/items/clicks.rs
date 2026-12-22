@@ -5,7 +5,9 @@
 //! after, with the next sequence number. Both belong to one click. The first
 //! packet decides, and [`Clicks`] hands that decision to the second one. Each
 //! packet also arrives alone: the first when the client predicts a success,
-//! the second when it aims at nothing.
+//! the second when it aims at nothing. A click therefore waits for its second
+//! packet only until the end of the next tick. A later "use" with the next
+//! number is a new click.
 //!
 //! The engine skips the carrier's own use while the item's cooldown runs. An
 //! accepted use therefore only notes its cooldown here. The engine starts it
@@ -28,8 +30,9 @@ use uuid::Uuid;
 
 use super::ItemRuntime;
 
-/// Ticks after which a player's last click is forgotten.
-const KEEP: u8 = 40;
+/// Full ticks left for the second packet of a click. The first tick end after
+/// the first packet uses this up, the second one ends the click.
+const WAIT: u8 = 1;
 
 /// What the first packet of a click means for the second one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +48,7 @@ struct Click {
     item: ContentId,
     sequence: i32,
     outcome: Outcome,
+    wait: u8,
 }
 
 struct Start {
@@ -57,10 +61,16 @@ struct Start {
 #[derive(Default)]
 struct Recent {
     click: Option<Click>,
-    /// Sequence number of the last "use" packet.
-    used: Option<i32>,
+    /// Sequence number of the last "use" packet and the ticks to keep it.
+    used: Option<(i32, u8)>,
     starts: Vec<Start>,
-    idle: u8,
+}
+
+/// Count one tick end. False once the wait is over.
+fn waits(wait: &mut u8) -> bool {
+    let more = *wait > 0;
+    *wait = wait.saturating_sub(1);
+    more
 }
 
 /// Recent clicks and noted cooldowns by player.
@@ -89,13 +99,12 @@ impl Clicks {
             return;
         };
         let mut all = self.lock();
-        let recent = all.entry(player.gameprofile.id).or_default();
-        recent.idle = 0;
-        recent.click = Some(Click {
+        all.entry(player.gameprofile.id).or_default().click = Some(Click {
             hand,
             item,
             sequence,
             outcome,
+            wait: WAIT,
         });
     }
 
@@ -104,8 +113,7 @@ impl Clicks {
         let sequence = sequence(player)?;
         let mut all = self.lock();
         let recent = all.entry(player.gameprofile.id).or_default();
-        recent.idle = 0;
-        recent.used = Some(sequence);
+        recent.used = Some((sequence, WAIT));
         let click = recent.click.take()?;
         if click.hand != hand
             || click.item != item
@@ -124,16 +132,20 @@ impl Clicks {
         sequence(player).is_some_and(|sequence| {
             self.lock()
                 .get(&player.gameprofile.id)
-                .is_some_and(|recent| recent.used == Some(sequence))
+                .and_then(|recent| recent.used)
+                .is_some_and(|(used, _)| used == sequence)
         })
     }
 
-    /// Note a cooldown that starts once the carrier's own use is over.
-    pub(super) fn note(&self, player: &Player, group: String, ticks: i32, wait: u8) {
-        let mut all = self.lock();
-        let recent = all.entry(player.gameprofile.id).or_default();
-        recent.idle = 0;
-        recent.starts.push(Start { group, ticks, wait });
+    /// Note a cooldown that starts once the carrier's own use is over. After a
+    /// click `on_block` that use may still come with the second packet.
+    pub(super) fn note(&self, player: &Player, group: String, ticks: i32, on_block: bool) {
+        let wait = if on_block { WAIT } else { 0 };
+        self.lock()
+            .entry(player.gameprofile.id)
+            .or_default()
+            .starts
+            .push(Start { group, ticks, wait });
     }
 
     /// Whether a noted cooldown already blocks this group.
@@ -145,12 +157,20 @@ impl Clicks {
 
     fn tick(&self, server: &Server) {
         self.lock().retain(|uuid, recent| {
-            recent.idle = recent.idle.saturating_add(1);
+            if recent
+                .click
+                .as_mut()
+                .is_some_and(|click| !waits(&mut click.wait))
+            {
+                recent.click = None;
+            }
+            if recent.used.as_mut().is_some_and(|(_, wait)| !waits(wait)) {
+                recent.used = None;
+            }
             if !recent.starts.is_empty() {
                 let player = server.get_player_by_uuid(*uuid);
                 recent.starts.retain_mut(|start| {
-                    if start.wait > 0 {
-                        start.wait -= 1;
+                    if waits(&mut start.wait) {
                         return true;
                     }
                     if let Some(player) = &player
@@ -161,7 +181,7 @@ impl Clicks {
                     false
                 });
             }
-            !recent.starts.is_empty() || recent.idle < KEEP
+            recent.click.is_some() || recent.used.is_some() || !recent.starts.is_empty()
         });
     }
 }
