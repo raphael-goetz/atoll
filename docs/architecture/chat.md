@@ -87,7 +87,7 @@ Consequences:
   use offline bots that send synthetic 256-byte signatures before and after a
   switch, and assert that recipients only ever receive unsigned disguised chat
   and never a player chat packet
-  ([bot scenario](../../crates/atoll-testkit/tests/proxy/sanctions/chat.rs)).
+  ([bot scenario](../../crates/atoll-testkit/tests/all/proxy/sanctions/chat.rs)).
 
 Remaining limits:
 
@@ -378,7 +378,7 @@ Restarting the process discards ordinary buffers and local quota state. Preserve
 
 ```sh
 cargo test -p atoll-chat
-cargo test -p atoll-ops --test chat
+cargo test -p atoll-ops --test all chat::
 cargo test -p atoll-chat --test evidence public_burst -- --nocapture
 cargo run -p atoll-chat --release --example filter_bench
 ```

@@ -165,7 +165,7 @@ The engine adapter owns packet encoding, prompts, timers and viewer updates.
    held. Retry or roll back with fresh UUIDs, or disconnect. A transport
    failure while executing actions must also keep the viewer safely suspended.
 
-See [session replays](tests/offer.rs), [publication tests](../atoll-ops/tests/packs.rs)
-and [HTTP tests](../atoll-api/tests/packs.rs) for executable examples.
+See [session replays](tests/all/offer.rs), [publication tests](../atoll-ops/tests/all/packs.rs)
+and [HTTP tests](../atoll-api/tests/all/packs.rs) for executable examples.
 
 See [Pack Studio](../../docs/architecture/pack-studio.md) for private builds, comparisons, public delivery and proxy outcomes.

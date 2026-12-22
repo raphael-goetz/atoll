@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent, Destination, Glyph,
-    NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction, ShellNavigation,
-    WriteState,
+    ASSISTANT_NAME, AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent,
+    Destination, Glyph, NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction,
+    ShellNavigation, WriteState,
 };
 use dioxus::prelude::*;
 
@@ -58,6 +58,16 @@ impl Session {
     }
 }
 
+/// Tern needs a network in scope and a session that may call
+/// `assistant.status`, which `assistant.use` grants. Discovery already hides
+/// operations a session may not call, so absence means no button.
+pub(crate) fn assistant_available(
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+) -> bool {
+    network.is_some() && catalog.iter().any(|op| op.name == "assistant.status")
+}
+
 fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
@@ -98,6 +108,7 @@ fn destinations(
             },
         );
     }
+    crate::support::navigation(network, catalog, &mut links);
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
             name: "Kraken CMS".into(),
@@ -179,6 +190,7 @@ pub(super) fn Workspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let mut switcher = use_signal(|| false);
+    let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
@@ -222,6 +234,9 @@ pub(super) fn Workspace(
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
+        Route::Support { .. } | Route::PlayerStats { .. } => {
+            (crate::support::title(&route), route.clone())
+        }
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
@@ -252,6 +267,8 @@ pub(super) fn Workspace(
         Route::Overview { .. }
             | Route::Maps { .. }
             | Route::Queues { .. }
+            | Route::Support { .. }
+            | Route::PlayerStats { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );
@@ -306,9 +323,14 @@ pub(super) fn Workspace(
             },
             on_action: move |action| {
                 if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }
+                if action == ShellAction::Assistant { assistant.toggle(); }
             },
             actions: rsx! { Palette {} },
             tools: rsx! {
+                if assistant_available(network, &catalog.read()) {
+                    Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
+                        icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
+                }
                 NotificationCenter { id: "studio-notifications", compact: true, items,
                     empty_guidance: "Changes you follow on the overview will appear here.",
                     on_mark_all_read: move |_| read.set(live.peek().visible().events.keys().copied().collect())
@@ -329,6 +351,9 @@ pub(super) fn Workspace(
                     body: "Close unused Studio tabs. Updates will retry automatically." }
             }
             Outlet::<Route> {}
+        }
+        if assistant() && network.is_some() {
+            crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
         }
         if switcher() {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
@@ -361,6 +386,22 @@ pub(super) fn OperationsScreen(selected: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tern_needs_a_network_and_the_assistant_operation() {
+        let op = |name: &str| -> OperationDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "version": 1, "summary": "", "description": "",
+                "capability": "assistant.use", "risk": "read", "idempotent": true,
+                "supports_plan": false, "input_schema": {}, "output_schema": {}
+            }))
+            .unwrap()
+        };
+        let network = Some(NetworkId::generate());
+        assert!(assistant_available(network, &[op("assistant.status")]));
+        assert!(!assistant_available(None, &[op("assistant.status")]));
+        assert!(!assistant_available(network, &[op("group.list")]));
+    }
 
     #[test]
     fn bell_tracks_the_visible_window_and_does_not_acknowledge_late_events() {

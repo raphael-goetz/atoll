@@ -2,7 +2,8 @@
 
 This is the step 35A contract for CT-002, CT-003, CT-012, CT-022–024 and the
 item side of RT-019. The [registry](../../crates/atoll-content/src/items/registry.rs)
-is pure Rust. Part B owns Java encoding, inventory transactions and delivery.
+is pure Rust. See the [item runtime](../architecture/items.md) for the engine
+implementation, its current limits and the managed delivery operations.
 
 ## Author a definition
 
@@ -37,6 +38,7 @@ with the BLAKE3 of the imported model.
     "enchantment_glint_override": true
   },
   "tags": ["port:currency"],
+  "permission": "port:item.token",
   "fallback": {"material": "minecraft:gold_nugget", "label": "Harbor token"}
 }
 ```
@@ -50,13 +52,15 @@ the language, then the packaged name and lore together. It resolves font IDs
 to pack resource keys and preserves client translation components.
 Custom font and equip sound references require registered `atoll.font` and
 `atoll.sound` families with the matching content payloads. Tags remain on
-the server.
+the server. Omit `permission` for unrestricted interactions. Otherwise use a
+lowercase namespace and one or more dot-separated segments, up to 128 bytes.
+Wildcards and empty segments are invalid.
 
-The [material snapshot test](../../crates/atoll-content/tests/materials.rs)
+The [material snapshot test](../../crates/atoll-content/tests/all/materials.rs)
 compares the offline profile with `vendor/pumpkin/assets/items.json`.
 It retains resource names, stack limits and the presence of max damage.
 On a reviewed Java pin change, regenerate it with
-`ATOLL_BLESS_MATERIALS=1 cargo test -p atoll-content --test materials`.
+`ATOLL_BLESS_MATERIALS=1 cargo test -p atoll-content --test all materials::`.
 Review schema changes separately with
 `ATOLL_BLESS_CONTENT=1 cargo test -p atoll-content --test schemas`.
 
@@ -81,7 +85,7 @@ Review schema changes separately with
    not retain a model blob.
    Stage the reviewed build under the resulting release ID and scope.
    [Publish](../api/README.md#publish-and-download-packs) before serving item
-   operations. The [integration test](../../crates/atoll-ops/tests/items.rs)
+   operations. The [integration test](../../crates/atoll-ops/tests/all/items.rs)
    exercises draft, build, release, host, lookup and archive recovery.
    A [restore](kraken-history.md#restore-without-rebuilding) reuses the
    same build under a new release ID. Stage and publish it for that ID
@@ -95,9 +99,9 @@ Review schema changes separately with
 
 ## RT-019 pre-write contract
 
-The adapter calls `registry.validate(&incoming, locale)` **before** a creative
-slot write, inventory move, craft, drop, pickup or same-release restore.
-For a release change use the storage procedure below. This check is synchronous
+The full contract requires `registry.validate(&incoming, locale)` **before** a creative
+slot write, inventory move, craft, drop, pickup or restore from a save.
+Restores follow the procedure below. This check is synchronous
 and needs no store, network or engine access.
 
 1. Pin the server's registry and locale for the transaction. Classify any
@@ -106,7 +110,7 @@ and needs no store, network or engine access.
    keep the appearance. Ordinary vanilla stacks stay on the vanilla path.
 2. Decode the complete stack without loss. Bind `custom_data` to
    `minecraft:custom_data` with `atoll:id` and `atoll:schema_version`.
-   Match material and count, `minecraft:item_model`, `minecraft:item_name`,
+   Match material and count, `minecraft:item_model`, `minecraft:custom_name`,
    `minecraft:lore` and the entire typed patch. Reject duplicate components,
    removals, unknown fields, unsupported subfields and extra custom data before
    conversion. Never discard an unsupported component to make a stack match.
@@ -126,25 +130,25 @@ and needs no store, network or engine access.
    ownership and permissions separately. A valid stack alone cannot authorize
    creation, duplication or an action. Validate all affected stacks before
    committing any slot. Recheck the release and inventory version at commit.
-   Reject unmodeled mutable state, including arbitrary current damage. Future
-   support for wear must verify it against the server's prior state.
+   Reject unmodeled mutable state. The engine accepts only wear the server
+   recorded itself, below the stack's durability, and keeps it across
+   refreshes (see the [item runtime](../architecture/items.md#behavior)).
 
 ## Saves and viewer state
 
-Persist the complete canonical stack and retain the trusted source release,
-target and rendering locale alongside it. On load call
-`current.restore(&saved, &source, saved_locale, current_locale)`. This
-validates against the source before rebuilding the same ID and count with
-the new material, model, components and tooltip. A known-source forgery
-fails even when the destination definition has been deleted.
+Persist the complete canonical stack. On load the engine validates every
+restored stack against the installed release, the same check as any other
+incoming stack: a matching definition, schema version, stack limit and wear
+rebuild the same ID and count with the current material, model, components
+and tooltip. An absent definition, incompatible schema, lower stack limit or
+wear beyond the durability keeps the identity, count and wear in the inert
+fallback, which never activates or is deleted. Restoring a compatible
+definition revives it. Never resolve by editable key, vanilla material or
+model. The engine does not record which release wrote a save.
 
-Keep `RestoredItem::Inert` with the original provenance in storage, outside
-usable inventory. An absent definition, incompatible schema or lower stack
-limit cannot activate or truncate an old save. If the source registry is
-unavailable or the bytes use an unknown format, retain the original bytes
-in quarantine. Retry with the original source after rollback to a compatible
-release, restoration of the definition or an explicit migration. Never
-resolve by editable key, vanilla material or model.
+Per-viewer fallback rendering is not built yet; see the
+[item runtime](../architecture/items.md#boundaries-and-tests) for the limit.
+The registry API below describes the intended viewer contract.
 
 Wait for `PackSession::active() == Some(release)` before presenting content.
 For each viewer pass `session.item_models_usable(release)` to
@@ -155,6 +159,6 @@ A client echo of a fallback cannot grant an item. Reconcile viewer actions
 against the server's slot and session. A pending or failed required pack
 keeps the session held. Refresh views after a successful optional download.
 
-The [stack tests](../../crates/atoll-content/tests/items.rs) cover stale and
+The [stack tests](../../crates/atoll-content/tests/all/items.rs) cover stale and
 forged inputs, locale changes, tombstones and revival. The
-[session tests](../../crates/atoll-pack/tests/offer.rs) cover readiness.
+[session tests](../../crates/atoll-pack/tests/all/offer.rs) cover readiness.

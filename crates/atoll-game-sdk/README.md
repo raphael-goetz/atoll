@@ -1,18 +1,63 @@
 # Game SDK
 
-Permissive (`MIT OR Apache-2.0`) guest bindings for Atoll games. The crate
-holds the WIT contract `atoll:game@0.1.0` in [wit/game.wit](wit/game.wit) and
-its generated Rust bindings. It depends only on `wit-bindgen` and never on
-Pumpkin or any GPL crate; check with
-`cargo tree -p atoll-game-sdk --target wasm32-wasip2 -e normal`.
+Permissive (`MIT OR Apache-2.0`) guest SDK for Atoll games. The crate holds
+the WIT contract `atoll:game@0.1.0` in [wit/game.wit](wit/game.wit), its
+generated Rust bindings, the `Game` trait with the `export_game!` macro and a
+standard library. It depends only on `wit-bindgen` and never on Pumpkin or any
+other workspace crate. `tests/license.rs` walks the resolved dependency graph
+for `wasm32-wasip2` and fails on a path dependency or any license that is not
+permissive; CI also runs `cargo deny` with `deny-permissive.toml`.
 
-Step 91 ships the minimum a game needs: implement `atoll_game_sdk::Game`,
-call the capability modules (`messages`, `teleport`, `blocks`, `timers`,
-`scores`, `host`) and export it with `atoll_game_sdk::export_game!(MyGame)`.
-Build a game as a `cdylib` for `wasm32-wasip2`. Request every capability the
-game calls in its manifest; the host answers `HostError::Denied` otherwise.
-Macros and the standard library follow in step 92.
+## A game is a type
 
-`examples/test_game.rs` and `examples/test_game_next.rs` are the host's test
-fixtures. They share `examples/fixture/game.rs` and differ only in their build
-marker, so hot reload tests can tell the builds apart.
+```rust,ignore
+use atoll_game_sdk::{Ctx, Game, PlayerId};
+
+struct Hello;
+
+impl Game for Hello {
+    fn new(_ctx: &Ctx) -> Result<Self, String> {
+        Ok(Self)
+    }
+
+    fn player_joined(&mut self, ctx: &Ctx, player: PlayerId) {
+        let _ = ctx.send(player, "Welcome");
+    }
+}
+
+atoll_game_sdk::export_game!(Hello);
+```
+
+`Game::new` runs on `match-created`; the other methods (`round_started`,
+`player_joined`, `player_left`, `tick`, `timer`, `signal`, `round_ended`)
+have empty defaults. `Ctx` carries the match inputs and typed settings
+(`setting_or`), the tick, round and roster, seeded randomness per round, and
+the host calls for messages, teleports, timers and finishing a round. Build a
+game as a `cdylib` for `wasm32-wasip2` and request every capability it calls
+in its manifest; the host answers `HostError::Denied` otherwise.
+
+## Standard library
+
+| Module | What it offers | Capability |
+| --- | --- | --- |
+| `teams` | manual joins with capacity, seeded balancing that keeps parties together and reports overflow, friendly fire, standing teams | none |
+| `kits` | kits parsed from a setting (`id=item*count@slot`), saved layouts by permanent entry ID with collision repair, equip | `kits` |
+| `objectives` | per-player scores mirrored to the host, targets, rankings with shared ranks, team totals, leaders or ties | `scores` |
+| `cooldowns` | per-player cooldowns by key, pausable countdowns, both in match ticks | none |
+| `progress` | statistic changes and the round `Outcome` (winner or draw, placements, summary) | `stats`, `results` |
+
+Progress never leaves the guest directly. The host validates statistics and
+the result against the roster, accepts one result per round, and seals the
+result with the round's statistic changes into one record when the round
+ends. Kits, teams and objectives read their definitions from settings, so the
+CMS can change them without a new build.
+
+## Examples
+
+- `examples/skirmish.rs`: two balanced teams with kits, a warm-up timer, hits
+  under a cooldown, a team target or a time limit, statistics and a committed
+  result. `crates/atoll-game-host/tests/stdlib.rs` plays it through the host.
+- `examples/test_game.rs` and `examples/test_game_next.rs`: the host's raw
+  fixtures (`RawGame`, `export_raw_game!`). They share
+  `examples/fixture/game.rs` and differ only in their build marker, so hot
+  reload tests can tell the builds apart.

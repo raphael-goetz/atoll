@@ -1,0 +1,89 @@
+//! Statistics and the durable result of a round.
+//!
+//! The guest never writes progress. It reports statistic changes and one
+//! result per round to the host (capabilities `stats` and `results`); the host
+//! validates them against the roster and, when the round ends, stores the
+//! result and the round's statistics together as one immutable record.
+
+use crate::{
+    HostError, PlayerId,
+    bindings::atoll::game::{
+        results::{self, Placement, RoundResult},
+        stats,
+    },
+    objectives::Rank,
+};
+
+/// Add `delta` to a player's statistic (1 to 32 lowercase letters, digits or
+/// `_`). Returns the player's new total in this match.
+pub fn add_stat(player: PlayerId, stat: &str, delta: i64) -> Result<i64, HostError> {
+    stats::add_stat(player, stat, delta)
+}
+
+/// The result of a round, built by the game and committed once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    winner: Option<String>,
+    placements: Vec<Placement>,
+    summary: String,
+}
+
+impl Outcome {
+    /// A round won by a team or player label.
+    pub fn winner(label: &str) -> Self {
+        Self {
+            winner: Some(label.to_owned()),
+            placements: Vec::new(),
+            summary: String::new(),
+        }
+    }
+
+    /// A round without a winner: a draw, a timeout or no contest.
+    pub fn draw() -> Self {
+        Self {
+            winner: None,
+            placements: Vec::new(),
+            summary: String::new(),
+        }
+    }
+
+    /// Add a player's place.
+    pub fn place(mut self, player: PlayerId, rank: u32, score: i32) -> Self {
+        self.placements.push(Placement {
+            player,
+            rank,
+            score,
+        });
+        self
+    }
+
+    /// Add every place of a ranking, for example [`crate::objectives::Objective::ranking`].
+    pub fn ranked(mut self, ranking: &[Rank]) -> Self {
+        for rank in ranking {
+            self = self.place(rank.player, rank.rank, rank.score);
+        }
+        self
+    }
+
+    /// Set the human-readable summary.
+    pub fn summary(mut self, summary: &str) -> Self {
+        summary.clone_into(&mut self.summary);
+        self
+    }
+
+    /// The winning label, if any.
+    pub fn winning(&self) -> Option<&str> {
+        self.winner.as_deref()
+    }
+
+    /// Commit as the result of the current round. The host accepts one result
+    /// per round, from a current round only, and refuses players not in the
+    /// match.
+    pub fn commit(self) -> Result<(), HostError> {
+        results::commit(&RoundResult {
+            winner: self.winner,
+            placements: self.placements,
+            summary: self.summary,
+        })
+    }
+}

@@ -1,0 +1,10 @@
+//! Integration tests of `atoll-pack`, one module per area, linked as one program.
+
+mod assets;
+mod carrier_pin;
+mod compiler;
+mod fonts;
+mod hosting;
+mod offer;
+mod pack_allocations;
+mod rigs;

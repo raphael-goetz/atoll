@@ -584,6 +584,10 @@ fn Editor(doc: Document) -> Element {
         && (!saved.draft.is_empty() || cms.can("draft.create"));
     let key_issue = key_error(&saved.key);
     let mut errors = fields::validate(&definition, &body.read().payload);
+    let family = text(&definition.schema["id"]);
+    for (path, problem) in crate::content::errors(&family, &body.read().payload) {
+        errors.entry(path).or_insert(problem);
+    }
     let ready = writable
         && !pending()
         && key_issue.is_none()
@@ -744,6 +748,9 @@ fn Editor(doc: Document) -> Element {
                                         } }
                                 }
                                 Node { form:form.clone(), node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
+                            }
+                            if crate::content::supported(&family) {
+                                crate::content::ContentPreview { schema: family.clone(), payload: body.read().payload.clone() }
                             }
                         }
                     }

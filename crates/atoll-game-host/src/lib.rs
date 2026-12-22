@@ -24,10 +24,14 @@
 //!   at its next round end if the new build's manifest allows
 //!   [`ReloadPolicy::BetweenRounds`]; otherwise it finishes on its pinned build.
 //!   A failed activation or swap keeps the previous build.
+//! - **Progress.** Loadouts, statistics and results are validated host state.
+//!   At each round end the host seals one [`RoundRecord`] and writes it to its
+//!   [`ProgressSink`]; guests never reach storage.
 
 mod game_match;
 mod manifest;
 mod policy;
+mod progress;
 mod state;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -47,6 +51,7 @@ use wasmtime::{
 pub use game_match::{GameMatch, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
+pub use progress::{KitSlot, Loadout, Placement, ProgressSink, RoundRecord, RoundResult};
 
 use state::MatchState;
 
@@ -67,7 +72,8 @@ pub const WIT_VERSION: &str = "0.1";
 const WASI_PACKAGES: [&str; 4] = ["wasi:cli/", "wasi:clocks/", "wasi:io/", "wasi:random/"];
 
 /// How a round ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RoundOutcome {
     /// The game decided the round.
     Finished,
@@ -281,6 +287,7 @@ pub struct GameHost {
     policy: HostPolicy,
     builds: Arc<Builds>,
     retired: Mutex<BTreeMap<String, Arc<GameBuild>>>,
+    progress: Option<Arc<dyn ProgressSink>>,
 }
 
 impl GameHost {
@@ -306,7 +313,16 @@ impl GameHost {
             policy,
             builds: Arc::default(),
             retired: Mutex::default(),
+            progress: None,
         })
+    }
+
+    /// Write sealed rounds of every match created from now on to `sink`.
+    /// Without a sink, records wait in each match's outbox
+    /// ([`GameMatch::unsettled`]).
+    pub fn with_progress(mut self, sink: Arc<dyn ProgressSink>) -> Self {
+        self.progress = Some(sink);
+        self
     }
 
     /// The policy this host enforces.
@@ -433,6 +449,7 @@ impl GameHost {
             build,
             Arc::clone(&self.builds),
             self.policy.budget,
+            self.progress.clone(),
         )
     }
 

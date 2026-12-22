@@ -303,7 +303,7 @@ pub(super) fn claim(
                 excerpt: String::new(),
                 error: None,
             });
-            let body = serde_json::to_vec(&delivery.event)?;
+            let body = super::redact::body(&dest, &delivery.event)?;
             let revision = tx.put(DELIVERIES, key, &delivery, Some(row.version))?;
             tx.put(PENDING, key, &deadline, None)?;
             Ok(Some(Claim {
@@ -385,8 +385,9 @@ pub(super) async fn post(
         .map_err(|_| internal())??;
     let view = &claim.dest.view;
     let signature = key.sign(&view.id.to_string(), &claim.dest.secrets, now, &claim.body)?;
+    let url = super::endpoint::target(store.data_dir(), &claim.dest)?;
     Ok(transport::send(
-        &view.url,
+        &url,
         view.allow_private,
         view.development_http,
         &claim.guard.0.1,

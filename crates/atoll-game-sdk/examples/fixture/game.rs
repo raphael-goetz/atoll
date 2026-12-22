@@ -9,7 +9,7 @@ use std::{
 };
 
 use atoll_game_sdk::{
-    BlockPos, Game, GameEvent, HostError, MatchInfo, Player, PlayerId, RoundOutcome, Vec3, blocks, host,
+    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3, blocks, host,
     messages, scores, teleport, timers,
 };
 
@@ -41,7 +41,7 @@ fn outcome(outcome: RoundOutcome) -> &'static str {
 
 struct Fixture;
 
-impl Game for Fixture {
+impl RawGame for Fixture {
     fn match_created(info: MatchInfo) -> Result<(), String> {
         let selected = info.setting("mode").unwrap_or("lifecycle").to_owned();
         host::log(&format!(
@@ -132,4 +132,4 @@ impl Game for Fixture {
     }
 }
 
-atoll_game_sdk::export_game!(Fixture);
+atoll_game_sdk::export_raw_game!(Fixture);

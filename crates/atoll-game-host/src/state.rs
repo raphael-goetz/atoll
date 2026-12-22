@@ -16,12 +16,15 @@ use wasmtime_wasi::{
 };
 
 use crate::{
-    Budget, Capability, Effect, Refusal, RoundOutcome,
+    Budget, Capability, Effect, KitSlot, Loadout, Placement, Refusal, RoundOutcome, RoundResult,
     bindings::atoll::game::{
-        blocks, host, messages, scores, teleport, timers,
+        blocks, host, kits, messages, results, scores, stats, teleport, timers,
         types::{self, BlockPos, HostError, Vec3},
     },
 };
+
+/// Distinct statistics one match may track, over all players.
+const MAX_STATS: usize = 4096;
 
 /// Length of one match tick on the guest's clocks.
 const TICK: Duration = Duration::from_millis(50);
@@ -75,6 +78,14 @@ pub(crate) struct MatchData {
     pub(crate) refusals: Vec<Refusal>,
     pub(crate) log: VecDeque<String>,
     pub(crate) finish: Option<RoundOutcome>,
+    /// Equipped kits by player. Released when the player leaves.
+    pub(crate) loadouts: BTreeMap<Uuid, Loadout>,
+    /// Statistic totals of the match.
+    pub(crate) stats: BTreeMap<(Uuid, String), i64>,
+    /// Statistic changes since the current round started.
+    pub(crate) round_stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
+    /// Result committed for the current round.
+    pub(crate) result: Option<RoundResult>,
 }
 
 impl MatchData {
@@ -176,6 +187,19 @@ impl MatchState {
             return Err(HostError::InvalidArgument);
         }
         Ok(text)
+    }
+
+    /// A lowercase identifier of 1 to `max` letters, digits or `_`.
+    fn name(name: &str, max: usize) -> Result<(), HostError> {
+        if name.is_empty()
+            || name.len() > max
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        {
+            return Err(HostError::InvalidArgument);
+        }
+        Ok(())
     }
 
     pub(crate) fn push_log(&mut self, line: String) {
@@ -338,19 +362,127 @@ impl scores::Host for MatchState {
     fn set_score(&mut self, objective: String, player: u32, value: i32) -> Result<(), HostError> {
         self.call(Some(Capability::Scores))?;
         let player = self.member(player)?;
-        if objective.is_empty()
-            || objective.len() > 16
-            || !objective
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-        {
-            return Err(HostError::InvalidArgument);
-        }
+        Self::name(&objective, 16)?;
         self.data.scores.insert((objective.clone(), player), value);
         self.effect(Effect::Score {
             objective,
             player,
             value,
         })
+    }
+}
+
+/// A namespaced ID such as `minecraft:iron_sword` or a kit ID such as `red`.
+fn identifier(text: &str, namespaced: bool) -> bool {
+    let allowed = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/".contains(&c);
+    match text.split_once(':') {
+        Some((namespace, path)) => {
+            !namespace.is_empty()
+                && !path.is_empty()
+                && text.len() <= 128
+                && namespace.bytes().all(allowed)
+                && path.bytes().all(allowed)
+        }
+        None => !namespaced && !text.is_empty() && text.len() <= 64 && text.bytes().all(allowed),
+    }
+}
+
+impl kits::Host for MatchState {
+    fn equip(
+        &mut self,
+        player: u32,
+        kit: String,
+        slots: Vec<kits::KitSlot>,
+    ) -> Result<(), HostError> {
+        self.call(Some(Capability::Kits))?;
+        let player = self.member(player)?;
+        if !identifier(&kit, false) || slots.len() > 41 {
+            return Err(HostError::InvalidArgument);
+        }
+        let mut checked = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let index = u8::try_from(slot.slot).map_err(|_| HostError::InvalidArgument)?;
+            let count = u8::try_from(slot.count).map_err(|_| HostError::InvalidArgument)?;
+            if index > 40 || !(1..=99).contains(&count) || !identifier(&slot.item, true) {
+                return Err(HostError::InvalidArgument);
+            }
+            checked.push(KitSlot {
+                slot: index,
+                item: slot.item,
+                count,
+            });
+        }
+        checked.sort_by_key(|slot| slot.slot);
+        if checked.windows(2).any(|pair| pair[0].slot == pair[1].slot) {
+            return Err(HostError::InvalidArgument);
+        }
+        self.data.loadouts.insert(
+            player,
+            Loadout {
+                kit,
+                slots: checked,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl stats::Host for MatchState {
+    fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
+        self.call(Some(Capability::Stats))?;
+        let player = self.member(player)?;
+        Self::name(&stat, 32)?;
+        let key = (player, stat);
+        if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
+            return Err(HostError::LimitExceeded);
+        }
+        let total = self.data.stats.entry(key.clone()).or_insert(0);
+        *total = total.saturating_add(delta);
+        let total = *total;
+        let round = self
+            .data
+            .round_stats
+            .entry(player)
+            .or_default()
+            .entry(key.1)
+            .or_insert(0);
+        *round = round.saturating_add(delta);
+        Ok(total)
+    }
+}
+
+impl results::Host for MatchState {
+    fn commit(&mut self, result: results::RoundResult) -> Result<(), HostError> {
+        self.call(Some(Capability::Results))?;
+        if !self.data.round_active || self.data.result.is_some() {
+            return Err(HostError::InvalidArgument);
+        }
+        if let Some(winner) = &result.winner
+            && (winner.is_empty() || winner.len() > 32 || winner.chars().any(char::is_control))
+        {
+            return Err(HostError::InvalidArgument);
+        }
+        if result.placements.len() > self.data.roster.len() {
+            return Err(HostError::InvalidArgument);
+        }
+        let mut placements = Vec::with_capacity(result.placements.len());
+        for placement in result.placements {
+            let player = self.member(placement.player)?;
+            if placement.rank == 0 || placements.iter().any(|p: &Placement| p.player == player) {
+                return Err(HostError::InvalidArgument);
+            }
+            placements.push(Placement {
+                player,
+                rank: placement.rank,
+                score: placement.score,
+            });
+        }
+        let summary = self.text(result.summary)?;
+        self.data.result = Some(RoundResult {
+            winner: result.winner,
+            placements,
+            summary,
+        });
+        Ok(())
     }
 }

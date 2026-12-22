@@ -852,11 +852,19 @@ impl EntityBase for ItemEntity {
             if stack.is_empty() || self.entity.removed.load(Ordering::SeqCst) {
                 return;
             }
+            let server = player.world().server.upgrade();
+            let hook = server.as_ref().and_then(|server| server.item_hook.get());
+            if hook.is_some_and(|hook| !hook.allow_move(&stack)) {
+                return;
+            }
             let (item_id, count_before) = (stack.item.id, stack.item_count);
             let inserted = player.inventory.insert_stack_anywhere(&mut stack);
             // Vanilla `Inventory.add`: the loop ends on a pass that inserts nothing, so creative
             // voids whatever is left of a stack that did not fully fit, even after a partial insert.
-            if !stack.is_empty() && player.is_creative() {
+            if !stack.is_empty()
+                && player.is_creative()
+                && hook.is_none_or(|hook| hook.allow_creative(&stack))
+            {
                 stack.set_count(0);
             }
             (

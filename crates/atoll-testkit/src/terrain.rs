@@ -43,7 +43,7 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
             states: atoll_wire::blocks::decode_section_update(body)?,
         }),
         SOUND if chunks => Some(sound(body)?),
-        _ => None,
+        _ => return super::items::observe(bytes),
     })
 }
 
@@ -86,11 +86,14 @@ fn target([x, y, z]: [i32; 3]) -> Result<[u8; 8], WireError> {
 
 impl Bot {
     /// Start and finish mining the top face using two consecutive action sequences.
+    /// Protocol 779 numbers the statuses start 0, change direction 1, cancel 2
+    /// and finish 3. The server completes a slow block once its own tick count
+    /// reaches the mining time.
     pub async fn dig(&self, position: [i32; 3], sequence: i32) -> Result<(), BotError> {
         let finish = sequence
             .checked_add(1)
             .ok_or(WireError::Invalid("sequence overflow"))?;
-        for (status, id) in [(0, sequence), (2, finish)] {
+        for (status, id) in [(0, sequence), (3, finish)] {
             let mut packet = vec![PLAYER_ACTION, status];
             packet.extend(target(position)?);
             packet.push(1);

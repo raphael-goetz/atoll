@@ -136,8 +136,11 @@ pub(super) fn builtins() -> Vec<Source> {
         },
         audit_source(),
         super::sanctions::source(),
+        // Annotations name their case's subject, so erase them before the case.
+        super::integrations::annotations(),
         super::cases::source(),
         super::appeals::source(),
+        super::integrations::discord(),
         Source {
             name: "social",
             tables: atoll_social::privacy::TABLES,

@@ -256,6 +256,132 @@ trusted public origin with `--origin`. Each request needs an agent-audience
 bearer and the exact JSON `X-Atoll-Scope` header. The host checks Host and
 any supplied Origin, denies session cookies and confirmation headers,
 and authenticates every request independently. Forwarded headers cannot
-upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api/tests/mcp.rs),
+upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api/tests/all/mcp.rs),
 [stdio checks](../../crates/atoll/tests/cli.rs) and
 [rmcp client tests](../../crates/atoll-mcp/tests/tools.rs).
+
+## Tern, the Studio assistant
+
+Tern is optional and off until an operator configures a provider for a
+network. It has no authority of its own. Each turn runs as the signed-in
+Studio user, so it can never do more than that user.
+
+### Who may use and configure Tern
+
+Two capabilities gate the assistant, and the built-in roles carry them:
+
+| Capability | Built-in roles | Covers |
+| --- | --- | --- |
+| `assistant.use` | `builder`, `developer`, `admin`, `owner` | `assistant.status`, `assistant.turn`, `assistant.stage` |
+| `assistant.manage` | `admin`, `owner` | `assistant.configure`: provider, key and budgets |
+
+`viewer`, `supporter`, `moderator` and the duty templates have neither.
+Holding `assistant.use` adds no authority over content: each turn still runs
+with the rights of the signed-in user, and Tern stays off until someone with
+`assistant.manage` has configured a provider. The grant only lets these
+roles spend the network's model budget. A signed-in user without
+`assistant.use` sees a note in the Tern drawer that their role does not
+include the assistant. A test walks the operation registry and fails when
+an operation needs a capability that no built-in role grants.
+
+### Configure a provider
+
+`assistant.configure` takes a provider, an optional key and the limits of
+the network in scope. It needs `assistant.manage` and the usual plan and
+apply. The key is write-only. It is sealed with ChaCha20-Poly1305 under the
+node-local `assistant.key` file next to the embedded database, the same
+mechanism as webhook signing secrets, and bound to the network. Plans,
+results, `assistant.status`, errors and audit rows only show whether a key
+is stored. The operation is excluded from MCP.
+
+| Kind | Endpoint | Key | Cost |
+| --- | --- | --- | --- |
+| `remote` | Any OpenAI-compatible HTTPS base URL, such as `https://api.example.com/v1` | Required | Priced with `pricing`, disabled while `cost_budget_micros` is 0 |
+| `local` | An OpenAI-compatible server on loopback or a private address, such as `http://127.0.0.1:11434/v1` | None | Free, still bounded by tokens |
+
+```json
+{"provider":{"kind":"local","endpoint":"http://127.0.0.1:11434/v1","model":"my-model"},
+ "limits":{"max_completion_tokens":2048,"max_prompt_bytes":32768,"token_budget":200000,
+           "cost_budget_micros":0,"max_rounds":12,"max_repairs":2}}
+```
+
+Tern appends `/chat/completions` to the endpoint and never follows
+redirects. A turn may run for up to 180 seconds, longer than the default
+30-second request deadline, and each provider request for at most 120
+seconds, so a slow local model can answer. Each request first reserves its worst case (prompt estimate plus
+`max_completion_tokens`, priced at the configured rates) in one store
+write, so concurrent turns cannot overspend the network budget together.
+The reported usage then replaces the reservation. Without a usage report,
+or when a request fails after it may have been accepted, the reservation
+stays charged, is counted under `uncertain_micros` and is never retried
+automatically. A turn sends only the system instructions, the selected
+content schema and the user's prompt. No project content leaves the host.
+
+### Modes and operations
+
+| Operation | Grant | Effect |
+| --- | --- | --- |
+| `assistant.status` | `assistant.use` | Provider, limits and usage, never the key |
+| `assistant.turn` | `assistant.use` | One bounded turn in `ask`, `draft` or `operate` mode |
+| `assistant.stage` | `assistant.use` | Revalidate a draft proposal and plan `kraken.draft.add` |
+
+- **Ask** returns a text answer and calls no operation.
+- **Draft** turns a brief into an item, mob or menu proposal. The answer is
+  decoded against the content type (`atoll.item`, `atoll.mob`, `atoll.menu`)
+  and rejected with a field path and reason if it does not fit. Tern sends
+  the rejection back for at most `max_repairs` repairs and stops early on a
+  repeated identical rejection. The accepted proposal, with its assumptions
+  and open questions, is planned as `kraken.draft.create`. After the user
+  applies it, `assistant.stage` plans `kraken.draft.add` in that draft. The
+  draft then follows the normal Kraken review. Tern never requests review
+  or release.
+- **Operate** plans one mutation the model proposes. The operation must be
+  visible to the user and allowed on agent surfaces, so credential
+  exchanges, `plan.approve` and Tern's own operations are refused. A
+  denied operation ends the turn without a repair.
+
+Tern issues every plan through the registry on the `assistant` agent
+surface, exactly like MCP. Each plan returns a single-use `approval_token`
+bound to the plan, its input and the user. Dry-runs and plans are audited
+with redacted arguments and `surface: "assistant"`. Studio shows the plan
+and applies it only when the user presses **Apply**, sending the token in
+the `x-atoll-approval-token` header. Protected changes still need a staff
+reviewer's `plan.approve`. The turn operations are not listed on MCP.
+
+### Try it with a real endpoint
+
+1. Start the host and sign in to Studio as a staff member of a network with
+   `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
+2. Install the content schemas. `kraken.schema.install_packs` installs
+   `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
+   `atoll.menu` belongs to the network's binding catalog and is installed
+   with the other built-in schemas by `Kraken::register_builtins`; no
+   registry operation installs it yet.
+3. Plan and apply `assistant.configure` from the operations console. For a
+   remote provider, use `"kind":"remote"`, the provider's base URL, a model
+   name, `api_key`, `pricing` and a cost budget above zero.
+4. Open **Tern** in the header, choose Draft, a kind and the environment,
+   and describe the content. Review the plan, apply it, then apply the
+   staging plan. Inspect the result under Kraken drafts.
+
+### Not built yet
+
+These requirements from [AI requirements](../requirements/ai.md) are not
+part of step 96 and are not implemented. Do not read the assistant as
+covering them.
+
+| ID | Missing |
+| --- | --- |
+| AI-027 | Verify mode. Ask, Draft and Operate exist |
+| AI-028 | Running-step progress and cancellation next to the editor |
+| AI-030 | Search and pinning of approved assets before generating |
+| AI-031 | Seeded Blockbench model generation |
+| AI-034 | Semantic diff, target preview and checks in the assistant panel |
+| AI-035 | Disposable test worlds for generated content |
+| AI-036 | Editing a proposal and rerunning checks in the panel |
+| AI-038 | Approval for sending project material to a remote provider. Tern sends none yet |
+| AI-042 | Opt-in Rust inference worker |
+| AI-043 | Verification report levels |
+| AI-044 | Release gates for assistant output |
+| AI-045 | Provider evaluation suites |
+| AI-046 | Saved recipes and scheduled evaluations |
