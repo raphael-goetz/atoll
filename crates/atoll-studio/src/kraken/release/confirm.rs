@@ -171,6 +171,7 @@ impl Action {
                 p { "Candidate " code { "{candidate}" } }
                 p { {schedule.audience()} }
                 p { "Authorize automatic recovery to the current release if the threshold is reached." }
+                p { {GUARD_TIMES} }
             },
             Self::Finish {
                 generation,

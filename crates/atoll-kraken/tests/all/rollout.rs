@@ -210,7 +210,10 @@ fn guarded_plans_require_staff_and_a_published_parent() -> TestResult {
         ..user
     };
     store.read(|tx| {
-        request.preview(tx, &cms, staff)?;
+        let plan = request.preview(tx, &cms, staff)?;
+        let times = &plan.impact.warnings[0];
+        assert!(times.contains("30 minutes") && times.contains("30 seconds"));
+        assert!(times.contains("withdrawn"));
         Ok(())
     })?;
     assert!(hub.rollout()?.is_none());

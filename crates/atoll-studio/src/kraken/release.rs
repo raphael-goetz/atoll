@@ -418,6 +418,9 @@ fn Publish(
     }
 }
 
+/// How a guard ends without a decision by a person.
+const GUARD_TIMES: &str = "After 30 minutes without a decision, everyone receives the release only if at least one consumer of these groups activated it and none rejected it. Otherwise Kraken withdraws it. If no server or proxy ever followed this environment, Kraken withdraws it after 30 seconds.";
+
 #[component]
 fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String>) -> Element {
     let mut groups = use_signal(String::new);
@@ -447,6 +450,7 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
             summary { "Set up guarded rollout" }
             div { class: "k-stack",
                 p { "Schedule before publishing. Kraken will restore the previous release as a new generation if enough distinct consumers reject this candidate." }
+                p { {GUARD_TIMES} }
                 TextField { id: "kraken-guard-groups", label: "Consumer groups", value: groups(),
                     hint: "Separate groups with commas. Leave blank for everyone.",
                     error: invalid_groups.then(|| "Use up to 100 group IDs without spaces.".to_owned()),
