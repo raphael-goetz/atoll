@@ -7,6 +7,7 @@
 
 pub mod actors;
 mod appeals;
+pub mod assist;
 pub mod assistant;
 pub mod audit;
 pub mod auth;
@@ -15,6 +16,7 @@ mod cases;
 mod chat;
 mod context;
 pub mod control;
+pub mod discord;
 mod hooks;
 mod hud;
 pub mod instances;
@@ -205,6 +207,8 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        discord::register(&mut registry)?;
+        assist::register(&mut registry)?;
         Ok(registry)
     }
 
