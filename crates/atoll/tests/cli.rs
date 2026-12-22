@@ -932,7 +932,7 @@ fn an_option_is_refused_where_it_would_do_nothing() {
     assert!(!leading.status.success());
 }
 
-/// Count the requests that reach a local port, and answer each with 401.
+/// Record the requests that reach a local port, and answer each with 401.
 struct Listener {
     base: String,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -944,6 +944,12 @@ impl Listener {
         let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let base = format!("http://{}", socket.local_addr().unwrap());
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Answer as an Atoll host does that does not know the credential.
+        let body = json_text(&ApiError::new(ErrorCode::Unauthorized, "Refused"));
+        let answer = format!(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
         let seen = requests.clone();
         // The thread ends with the test process.
         std::thread::spawn(move || {
@@ -953,9 +959,7 @@ impl Listener {
                 let length = stream.read(&mut buffer).unwrap_or_default();
                 let text = String::from_utf8_lossy(&buffer[..length]).into_owned();
                 seen.lock().unwrap().push(text);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                );
+                let _ = stream.write_all(answer.as_bytes());
             }
         });
         Self { base, requests }
@@ -1010,6 +1014,7 @@ fn a_credential_from_a_variable_goes_only_to_the_named_server() {
     // A 401 for a credential from outside is an error, not "ended".
     let error = refused(&with("logout", &other.base), 3);
     assert!(error.message.contains("does not accept"), "{error}");
+    assert_eq!(other.seen().len(), 1, "logout stops at the first refusal");
     assert_eq!(
         printed(&with("status", &base))["credential"],
         "ATOLL_SESSION"
