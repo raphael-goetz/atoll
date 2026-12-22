@@ -8,7 +8,7 @@ use pumpkin_data::{
 use pumpkin_protocol::{
     VarInt,
     codec::item_stack_seralizer::{ItemStackSerializer, OptionalItemStackHash},
-    java::server::play::{SClickSlot, SlotActionType},
+    java::server::play::{SClickSlot, SCloseContainer, SlotActionType},
     ser::NetworkReadExt,
 };
 
@@ -132,6 +132,13 @@ pub enum ClickMode {
     QuickCraft,
     /// Double click.
     PickupAll,
+}
+
+/// Tell the server that the client closed a window.
+pub fn close(window: i32) -> Result<Vec<u8>, WireError> {
+    encode(&SCloseContainer {
+        window_id: VarInt(window),
+    })
 }
 
 /// Click a slot against the state ID last received. The client predicts

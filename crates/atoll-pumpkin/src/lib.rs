@@ -65,7 +65,10 @@ pub use edits::{
 };
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
-pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};
+pub use menus::{
+    EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus,
+    OPEN_PERMISSION,
+};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};

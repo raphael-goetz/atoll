@@ -17,7 +17,12 @@ impl JavaClient {
             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
             .or_else(|| world.get_entity_or_part(entity_id.0));
         // Vanilla ignores a target that is gone, like a cart broken by the previous hit.
+        // A host may own packet-only entities, so report the ID like `handle_interact` does.
         let Some(target) = target else {
+            server.plugin_manager.fire_blocking(
+                server,
+                PlayerInteractUnknownEntityEvent::new(player, entity_id.0, ActionType::Attack),
+            );
             return;
         };
         // TODO: vanilla `handleAttack` ignores targets outside the world border and
