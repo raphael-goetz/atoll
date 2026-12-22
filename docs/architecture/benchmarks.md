@@ -79,6 +79,11 @@ read-only, the way they serve a real map. The flight check is unchanged.
   seconds without players. Then 20 bots join, warm up for 8 s and are measured
   for 12 s. Then 80 more join the same processes, with the same warm-up and
   window. Memory at 100 bots therefore includes what the first step allocated.
+- **What was measured.** Every record names the Atoll commit with a digest of
+  the binaries and, in a comparison, the versions and digests of Paper and
+  Velocity, the Java runtime and the heaps. Records that differ in one of them
+  are never combined in a table or baseline. A check compares a new Atoll build
+  with the baseline's.
 - **Fresh worlds.** Every session starts in an empty directory. Atoll generates
   and saves its terrain. A Paper or Velocity session starts from a new copy of the
   prepared directory without worlds, player data and logs, so Paper generates its

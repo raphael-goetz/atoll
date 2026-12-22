@@ -26,6 +26,50 @@ pub(crate) fn set(path: &Path, values: &[(&str, &str)]) -> Result<()> {
     Ok(())
 }
 
+/// What identifies a program file: two builds of one version differ here.
+pub(crate) fn digest(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).context("reading a program to identify it")?;
+    Ok(format!("{:x}", md5::compute(bytes)))
+}
+
+/// The version a server printed after one of `markers` when it started.
+pub(crate) fn version(log: &str, markers: &[&str]) -> Option<String> {
+    let line = log
+        .lines()
+        .find_map(|line| markers.iter().find_map(|marker| line.split_once(marker)))?
+        .1;
+    // Paper adds its branch and commit after a slash.
+    let version = line.split('/').next()?.trim().trim_end_matches('.');
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+/// The runtime line of `java -version`, for example
+/// `OpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)`.
+pub(crate) fn java_version(java: &Path) -> Result<Option<String>> {
+    let output = std::process::Command::new(java)
+        .arg("-version")
+        .output()
+        .context("asking Java for its version")?;
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    Ok(text
+        .lines()
+        .find(|line| line.contains("Runtime Environment"))
+        .map(|line| line.trim().to_owned()))
+}
+
+/// The commit of the working directory, marked if tracked files differ from it.
+pub(crate) fn revision() -> Option<String> {
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).output().ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        output.status.success().then(|| text.trim().to_owned())
+    };
+    let commit = git(&["rev-parse", "--short=12", "HEAD"])?;
+    let changed = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    let mark = if changed.is_empty() { "" } else { "+changes" };
+    Some(format!("{commit}{mark}"))
+}
+
 fn replace(text: &str, values: &[(&str, &str)]) -> Result<String> {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     for (key, value) in values {
@@ -72,6 +116,21 @@ fn leftover(name: &str, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servers_name_their_version_when_they_start() {
+        let paper = "[12:00:00 INFO]: Starting\n[12:00:01 INFO]: This server is running Paper version 26.4.1-80-ver/26.4.1@abc (2026-12-01) (Implementing API version x)\n";
+        assert_eq!(
+            version(paper, &["running Paper version "]).as_deref(),
+            Some("26.4.1-80-ver")
+        );
+        let velocity = "[12:00:00 INFO]: Booting up Velocity 4.4.1 (git-abc-b1)...\n";
+        assert_eq!(
+            version(velocity, &["Booting up Velocity "]).as_deref(),
+            Some("4.4.1 (git-abc-b1)")
+        );
+        assert_eq!(version("", &["Booting up Velocity "]), None);
+    }
 
     #[test]
     fn a_comparison_sets_its_own_values() -> Result<()> {

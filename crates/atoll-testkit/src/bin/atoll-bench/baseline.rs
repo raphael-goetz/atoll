@@ -97,6 +97,8 @@ pub(crate) struct Baseline {
     pub(crate) machine: Value,
     /// Warm-up, window and load settings. A run with others is not comparable.
     pub(crate) settings: Value,
+    /// What was measured. A check compares another build with it.
+    pub(crate) software: Value,
     /// Rounds behind each number, over all runs.
     pub(crate) rounds: usize,
     pub(crate) metrics: Vec<Metric>,
@@ -258,6 +260,15 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
             "the system clock ran {:+.2} % off the hardware clock",
             high(rate) * 100.0
         ));
+    }
+    let software = record["software"].as_object();
+    if software.is_none_or(|software| software.is_empty()) {
+        found.push("the record does not say what was measured".into());
+    }
+    for (name, about) in software.into_iter().flatten() {
+        if about["version"].as_str().is_none_or(str::is_empty) {
+            found.push(format!("the version of {name} is unknown"));
+        }
     }
     let bots = record["bots"].as_u64().unwrap_or(0);
     let online = record["connected_min"].as_u64().unwrap_or(0);
@@ -432,6 +443,22 @@ fn shared<'a>(records: &'a [Value], field: &str) -> Result<&'a Value> {
     Ok(first)
 }
 
+/// Every program in the records, by name. Two builds of one program must not end
+/// up in one median. Not every scenario runs every program.
+fn software(records: &[Value]) -> Result<BTreeMap<&str, &Value>> {
+    let mut found = BTreeMap::new();
+    for record in records {
+        for (name, about) in record["software"].as_object().into_iter().flatten() {
+            let first = *found.entry(name.as_str()).or_insert(about);
+            ensure!(
+                first == about,
+                "the results mix different builds of {name}: {first} and {about}"
+            );
+        }
+    }
+    Ok(found)
+}
+
 impl Baseline {
     pub(crate) fn from_records(records: &[Value]) -> Result<Self> {
         if let Some(reason) = records.iter().find_map(incomplete) {
@@ -464,6 +491,7 @@ impl Baseline {
             schema: SCHEMA,
             machine: shared(records, "machine")?.clone(),
             settings: shared(records, "settings")?.clone(),
+            software: serde_json::to_value(software(records)?)?,
             rounds,
             metrics,
         })
@@ -514,6 +542,7 @@ pub(crate) fn check(
 ) -> Result<Check> {
     let mut outcome = Check::default();
     if !records.is_empty() {
+        software(records)?;
         let settings = shared(records, "settings")?;
         ensure!(
             *settings == baseline.settings,
@@ -692,6 +721,7 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
     let records = &usable(all)[..];
     let samples = samples(records)?;
     let rounds = rounds(records);
+    let measured = software(records)?;
     let mut rows: Vec<(String, u64, String)> = Vec::new();
     for key in samples.keys() {
         let row = (key.scenario.clone(), key.bots, key.process.clone());
@@ -742,6 +772,22 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
         for reason in refused {
             let _ = writeln!(text, "- {reason}");
         }
+        text.push('\n');
+    }
+    for (name, about) in measured {
+        let fields: Vec<String> = about
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(field, value)| {
+                let value = value.as_str().map_or(value.to_string(), String::from);
+                format!("{field} {value}")
+            })
+            .collect();
+        let _ = writeln!(text, "- {name}: {}", fields.join(", "));
+    }
+    if !records.is_empty() {
+        shared(records, "settings")?;
         text.push('\n');
     }
     text.push_str("Median (min–max) over the rounds in the table.\n\n");
@@ -962,6 +1008,12 @@ mod tests {
             ("/clock_step_ms", json!(-101.0), "clock moved by -101 ms"),
             ("/clock_rate_error", json!(-0.0833), "clock ran -8.33 % off"),
             ("/clock_rate_error", Value::Null, "off the hardware clock"),
+            (
+                "/software/atoll/version",
+                Value::Null,
+                "version of atoll is unknown",
+            ),
+            ("/software", json!({}), "does not say what was measured"),
             ("/connected_min", json!(19), "at least 19 online"),
             ("/failed_joins", json!(1), "1 failed joins"),
             ("/disconnects", json!(1), "1 lost connections"),
@@ -1028,6 +1080,31 @@ mod tests {
         assert!(text.contains("round 3: the session failed: nothing listens on port 21801"));
         assert!(text.contains("| 3 | 80 (80–80) | 100 (100–100) | 2.10 (2.00–2.20)"));
         assert!(Baseline::from_records(&records).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn two_builds_are_never_combined() -> Result<()> {
+        let mut records = runs();
+        records[1]["software"]["atoll"]["server"] = json!("ee11");
+        assert!(summary(&records).is_err());
+        assert!(Baseline::from_records(&records).is_err());
+        // A check holds a new build against the old one, that is its purpose.
+        let mut new = record("c", 1, 2.0, 30_000);
+        new["software"]["atoll"]["version"] = json!("ba9876543210");
+        let baseline = Baseline::from_records(&runs())?;
+        let outcome = check(&baseline, &[new], &Class::ALL, &expected())?;
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        // Scenarios with other programs share a table.
+        let mut paper = record("a", 1, 2.0, 30_000);
+        paper["scenario"] = json!("paper");
+        paper["software"] = json!({"paper": {"version": "26.4.1-80", "heap": "2G"}});
+        let mut both = runs();
+        both.push(paper.clone());
+        assert!(summary(&both)?.contains("heap 2G"));
+        paper["software"]["paper"]["heap"] = json!("1G");
+        both.push(paper);
+        assert!(summary(&both).is_err());
         Ok(())
     }
 

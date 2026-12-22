@@ -71,6 +71,7 @@ Options (defaults in brackets):
   --arena-spacing B    blocks between arena centres [24, suite 16]
   --profile            also profile every process with macOS `sample`, or `perf`
                        on Linux where it is installed and works without root
+  --revision TEXT      commit of the measured build [asked from Git]
   --bin-dir DIR        atoll-server and atoll-proxy [directory of this binary]
   --work-dir DIR       runtime directories [target/atoll-bench/work]
   --out DIR            results.jsonl, summary.md and profiles [target/atoll-bench]
@@ -121,6 +122,8 @@ struct Args {
     velocity_dir: Option<PathBuf>,
     paper_heap: String,
     rcon_password: String,
+    /// Commit of the measured Atoll build.
+    revision: String,
 }
 
 fn list<T: std::str::FromStr>(text: &str) -> Result<Vec<T>> {
@@ -167,6 +170,7 @@ impl Args {
             velocity_dir: None,
             paper_heap: "2G".into(),
             rcon_password: String::new(),
+            revision: String::new(),
         };
         let mut words: Vec<String> = input.collect();
         // The suite sets defaults, so it applies first wherever it stands.
@@ -227,6 +231,7 @@ impl Args {
                 "--paper-proxied-dir" => args.paper_proxied_dir = Some(value.into()),
                 "--velocity-dir" => args.velocity_dir = Some(value.into()),
                 "--paper-heap" => args.paper_heap = value,
+                "--revision" => args.revision = value,
                 // A file, because every local user can read an argument list.
                 "--rcon-password-file" => {
                     args.rcon_password = std::fs::read_to_string(&value)
@@ -357,6 +362,8 @@ struct Topology {
     servers: Vec<String>,
     arena_server: Option<String>,
     lenient: bool,
+    /// Versions of everything that is measured.
+    software: Value,
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {
@@ -437,6 +444,34 @@ fn java_flags(heap: &str) -> Vec<String> {
     flags
 }
 
+/// What an Atoll process is: the revision, and the digest of each binary.
+fn atoll_software(args: &Args, proxy: bool) -> Result<Value> {
+    let mut software = json!({
+        "version": args.revision,
+        "server": prepared::digest(&args.bin_dir.join("atoll-server"))?,
+    });
+    if proxy {
+        software["proxy"] = json!(prepared::digest(&args.bin_dir.join("atoll-proxy"))?);
+    }
+    Ok(json!({ "atoll": software }))
+}
+
+/// The version a Java server printed at its start, and the digest of its jar.
+fn jar_software(home: &Path, log: &str, jar: &str, markers: &[&str]) -> Result<Value> {
+    let text = std::fs::read(home.join(log)).context("reading a server's log")?;
+    Ok(json!({
+        "version": prepared::version(&String::from_utf8_lossy(&text), markers),
+        "jar": prepared::digest(&home.join(jar))?,
+    }))
+}
+
+fn paper_software(args: &Args, home: &Path, log: &str, java: &Path) -> Result<Value> {
+    let markers = ["running Paper version ", "Loading Paper "];
+    let mut paper = jar_software(home, log, "paper.jar", &markers)?;
+    paper["heap"] = json!(args.paper_heap);
+    Ok(json!({ "paper": paper, "java": { "version": prepared::java_version(java)? } }))
+}
+
 /// A fresh Paper directory with the settings of the comparison. `compression`
 /// is the threshold in bytes, or -1 for none.
 fn paper_home(source: &Path, target: &Path, compression: &str) -> Result<PathBuf> {
@@ -492,6 +527,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             servers: Vec::new(),
             arena_server: None,
             lenient: false,
+            software: atoll_software(args, false)?,
         });
     }
     match scenario {
@@ -504,6 +540,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 servers: Vec::new(),
                 arena_server: None,
                 lenient: false,
+                software: atoll_software(args, false)?,
             })
         }
         "atoll-proxy" => {
@@ -555,6 +592,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 servers: vec!["lobby".into(), "arena".into()],
                 arena_server: Some("arena".into()),
                 lenient: false,
+                software: atoll_software(args, true)?,
             })
         }
         "paper" => {
@@ -562,6 +600,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .paper_dir
                 .as_deref()
                 .context("--paper-dir is required")?;
+            let java = args.java.as_deref().context("--java is required")?;
             let home = paper_home(source, &dir.join("paper"), "256")?;
             let server = paper(args, &home, "paper", base + 22)?;
             procs::wait_port(base + 21, Duration::from_secs(240)).await?;
@@ -571,6 +610,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 servers: Vec::new(),
                 arena_server: None,
                 lenient: true,
+                software: paper_software(args, &home, "paper.log", java)?,
             })
         }
         "velocity" | "velocity-fast" => {
@@ -621,12 +661,21 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             )?;
             let proxy = Proc::spawn("velocity", java, &argv, &velocity_dir, None)?;
             procs::wait_port(base + 27, Duration::from_secs(120)).await?;
+            let mut software = paper_software(args, &dir.join("lobby"), "lobby.log", java)?;
+            let markers = ["Booting up Velocity "];
+            let mut velocity =
+                jar_software(&velocity_dir, "velocity.log", "velocity.jar", &markers)?;
+            velocity["heap"] = json!("512M");
+            velocity["compression_level"] = json!(level);
+            // The two levels are two things to measure, and may share a table.
+            software[scenario] = velocity;
             Ok(Topology {
                 procs: vec![proxy, lobby, arena],
                 entry: local(base + 27),
                 servers: vec!["lobby".into(), "arena".into()],
                 arena_server: Some("arena".into()),
                 lenient: true,
+                software,
             })
         }
         other => bail!("unknown scenario {other}"),
@@ -891,6 +940,7 @@ async fn measure(
         run: args.run.as_deref().unwrap_or("1"),
         machine: procs::machine(),
         settings: args.settings(),
+        software: topology.software.clone(),
         step,
         processes,
         first: &first,
@@ -1011,7 +1061,7 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let args = Args::parse(std::env::args().skip(1))?;
+    let mut args = Args::parse(std::env::args().skip(1))?;
     // Read it first: a wrong path should not cost a whole run.
     let committed = match &args.check {
         Some(path) => Some(Baseline::parse(
@@ -1021,6 +1071,10 @@ async fn run() -> Result<()> {
         None => None,
     };
     let records = if args.results.is_empty() {
+        if args.revision.is_empty() {
+            args.revision = prepared::revision()
+                .context("no Git commit found here, name the measured one with --revision")?;
+        }
         measure_all(&args).await?
     } else {
         load(&args)?

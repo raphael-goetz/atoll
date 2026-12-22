@@ -161,6 +161,8 @@ pub(crate) struct Observation<'a> {
     pub(crate) run: &'a str,
     pub(crate) machine: Value,
     pub(crate) settings: Value,
+    /// Name, then version and whatever else tells two builds apart.
+    pub(crate) software: Value,
     pub(crate) step: &'a Step<'a>,
     /// In the order of the snapshots' usage and metrics.
     pub(crate) processes: Vec<Process>,
@@ -311,6 +313,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         "run": seen.run,
         "machine": seen.machine,
         "settings": seen.settings,
+        "software": seen.software,
         "scenario": step.scenario,
         "bots": step.bots,
         "round": step.round,
@@ -429,6 +432,7 @@ pub(crate) mod sample {
             run,
             machine: json!({"cpu": "Example", "threads": 8, "os": "linux", "arch": "x86_64"}),
             settings: json!({"warmup_s": 10}),
+            software: json!({"atoll": {"version": "0123456789ab", "server": "00ff"}}),
             step: &step,
             processes: vec![Process {
                 name: "server".into(),
