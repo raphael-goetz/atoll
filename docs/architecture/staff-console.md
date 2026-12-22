@@ -94,10 +94,12 @@ The authority also ends an observation when the target's session changes,
 the staff character leaves the target's server on its own, or the staff
 account loses `moderation.observe` or its link.
 
-If the snapshot's server no longer exists, or accepts nobody for 60 seconds,
-the character stays where it is.
-Its game mode, camera and visibility are reset, and the observation closes
-as not restored.
+A restore always ends. A character in another world of the same server is
+moved to the recorded world first. If the recorded server no longer exists,
+or does not take the character within 60 seconds for any reason, a full
+server included, the character stays where it is. Its game mode, camera and
+visibility are reset, and the observation closes as not restored.
+Visibility follows the potions active at that moment, not the snapshot.
 
 Limits: the staff character uses a normal seat on the target's server, and
 it cannot follow a target into a separate arena match world. The server then

@@ -782,3 +782,30 @@ async fn interrupting_each_handoff_stage_restores_the_saved_snapshot() -> Result
     assert_eq!(rig.audited("observe.interrupted").await?, 2);
     rig.shutdown().await
 }
+
+// The snapshot holds what others saw at the start, which is no longer true
+// once a potion ran out during the observation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_potion_that_ran_out_while_observing_does_not_hide_the_character_for_good() -> Result {
+    let mut rig = Rig::new().await?;
+    rig.settle().await?;
+    rig.move_target(LOBBY).await?;
+    let console = async |rig: &Rig, command: &str| -> Result {
+        let engine = &rig.servers[LOBBY].engine;
+        Ok(engine.run_console_command(command).await.map(drop)?)
+    };
+    console(&rig, "effect give Warden minecraft:invisibility 1000").await?;
+    let before = rig.snapshot(LOBBY).await?.ok_or("staff missing")?;
+    assert!(!before.visible, "the potion did not work");
+    let effects = rig.start(false).await?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(rig.stage()?, Stage::Active);
+    console(&rig, "effect clear Warden").await?;
+    rig.change(&rig.moderator, "observe.stop", json!({}))
+        .await?;
+    let effects = rig.pending()?;
+    rig.run(effects, |_| false).await?;
+    let after = rig.snapshot(LOBBY).await?.ok_or("staff missing")?;
+    assert!(after.visible);
+    rig.shutdown().await
+}

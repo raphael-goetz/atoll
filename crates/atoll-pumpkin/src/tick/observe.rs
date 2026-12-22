@@ -8,6 +8,7 @@ use std::sync::{Arc, atomic::Ordering::Relaxed};
 use atoll_moderation::observe::{GameMode, HostCommand, HostReply, Mode, Snapshot};
 use atoll_types::InstanceId;
 use pumpkin_core::entity::player::Player;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_util::{GameMode as Engine, math::vector3::Vector3};
 use uuid::Uuid;
 
@@ -134,18 +135,38 @@ impl TickContext<'_> {
         true
     }
 
-    /// Put the staff character back exactly as the snapshot says. Returns
-    /// false if it is not on this server and world, so the host can move it.
+    /// Put the staff character back exactly as the snapshot says. In another
+    /// world of this server, mode, camera and visibility are reset at once
+    /// and the move to the recorded world starts. Returns false until the
+    /// character arrived there, so the host asks again.
     pub fn restore_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
         let Some(player) = self.present(staff) else {
             return false;
         };
-        if world_name(&player) != snapshot.world || !self.reset_observer(staff, snapshot) {
+        if !self.reset_observer(staff, snapshot) {
             return false;
         }
         let [x, y, z] = snapshot.position;
+        let position = Vector3::new(x, y, z);
         let [yaw, pitch] = snapshot.rotation;
-        player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
+        if world_name(&player) != snapshot.world {
+            let worlds = self.server.worlds.load();
+            let Some(home) = worlds
+                .iter()
+                .find(|world| world.dimension.minecraft_name == snapshot.world)
+                .cloned()
+            else {
+                return false;
+            };
+            // The engine ignores a second move while the first one runs.
+            drop(self.server.spawn_task(async move {
+                player
+                    .teleport_world(home, position, Some(yaw), Some(pitch))
+                    .await;
+            }));
+            return false;
+        }
+        player.request_teleport(position, yaw, pitch);
         true
     }
 
@@ -160,7 +181,11 @@ impl TickContext<'_> {
         if !switch(&player, engine(snapshot.game_mode)) {
             return false;
         }
-        player.living_entity.entity.set_invisible(!snapshot.visible);
+        // Not from the snapshot: a potion may have run out, or been drunk, since.
+        let living = &player.living_entity;
+        living
+            .entity
+            .set_invisible(living.has_effect(&StatusEffect::INVISIBILITY));
         true
     }
 }

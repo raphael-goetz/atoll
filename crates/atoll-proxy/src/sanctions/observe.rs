@@ -13,7 +13,9 @@ use std::{
 
 use atoll_auth::players::console::Work;
 use atoll_control::handoff;
-use atoll_moderation::observe::{Effect, HostCommand, HostReply, Notice, Outcome, Signal};
+use atoll_moderation::observe::{
+    Effect, HostCommand, HostReply, Notice, Outcome, Signal, Snapshot,
+};
 use atoll_types::{InstanceId, players::PlayerRef};
 use tokio::{task::JoinSet, time::sleep};
 
@@ -100,8 +102,79 @@ fn text(notice: Notice) -> &'static str {
         Notice::Restored(_) => "The observation did not complete. You are back where you were.",
         Notice::Cancelled(_) => "The observation was not started. Nothing changed.",
         Notice::HomeLost => {
-            "Observation ended. Your previous server no longer exists, so you stay here."
+            "Observation ended. Your previous place is not available, so you stay here."
         }
+    }
+}
+
+/// What a restore needs from the network.
+trait Way {
+    fn known(&self, server: InstanceId) -> bool;
+    async fn ask(&self, server: InstanceId, command: HostCommand) -> Option<HostReply>;
+    async fn transfer(&self, work: &Work, server: InstanceId) -> Result<(), SwitchError>;
+}
+
+async fn put(way: &impl Way, work: &Work, snapshot: &Snapshot, place: bool) -> bool {
+    let command = HostCommand::Restore {
+        staff: work.player,
+        snapshot: snapshot.clone(),
+        place,
+    };
+    matches!(
+        way.ask(work.server, command).await,
+        Some(HostReply::Done(true))
+    )
+}
+
+// Every path ends: at home, or after the time limit as a normal player on
+// the current server, whatever kept the character from going home.
+async fn restore(way: &impl Way, work: &Work, snapshot: Snapshot) -> Result<Signal, Duration> {
+    let home = snapshot.server;
+    let away = work.server != home;
+    if away && way.known(home) {
+        let release = HostCommand::Release { staff: work.player };
+        way.ask(work.server, release).await;
+        match way.transfer(work, home).await {
+            // The next pass restores there, once the session arrived.
+            Ok(()) => return Err(Duration::ZERO),
+            // Full, restarting or draining. Give it time.
+            Err(_) if !work.stranded => return Err(HOME_RETRY),
+            Err(_) => {}
+        }
+    }
+    if !away && put(way, work, &snapshot, true).await {
+        return Ok(Signal::Restored);
+    }
+    if !away && !work.stranded {
+        return Err(RETRY);
+    }
+    if !put(way, work, &snapshot, false).await {
+        return Err(RETRY);
+    }
+    // The character may only just have finished loading.
+    if !away && put(way, work, &snapshot, true).await {
+        return Ok(Signal::Restored);
+    }
+    Ok(Signal::HomeLost)
+}
+
+impl Way for Driver {
+    fn known(&self, server: InstanceId) -> bool {
+        self.backend(server).is_some()
+    }
+
+    // None if the server is unknown, unreachable or does not take requests.
+    async fn ask(&self, server: InstanceId, command: HostCommand) -> Option<HostReply> {
+        let backend = self.backend(server)?;
+        let target = backend.candidate().target();
+        handoff::staff(backend.endpoint, self.secret.as_bytes(), &target, &command)
+            .await
+            .ok()
+    }
+
+    async fn transfer(&self, work: &Work, server: InstanceId) -> Result<(), SwitchError> {
+        let backend = self.backend(server).ok_or(SwitchError::Unavailable)?;
+        self.switches.observe(work.player.0, &backend.replica).await
     }
 }
 
@@ -115,15 +188,6 @@ impl Driver {
             .cloned()
     }
 
-    // None if the server is unknown, unreachable or does not take requests.
-    async fn ask(&self, server: InstanceId, command: HostCommand) -> Option<HostReply> {
-        let backend = self.backend(server)?;
-        let target = backend.candidate().target();
-        handoff::staff(backend.endpoint, self.secret.as_bytes(), &target, &command)
-            .await
-            .ok()
-    }
-
     async fn report(&self, work: &Work, report: Signal) -> Result<Vec<Effect>, Failure> {
         self.remote
             .request(Request::ObserveReport {
@@ -132,11 +196,6 @@ impl Driver {
                 report,
             })
             .await
-    }
-
-    async fn transfer(&self, work: &Work, server: InstanceId) -> Result<(), SwitchError> {
-        let backend = self.backend(server).ok_or(SwitchError::Unavailable)?;
-        self.switches.observe(work.player.0, &backend.replica).await
     }
 
     fn tell(&self, player: PlayerRef, notice: Notice) {
@@ -203,33 +262,7 @@ impl Driver {
                     _ => self.reject(work).await,
                 };
             }
-            Effect::Restore(snapshot) => {
-                let home = snapshot.server;
-                // A restarting server keeps its place in the directory. Give
-                // it time before leaving the character where it is.
-                let lost = self.backend(home).is_none_or(|b| {
-                    let open = b.ready && b.online && !b.failed && !b.draining;
-                    work.stranded && work.server != home && !open
-                });
-                if !lost && work.server != home {
-                    // The next pass restores there, once the session arrived.
-                    self.ask(work.server, HostCommand::Release { staff }).await;
-                    return match self.transfer(work, home).await {
-                        Ok(()) => Err(Duration::ZERO),
-                        Err(_) => Err(HOME_RETRY),
-                    };
-                }
-                let command = HostCommand::Restore {
-                    staff,
-                    snapshot,
-                    place: !lost,
-                };
-                match self.ask(work.server, command).await {
-                    Some(HostReply::Done(true)) if lost => Signal::HomeLost,
-                    Some(HostReply::Done(true)) => Signal::Restored,
-                    _ => return Err(RETRY),
-                }
-            }
+            Effect::Restore(snapshot) => restore(self, work, snapshot).await?,
             Effect::Notify(notice) => {
                 self.tell(work.staff, notice);
                 return Ok(Vec::new());
@@ -249,5 +282,120 @@ impl Driver {
         }
         tracing::warn!("Could not report a rejected observation");
         Err(RETRY)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use atoll_moderation::observe::{GameMode, Mode};
+    use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
+
+    use super::*;
+
+    /// A network with one server the character is on and one it came from.
+    struct Fake {
+        known: bool,
+        transfer: Result<(), SwitchError>,
+        /// Whether the current server can put the character at its place.
+        place: bool,
+        asked: Mutex<Vec<HostCommand>>,
+    }
+
+    impl Way for Fake {
+        fn known(&self, _: InstanceId) -> bool {
+            self.known
+        }
+
+        async fn ask(&self, _: InstanceId, command: HostCommand) -> Option<HostReply> {
+            self.asked.lock().unwrap().push(command.clone());
+            Some(HostReply::Done(match command {
+                HostCommand::Restore { place: true, .. } => self.place,
+                _ => true,
+            }))
+        }
+
+        async fn transfer(&self, _: &Work, _: InstanceId) -> Result<(), SwitchError> {
+            self.transfer.clone()
+        }
+    }
+
+    fn player() -> PlayerId {
+        "00000000-0000-4000-8000-0000000000a1".parse().unwrap()
+    }
+
+    fn work(server: InstanceId, stranded: bool) -> Work {
+        Work {
+            staff: PlayerRef::generate(),
+            player: player(),
+            server,
+            target: player(),
+            epoch: SessionEpoch::generate(),
+            mode: Mode::Spectate,
+            started: Timestamp::now(),
+            stranded,
+            effects: Vec::new(),
+        }
+    }
+
+    fn snapshot(server: InstanceId) -> Snapshot {
+        Snapshot {
+            server,
+            world: "minecraft:overworld".into(),
+            position: [0.0; 3],
+            rotation: [0.0; 2],
+            game_mode: GameMode::Survival,
+            own_camera: true,
+            visible: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_home_server_is_given_up_after_the_limit_and_the_character_is_reset() {
+        let (here, home) = (InstanceId::generate(), InstanceId::generate());
+        for reason in [SwitchError::Full, SwitchError::Unavailable] {
+            let network = Fake {
+                known: true,
+                transfer: Err(reason),
+                place: false,
+                asked: Mutex::default(),
+            };
+            let found = restore(&network, &work(here, false), snapshot(home)).await;
+            assert_eq!(found, Err(HOME_RETRY));
+            let found = restore(&network, &work(here, true), snapshot(home)).await;
+            assert_eq!(found, Ok(Signal::HomeLost));
+            assert!(matches!(
+                network.asked.lock().unwrap().last(),
+                Some(HostCommand::Restore { place: false, .. })
+            ));
+        }
+        // A long absence does not matter when the server takes the character.
+        let network = Fake {
+            known: true,
+            transfer: Ok(()),
+            place: false,
+            asked: Mutex::default(),
+        };
+        let found = restore(&network, &work(here, true), snapshot(home)).await;
+        assert_eq!(found, Err(Duration::ZERO));
+    }
+
+    #[tokio::test]
+    async fn a_place_that_never_comes_back_on_the_same_server_ends_as_well() {
+        let here = InstanceId::generate();
+        let mut network = Fake {
+            known: true,
+            transfer: Ok(()),
+            place: false,
+            asked: Mutex::default(),
+        };
+        let found = restore(&network, &work(here, false), snapshot(here)).await;
+        assert_eq!(found, Err(RETRY));
+        let found = restore(&network, &work(here, true), snapshot(here)).await;
+        assert_eq!(found, Ok(Signal::HomeLost));
+        network.place = true;
+        let found = restore(&network, &work(here, true), snapshot(here)).await;
+        assert_eq!(found, Ok(Signal::Restored));
     }
 }
