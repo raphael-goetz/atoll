@@ -130,13 +130,13 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 | Area | Steps |
 |---|---|
 | Server distros | 28 dev, 30 benchmarks |
-| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 breaking custom blocks (drops and sounds), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 35 part B (items in the engine), 36 item behaviors, 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
 | Moderation and support | 83 part B (chat across proxies, chat that game servers produce themselves), 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
-| Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
+| Games | 93 example games, 94 scaffolder |
 | AI workflow | 96 Tern (Studio assistant) |
-| Release | 97 operations hardening, 98 packaging and docs, 99 acceptance and cost report, 100 v0.1 and organization readiness |
+| Release | 97 operations hardening, 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
 
