@@ -35,6 +35,7 @@ const SNACK: usize = 3;
 const CROWN: usize = 4;
 const RATION: usize = 5;
 const FANG: usize = 6;
+const PEARL: usize = 7;
 
 /// Long enough that no test outlives it, so "still cooling down" never
 /// depends on how fast the machine is.
@@ -55,7 +56,7 @@ fn registry() -> Result<Arc<ItemRegistry>> {
     let cooldown = json!({"seconds": 60.0});
     let snack = |seconds: f32| json!({"consume_seconds": seconds, "animation": "eat", "consume_particles": false});
     let food = json!({"nutrition": 1, "saturation": 0.5, "can_always_eat": true});
-    let items: [(usize, &str, &str, Value); 6] = [
+    let items: [(usize, &str, &str, Value); 7] = [
         (
             WAND,
             "wand",
@@ -88,6 +89,13 @@ fn registry() -> Result<Arc<ItemRegistry>> {
         ),
         // Vanilla turns one bone into bone meal, so the carrier alone would craft.
         (FANG, "fang", "minecraft:bone", json!({})),
+        // A carrier that is thrown. Short, because a test waits it out in ticks.
+        (
+            PEARL,
+            "pearl",
+            "minecraft:ender_pearl",
+            json!({"max_stack_size": 16, "use_cooldown": {"seconds": 1.0}}),
+        ),
     ];
     let mut entries = Vec::new();
     let mut selectors = BTreeMap::new();
@@ -144,6 +152,14 @@ impl Client {
         self.sequence += 1;
         self.bot.use_item(0, self.sequence).await?;
         Ok(())
+    }
+
+    /// What a stock client sends for one right click on a block when it
+    /// predicts that the item places nothing.
+    async fn click_block(&mut self, block: [i32; 3]) -> Result<()> {
+        self.sequence += 1;
+        self.bot.use_item_on(block, self.sequence).await?;
+        self.use_item().await
     }
 
     /// Everything received until the server has handled all earlier packets
@@ -636,6 +652,83 @@ async fn equip_is_denied_allowed_and_repeated_without_any_cooldown() -> Result<(
         vanilla(seen.slots.get(&HEAD), "minecraft:iron_helmet", 1)?;
         assert_eq!(seen.helmets(actor), [seen.slots.get(&HEAD)]);
         assert_eq!(seen.slots.get(&4), Some(&crown));
+        stage.finish().await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_click_on_a_block_is_one_use() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let [x, y, z] = stage.actor.bot.position().map(|v| v.floor() as i32);
+        let block = [x + 1, y - 1, z];
+        engine
+            .run_console_command(&format!(
+                "setblock {} {} {} minecraft:stone",
+                block[0], block[1], block[2]
+            ))
+            .await?;
+        for (item, count) in [(WAND, 1), (FANG, 3), (BLADE, 1), (SNACK, 3)] {
+            stage.give(item, count).await?;
+        }
+        let given = stage.step().await?.slots;
+
+        // Refused: one refusal, not one per packet.
+        stage.actor.click_block(block).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(WAND)?, Some(Permission))]);
+        assert!(seen.cooldowns.is_empty(), "{:?}", seen.cooldowns);
+        assert_eq!(seen.slots, given);
+
+        // With a cooldown: the click does not run into its own cooldown.
+        for item in [WAND, FANG, BLADE, SNACK] {
+            stage.permit(item, true);
+        }
+        stage.actor.click_block(block).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(WAND)?, None)]);
+        seen.started("port:wand");
+        stage.actor.click_block(block).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(WAND)?, Some(Cooldown))]);
+        assert!(seen.cooldowns.is_empty(), "{:?}", seen.cooldowns);
+
+        // Without a cooldown: two clicks are two uses.
+        stage.actor.bot.select_hotbar(1).await?;
+        stage.actor.click_block(block).await?;
+        stage.actor.click_block(block).await?;
+        let seen = stage.step().await?;
+        assert_eq!(
+            seen.events,
+            [(Use, id(FANG)?, None), (Use, id(FANG)?, None)]
+        );
+
+        // Each packet alone is a use as well.
+        stage.actor.use_item().await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(FANG)?, None)]);
+        stage.actor.bot.select_hotbar(2).await?;
+        stage.actor.sequence += 1;
+        let sequence = stage.actor.sequence;
+        stage.actor.bot.use_item_on(block, sequence).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(BLADE)?, None)]);
+        seen.started("port:blade");
+        assert_eq!(seen.slots, given);
+
+        // The second packet still performs the use that the first one passed.
+        stage.actor.bot.select_hotbar(3).await?;
+        stage.actor.click_block(block).await?;
+        let mut events = stage.step().await?.events;
+        stage.ticks(20).await?;
+        let seen = stage.step().await?;
+        events.extend(seen.events);
+        assert_eq!(
+            events,
+            [(Use, id(SNACK)?, None), (Consume, id(SNACK)?, None)]
+        );
+        assert_eq!(seen.slots.get(&3).map(|stack| stack.count), Some(2));
         stage.finish().await
     })
     .await

@@ -7,6 +7,7 @@
 //! registry on join, so renames and tooltip edits reach saved stacks while the
 //! identity stays fixed. See `docs/architecture/items.md`.
 
+mod clicks;
 #[cfg(test)]
 mod containers;
 mod extra;
@@ -42,6 +43,7 @@ use pumpkin_util::{permission::PermissionLvl, text::TextComponent};
 use uuid::Uuid;
 
 use crate::RunningEngine;
+use clicks::{Clicks, Outcome, TickEnd};
 
 pub use atoll_wire::items::SlotStack;
 
@@ -477,7 +479,7 @@ pub trait ItemListener: Send + Sync {
 
 /// Encode every definition off the tick thread before publishing a release.
 /// Never advertise a registry if a Java component cannot be represented.
-struct Installed {
+pub(crate) struct Installed {
     release: Option<ReleaseId>,
     registry: Arc<ItemRegistry>,
     templates: BTreeMap<ContentId, ItemStack>,
@@ -485,7 +487,7 @@ struct Installed {
 }
 
 impl Installed {
-    fn prepare(
+    pub(crate) fn prepare(
         release: Option<ReleaseId>,
         registry: Arc<ItemRegistry>,
         locale: &str,
@@ -507,7 +509,7 @@ impl Installed {
         })
     }
 
-    fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
+    pub(crate) fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
         let template = self.templates.get(&id).ok_or(StackError::UnknownId)?;
         if count == 0 || count > template.get_max_stack_size() {
             return Err(StackError::Count);
@@ -541,14 +543,34 @@ impl Installed {
     }
 }
 
+/// A refused event for a stack without a usable definition.
+fn refusal(player: &Player, action: ItemActionKind, item: ContentId) -> ItemEvent {
+    ItemEvent {
+        player: player.gameprofile.id,
+        item,
+        key: None,
+        action,
+        refused: Some(Refusal::Inert),
+    }
+}
+
 /// Definitions and listeners shared by the hook and the login handler.
 pub(crate) struct ItemRuntime {
     registry: RwLock<Option<Arc<Installed>>>,
     listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
+    clicks: Clicks,
+}
+
+/// A use that passed every check, before its effects.
+pub(crate) struct Accepted {
+    event: ItemEvent,
+    /// Cooldown group and ticks, if the definition has a cooldown.
+    cooldown: Option<(String, i32)>,
+    consumable: bool,
 }
 
 impl ItemRuntime {
-    fn current(&self) -> Option<Arc<Installed>> {
+    pub(crate) fn current(&self) -> Option<Arc<Installed>> {
         self.registry
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -593,6 +615,7 @@ impl ItemRuntime {
         changed
     }
 
+    /// Decide one interaction of the engine hook and report it.
     fn decide(&self, player: &Player, action: &ItemAction, stack: &ItemStack) -> bool {
         let kind = match action {
             ItemAction::Use(_) | ItemAction::UseOnBlock(_) => ItemActionKind::Use,
@@ -606,31 +629,84 @@ impl ItemRuntime {
             Classified::Malformed => return false,
             Classified::Custom { identity, inert } => (identity, inert),
         };
+        // The second packet of one right click repeats no decision.
+        let earlier = match action {
+            ItemAction::Use(hand) => self.clicks.on_use(player, *hand, identity.id),
+            _ => None,
+        };
+        if earlier == Some(Outcome::Done) {
+            return false;
+        }
+        let consuming = match action {
+            ItemAction::Consume(hand) => Some(*hand),
+            _ => None,
+        };
+        let checked = if consuming
+            .is_some_and(|hand| !same_stack(stack, &player.inventory().get_stack_in_hand(hand)))
+        {
+            Err(refusal(player, kind, identity.id))
+        } else {
+            let again = earlier == Some(Outcome::Accepted);
+            self.check(self.current(), player, kind, identity, inert, stack, again)
+        };
+        if let ItemAction::UseOnBlock(hand) = action {
+            let outcome = if checked.is_ok() {
+                Outcome::Accepted
+            } else {
+                Outcome::Done
+            };
+            self.clicks.on_block(player, *hand, identity.id, outcome);
+        }
+        let accepted = match checked {
+            Ok(accepted) => accepted,
+            Err(event) => {
+                self.emit(&event);
+                return false;
+            }
+        };
+        if earlier.is_some() {
+            return true;
+        }
+        // The engine starts the cooldown of consumables when they finish. For
+        // other uses it follows the carrier's own use, which a running
+        // cooldown would block. A click on a block may still have that use
+        // ahead of it, in its second packet.
+        let on_block = matches!(action, ItemAction::UseOnBlock(_));
+        if let Some((group, ticks)) = accepted.cooldown
+            && !accepted.consumable
+        {
+            self.clicks.note(player, group, ticks, u8::from(on_block));
+        }
+        self.emit(&accepted.event);
+        // An accepted custom block interaction belongs to the host. Placing
+        // or consuming the vanilla carrier would also spend the custom stack.
+        !on_block
+    }
+
+    /// Check the complete stack, the pack, the permission and, for a use that
+    /// is not `again` the same click, the cooldown. Reports and starts nothing.
+    #[expect(clippy::too_many_arguments)]
+    fn check(
+        &self,
+        active: Option<Arc<Installed>>,
+        player: &Player,
+        kind: ItemActionKind,
+        identity: ItemIdentity,
+        inert: bool,
+        stack: &ItemStack,
+        again: bool,
+    ) -> Result<Accepted, ItemEvent> {
         let uuid = player.gameprofile.id;
-        let mut event = ItemEvent {
-            player: uuid,
-            item: identity.id,
-            key: None,
-            action: kind,
-            refused: Some(Refusal::Inert),
+        let mut event = refusal(player, kind, identity.id);
+        let (Some(active), Some(server)) = (active, player.world().server.upgrade()) else {
+            return Err(event);
         };
-        let (Some(active), Some(server)) = (self.current(), player.world().server.upgrade()) else {
-            self.emit(&event);
-            return false;
-        };
-        let Some(item) = active.registry.get(identity.id).filter(|_| {
-            !inert
-                && active.matches(identity, stack)
-                && active.visible(&server, uuid)
-                && match action {
-                    ItemAction::Consume(hand) => {
-                        same_stack(stack, &player.inventory().get_stack_in_hand(*hand))
-                    }
-                    _ => true,
-                }
-        }) else {
-            self.emit(&event);
-            return false;
+        let Some(item) = active
+            .registry
+            .get(identity.id)
+            .filter(|_| !inert && active.matches(identity, stack) && active.visible(&server, uuid))
+        else {
+            return Err(event);
         };
         event.key = Some(item.key.clone());
         if let Some(node) = &item.item.permission {
@@ -638,29 +714,33 @@ impl ItemRuntime {
             let allowed = server.permission_manager.has_permission(&uuid, node, level);
             if !allowed {
                 event.refused = Some(Refusal::Permission);
-                self.emit(&event);
-                return false;
+                return Err(event);
             }
         }
-        if kind == ItemActionKind::Use
-            && let Some(cooldown) = &item.patch.use_cooldown
+        let cooldown = item
+            .patch
+            .use_cooldown
+            .as_ref()
+            .filter(|_| kind == ItemActionKind::Use)
+            .map(|cooldown| {
+                (
+                    cooldown_group(&item.patch, &item.item_model),
+                    (cooldown.seconds * 20.0).ceil() as i32,
+                )
+            });
+        if let Some((group, _)) = &cooldown
+            && !again
+            && (player.is_on_cooldown(group) || self.clicks.noted(player, group))
         {
-            let group = cooldown_group(&item.patch, &item.item_model);
-            if player.is_on_cooldown(&group) {
-                event.refused = Some(Refusal::Cooldown);
-                self.emit(&event);
-                return false;
-            }
-            // The engine starts the cooldown of consumables when they finish.
-            if item.patch.consumable.is_none() {
-                player.start_cooldown(group, (cooldown.seconds * 20.0).ceil() as i32);
-            }
+            event.refused = Some(Refusal::Cooldown);
+            return Err(event);
         }
         event.refused = None;
-        self.emit(&event);
-        // An accepted custom block interaction belongs to the host. Placing
-        // or consuming the vanilla carrier would also spend the custom stack.
-        !matches!(action, ItemAction::UseOnBlock(_))
+        Ok(Accepted {
+            event,
+            cooldown,
+            consumable: item.patch.consumable.is_some(),
+        })
     }
 
     fn reserved_model(&self, stack: &ItemStack) -> bool {
@@ -758,6 +838,7 @@ pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
     let runtime = Arc::new(ItemRuntime {
         registry: RwLock::new(None),
         listeners: Mutex::new(Vec::new()),
+        clicks: Clicks::default(),
     });
     if server
         .item_hook
@@ -767,6 +848,11 @@ pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
         server.plugin_manager.register_blocking(
             Arc::new(Login(Arc::clone(&runtime))),
             EventPriority::Highest,
+            None,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(TickEnd(Arc::clone(&runtime))),
+            EventPriority::Normal,
             None,
         );
     }
