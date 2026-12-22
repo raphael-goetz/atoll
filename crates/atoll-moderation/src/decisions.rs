@@ -84,6 +84,9 @@ impl KindName {
     }
 }
 
+/// Most scopes one directory entry can name.
+pub const MAX_SCOPES: usize = 64;
+
 /// Additional limits on a staff role. These ceilings cannot grant a capability.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RoleLimits {
@@ -824,8 +827,34 @@ pub fn set_staff(
             "limits.kinds and limits.scopes must not be empty. Use moderation.staff.remove to withdraw an entry",
         ));
     }
+    check_scopes(&limits.scopes)?;
     policy.staff.insert(account, limits);
     configure(tx, network, &policy, record.version)
+}
+
+fn check_scopes(scopes: &[SanctionScope]) -> Result<(), ApiError> {
+    if scopes.len() > MAX_SCOPES {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "limits.scopes: at most {MAX_SCOPES} scopes per entry. Use a group or network scope to cover more"
+            ),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for scope in scopes {
+        if let SanctionScope::Channel(name) = scope
+            && !crate::policy::channel_valid(name)
+        {
+            return Err(invalid(
+                "limits.scopes: a channel name has 1 to 64 characters, starts with a lowercase letter and continues with lowercase letters, digits or _ . - : /",
+            ));
+        }
+        if !seen.insert(scope) {
+            return Err(invalid("limits.scopes: name each scope only once"));
+        }
+    }
+    Ok(())
 }
 
 /// Remove the entry of `account`, and its character bindings. The account

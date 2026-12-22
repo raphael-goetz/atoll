@@ -810,3 +810,36 @@ async fn nobody_acts_on_address_ranges_until_an_entry_grants_it() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn scope_lists_are_bounded_unique_and_well_formed() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let set = async |scopes: Vec<Value>| {
+        let input = json!({"account_id":first.principal.id, "limits":{"rank":5,
+            "max_duration_secs":600, "scopes":scopes, "address_ranges":false}});
+        confirmed(&team.registry, &owner, "moderation.staff.set", input).await
+    };
+    let channels = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({"channel":format!("team-{n}")}))
+            .collect()
+    };
+    for (scopes, needle) in [
+        (channels(65), "at most 64"),
+        (vec![json!("network"), json!("network")], "only once"),
+        (vec![json!({"channel":"Team Chat"})], "channel name"),
+        (vec![json!({"channel":""})], "channel name"),
+    ] {
+        refused(
+            &set(scopes).await.unwrap_err(),
+            ErrorCode::InvalidInput,
+            needle,
+        );
+    }
+    let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
+    assert_eq!(listed.unwrap()["entries"], json!([]));
+    set(channels(64)).await.unwrap();
+}

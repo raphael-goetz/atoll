@@ -81,7 +81,8 @@ address-range opt-in.
   entries. Changes need a staff session and human confirmation. Nobody
   changes their own entry, an entry's rank must stay below the manager rank, and an entry
   can never allow more than the manager holds. `set` refuses an account
-  that does not exist. Removing an entry returns the account to the role
+  that does not exist, more than 64 scopes, a scope named twice and a
+  malformed channel name. Removing an entry returns the account to the role
   default and drops its character bindings.
 - Address ranges are opt-in for everyone. An entry has to grant them, also
   to a manager, and another manager writes that entry. Managers can grant
