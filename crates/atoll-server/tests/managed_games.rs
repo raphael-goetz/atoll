@@ -457,6 +457,7 @@ impl Host {
             sleep(Duration::from_millis(100)).await;
         };
         ensure!(stored.instance_id == assignment.id);
+        ensure!(stored.generation == assignment.generation);
         ensure!(stored.record.digest == self.game.to_string());
         // The outbox is empty once control stored the record.
         ensure!(

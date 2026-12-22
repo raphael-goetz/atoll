@@ -1,9 +1,10 @@
 //! Arena matches running game builds.
 //!
 //! [`MatchGames`] owns one [`GameMatch`] per arena match that has a game. Each
-//! [`MatchGames::step`] reads the match rosters at a tick boundary, delivers
+//! [`MatchGames::step`] waits for one engine tick boundary. There it applies
+//! the effects of the previous step and reads the match rosters, then delivers
 //! joins, leaves, the match tick and due timers to every guest on a blocking
-//! worker, then applies the validated effects at the next tick boundary.
+//! worker. One boundary per step keeps match ticks at the engine's rate.
 //! Guest code never runs on the engine's tick thread, and a match whose guest
 //! ended keeps its world until the arena resets or closes it.
 //!
@@ -27,7 +28,7 @@ use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
     RoundOutcome, RoundRecord,
 };
-use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine};
+use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, TickContext};
 use atoll_types::InstanceId;
 use tracing::warn;
 use uuid::Uuid;
@@ -161,7 +162,8 @@ impl ProgressSink for ResultFiles {
     }
 }
 
-/// Engine tick length. One game tick is delivered per step.
+/// Engine tick length: how long the driver waits when it has no boundary to
+/// wait for, because no match has a game or the command queue is full.
 pub const STEP: Duration = Duration::from_millis(50);
 
 /// Game instances of the arena matches on this server.
@@ -169,6 +171,8 @@ pub struct MatchGames {
     host: GameHost,
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
+    /// Effects of the last step, applied at the next tick boundary.
+    pending: Mutex<Vec<(MatchId, Vec<Effect>)>>,
 }
 
 /// What one step did.
@@ -176,7 +180,7 @@ pub struct MatchGames {
 pub struct StepReport {
     /// Matches that received a tick.
     pub ticked: usize,
-    /// Effects applied to the engine.
+    /// Effects of the previous step applied to the engine.
     pub applied: usize,
     /// Effects whose target was no longer in the match.
     pub dropped: usize,
@@ -190,6 +194,7 @@ impl MatchGames {
             host: GameHost::new(policy)?.with_progress(results.clone()),
             results,
             matches: Mutex::default(),
+            pending: Mutex::default(),
         });
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
         Ok(games)
@@ -312,69 +317,49 @@ impl MatchGames {
         self.with(id, |game| game.status().clone())
     }
 
-    /// One game tick for every match: sync rosters, run guests, apply effects.
+    fn pending(&self) -> std::sync::MutexGuard<'_, Vec<(MatchId, Vec<Effect>)>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One game tick for every match: apply the effects of the previous step,
+    /// sync rosters and run the guests. Waits for one tick boundary. Returns
+    /// none without waiting if no match has a game.
     pub async fn step(
         self: &Arc<Self>,
         commands: &CommandQueue,
-    ) -> Result<StepReport, CommandError> {
+    ) -> Result<Option<StepReport>, CommandError> {
         let ids: Vec<MatchId> = self.lock().keys().copied().collect();
-        if ids.is_empty() {
-            return Ok(StepReport::default());
+        if ids.is_empty() && self.pending().is_empty() {
+            return Ok(None);
         }
-        let (_, rosters) = commands
+        let games = Arc::clone(self);
+        let (_, (queued, applied, rosters)) = commands
             .try_enqueue(move |ctx| {
-                ids.into_iter()
+                // Taken here, so a full queue leaves them for the next step.
+                let effects = std::mem::take(&mut *games.pending());
+                let queued: usize = effects.iter().map(|(_, effects)| effects.len()).sum();
+                let applied = apply(ctx, effects);
+                let rosters = ids
+                    .into_iter()
                     .filter_map(|id| Some((id, ctx.match_players(id)?)))
-                    .collect::<HashMap<_, _>>()
+                    .collect::<HashMap<_, _>>();
+                (queued, applied, rosters)
             })?
             .wait()
             .await?;
         let games = Arc::clone(self);
-        let (ticked, effects) = tokio::task::spawn_blocking(move || games.run(&rosters))
-            .await
-            .map_err(|_| CommandError::Closed)?;
-        let queued: usize = effects.iter().map(|(_, effects)| effects.len()).sum();
-        let (_, applied) = commands
-            .try_enqueue(move |ctx| {
-                let mut applied = 0;
-                for (id, effects) in effects {
-                    for effect in effects {
-                        let done = match effect {
-                            Effect::Broadcast { text } => {
-                                ctx.broadcast_to_match(id, text);
-                                true
-                            }
-                            Effect::Message { player, text } => {
-                                ctx.message_match_player(id, player, &text)
-                            }
-                            Effect::Teleport { player, to } => {
-                                ctx.teleport_in_match(id, player, to)
-                            }
-                            Effect::SetBlock { pos, state } => {
-                                ctx.set_block_in_match(id, pos, state).is_some()
-                            }
-                            Effect::Equip { player, slots, .. } => {
-                                let stacks: Vec<_> = slots
-                                    .iter()
-                                    .map(|slot| (slot.slot, slot.item.as_str(), slot.count))
-                                    .collect();
-                                ctx.equip_in_match(id, player, &stacks)
-                            }
-                            // Scores stay in the game host until scoreboards are rendered.
-                            Effect::Score { .. } => true,
-                        };
-                        applied += usize::from(done);
-                    }
-                }
-                applied
-            })?
-            .wait()
-            .await?;
-        Ok(StepReport {
+        let ticked = tokio::task::spawn_blocking(move || {
+            let (ticked, effects) = games.run(&rosters);
+            *games.pending() = effects;
+            ticked
+        })
+        .await
+        .map_err(|_| CommandError::Closed)?;
+        Ok(Some(StepReport {
             ticked,
             applied,
             dropped: queued - applied,
-        })
+        }))
     }
 
     fn run(
@@ -417,21 +402,50 @@ impl MatchGames {
         (ticked, effects)
     }
 
-    /// Step every [`STEP`] until the engine's queue closes.
+    /// Step at every tick boundary until the engine's queue closes.
     pub fn spawn(self: &Arc<Self>, commands: CommandQueue) -> tokio::task::JoinHandle<()> {
         let games = Arc::clone(self);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(STEP);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                interval.tick().await;
                 match games.step(&commands).await {
-                    Ok(_) | Err(CommandError::Full) => {}
+                    // The step waited for a boundary.
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(CommandError::Full) => tokio::time::sleep(STEP).await,
                     Err(CommandError::Closed) => break,
                 }
             }
         })
     }
+}
+
+/// Apply the validated effects of every match. Returns how many reached their
+/// target.
+fn apply(ctx: &TickContext<'_>, effects: Vec<(MatchId, Vec<Effect>)>) -> usize {
+    let mut applied = 0;
+    for (id, effects) in effects {
+        for effect in effects {
+            let done = match effect {
+                Effect::Broadcast { text } => {
+                    ctx.broadcast_to_match(id, text);
+                    true
+                }
+                Effect::Message { player, text } => ctx.message_match_player(id, player, &text),
+                Effect::Teleport { player, to } => ctx.teleport_in_match(id, player, to),
+                Effect::SetBlock { pos, state } => ctx.set_block_in_match(id, pos, state).is_some(),
+                Effect::Equip { player, slots, .. } => {
+                    let stacks: Vec<_> = slots
+                        .iter()
+                        .map(|slot| (slot.slot, slot.item.as_str(), slot.count))
+                        .collect();
+                    ctx.equip_in_match(id, player, &stacks)
+                }
+                // Scores stay in the game host until scoreboards are rendered.
+                Effect::Score { .. } => true,
+            };
+            applied += usize::from(done);
+        }
+    }
+    applied
 }
 
 /// Run an operator console line of the form `game ...` (relayed with

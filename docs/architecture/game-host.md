@@ -76,14 +76,17 @@ budget deterministic, so a replay of the same inputs ends at the same point.
 
 Host calls never touch the engine. They validate arguments and handles and
 queue typed effects (`Broadcast`, `Message`, `Teleport`, `SetBlock`, `Score`)
-in call order. `MatchGames::step`, run every 50 ms by `MatchGames::spawn`:
+in call order. `MatchGames::step`, repeated by `MatchGames::spawn`:
 
-1. reads each match's players through the pre-tick command queue,
+1. submits one command to the pre-tick queue. At the next tick boundary it
+   applies the effects of the previous step, using `TickContext` actions that
+   only reach the named match's world, and reads each match's players,
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then `tick` and the due timers in due-tick and
-   insertion order,
-3. applies all effects through the queue at the next tick boundary, using
-   `TickContext` actions that only reach the named match's world.
+   insertion order, and keeps the effects for the next step.
+
+A step waits for one tick boundary, so games tick at the engine's rate as long
+as the guests of all matches finish within a tick.
 
 Guest code never runs on the engine's tick thread. Scores stay in the host
 until scoreboards are rendered.
