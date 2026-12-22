@@ -185,7 +185,8 @@ server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
 stores nothing new. It refuses a key that names another instance than the
 reporting one, a generation that has not started, and a build that no
-revision of the instance's template pins.
+revision of the instance's template pins, or that is pinned with a
+`game_manifest` of another game name.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's

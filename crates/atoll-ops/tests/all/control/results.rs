@@ -146,6 +146,16 @@ async fn a_node_reports_only_games_its_template_pins() {
     let assignment = &snapshot["assignments"][0];
     let record = sealed(assignment, foreign, 1);
     invalid(f.submit(&host, assignment, vec![record.clone()]).await);
+    // Nor may the pinned build claim another game, where it would take the
+    // best values.
+    let mut renamed = sealed(assignment, game, 1);
+    let key = renamed["key"]
+        .as_str()
+        .unwrap()
+        .replace("/ring/", "/parkour/");
+    renamed["key"] = json!(key);
+    renamed["game"] = json!("parkour");
+    invalid(f.submit(&host, assignment, vec![renamed]).await);
     assert!(f.stored(&host).await.is_empty());
 
     // Once a later revision pins the build, its results count, also from an

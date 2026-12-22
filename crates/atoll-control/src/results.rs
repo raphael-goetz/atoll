@@ -8,8 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use atoll_store::{ReadTransaction, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
+use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -226,13 +226,40 @@ impl PendingResults {
     }
 }
 
+/// Whether a revision pins the record's build under the record's game name.
+/// Best values are selected by that name, so a node must not choose it.
+fn pinned(
+    store: &Store,
+    games: &BTreeSet<(String, BlobId)>,
+    record: &GameRecord,
+) -> Result<bool, ApiError> {
+    /// The one field of the game host's manifest that control needs.
+    #[derive(Deserialize)]
+    struct Named {
+        game: String,
+    }
+    for (_, manifest) in games.iter().filter(|(digest, _)| *digest == record.digest) {
+        // Not the record's fault: the node keeps it and tries again.
+        let bytes = store.blobs().get(*manifest).map_err(|_| {
+            ApiError::new(
+                ErrorCode::Unavailable,
+                "The pinned game manifest is unavailable",
+            )
+        })?;
+        if serde_json::from_slice::<Named>(&bytes).is_ok_and(|named| named.game == record.game) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Change for ReportResults {
     type Output = ResultsReceipt;
 
     fn preview(
         &self,
         tx: &impl ReadTransaction,
-        _: &Store,
+        store: &Store,
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<ResultsReceipt>, ApiError> {
@@ -253,13 +280,13 @@ impl Change for ReportResults {
             return Err(invalid("records", "Report 1 to 32 records"));
         }
         // Any revision counts: a file can wait on the node across an update.
-        let games: BTreeSet<String> = state
+        let games: BTreeSet<(String, BlobId)> = state
             .desired
             .templates
             .get(&assignment.template_id)
             .into_iter()
             .flat_map(|template| template.revisions.values())
-            .filter_map(|manifest| Some(manifest.game?.to_string()))
+            .filter_map(|manifest| Some((manifest.game?.to_string(), manifest.game_manifest?)))
             .collect();
         if games.is_empty() {
             return Err(invalid(
@@ -292,7 +319,7 @@ impl Change for ReportResults {
                     "Report results of a known generation of the instance",
                 ));
             }
-            if !games.contains(&record.digest) {
+            if !pinned(store, &games, record)? {
                 return Err(invalid(
                     "records",
                     "Report only results of a game the instance's template pins",

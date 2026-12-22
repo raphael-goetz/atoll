@@ -131,6 +131,10 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     let first = node(&owner, &origin, network, "first").await;
     let runtime = store.blobs().put(b"runtime").unwrap();
     let game = store.blobs().put(b"game").unwrap().to_string();
+    let named = store
+        .blobs()
+        .put(br#"{"game":"parkour","version":"1"}"#)
+        .unwrap();
     let config = store
         .blobs()
         .put(b"[server]\ndistro = \"arena\"\n")
@@ -148,7 +152,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
         &json!({
             "network_id":network, "template_id":template["id"],
             "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":779,
-                "distro":"arena", "game":game, "capacity":{"players":8,"matches":1},
+                "distro":"arena", "game":game, "game_manifest":named, "capacity":{"players":8,"matches":1},
                 "resources":{"steady":budget, "startup":budget}}
         }),
     )
