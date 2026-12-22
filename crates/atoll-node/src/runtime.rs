@@ -669,6 +669,8 @@ mod tests {
         peer.read_exact(&mut ack)?;
         peer.set_nonblocking(true)?;
         let runtime = RuntimeLink {
+            map: None,
+            template: None,
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
             requirements: launch.requirements.clone().ok_or_else(refused)?,
