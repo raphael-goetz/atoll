@@ -101,7 +101,7 @@ async fn walk(bot: &mut Bot, x: f64, y: f64, z: f64) -> Result<()> {
 
 async fn bests(host: &Host, game: &str, stat: &str) -> Result<Vec<GameBest>> {
     Ok(host
-        .owner
+        .reader()
         .read(
             "game.results.best",
             &json!({"network_id":host.network, "game":game, "stat":stat}),
@@ -248,6 +248,12 @@ impl Host {
         Ok(address)
     }
 
+    /// The owner in the network's own scope. Results name players, and player
+    /// reads are granted only there.
+    fn reader(&self) -> Client {
+        self.owner.clone().with_scope(Scope::Network(self.network))
+    }
+
     /// Read `queue.inspect`, as an operator does.
     async fn queue(&self) -> Result<Value> {
         Ok(self
@@ -382,7 +388,7 @@ impl Host {
         let mut last = None;
         loop {
             self.tick().await?;
-            if let Ok(Ok(BotEvent::SystemMessage(body))) = timeout(
+            let event = timeout(
                 Duration::from_millis(250),
                 bot.wait_for(
                     |event| match event {
@@ -395,9 +401,16 @@ impl Host {
                     Duration::from_millis(250),
                 ),
             )
-            .await
-            {
-                return Ok(body);
+            .await;
+            match event {
+                Ok(Ok(BotEvent::SystemMessage(body))) => return Ok(body),
+                Ok(Err(error @ (BotError::Disconnected(_) | BotError::Closed))) => {
+                    bail!(
+                        "{} left before {what}: {error}; last message: {last:?}",
+                        bot.uuid()
+                    );
+                }
+                _ => {}
             }
             ensure!(
                 Instant::now() < deadline,
@@ -435,7 +448,7 @@ impl Host {
         let stored = loop {
             self.tick().await?;
             let results: Vec<StoredResult> = self
-                .owner
+                .reader()
                 .read(
                     "game.results.list",
                     &json!({"network_id":self.network, "game":game}),
@@ -789,6 +802,10 @@ async fn capture_round() -> Result<()> {
         .find(|bot| !red.contains(&bot.uuid()))
         .context("no blue bot")?;
     host.message(watcher, "red captured the hill").await?;
+    // The map is void, and the engine kicks who floats for 80 ticks.
+    for bot in bots {
+        bot.disconnect().await?;
+    }
 
     // The sealed round reaches control through the node and is read back.
     let stored = host.result("capture", &assignment).await?;
@@ -810,7 +827,7 @@ async fn capture_round() -> Result<()> {
         captures == 3,
         "three captures reached the target: {record:?}"
     );
-    host.finish(bots, &assignment).await
+    host.finish(Vec::new(), &assignment).await
 }
 
 const RED_BASE: [f64; 3] = [0.5, 150.0, 0.5];
@@ -993,7 +1010,7 @@ async fn queued_ring() -> Result<()> {
 }
 
 const SPAWN: [f64; 3] = [0.5, 150.0, 0.5];
-/// Ticks the first run waits at checkpoint 1, read from the game's timer.
+/// Ticks the first run spends falling, read from the game's timer.
 const SLOW_RUN: u64 = 200;
 
 fn ticks_in(text: &str) -> Result<u64> {
@@ -1002,10 +1019,10 @@ fn ticks_in(text: &str) -> Result<u64> {
         .with_context(|| format!("no tick count in {text:?}"))
 }
 
-/// Two runs on the course: the first falls once and waits on checkpoint 1
-/// until the game's own run timer passed [`SLOW_RUN`] ticks; the second runs
-/// straight. The best time is the second run's and is still readable after
-/// the arena restarts.
+/// Two runs on the course: the first falls back to checkpoint 1 until the
+/// game's own run timer passed [`SLOW_RUN`] ticks; the second runs straight.
+/// The best time is the second run's and is still readable after the arena
+/// restarts.
 #[allow(clippy::too_many_lines)]
 async fn parkour_runs() -> Result<()> {
     let component = fs::read(fixtures()?.parkour)?;
@@ -1041,16 +1058,23 @@ async fn parkour_runs() -> Result<()> {
     host.message(bot, "Go when ready").await?;
     host.moved_to(bot, SPAWN).await?;
 
-    // Run 1: checkpoint, a fall back to it, a wait, then the finish.
+    // Run 1: checkpoint, falls back to it, then the finish. Falling passes the
+    // time, because the map is void: the engine kicks who floats for 80 ticks,
+    // and only the teleport after a fall starts that count again.
     walk(bot, 5.0, 150.0, 0.5).await?;
     host.message(bot, "Checkpoint 1 at").await?;
-    walk(bot, 5.0, 146.5, 0.5).await?;
-    host.message(bot, "Back to checkpoint 1").await?;
-    host.moved_to(bot, [5.0, 154.0, 0.5]).await?;
-    host.message_where(bot, "a slow run timer", |body| {
-        body.starts_with("Run time ") && ticks_in(body).is_ok_and(|ticks| ticks >= SLOW_RUN)
-    })
-    .await?;
+    let mut ticks = 0;
+    while ticks < SLOW_RUN {
+        walk(bot, 5.0, 146.5, 0.5).await?;
+        host.message_where(bot, "the way back", |body| {
+            if body.starts_with("Run time ") {
+                ticks = ticks_in(body).unwrap_or(ticks);
+            }
+            body.contains("Back to checkpoint 1")
+        })
+        .await?;
+        host.moved_to(bot, [5.0, 154.0, 0.5]).await?;
+    }
     walk(bot, 10.0, 154.0, 0.5).await?;
     let first = ticks_in(&host.message(bot, "Runner finished in").await?)?;
     ensure!(first > SLOW_RUN, "first run took {first} ticks");
@@ -1067,6 +1091,9 @@ async fn parkour_runs() -> Result<()> {
         second < first,
         "second run {second} not faster than {first}"
     );
+    for bot in bots {
+        bot.disconnect().await?;
+    }
 
     let stored = host.result("parkour", &assignment).await?;
     ensure!(
@@ -1082,10 +1109,6 @@ async fn parkour_runs() -> Result<()> {
             && before[0].value == i64::try_from(second)?,
         "{before:?}"
     );
-    for bot in bots {
-        bot.disconnect().await?;
-    }
-
     // Restart the arena: once the stopped generation exited, reconciling the
     // group (one fixed replica) starts a new generation, which stages the
     // game again.

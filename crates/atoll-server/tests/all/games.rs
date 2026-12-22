@@ -199,23 +199,31 @@ async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> 
             "base teleport not seen"
         );
     }
-    walker.move_to(6.5, 150.0, 0.5).await?;
-    let watcher = &mut bots[blue];
-    watcher
-        .wait_for(system("red holds the hill: 1"), WAIT)
-        .await?;
-    let first = std::time::Instant::now();
+    let [one, two] = &mut bots[..] else {
+        return Err("two bots".into());
+    };
+    let (walker, watcher) = if red == 0 { (one, two) } else { (two, one) };
+    // The first point falls before the walk ends, so watch while walking.
+    let (walked, first) = tokio::join!(walker.move_to(6.5, 150.0, 0.5), async {
+        watcher
+            .wait_for(system("red holds the hill: 1"), WAIT)
+            .await
+            .map(|_| std::time::Instant::now())
+    });
+    walked?;
+    let first = first?;
     watcher
         .wait_for(system("red holds the hill: 2"), WAIT)
         .await?;
-    assert!(
-        first.elapsed() >= Duration::from_millis(400),
-        "the cooldown spaces captures: {:?}",
-        first.elapsed()
-    );
     watcher
         .wait_for(system("red captured the hill"), WAIT)
         .await?;
+    // Two cooldowns of ten ticks lie between the first and the third point.
+    assert!(
+        first.elapsed() >= Duration::from_millis(800),
+        "the cooldown spaces captures: {:?}",
+        first.elapsed()
+    );
     let captures = games.with(id, |game| {
         game.stats().get(&(red_uuid, "captures".into())).copied()
     });

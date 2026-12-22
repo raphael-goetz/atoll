@@ -197,6 +197,17 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
                 .map(|receipt| receipt.output)
         }
     };
+    // Results name players, so even an owner reads them only in the network's
+    // own scope.
+    let reader = owner.clone().with_scope(Scope::Network(network));
+    let input = json!({"network_id":network, "game":"parkour"});
+    let refused = owner
+        .read::<Vec<Value>>("game.results.list", &input)
+        .await
+        .map(|response| response.output)
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
+
     let receipt = submit(&first, vec![record(1, 90)]).await.unwrap();
     assert_eq!(receipt, json!({"stored":1, "duplicates":0}));
     // A retry after a lost response stores nothing new and keeps the first copy.
@@ -204,7 +215,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
         .await
         .unwrap();
     assert_eq!(receipt, json!({"stored":1, "duplicates":1}));
-    let listed: Vec<Value> = owner
+    let listed: Vec<Value> = reader
         .read(
             "game.results.list",
             &json!({"network_id":network, "game":"parkour"}),
@@ -228,7 +239,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
         "generation":assignment["generation"], "records":[record(4, 5)]
     });
     assert!(second.client.plan("node.results", &input).await.is_err());
-    let listed: Vec<Value> = owner
+    let listed: Vec<Value> = reader
         .read(
             "game.results.list",
             &json!({"network_id":network, "game":"parkour"}),
@@ -239,7 +250,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     assert_eq!(listed.len(), 2);
 
     // Best values per player: the lowest round total of the statistic.
-    let best: Vec<Value> = owner
+    let best: Vec<Value> = reader
         .read(
             "game.results.best",
             &json!({"network_id":network, "game":"parkour", "stat":"best_ticks"}),
@@ -251,7 +262,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     assert_eq!(best[0]["player"], PLAYER);
     assert_eq!(best[0]["value"], 70);
     assert_eq!(best[0]["key"], key(assignment, &game, 2));
-    let most: Vec<Value> = owner
+    let most: Vec<Value> = reader
         .read(
             "game.results.best",
             &json!({"network_id":network, "game":"parkour", "stat":"best_ticks", "order":"highest"}),

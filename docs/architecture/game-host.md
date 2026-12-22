@@ -194,7 +194,8 @@ generation, filtered by group or game. `game.results.best` reads each player's
 best round total of one statistic of a game over every stored round that
 finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
 records its run times this way (`best_ticks`). Both need `players.read`,
-because they return player IDs with places and statistics. Because the records
+because they return player IDs with places and statistics. Like every player
+grant it counts only in the exact network scope, not installation-wide. Because the records
 live in control, a best time survives restarts of the arena that played it.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
