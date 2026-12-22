@@ -507,9 +507,17 @@ struct Staged {
 }
 
 impl Staged {
-    fn read(repository: &str) -> Self {
+    /// `current` is the configuration in force.
+    fn read(repository: &str, current: Option<&BackupConfig>) -> Self {
         let inventory = match Repository::open(repository) {
-            // Applying a configuration creates it.
+            // The disk or share is probably not mounted. An empty plan would
+            // be approved, and its policy would delete once it is back.
+            Err(BackupError::NotARepository)
+                if current.is_some_and(|c| same_directory(&c.repository, repository)) =>
+            {
+                Err(missing(repository))
+            }
+            // Applying a first configuration of this path creates it.
             Err(BackupError::NotARepository) => Ok(Inventory::default()),
             repo => repo
                 .and_then(|repo| repo.inventory())
@@ -537,6 +545,19 @@ impl Staged {
     }
 }
 
+fn same_directory(a: &str, b: &str) -> bool {
+    let (a, b) = (Path::new(a), Path::new(b));
+    a == b
+        || a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
+fn missing(repository: &str) -> ApiError {
+    unavailable(format!(
+        "The configured directory {repository} holds no backup repository. Check that its disk or network share is mounted, then plan again. To start a new repository, configure another path"
+    ))
+}
+
 /// The plan from what `prepare` staged, or from the repository when this is
 /// only a plan and no write transaction is open.
 fn retention_plan(
@@ -546,7 +567,10 @@ fn retention_plan(
 ) -> Result<PrunePlan, ApiError> {
     match ctx.service::<Staged>() {
         Ok(staged) => staged.plan(state, config),
-        Err(_) => Staged::read(&config.repository).plan(state, config),
+        Err(_) => {
+            let current = state.get(CONFIG, &())?.map(|row| row.value);
+            Staged::read(&config.repository, current.as_ref()).plan(state, config)
+        }
     }
 }
 
@@ -643,6 +667,14 @@ impl Mutation for Configure {
 
     fn prepare(&self, ctx: &Context, input: &BackupConfig) -> Result<Context, ApiError> {
         let store = store(ctx)?;
+        let current = store.read(|tx| tx.get(CONFIG, &()))?.map(|row| row.value);
+        // Before anything creates a repository in an empty mount point. The
+        // preview reports the refusal.
+        let staged = Staged::read(&input.repository, current.as_ref());
+        if let Err(error) = &staged.inventory {
+            let refused = Initialized(Err(error.clone()));
+            return Ok(ctx.clone().with_service(refused).with_service(staged));
+        }
         let result = validate(input, store.data_dir()).and_then(|recipient| {
             Repository::init(&input.repository, &recipient)
                 .map(drop)
@@ -651,7 +683,7 @@ impl Mutation for Configure {
         Ok(ctx
             .clone()
             .with_service(Initialized(result))
-            .with_service(Staged::read(&input.repository)))
+            .with_service(staged))
     }
 
     fn apply(
@@ -778,7 +810,8 @@ fn listed(generations: &[GenerationSummary]) -> Result<Vec<Value>, ApiError> {
 impl Mutation for Prune {
     fn prepare(&self, ctx: &Context, _: &Empty) -> Result<Context, ApiError> {
         let config = configured(&store(ctx)?)?;
-        Ok(ctx.clone().with_service(Staged::read(&config.repository)))
+        let staged = Staged::read(&config.repository, Some(&config));
+        Ok(ctx.clone().with_service(staged))
     }
 
     fn preview(

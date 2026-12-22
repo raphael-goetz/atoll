@@ -852,3 +852,68 @@ async fn an_unreadable_generation_does_not_expose_the_last_readable_one() {
     assert!(text.contains(&before[0].id), "{text}");
     assert!(text.contains("nothing can be restored"), "{text}");
 }
+
+// Fails without the fix: the plan said "Nothing is deleted", asked for no
+// approval, and applying it created a second repository in the mount point.
+#[tokio::test]
+async fn a_repository_that_is_not_mounted_refuses_the_plan() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let away = dir.path().join("unmounted");
+    let key = RecoveryKey::generate().unwrap();
+    let config = |path: &std::path::Path, hourly: u32| {
+        json!({
+            "repository": path,
+            "recipient": key.recipient().to_string(),
+            "retention": {"hourly": hourly, "daily": 0, "weekly": 0, "max_bytes": null},
+        })
+    };
+    // The first configuration of a path creates it.
+    host.change(&owner, "backup.configure", config(&path, 24))
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for hour in 0..2 {
+        assert!(atoll_ops::backups::tick(&host.store, start + hour * 3600).unwrap());
+    }
+    let plan = planned(&host, &owner, "backup.configure", config(&path, 1)).await;
+    let ctx = owner.fresh().with_approval(&plan, &owner.principal);
+    // An unmounted share leaves an empty directory.
+    std::fs::rename(&path, &away).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let refused = |result: Result<Value, ApiError>| {
+        let error = result.unwrap_err();
+        assert!(error.message.contains("is mounted"), "{}", error.message);
+    };
+    for (op, input) in [
+        ("backup.configure", config(&path, 1)),
+        ("backup.configure", config(&path.join(""), 1)),
+        ("backup.prune", json!({})),
+    ] {
+        let call = Call {
+            mode: Mode::Plan,
+            input,
+            plan_id: None,
+        };
+        refused(host.registry.dispatch(&owner.fresh(), op, call).await);
+    }
+    // Neither does a plan from before that apply.
+    let call = Call {
+        mode: Mode::Apply,
+        input: config(&path, 1),
+        plan_id: Some(plan.plan_id),
+    };
+    refused(host.registry.dispatch(&ctx, "backup.configure", call).await);
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+
+    // Another path is a new repository, and the old one works again later.
+    let other = dir.path().join("other");
+    planned(&host, &owner, "backup.configure", config(&other, 1)).await;
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    let plan = planned(&host, &owner, "backup.configure", config(&path, 1)).await;
+    assert_eq!(ids(&plan.impact.changes["removed"]).len(), 1);
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
+}
