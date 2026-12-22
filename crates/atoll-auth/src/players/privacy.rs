@@ -665,6 +665,17 @@ mod tests {
             verifier: [42; 32],
             staff: None,
         };
+        // Finished at once: it has no snapshot to go back to.
+        let (mut observation, _) = Observation::start(
+            observe::Mode::Spectate,
+            PlayerRef::generate(),
+            InstanceId::generate(),
+            live.session().epoch,
+            InstanceId::generate(),
+            now,
+        );
+        observation.step(observe::Signal::Stop, now);
+        assert!(observation.closed());
         let reference = store
             .write(|tx| {
                 upsert(tx, other, profile("First"), now)?;
@@ -672,7 +683,9 @@ mod tests {
                 tx.put(LINKS, &subject, &vec![link.clone()], Some(0))?;
                 tx.put(EXTERNAL, &external_key, &subject.player, Some(0))?;
                 tx.put(PENDING, &subject, &pending, Some(0))?;
-                Ok(tx.get(PROFILES, &subject)?.unwrap().value.reference)
+                let reference = tx.get(PROFILES, &subject)?.unwrap().value.reference;
+                observe::save(tx, subject.network, reference, &observation)?;
+                Ok(reference)
             })
             .unwrap();
 
@@ -696,7 +709,8 @@ mod tests {
                 assert_eq!(filtered[SESSIONS.name].as_array().unwrap().len(), 1);
                 assert!(!json!(filtered).to_string().contains("First"));
                 assert!(!filtered.contains_key(PENDING.name));
-                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 4);
+                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 5);
+                assert_eq!(data[observe::TABLE]["mode"], "spectate");
                 assert_eq!(data[LINKS.name][0]["account"]["subject"], "verified");
                 assert_eq!(
                     data[PENDING.name],
@@ -711,6 +725,7 @@ mod tests {
                     link.generation.to_string(),
                     live.session().epoch.to_string(),
                     pending.account.subject.clone(),
+                    observation.player.to_string(),
                 ] {
                     assert!(!encoded.contains(&hidden));
                 }
@@ -725,7 +740,8 @@ mod tests {
 
         store
             .write(|tx| {
-                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 4);
+                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 5);
+                assert!(observe::load(tx, subject.network, reference)?.is_none());
                 assert_eq!(preview(tx, cutoff, pending.expires_at)?, 0);
                 let profile = tx.get(PROFILES, &subject)?.unwrap().value;
                 assert_eq!(profile.history.names.len(), 1);
@@ -742,6 +758,7 @@ mod tests {
                 assert!(tx.get(PENDING, &subject)?.is_none());
                 // Exercise erasure with a pending confirmation still present.
                 tx.put(PENDING, &subject, &pending, Some(0))?;
+                observe::save(tx, subject.network, reference, &observation)?;
                 registry.erase(tx, subject)?;
                 registry.erase(tx, subject)?;
                 Ok(())
@@ -752,6 +769,7 @@ mod tests {
             .read(|tx| {
                 assert!(registry.discover(tx, subject)?.is_empty());
                 assert!(registry.export(tx, subject, now)?.is_empty());
+                assert!(observe::load(tx, subject.network, reference)?.is_none());
                 assert!(tx.get(REFERENCES, &(subject.network, reference))?.is_none());
                 assert!(tx.get(NAMES, &(subject.network, "next".into()))?.is_none());
                 assert!(tx.get(EXTERNAL, &external_key)?.is_none());
