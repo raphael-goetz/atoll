@@ -183,9 +183,10 @@ struct Edit {
     /// host apart, so name the receiver or channel. Never put a secret here.
     description: String,
     events: BTreeSet<EventType>,
-    /// Empty selects all environments. Use "network" for maps and sanctions.
+    /// Omit it to keep the stored set; an empty list selects all environments.
+    /// Use "network" for maps and sanctions.
     #[serde(default)]
-    environments: BTreeSet<String>,
+    environments: Option<BTreeSet<String>>,
     /// Body format. Omit it to keep the stored one.
     #[serde(default)]
     format: Option<super::redact::Format>,
@@ -212,7 +213,10 @@ impl Edit {
             url,
             description: self.description.clone(),
             events: self.events.clone(),
-            environments: self.environments.clone(),
+            environments: self
+                .environments
+                .clone()
+                .unwrap_or_else(|| dest.view.environments.clone()),
             format,
             studio_url,
         };

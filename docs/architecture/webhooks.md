@@ -149,7 +149,7 @@ Studio can use the authorized descriptors and OpenAPI schemas.
 | --- | --- | --- |
 | `webhook.create` | `webhooks.manage` | Supply the configuration below. Save the returned `id` and one-time `secret`. |
 | `webhook.list`, `webhook.get` | `webhooks.read` | Supply an empty object or a destination `id`, respectively. Check state, pause reason, unresolved failures, failure streak and latest failure time. |
-| `webhook.update` | `webhooks.manage` | Supply `id`, description, events and environments; these replace the stored ones, and absent environments select all. An absent `url`, `format` or `studio_url` keeps the stored one; an empty `studio_url` removes it. Network exceptions cannot be added or changed. |
+| `webhook.update` | `webhooks.manage` | Supply `id`, description and events; these replace the stored ones. An absent `url`, `format`, `environments` or `studio_url` keeps what is stored. An empty `environments` list selects all, an empty `studio_url` removes it. Network exceptions cannot be added or changed. |
 | `webhook.rotate` | `webhooks.manage` | Supply `id`. Save the replacement secret and check `overlap_until`. |
 | `webhook.test` | `webhooks.manage` | Supply `id`. Queue a signed test for just this active destination, independent of filters. |
 | `webhook.disable`, `webhook.resume` | `webhooks.manage` | Supply `id`. Disabling suspends queued work and skips new events. Resuming reactivates the queue and clears the failure streak. |
@@ -183,8 +183,8 @@ worker unseals it only to send. `webhook.get`, `webhook.list`, plans and
 previews show scheme and host, for example `https://receiver.example.invalid/…`.
 Nobody can read the full address back, so keep it where you got it.
 
-To change only the events of a destination, leave `url` and `format` out of
-`webhook.update`; both stay as they are. An address that contains `…`, as
+To change only the events of a destination, leave `url`, `format` and
+`environments` out of `webhook.update`; they stay as they are. An address that contains `…`, as
 copied from a read, is refused: give the full address or leave it out.
 
 Two destinations on one host look the same in a list. Only the description

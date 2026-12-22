@@ -746,3 +746,35 @@ async fn updating_a_discord_destination_reveals_no_address_and_stores_none() {
         assert!(!AUDITED.lock().unwrap().contains(token), "in the audit");
     }
 }
+
+#[tokio::test]
+async fn an_update_without_environments_keeps_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ctx = context(&store, NetworkId::generate());
+    let registry = Registry::standard().unwrap();
+    let created = apply(
+        &registry,
+        &ctx,
+        "webhook.create",
+        json!({
+            "url": "https://receiver.invalid/events", "description": "Releases",
+            "events": ["kraken.release.published"], "environments": ["production"],
+        }),
+    )
+    .await;
+    let id = created["id"].clone();
+    let mut update = json!({
+        "id": id, "description": "Releases", "events": ["kraken.release.rolled_back"],
+    });
+    apply(&registry, &ctx, "webhook.update", update.clone()).await;
+    let view = read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
+    assert_eq!(view["events"], json!(["kraken.release.rolled_back"]));
+    assert_eq!(view["environments"], json!(["production"]));
+
+    // Only an explicit empty list widens the destination.
+    update["environments"] = json!([]);
+    apply(&registry, &ctx, "webhook.update", update).await;
+    let view = read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
+    assert_eq!(view["environments"], json!([]));
+}
