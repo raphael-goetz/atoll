@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    instances::{failure, read},
+    instances::{ChangeDialog, Proposal, failure, read},
     workspace::Session,
 };
 
@@ -54,9 +54,9 @@ pub(crate) struct Directory {
 fn duration(secs: u64) -> String {
     if secs == u64::MAX {
         "no limit".into()
-    } else if secs % 86_400 == 0 {
+    } else if secs.is_multiple_of(86_400) {
         format!("{} days", secs / 86_400)
-    } else if secs % 3_600 == 0 {
+    } else if secs.is_multiple_of(3_600) {
         format!("{} hours", secs / 3_600)
     } else {
         format!("{secs} seconds")
@@ -92,6 +92,22 @@ pub(crate) struct Draft {
     hours: String,
     kinds: String,
     address_ranges: bool,
+}
+
+/// The form filled from an existing entry. Narrower scopes cannot be typed
+/// here, so the form edits entries of the whole network only.
+pub(crate) fn draft_of(entry: &Entry) -> Draft {
+    Draft {
+        account: entry.account.clone(),
+        rank: entry.limits.rank.to_string(),
+        hours: (entry.limits.max_duration_secs / 3_600).max(1).to_string(),
+        kinds: entry
+            .limits
+            .kinds
+            .as_ref()
+            .map_or_else(String::new, |kinds| kinds.join(", ")),
+        address_ranges: entry.limits.address_ranges,
+    }
 }
 
 /// Turn the form into `moderation.staff.set` input, or say which field is wrong.
@@ -141,51 +157,50 @@ pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str>
 #[component]
 pub(crate) fn StaffDirectory() -> Element {
     let session = use_context::<Session>();
-    let catalog = session.catalog.read();
-    if !catalog.iter().any(|op| op.name == LIST) {
-        return rsx! {};
-    }
-    let manage = catalog.iter().any(|op| op.name == SET);
-    drop(catalog);
+    let manage = session.catalog.read().iter().any(|op| op.name == SET);
     let client = session.client;
     let mut data =
         use_resource(move || async move { read::<Directory>(&client(), LIST, &json!({})).await });
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
-    let mut submit = move |operation: &'static str, input: Value| {
-        busy.set(true);
-        error.set(None);
-        spawn(async move {
-            let c = client();
-            let result = async {
-                let plan = c.plan(operation, &input).await?;
-                c.confirm(&plan.digest)
-                    .apply::<Value>(operation, &input, plan.plan_id, None)
-                    .await
-            }
-            .await;
-            busy.set(false);
-            match result {
-                Ok(_) => data.restart(),
-                Err(e) => error.set(Some(failure(&e))),
-            }
-        });
+    let mut change = use_signal(|| None::<Proposal>);
+    let connected = session.connected();
+    let mut propose = move |remove: bool, account: String, input: Value| {
+        let mut scope = session.scope();
+        scope.target = account;
+        change.set(Some(Proposal {
+            title: if remove {
+                "Remove staff entry".into()
+            } else {
+                "Save staff entry".into()
+            },
+            operation: if remove { REMOVE } else { SET },
+            input,
+            scope,
+            destructive: remove,
+        }));
     };
     let view = data.read();
     rsx! {
-        if let Some(message) = error() {
-            Alert { title: "Staff directory change failed", tone: AlertTone::Warning, body: message }
-        }
         match &*view {
             None => rsx! { Spinner { label: "Reading the staff directory…" } },
             Some(Err(e)) => rsx! {
                 Alert { title: "Staff directory unavailable", tone: AlertTone::Warning, body: failure(e) }
             },
             Some(Ok(directory)) => rsx! {
-                Panel { directory: directory.clone(), manage, busy: busy(),
-                    on_set: move |input| submit(SET, input),
-                    on_remove: move |account: String| submit(REMOVE, json!({"account_id": account})) }
+                Panel { directory: directory.clone(), manage, busy: change().is_some(),
+                    on_set: move |input: Value| {
+                        let account = input["account_id"].as_str().unwrap_or_default().to_owned();
+                        propose(false, account, input);
+                    },
+                    on_remove: move |account: String| {
+                        let input = json!({"account_id": account});
+                        propose(true, account, input);
+                    } }
             },
+        }
+        if let Some(proposal) = change() {
+            ChangeDialog { client, proposal, connected,
+                on_close: move |_| change.set(None),
+                on_applied: move |_| data.restart() }
         }
     }
 }
@@ -202,12 +217,15 @@ pub(crate) fn Panel(
     let mut draft = use_signal(Draft::default);
     let mut invalid = use_signal(|| None::<&'static str>);
     let revision = directory.revision;
-    let save = move |_| match input(&draft(), revision) {
-        Ok(value) => {
-            invalid.set(None);
-            on_set.call(value);
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        match input(&draft(), revision) {
+            Ok(value) => {
+                invalid.set(None);
+                on_set.call(value);
+            }
+            Err(message) => invalid.set(Some(message)),
         }
-        Err(message) => invalid.set(Some(message)),
     };
     rsx! {
         Card { title: "Moderation staff directory",
@@ -239,6 +257,13 @@ pub(crate) fn Panel(
                                     span { class: "ui-caption", "{entry.characters.len()} bound characters" }
                                 }
                                 if manage {
+                                    if entry.limits.scopes.iter().all(|s| s == "network") {
+                                        Button { label: "Edit", disabled: busy, variant: ButtonVariant::Secondary,
+                                            on_press: {
+                                                let entry = entry.clone();
+                                                move |_| draft.set(draft_of(&entry))
+                                            } }
+                                    }
                                     Button { label: "Remove", disabled: busy, variant: ButtonVariant::Secondary,
                                         on_press: {
                                             let account = entry.account.clone();
@@ -251,10 +276,10 @@ pub(crate) fn Panel(
                 }
                 if manage {
                     form { class: "ui-stack", aria_label: "Set a staff entry",
-                        onsubmit: move |event: FormEvent| event.prevent_default(),
+                        onsubmit: save,
                         h3 { "Set an entry" }
                         TextField { id: "staff-account", label: "Staff account ID", value: draft().account,
-                            disabled: busy, on_edit: move |v| draft.write().account = v }
+                            hint: "From account.create or account.list. It starts with acc_.", disabled: busy, on_edit: move |v| draft.write().account = v }
                         TextField { id: "staff-rank", label: "Rank (1 to 999)", kind: TextKind::Number,
                             value: draft().rank, disabled: busy, on_edit: move |v| draft.write().rank = v }
                         TextField { id: "staff-hours", label: "Longest timed sanction (hours)", kind: TextKind::Number,
@@ -268,9 +293,9 @@ pub(crate) fn Panel(
                         if let Some(message) = invalid() {
                             p { class: "ui-caption", role: "alert", "{message}" }
                         }
-                        Button { label: "Save entry", disabled: busy, on_press: save }
+                        Button { label: "Review entry", submit: true, disabled: busy }
                         p { class: "ui-caption",
-                            "Nobody changes their own entry or grants more than they hold. The change is confirmed before it applies."
+                            "Nobody changes their own entry or grants more than they hold. You review the change before it applies."
                         }
                     }
                 }
@@ -279,7 +304,8 @@ pub(crate) fn Panel(
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
 
@@ -316,6 +342,8 @@ mod tests {
         assert!(html.contains("no limit"));
         assert!(html.contains("Set an entry"));
         assert!(html.contains("Remove"));
+        assert!(html.contains("Edit"));
+        assert!(html.contains("type=\"submit\""));
     }
 
     #[test]
@@ -339,6 +367,8 @@ mod tests {
         assert_eq!(value["limits"]["max_duration_secs"], 7200);
         assert_eq!(value["limits"]["kinds"], json!(["warn", "mute"]));
         assert_eq!(value["expected_revision"], 3);
+        // Editing starts from the entry's own values.
+        assert_eq!(draft_of(&directory().entries[0]), draft);
         draft.rank = "1000".into();
         assert_eq!(input(&draft, 3).unwrap_err(), "Enter a rank from 1 to 999.");
         draft.rank = "5".into();

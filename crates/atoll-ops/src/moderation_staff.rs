@@ -3,7 +3,9 @@
 //! directory only narrows *how far*. Accounts holding `moderation.staff`
 //! manage the directory and act with the manager limits themselves.
 
-use atoll_moderation::decisions::{self, Actor, RoleLimits, StaffDirectory};
+use std::sync::Arc;
+
+use atoll_moderation::decisions::{self, Actor, Managers, RoleLimits, StaffDirectory};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId};
 use schemars::JsonSchema;
@@ -15,8 +17,41 @@ use crate::{
     Registry, Risk, WriteServices, encode,
 };
 
-/// Grant to change the directory. The built-in admin and owner roles carry it.
+/// Grant to read and change the directory. The built-in admin and owner roles carry it.
 pub const MANAGE: &str = "moderation.staff";
+
+/// Staff accounts of the installation, for input checks. The identity service
+/// installs it in every context it builds.
+pub trait StaffAccounts: Send + Sync + 'static {
+    /// Whether this staff account exists.
+    fn known(&self, account: AccountId) -> Result<bool, ApiError>;
+}
+
+/// The requester of a sanction or appeal decision with their live
+/// management grant.
+pub(crate) fn requester(ctx: &Context, account: AccountId) -> Actor {
+    Actor {
+        account,
+        manages: ctx.principal.allows(MANAGE),
+    }
+}
+
+/// Live management grants of both parties inside the commit transaction. The
+/// reviewer confirmed on this connection or earlier through `plan.approve`.
+pub(crate) fn managers(ctx: &Context, tx: &WriteTx, reviewer: &str) -> Managers {
+    let reviewer = match (&ctx.approval, ctx.committing_plan()) {
+        (Some(approval), _) => {
+            approval.reviewer.id == reviewer
+                && approval.reviewer.authorize(MANAGE, Some(tx)).is_ok()
+        }
+        (None, Some((plan, _))) => crate::plans::consent_holds(ctx, tx, plan, MANAGE),
+        (None, None) => false,
+    };
+    Managers {
+        requester: ctx.principal.authorize(MANAGE, Some(tx)).is_ok(),
+        reviewer,
+    }
+}
 
 fn denied() -> ApiError {
     ApiError::new(
@@ -61,7 +96,7 @@ impl Operation for List {
     const SUMMARY: &'static str = "List the moderation staff directory of this network";
     const DESCRIPTION: &'static str = "Explicit entries with rank, maximum duration, scopes, kinds and bound characters, plus the limits that apply without an entry: role_default for accounts with moderation.sanction, manager for accounts with moderation.staff.";
     const RISK: Risk = Risk::Read;
-    const CAPABILITY: &'static str = "moderation.read";
+    const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
 }
 
@@ -125,7 +160,7 @@ impl Operation for Remove {
     type Output = Changed;
     const NAME: &'static str = "moderation.staff.remove";
     const SUMMARY: &'static str = "Remove a moderation staff directory entry";
-    const DESCRIPTION: &'static str = "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.revoke to withdraw moderation entirely. Character bindings of the entry are removed too.";
+    const DESCRIPTION: &'static str = "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.assign and remove: true to withdraw moderation entirely. Character bindings of the entry are removed too.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
@@ -173,6 +208,14 @@ impl Mutation for Set {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let (_, directory) = check(ctx, tx, input.account_id, Some(&input.limits))?;
+        if let Ok(accounts) = ctx.service::<Arc<dyn StaffAccounts>>()
+            && !accounts.known(input.account_id)?
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "account_id: no staff account with this ID exists. Create one with account.create, or copy the ID from account.list",
+            ));
+        }
         let before = directory
             .entries
             .iter()

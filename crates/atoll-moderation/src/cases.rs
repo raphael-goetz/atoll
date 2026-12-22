@@ -118,13 +118,14 @@ pub enum EventKind {
     /// such as a message ID, a log line or a screenshot link. It follows the
     /// staff statement that cites it. Render as plain text.
     EvidenceReferenced {
-        /// Literal reference.
+        /// Literal reference. Empty once the evidence period ended.
         reference: String,
     },
-    /// Retention or an erasure removed every preserved snapshot. The
-    /// `evidence_attached` entries keep only message IDs and digests.
+    /// Retention or an erasure removed every preserved snapshot and cited
+    /// reference. The `evidence_attached` entries keep only message IDs and
+    /// digests.
     EvidenceErased {
-        /// Number of snapshots removed.
+        /// Number of snapshots and references removed.
         count: u32,
     },
     /// A staff member took ownership.
@@ -270,6 +271,15 @@ pub fn verify(snapshot: &CaseSnapshot) -> bool {
 }
 
 impl Case {
+    /// Whether the case still holds snapshots or evidence references.
+    pub fn has_evidence(&self) -> bool {
+        !self.evidence.is_empty()
+            || self.timeline.iter().any(|event| {
+                matches!(&event.kind, EventKind::EvidenceReferenced { reference }
+                    if !reference.is_empty())
+            })
+    }
+
     /// Verify the content, case binding and separately recorded attachment digest.
     pub fn intact(&self, snapshot: &CaseSnapshot) -> bool {
         snapshot.case_id == self.id

@@ -110,6 +110,9 @@ impl Authenticator {
             .with_service(Service(self.clone()))
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::ReviewerAuthority>)
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::social::PlayerReferences>)
+            .with_service(
+                Arc::new(self.clone()) as Arc<dyn atoll_ops::moderation_staff::StaffAccounts>
+            )
             .with_service(WriteServices::new(self.store.clone(), AuditLog))
     }
 

@@ -10,7 +10,7 @@ the same steps. The rules are in
 1. As the owner, create the account: `account.create` with a handle,
    display name and password.
 2. Assign the built-in `moderator` role in the network:
-   `role.assign {account_id, scope: "network:<id>", role: "moderator"}`.
+   `role.assign {account_id, scope: {"network": "<id>"}, role: "moderator"}`.
 
 That is all. The moderator now acts with the role default limits: rank 1,
 timed sanctions of at most 30 days, every kind, the whole network. Permanent
@@ -36,7 +36,7 @@ moderator's plan with `plan.approve`.
 ## Narrow or widen a moderator
 
 Accounts with `moderation.staff` (the owner and `admin` roles) manage the
-staff directory, in Studio under Support or with operations:
+staff directory, in Studio on the Support page or with operations:
 
 - `moderation.staff.list` shows explicit entries and the limits that apply
   without one.
@@ -45,7 +45,8 @@ staff directory, in Studio under Support or with operations:
   from 1 to 999. Higher ranks can sanction lower-ranked bound staff
   characters.
 - `moderation.staff.remove {account_id}` returns the account to the role
-  default. To end moderation entirely, remove the role with `role.revoke`.
+  default. To end moderation entirely, remove the role: repeat
+  `role.assign` with `remove: true`.
 
 Nobody changes their own entry or grants more than they hold.
 

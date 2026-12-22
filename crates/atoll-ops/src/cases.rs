@@ -80,11 +80,15 @@ struct CaseView {
 }
 
 fn view(mut case: Case, include_evidence: bool) -> CaseView {
-    let withheld = !include_evidence && !case.evidence.is_empty();
+    let withheld = !include_evidence && case.has_evidence();
     if !include_evidence {
         case.evidence.clear();
-        case.timeline
-            .retain(|event| !matches!(event.kind, EventKind::EvidenceAttached { .. }));
+        case.timeline.retain(|event| {
+            !matches!(
+                event.kind,
+                EventKind::EvidenceAttached { .. } | EventKind::EvidenceReferenced { .. }
+            )
+        });
     }
     let intact = case
         .evidence

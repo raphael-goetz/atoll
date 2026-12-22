@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use atoll_auth::{Authenticator, Scope, players::Subject};
+use atoll_moderation::appeals;
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
-use atoll_store::Store;
+use atoll_store::{Storage, Store};
 use atoll_types::{
     ApiError, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
     moderation::Explanation,
@@ -54,6 +55,7 @@ struct Team {
     registry: Registry,
     auth: Authenticator,
     admin: Context,
+    store: Store,
     _dir: tempfile::TempDir,
 }
 
@@ -61,7 +63,7 @@ impl Team {
     fn new() -> (Self, String) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let auth = Authenticator::new(store);
+        let auth = Authenticator::new(store.clone());
         let registry = atoll_auth::registry().unwrap();
         let password = OperationId::generate().to_string();
         auth.bootstrap("owner", "Owner", &password).unwrap();
@@ -75,6 +77,7 @@ impl Team {
                 registry,
                 auth,
                 admin,
+                store,
                 _dir: dir,
             },
             session.token,
@@ -90,6 +93,10 @@ impl Team {
     }
 
     async fn moderator(&self, network: NetworkId, handle: &str) -> Context {
+        self.staff(network, handle, &["moderator"]).await
+    }
+
+    async fn staff(&self, network: NetworkId, handle: &str, roles: &[&str]) -> Context {
         let password = OperationId::generate().to_string();
         let id = confirmed(
             &self.registry,
@@ -99,14 +106,16 @@ impl Team {
         )
         .await
         .unwrap();
-        confirmed(
-            &self.registry,
-            &self.admin,
-            "role.assign",
-            json!({"account_id":id, "scope":Scope::Network(network), "role":"moderator"}),
-        )
-        .await
-        .unwrap();
+        for role in roles {
+            confirmed(
+                &self.registry,
+                &self.admin,
+                "role.assign",
+                json!({"account_id":id, "scope":Scope::Network(network), "role":role}),
+            )
+            .await
+            .unwrap();
+        }
         let session = self.auth.login(handle, &password, "fixture").unwrap();
         self.session(&session.token, network)
     }
@@ -129,13 +138,8 @@ impl Team {
                 },
             )
             .unwrap();
-        self.auth
-            .player_context(&login)
-            .unwrap()
-            .principal
-            .id
-            .parse()
-            .unwrap()
+        let context = self.auth.player_context(&login).unwrap();
+        context.principal.id.parse().unwrap()
     }
 
     async fn open_case(&self, actor: &Context, subject: PlayerRef) -> CaseId {
@@ -254,7 +258,11 @@ async fn managers_edit_the_directory_and_nobody_grants_themselves_more() {
     let registry = &team.registry;
     let case = team.open_case(&first, subject).await;
 
-    let listed = read(registry, &first, "moderation.staff.list", json!({}))
+    let error = read(registry, &first, "moderation.staff.list", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let listed = read(registry, &owner, "moderation.staff.list", json!({}))
         .await
         .unwrap();
     assert_eq!(listed["entries"], json!([]));
@@ -273,6 +281,11 @@ async fn managers_edit_the_directory_and_nobody_grants_themselves_more() {
         .await
         .unwrap_err();
     refused(&error, ErrorCode::Forbidden, "own entry");
+    let nobody = json!({"account_id":atoll_types::AccountId::generate(), "limits":limits});
+    let error = confirmed(registry, &owner, "moderation.staff.set", nobody)
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::InvalidInput, "account_id");
     let mut above = set.clone();
     above["limits"]["rank"] = json!(1000);
     let error = confirmed(registry, &owner, "moderation.staff.set", above)
@@ -319,4 +332,160 @@ async fn managers_edit_the_directory_and_nobody_grants_themselves_more() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_reviewer_confirms_through_plan_approve_with_their_own_limits() {
+    let (team, _) = Team::new();
+    let network = NetworkId::generate();
+    let first = team.moderator(network, "first").await;
+    let second = team.moderator(network, "second").await;
+    let duties = ["moderator", "admin"];
+    let manager = team.staff(network, "manager", &duties).await;
+    let deputy = team.staff(network, "deputy", &duties).await;
+    let subject = team.player(network);
+    let registry = &team.registry;
+    let case = team.open_case(&manager, subject).await;
+
+    // Plan as `actor`, let `reviewer` confirm in their own session, apply.
+    let reviewed = async |actor: &Context, reviewer: &Context, operation: &str, input: Value| {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let plan: Plan =
+            serde_json::from_value(registry.dispatch(&actor.fresh(), operation, call).await?)
+                .unwrap();
+        let consent = json!({"plan_id":plan.plan_id, "digest":plan.digest});
+        confirmed(registry, reviewer, "plan.approve", consent).await?;
+        let call = Call {
+            mode: Mode::Apply,
+            input,
+            plan_id: Some(plan.plan_id),
+        };
+        registry.dispatch(&actor.fresh(), operation, call).await
+    };
+
+    // 60 days exceed a moderator's default, so only a manager can confirm.
+    let long = ban(subject, case, 0, 60 * 24 * 3600);
+    let error = reviewed(&manager, &first, "sanction.issue", long.clone())
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "the confirming reviewer");
+    let issued = reviewed(&manager, &deputy, "sanction.issue", long)
+        .await
+        .unwrap();
+    let revoke = json!({"subject":subject, "id":issued["id"], "expected_revision":1,
+        "reason":"Review"});
+    let error = reviewed(&second, &deputy, "sanction.revoke", revoke)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+
+    // The first moderator's own ban falls when the second confirms the plan.
+    let other = team.player(network);
+    let case = team.open_case(&first, other).await;
+    let issued = confirmed(registry, &first, "sanction.issue", ban(other, case, 0, 600))
+        .await
+        .unwrap();
+    let revoke = json!({"subject":other, "id":issued["id"], "expected_revision":1,
+        "reason":"Wrong player"});
+    let revoked = reviewed(&first, &second, "sanction.revoke", revoke)
+        .await
+        .unwrap();
+    assert_eq!(revoked["revision"], 2);
+}
+
+#[tokio::test]
+async fn a_manager_decides_an_appeal_beyond_the_role_default() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let duties = ["moderator", "admin"];
+    let manager = team.staff(network, "manager", &duties).await;
+    let moderator = team.moderator(network, "first").await;
+    let subject = team.player(network);
+    let registry = &team.registry;
+    let case = team.open_case(&owner, subject).await;
+    let issued = confirmed(
+        registry,
+        &owner,
+        "sanction.issue",
+        ban(subject, case, 0, 60 * 24 * 3600),
+    )
+    .await
+    .unwrap();
+    let sanction = serde_json::from_value(issued["id"].clone()).unwrap();
+    // The writer behind the in-game /appeal command.
+    let filed = team
+        .store
+        .write(|tx| {
+            Ok(appeals::file(
+                tx,
+                network,
+                subject,
+                sanction,
+                "It was my brother",
+                appeals::Via::Game,
+                Timestamp::now(),
+            )?)
+        })
+        .unwrap();
+
+    let revision = async || {
+        let view = read(registry, &owner, "moderation.case.get", json!({"id":case})).await;
+        view.unwrap()["case"]["revision"].as_u64().unwrap()
+    };
+    let shorter = Timestamp::now()
+        .checked_add(Duration::from_secs(45 * 24 * 3600))
+        .unwrap();
+    let decide = |revision: u64| {
+        json!({"id":filed.id, "expected_revision":revision,
+            "outcome":{"reduce":{"expires_at":shorter}},
+            "reason":"First offence", "response":"Shortened to 45 days"})
+    };
+    let claim = json!({"id":case, "expected_revision":revision().await, "change":"claim"});
+    confirmed(registry, &manager, "moderation.case.claim", claim)
+        .await
+        .unwrap();
+    let input = decide(revision().await);
+    let error = confirmed(
+        registry,
+        &moderator,
+        "moderation.appeal.decide",
+        input.clone(),
+    )
+    .await
+    .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "Claim");
+    let decided = confirmed(registry, &manager, "moderation.appeal.decide", input)
+        .await
+        .unwrap();
+    assert_eq!(decided["sanction"]["revision"], 2);
+}
+
+#[tokio::test]
+async fn evidence_references_need_the_evidence_duty() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    confirmed(
+        &team.registry,
+        &team.admin,
+        "role.create",
+        json!({"name":"case-reader", "capabilities":["moderation.read"]}),
+    )
+    .await
+    .unwrap();
+    let reader = team.staff(network, "reader", &["case-reader"]).await;
+    let case = team.open_case(&owner, team.player(network)).await;
+    let input = json!({"id":case});
+    let view = read(&team.registry, &reader, "moderation.case.get", input)
+        .await
+        .unwrap();
+    assert_eq!(view["withheld"], true);
+    let text = view.to_string();
+    assert!(text.contains("Griefing at spawn"), "{text}");
+    assert!(!text.contains("screenshot ref 7"), "{text}");
 }
