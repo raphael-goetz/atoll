@@ -333,7 +333,7 @@ mod tests {
         }
 
         async fn transfer(&self, _: &Work, _: InstanceId) -> Result<(), SwitchError> {
-            self.transfer.clone()
+            self.transfer
         }
     }
 
