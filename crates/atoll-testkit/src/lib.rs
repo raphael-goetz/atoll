@@ -483,6 +483,12 @@ impl Bot {
             .await
     }
 
+    /// Close an open window, as the client does on Escape.
+    pub async fn close_window(&self, window: i32) -> Result<(), BotError> {
+        self.send(atoll_wire::menus::close(window)?, Change::None)
+            .await
+    }
+
     /// Click a slot of an open window against a state ID, see
     /// [`atoll_wire::menus::click`].
     pub async fn click_window(

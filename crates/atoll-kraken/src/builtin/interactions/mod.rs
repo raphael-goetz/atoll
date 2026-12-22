@@ -35,6 +35,11 @@ pub struct Menu {
     /// The first page opens by default.
     #[schemars(length(min = 1, max = 16))]
     pub pages: Vec<MenuPage>,
+    /// Custom items that open this menu when a player uses them. An item's
+    /// own permission node still decides who may use it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), extend("uniqueItems" = true))]
+    pub opened_by: Vec<ContentId>,
 }
 
 /// A standard nine-column inventory.
@@ -250,6 +255,21 @@ impl Menu {
             allows,
             edges: Vec::new(),
         };
+        if self.opened_by.len() > 16 {
+            return Err(Problem::new("/opened_by", "select at most 16 items"));
+        }
+        let mut openers = BTreeSet::new();
+        for (i, item) in self.opened_by.iter().enumerate() {
+            let path = format!("/opened_by/{i}");
+            if !openers.insert(*item) {
+                return Err(Problem::new(path, "select each item once"));
+            }
+            check.edges.push(Dependency {
+                id: *item,
+                schema: ITEM.into(),
+                path,
+            });
+        }
         for (i, page) in self.pages.iter().enumerate() {
             let path = format!("/pages/{i}");
             check.text(&page.title, &format!("{path}/title"), LABEL)?;
