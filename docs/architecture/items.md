@@ -94,6 +94,12 @@ policy outside Pumpkin.
 - A use checks the authored cooldown group or the retained model selector.
   The server sends the Java cooldown packet. A consumable starts its
   cooldown on completion. Other uses start it immediately.
+- A running cooldown refuses a use. It also refuses a consumption, because
+  that begins as a use. A hit or an equip neither starts a cooldown nor obeys
+  one. Putting armor on by using it counts as a use first.
+- A refusal comes before any effect. The listener receives the refused event,
+  and nothing else happens: no cooldown starts, no item is spent or worn, no
+  damage is dealt and no other player receives a packet about it.
 - Right-clicking a block with a custom carrier invokes use policy. The
   engine corrects the predicted hand and block states and skips vanilla
   placement. Ordinary items continue through Pumpkin.
@@ -126,6 +132,54 @@ is refused. A refresh, restart or release switch keeps the wear, so none of
 them repairs a stack. If a new release lowers the durability to or below the
 recorded wear, the stack becomes the retired fallback with its wear intact.
 
+### Behavior matrix
+
+The [behavior tests](../../crates/atoll-testkit/tests/all/item_behaviors.rs)
+drive every cell with stock protocol packets. Each case compares the events,
+the cooldown packets, the inventory and what a second player receives. The
+test for a row covers all four of its cells. “Repeated” means again while the
+cooldown of the same item runs, or directly after the first time for actions
+without one.
+
+| Action | Denied (no permission) | Allowed | Repeated | Vanilla item |
+| --- | --- | --- | --- | --- |
+| Use | Refused, no cooldown | Accepted, cooldown starts | Refused, cooldown not restarted | Ender pearl is thrown with its own cooldown, no event |
+| Hit | Refused, no damage, no wear | Accepted, damage and wear | Accepted, also during a cooldown | Sword damages and wears, no event |
+| Consume | Refused as a use, nothing eaten | One item eaten, cooldown starts at the end | Refused as a use, nothing eaten | Golden apple is eaten, no event |
+| Equip | Refused, piece stays in the inventory | Worn and announced | Accepted, also during a cooldown | Helmet is worn and announced, no event |
+
+| Action | Test |
+| --- | --- |
+| Use | `use_is_denied_allowed_cooled_down_and_left_alone_for_vanilla` |
+| Hit | `hit_is_denied_allowed_and_repeated_without_any_cooldown` |
+| Consume | `consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, and `consume_is_denied_when_the_permission_ends_while_eating` for a permission revoked after the use |
+| Equip | `equip_is_denied_allowed_and_repeated_without_any_cooldown` |
+
+### Crafting grid
+
+A custom stack can lie in the crafting grid, but no click takes a result made
+from it. A forged stack cannot be moved into the grid at all. The tests are
+`a_custom_stack_in_the_crafting_grid_crafts_nothing` and
+`a_forged_stack_never_enters_the_crafting_grid` in the same file.
+
+Known limit: the pinned engine matches recipes by carrier. A client therefore
+still sees the carrier's recipe result next to a custom ingredient, although
+it can never take it. Hiding it needs an engine hook in the result slot.
+
+### Failed block writes
+
+A block write commits the carrier and the block data together or not at all,
+and a failed placement keeps the stack. The
+[bot tests](../../crates/atoll-testkit/tests/all/block_writes.rs) place a
+block above the build height, which only the engine refuses, and check the
+stack. The [write tests](../../crates/atoll-pumpkin/src/blocks/writes.rs)
+cover a changed cell, an unchanged state, an unloaded chunk and a commit that
+lands in between.
+
+Known limit: placing a custom block checks the identity of the placing item,
+but not its permission, its cooldown or its other components, and it sends no
+item event. An ignored bot test records this.
+
 ## Boundaries and tests
 
 A stack restored from a save is validated against the installed release.
@@ -143,9 +197,9 @@ item behavior, but sees the packed stack, not the configured vanilla
 fallback. [ViewerPacks](../../crates/atoll-server/src/packs.rs) can select
 that presentation; nothing rewrites inventory packets per viewer yet.
 
-The [bot scenarios](../../crates/atoll-testkit/tests/items.rs) cover stock
+The [bot scenarios](../../crates/atoll-testkit/tests/all/items.rs) cover stock
 protocol delivery, policy, persistence, replacement instances, drops and
 pickups. The [container tests](../../crates/atoll-pumpkin/src/items/containers.rs)
 cover dispensers, droppers, hoppers and saved chests. The
-[control tests](../../crates/atoll-ops/tests/control/items.rs) exercise
+[control tests](../../crates/atoll-ops/tests/all/control/items.rs) exercise
 generation checks, receipt replay and the node exchange.
