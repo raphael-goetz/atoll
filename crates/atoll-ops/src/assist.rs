@@ -33,7 +33,12 @@ use crate::{
 
 /// Grant to turn AI moderation assist on or off. The provider itself is
 /// configured with `assistant.configure`.
-pub const MANAGE: &str = assistant::MANAGE;
+pub const MANAGE: &str = "moderation.assist.manage";
+/// Grant to run triage and read or review annotations.
+pub const RUN: &str = "moderation.assist";
+/// Most annotations kept per case. Older ones are never overwritten; a full
+/// history refuses further triage of that case.
+pub const MAX_HISTORY: usize = 64;
 const EVIDENCE: &str = "moderation.evidence";
 /// Time budget of one triage request.
 pub const TRIAGE_BUDGET: Duration = Duration::from_secs(120);
@@ -42,7 +47,7 @@ pub const TRIAGE_BUDGET: Duration = Duration::from_secs(120);
 pub const TABLES: &[&str] = &["moderation.assist.annotations"];
 
 const SETTINGS: Table<NetworkId, AssistSettings> = Table::new("moderation.assist.settings", 1);
-const ANNOTATIONS: Table<(NetworkId, CaseId), Annotation> =
+const ANNOTATIONS: Table<(NetworkId, CaseId), Vec<Annotation>> =
     Table::new("moderation.assist.annotations", 1);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -96,12 +101,16 @@ pub struct AssistStatus {
 /// One advisory model assessment of a case.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Annotation {
+    /// Position in the case's history, starting at zero.
+    pub number: u32,
     /// Always true.
     pub advisory: bool,
     /// The validated answer.
     pub assessment: Assessment,
     /// What the indexes in `assessment.sources` refer to, without text.
     pub sources: Vec<SourceRef>,
+    /// Provider kind that answered.
+    pub provider: ProviderKind,
     /// Model that answered.
     pub model: String,
     /// Case revision the assessment saw.
@@ -174,6 +183,146 @@ fn status_of(
 
 fn store(ctx: &Context) -> Result<Store, ApiError> {
     Ok(ctx.service::<WriteServices>()?.store.clone())
+}
+
+/// Privacy view of one case's annotations: the subject's own assessments
+/// without staff identities.
+fn own_cases(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: atoll_types::players::PlayerRef,
+) -> Result<Vec<(CaseId, Vec<Annotation>)>, ApiError> {
+    let mut keys = Vec::new();
+    tx.visit(ANNOTATIONS, |(owner, case), row| {
+        if owner == network {
+            keys.push((case, row.value));
+        }
+        Ok(())
+    })?;
+    let mut found = Vec::new();
+    for (case, history) in keys {
+        if case_store::get(tx, network, case).is_ok_and(|c| c.subject == player) {
+            found.push((case, history));
+        }
+    }
+    Ok(found)
+}
+
+/// Append an annotation to a case's history and return its number. Earlier
+/// entries are never replaced.
+pub fn append(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    case: CaseId,
+    mut annotation: Annotation,
+) -> Result<u32, ApiError> {
+    let key = (network, case);
+    let mut history = tx
+        .get(ANNOTATIONS, &key)?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    if history.len() >= MAX_HISTORY {
+        return Err(ApiError::new(
+            ErrorCode::RateLimited,
+            "This case already holds the maximum number of annotations",
+        ));
+    }
+    annotation.number = history.last().map_or(0, |a| a.number.saturating_add(1));
+    let number = annotation.number;
+    history.push(annotation);
+    tx.put(ANNOTATIONS, &key, &history, None)?;
+    Ok(number)
+}
+
+/// Whether any case of the player carries annotations.
+pub fn discover(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: atoll_types::players::PlayerRef,
+) -> Result<bool, ApiError> {
+    Ok(!own_cases(tx, network, player)?.is_empty())
+}
+
+/// The player's annotations, without requester or reviewer identities.
+pub fn export(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: atoll_types::players::PlayerRef,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    Ok(own_cases(tx, network, player)?
+        .into_iter()
+        .flat_map(|(_, history)| history)
+        .map(|a| {
+            json!({
+                "advisory": true,
+                "at": a.at,
+                "model": a.model,
+                "score": a.assessment.score,
+                "labels": a.assessment.labels,
+                "summary": a.assessment.summary,
+                "uncertainty": a.assessment.uncertainty,
+                "accepted": a.review.map(|r| r.accepted),
+            })
+        })
+        .collect())
+}
+
+/// Delete every annotation of the player's cases. Returns the count.
+pub fn erase(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    player: atoll_types::players::PlayerRef,
+) -> Result<usize, ApiError> {
+    let found = own_cases(tx, network, player)?;
+    for (case, _) in &found {
+        tx.delete(ANNOTATIONS, &(network, *case), None)?;
+    }
+    Ok(found.iter().map(|(_, h)| h.len()).sum())
+}
+
+/// A case key, the annotations to keep and how many were dropped.
+type Pruned = ((NetworkId, CaseId), Vec<Annotation>, usize);
+
+fn stale(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<Vec<Pruned>, ApiError> {
+    let mut rows = Vec::new();
+    tx.visit(ANNOTATIONS, |key, row| {
+        rows.push((key, row.value));
+        Ok(())
+    })?;
+    let mut out = Vec::new();
+    for ((network, case), history) in rows {
+        let orphan = case_store::get(tx, network, case).is_err();
+        let keep: Vec<Annotation> = if orphan {
+            Vec::new()
+        } else {
+            history.iter().filter(|a| a.at >= cutoff).cloned().collect()
+        };
+        let dropped = history.len() - keep.len();
+        if dropped > 0 {
+            out.push(((network, case), keep, dropped));
+        }
+    }
+    Ok(out)
+}
+
+/// Annotations older than `cutoff` or of deleted cases.
+pub fn expired(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
+    Ok(stale(tx, cutoff)?.iter().map(|(_, _, n)| n).sum())
+}
+
+/// Delete annotations older than `cutoff` and those of deleted cases.
+/// Numbers of the remaining entries stay unchanged.
+pub fn retain(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    let mut total = 0;
+    for (key, keep, dropped) in stale(tx, cutoff)? {
+        if keep.is_empty() {
+            tx.delete(ANNOTATIONS, &key, None)?;
+        } else {
+            tx.put(ANNOTATIONS, &key, &keep, None)?;
+        }
+        total += dropped;
+    }
+    Ok(total)
 }
 
 /// Input without fields.
@@ -379,7 +528,7 @@ impl Operation for Triage {
     const SUMMARY: &'static str = "Ask for an advisory toxicity score and case summary";
     const DESCRIPTION: &'static str = "Sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Returns an advisory annotation that never sanctions, replies or changes the case. When triage is off, returns why instead of failing. Spends the shared assistant budget.";
     const RISK: Risk = Risk::Read;
-    const CAPABILITY: &'static str = "moderation.read";
+    const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = false;
 }
 
@@ -397,6 +546,15 @@ impl ReadOperation for Triage {
         let (_, status) = status_of(&store, network)?;
         if !status.active {
             return off(&store);
+        }
+        let full = store
+            .read(|tx| tx.get(ANNOTATIONS, &(network, input.id)))?
+            .is_some_and(|row| row.value.len() >= MAX_HISTORY);
+        if full {
+            return Err(ApiError::new(
+                ErrorCode::RateLimited,
+                "This case already holds the maximum number of annotations",
+            ));
         }
         let case = store.read(|tx| Ok(case_store::get(tx, network, input.id)?))?;
         let (excerpts, refs) = excerpts(&case, ctx.principal.allows(EVIDENCE));
@@ -444,10 +602,12 @@ impl ReadOperation for Triage {
         };
         let mut assessment = outcome.value;
         assessment.summary = hooks::scrub(&assessment.summary);
-        let annotation = Annotation {
+        let mut annotation = Annotation {
+            number: 0,
             advisory: true,
             assessment,
             sources: refs,
+            provider: settings.provider.kind,
             model: outcome
                 .steps
                 .last()
@@ -458,10 +618,8 @@ impl ReadOperation for Triage {
             at: Timestamp::now(),
             review: None,
         };
-        store.write(|tx| {
-            tx.put(ANNOTATIONS, &(network, case.id), &annotation, None)?;
-            Ok(())
-        })?;
+        annotation.number =
+            store.write(|tx| Ok(append(tx, network, case.id, annotation.clone())?))?;
         Ok(Triaged {
             advisory: true,
             status: status_of(&store, network)?.1,
@@ -474,25 +632,22 @@ struct Get;
 
 impl Operation for Get {
     type Input = CaseInput;
-    type Output = Option<Annotation>;
+    type Output = Vec<Annotation>;
     const NAME: &'static str = "moderation.assist.get";
-    const SUMMARY: &'static str = "Read the advisory annotation of a case";
-    const DESCRIPTION: &'static str = "Returns the latest advisory model assessment of the case with its sources, model, time and staff review, or nothing.";
+    const SUMMARY: &'static str = "Read the advisory annotations of a case";
+    const DESCRIPTION: &'static str = "Returns every advisory model assessment of the case, oldest first, with its sources, requester, provider kind, model, time and staff review.";
     const RISK: Risk = Risk::Read;
-    const CAPABILITY: &'static str = "moderation.read";
+    const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Get {
-    async fn execute(
-        &self,
-        ctx: &Context,
-        input: CaseInput,
-    ) -> Result<Option<Annotation>, ApiError> {
+    async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<Vec<Annotation>, ApiError> {
         let (network, _) = cases::staff(ctx)?;
         Ok(store(ctx)?
             .read(|tx| tx.get(ANNOTATIONS, &(network, input.id)))?
-            .map(|row| row.value))
+            .map(|row| row.value)
+            .unwrap_or_default())
     }
 }
 
@@ -502,8 +657,22 @@ impl ReadOperation for Get {
 pub struct ReviewInput {
     /// The case.
     pub id: CaseId,
+    /// Annotation number; the latest when omitted.
+    #[serde(default)]
+    pub number: Option<u32>,
     /// Whether you agree with the suggestion.
     pub accepted: bool,
+}
+
+fn pick(history: &mut [Annotation], number: Option<u32>) -> Result<&mut Annotation, ApiError> {
+    let missing = || ApiError::new(ErrorCode::NotFound, "No such annotation for this case");
+    match number {
+        Some(n) => history
+            .iter_mut()
+            .find(|a| a.number == n)
+            .ok_or_else(missing),
+        None => history.last_mut().ok_or_else(missing),
+    }
 }
 
 struct ReviewOp;
@@ -513,9 +682,9 @@ impl Operation for ReviewOp {
     type Output = Annotation;
     const NAME: &'static str = "moderation.assist.review";
     const SUMMARY: &'static str = "Record whether you agree with an advisory suggestion";
-    const DESCRIPTION: &'static str = "Records acceptance or rejection of the case's advisory annotation. Changes neither the case nor any sanction.";
+    const DESCRIPTION: &'static str = "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Changes neither the case nor any sanction.";
     const RISK: Risk = Risk::Write;
-    const CAPABILITY: &'static str = "moderation.read";
+    const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = true;
 }
 
@@ -532,6 +701,8 @@ impl Mutation for ReviewOp {
         let row = tx
             .get(ANNOTATIONS, &(network, input.id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No annotation for this case"))?;
+        let mut history = row.value;
+        pick(&mut history, input.number)?;
         Ok(Preview {
             observed: json!(row.version),
             impact: Impact {
@@ -552,16 +723,18 @@ impl Mutation for ReviewOp {
         let row = tx
             .get(ANNOTATIONS, &(network, input.id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No annotation for this case"))?;
-        let mut annotation = row.value;
+        let mut history = row.value;
+        let annotation = pick(&mut history, input.number)?;
         annotation.review = Some(Review {
             accepted: input.accepted,
             by: ctx.principal.id.clone(),
             at: Timestamp::now(),
         });
+        let annotation = annotation.clone();
         tx.put(
             ANNOTATIONS,
             &(network, input.id),
-            &annotation,
+            &history,
             Some(row.version),
         )?;
         Ok(annotation)

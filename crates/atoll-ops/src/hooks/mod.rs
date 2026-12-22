@@ -1,6 +1,7 @@
 //! Durable webhook subscriptions. The only paths to the signing key are
 //! credential issuance and the delivery worker, never a read or a receipt.
 
+mod endpoint;
 pub(crate) mod events;
 mod operations;
 mod redact;
@@ -47,6 +48,10 @@ struct Destination {
     previous: Vec<PreviousFilter>,
     secrets: secrets::Secrets,
     view: View,
+    /// The real URL of a destination whose URL is a credential. The view
+    /// then holds only its masked form.
+    #[serde(default)]
+    sealed_url: Option<crate::sealing::Sealed>,
 }
 
 #[derive(Serialize, Deserialize)]

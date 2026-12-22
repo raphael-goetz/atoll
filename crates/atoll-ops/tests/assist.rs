@@ -55,7 +55,13 @@ impl Fixture {
         let network = NetworkId::generate();
         let mut principal = Principal::new(
             AccountId::generate().to_string(),
-            ["assistant.manage", "assistant.use", "moderation.read"],
+            [
+                "assistant.manage",
+                "assistant.use",
+                "moderation.read",
+                "moderation.assist",
+                "moderation.assist.manage",
+            ],
         )
         .authenticated(PrincipalKind::Staff, TokenId::generate(), Allow);
         principal.scope = format!("network:{network}");
@@ -230,6 +236,18 @@ async fn enabled_triage_is_advisory_redacted_and_never_sanctions() {
         )
         .await;
     assert_eq!(reviewed["review"]["accepted"], false);
+    assert_eq!(f.sanctions(), before);
+
+    // A second run adds to the history instead of overwriting the reviewed one.
+    fake.push(assessment());
+    let again = f.triage().await;
+    assert_eq!(again["annotation"]["number"], 1);
+    let history = f.read("moderation.assist.get", json!({"id": f.case})).await;
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(history[0]["review"]["accepted"], false);
+    assert_eq!(history[0]["provider"], "local");
+    assert_eq!(history[1]["review"], Value::Null);
+    assert!(history[1]["requested_by"].is_string());
     assert_eq!(f.sanctions(), before);
 }
 

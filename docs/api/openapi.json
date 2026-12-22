@@ -46428,6 +46428,16 @@
                 "description": "Model that answered.",
                 "type": "string"
               },
+              "number": {
+                "description": "Position in the case's history, starting at zero.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/ProviderKind",
+                "description": "Provider kind that answered."
+              },
               "requested_by": {
                 "description": "Staff member who asked.",
                 "type": "string"
@@ -46452,9 +46462,11 @@
               }
             },
             "required": [
+              "number",
               "advisory",
               "assessment",
               "sources",
+              "provider",
               "model",
               "case_revision",
               "requested_by",
@@ -46548,6 +46560,21 @@
               }
             ]
           },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
           "Review": {
             "description": "A staff decision about a suggestion.",
             "properties": {
@@ -46615,15 +46642,11 @@
             ]
           }
         },
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Annotation"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Nullable_Annotation"
+        "items": {
+          "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Annotation"
+        },
+        "title": "Array_of_Annotation",
+        "type": "array"
       },
       "moderation.assist.review.Input": {
         "$defs": {
@@ -46642,6 +46665,16 @@
           "id": {
             "$ref": "#/components/schemas/moderation.assist.review.Input/$defs/CaseId",
             "description": "The case."
+          },
+          "number": {
+            "default": null,
+            "description": "Annotation number; the latest when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -46738,6 +46771,21 @@
               }
             ]
           },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
           "Review": {
             "description": "A staff decision about a suggestion.",
             "properties": {
@@ -46829,6 +46877,16 @@
             "description": "Model that answered.",
             "type": "string"
           },
+          "number": {
+            "description": "Position in the case's history, starting at zero.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/ProviderKind",
+            "description": "Provider kind that answered."
+          },
           "requested_by": {
             "description": "Staff member who asked.",
             "type": "string"
@@ -46853,9 +46911,11 @@
           }
         },
         "required": [
+          "number",
           "advisory",
           "assessment",
           "sources",
+          "provider",
           "model",
           "case_revision",
           "requested_by",
@@ -47062,6 +47122,16 @@
                 "description": "Model that answered.",
                 "type": "string"
               },
+              "number": {
+                "description": "Position in the case's history, starting at zero.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
+                "description": "Provider kind that answered."
+              },
               "requested_by": {
                 "description": "Staff member who asked.",
                 "type": "string"
@@ -47086,9 +47156,11 @@
               }
             },
             "required": [
+              "number",
               "advisory",
               "assessment",
               "sources",
+              "provider",
               "model",
               "case_revision",
               "requested_by",
@@ -58573,6 +58645,58 @@
         },
         "title": "Array_of_Session",
         "type": "array"
+      },
+      "player.summary.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "player.summary.Output": {
+        "description": "Player totals of a network. Numbers only, no names or references.",
+        "properties": {
+          "active_24h": {
+            "description": "Distinct players with a session started in the last 24 hours.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hourly_starts": {
+            "description": "Session starts per hour, oldest first, for the last 24 hours.",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "known": {
+            "description": "Players with a profile in this network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "online": {
+            "description": "Players with a live session now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions_24h": {
+            "description": "Sessions started in the last 24 hours, including ended ones.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "known",
+          "online",
+          "sessions_24h",
+          "active_24h",
+          "hourly_starts"
+        ],
+        "title": "PlayerSummary",
+        "type": "object"
       },
       "player.unlink.Input": {
         "$defs": {
@@ -87469,7 +87593,7 @@
           }
         ],
         "summary": "Turn AI moderation assist on or off",
-        "x-capability": "assistant.manage",
+        "x-capability": "moderation.assist.manage",
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
@@ -87478,7 +87602,7 @@
     },
     "/v1/operations/moderation.assist.get": {
       "post": {
-        "description": "Returns the latest advisory model assessment of the case with its sources, model, time and staff review, or nothing.",
+        "description": "Returns every advisory model assessment of the case, oldest first, with its sources, requester, provider kind, model, time and staff review.",
         "operationId": "moderation.assist.get",
         "parameters": [
           {
@@ -87554,8 +87678,8 @@
             "session": []
           }
         ],
-        "summary": "Read the advisory annotation of a case",
-        "x-capability": "moderation.read",
+        "summary": "Read the advisory annotations of a case",
+        "x-capability": "moderation.assist",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -87564,7 +87688,7 @@
     },
     "/v1/operations/moderation.assist.review": {
       "post": {
-        "description": "Records acceptance or rejection of the case's advisory annotation. Changes neither the case nor any sanction.",
+        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Changes neither the case nor any sanction.",
         "operationId": "moderation.assist.review",
         "parameters": [
           {
@@ -87688,7 +87812,7 @@
           }
         ],
         "summary": "Record whether you agree with an advisory suggestion",
-        "x-capability": "moderation.read",
+        "x-capability": "moderation.assist",
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
@@ -87857,7 +87981,7 @@
           }
         ],
         "summary": "Ask for an advisory toxicity score and case summary",
-        "x-capability": "moderation.read",
+        "x-capability": "moderation.assist",
         "x-idempotent": false,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -91632,6 +91756,89 @@
         ],
         "summary": "Read retained session epochs and last confirmed locations",
         "x-capability": "players.sessions",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.summary": {
+      "post": {
+        "description": "Count known, online and recently active players of the network",
+        "operationId": "player.summary",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.summary.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.summary.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Count known, online and recently active players of the network",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

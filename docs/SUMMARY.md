@@ -30,6 +30,7 @@
 - [Chat dispatch and evidence](architecture/chat.md)
 - [Player privacy and audit retention](architecture/privacy.md)
 - [Webhook delivery](architecture/webhooks.md)
+- [Moderation integrations](architecture/moderation-integrations.md)
 - [Pack hosting](architecture/pack-hosting.md)
 - [Pack Studio](architecture/pack-studio.md)
 - [Map metadata](architecture/map-metadata.md)

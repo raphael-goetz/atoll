@@ -29,12 +29,19 @@ use crate::{
 
 struct Audit;
 
+/// Everything the audit sink received, serialized, across this file's tests.
+static AUDITED: Mutex<String> = Mutex::new(String::new());
+
 impl AuditSink for Audit {
-    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+    fn record(&self, _: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+        let row = serde_json::to_string(event).unwrap();
+        AUDITED.lock().unwrap().push_str(&row);
         Ok(())
     }
 
-    fn access(&self, _: &mut WriteTx, _: AuditRow) -> Result<(), ApiError> {
+    fn access(&self, _: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+        let row = serde_json::to_string(&row).unwrap();
+        AUDITED.lock().unwrap().push_str(&row);
         Ok(())
     }
 }
@@ -96,13 +103,15 @@ async fn apply(registry: &Registry, ctx: &Context, op: &str, input: Value) -> Va
         input,
         plan_id: None,
     };
-    let plan: Plan = serde_json::from_value(
-        registry
-            .dispatch(&ctx.fresh(), op, call.clone())
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let raw = registry
+        .dispatch(&ctx.fresh(), op, call.clone())
+        .await
+        .unwrap();
+    assert!(
+        !raw.to_string().contains("/api/webhooks/1/synthetic"),
+        "a secret URL entered a plan: {raw}"
+    );
+    let plan: Plan = serde_json::from_value(raw).unwrap();
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
     registry.dispatch(&ctx.fresh(), op, call).await.unwrap()
@@ -143,6 +152,27 @@ async fn case_notification_reaches_discord_redacted_and_is_retried() {
     )
     .await;
     let id = created["id"].clone();
+    let view = registry
+        .dispatch(
+            &ctx.fresh(),
+            "webhook.get",
+            Call {
+                input: json!({ "id": id }),
+                ..Call::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view["url"], "http://127.0.0.1/…");
+    let stored = store.read(|tx| tx.scan(DESTINATIONS)).unwrap();
+    let raw = serde_json::to_string(&stored[0].1.value).unwrap();
+    assert!(!raw.contains("synthetic"), "the token is sealed at rest");
+    let audited = AUDITED.lock().unwrap().clone();
+    assert!(audited.contains("webhook.create"), "the create was audited");
+    assert!(
+        !audited.contains("synthetic"),
+        "a secret URL entered the audit trail"
+    );
 
     let reporter = PlayerRef::generate();
     let subject = PlayerRef::generate();
@@ -193,13 +223,13 @@ async fn case_notification_reaches_discord_redacted_and_is_retried() {
     let reference = cases::audit_reference(case.case_id);
     assert!(content.contains(&reference[..12]));
     assert!(content.contains(&format!(
-        "https://studio.example.test/operations/moderation.case.get?network={network}"
+        "https://studio.example.test/support?network={network}&case={}",
+        case.case_id
     )));
     let raw = body.to_string();
     for private in [
         reporter.to_string(),
         subject.to_string(),
-        case.case_id.to_string(),
         "Steve_Builder".into(),
         "steve@".into(),
         "203.0.113.9".into(),

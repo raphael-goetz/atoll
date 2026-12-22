@@ -93,7 +93,7 @@ fn valid_snowflake(id: &str) -> bool {
 }
 
 /// Issue a fresh code for `player`, replacing any earlier one.
-pub(crate) fn issue(
+pub fn issue(
     tx: &mut WriteTx,
     network: NetworkId,
     player: PlayerRef,
@@ -122,7 +122,7 @@ pub(crate) fn issue(
 }
 
 /// Redeem a code for `player`. Consumes the code on success only.
-pub(crate) fn redeem(
+pub fn redeem(
     tx: &mut WriteTx,
     network: NetworkId,
     code: &str,
@@ -185,6 +185,50 @@ pub fn erase(tx: &mut WriteTx, network: NetworkId, player: PlayerRef) -> Result<
     tx.delete(ACCOUNTS, &(network, link.value.discord_user), None)?;
     tx.delete(LINKS, &(network, player), None)?;
     Ok(true)
+}
+
+/// Whether the player has a link or an open code.
+pub fn discover(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+) -> Result<bool, ApiError> {
+    Ok(tx.get(LINKS, &(network, player))?.is_some()
+        || tx.get(PLAYER_CODES, &(network, player))?.is_some())
+}
+
+/// Codes past their lifetime, for retention previews.
+pub fn expired_codes(tx: &impl ReadTransaction, now: Timestamp) -> Result<usize, ApiError> {
+    let mut count = 0;
+    tx.visit(CODES, |_, row| {
+        if row.value.expires_at <= now {
+            count += 1;
+        }
+        Ok(())
+    })?;
+    Ok(count)
+}
+
+/// Delete codes past their lifetime and their player index.
+pub fn purge_expired(tx: &mut WriteTx, now: Timestamp) -> Result<usize, ApiError> {
+    let mut expired = Vec::new();
+    tx.visit(CODES, |key, row| {
+        if row.value.expires_at <= now {
+            expired.push((key, row.value));
+        }
+        Ok(())
+    })?;
+    for (key, code) in &expired {
+        tx.delete(CODES, key, None)?;
+        let index = (code.network, code.player);
+        if tx
+            .get(PLAYER_CODES, &index)?
+            .is_some_and(|row| &row.value == key)
+        {
+            tx.delete(PLAYER_CODES, &index, None)?;
+        }
+    }
+    Ok(expired.len())
 }
 
 /// Input of `discord.link.request`.

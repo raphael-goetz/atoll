@@ -12,6 +12,7 @@ mod maps;
 mod networks;
 mod overview;
 mod player;
+mod players_board;
 mod queues;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
@@ -25,6 +26,7 @@ use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
+use players_board::PlayerStats;
 use support::Support;
 use theme::Palette;
 
@@ -83,8 +85,13 @@ enum Route {
     },
     #[route("/queues?:network")]
     Queues { network: Option<String> },
-    #[route("/support?:network")]
-    Support { network: Option<String> },
+    #[route("/support?:network&:case")]
+    Support {
+        network: Option<String>,
+        case: Option<String>,
+    },
+    #[route("/players?:network")]
+    PlayerStats { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -130,7 +137,8 @@ impl Route {
             | Self::Operations { network }
             | Self::Groups { network }
             | Self::Queues { network }
-            | Self::Support { network }
+            | Self::Support { network, .. }
+            | Self::PlayerStats { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -155,6 +163,10 @@ impl Route {
             Self::Overview { .. } => Self::overview(id),
             Self::Queues { .. } => Self::queues(id),
             Self::Support { .. } => Self::Support {
+                network: id.map(|id| id.to_string()),
+                case: None,
+            },
+            Self::PlayerStats { .. } => Self::PlayerStats {
                 network: id.map(|id| id.to_string()),
             },
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),

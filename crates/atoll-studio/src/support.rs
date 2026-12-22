@@ -2,7 +2,11 @@
 //!
 //! Live support conversations (step 87) do not exist yet, so this board
 //! shows only what the moderation registry records. It reads one aggregate
-//! operation that returns numbers, never text or identities.
+//! operation that returns numbers, never text or identities. With a `case`
+//! parameter, as in the links of Discord notifications, the page also shows
+//! that case's AI moderation assist annotations ([assist]).
+
+mod assist;
 
 use atoll_ui::{
     Alert, AlertTone, Card, Chart, ChartKind, ChartSeries, EmptyKind, EmptyState, SeriesSlot,
@@ -42,7 +46,7 @@ pub(crate) struct Summary {
 
 /// Studio route component.
 #[component]
-pub(crate) fn Support(network: Option<String>) -> Element {
+pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element {
     let session = use_context::<Session>();
     if session.network.is_none() {
         return rsx! {
@@ -64,8 +68,45 @@ pub(crate) fn Support(network: Option<String>) -> Element {
         Some(Err(error)) => rsx! {
             Alert { title: "Support counts unavailable", tone: AlertTone::Warning, body: failure(error) }
         },
-        Some(Ok(summary)) => board(summary),
+        Some(Ok(summary)) => rsx! {
+            {board(summary)}
+            if let Some(case) = case.filter(|c| c.starts_with("case_")) {
+                assist::CaseAssist { key: "{case}", case }
+            }
+        },
     }
+}
+
+/// Page title in the shell.
+pub(crate) fn title(route: &crate::Route) -> &'static str {
+    match route {
+        crate::Route::PlayerStats { .. } => "Players",
+        _ => "Support",
+    }
+}
+
+/// Add the support destination to the shell navigation when it is usable.
+pub(crate) fn navigation(
+    network: Option<atoll_types::NetworkId>,
+    catalog: &[atoll_types::OperationDescriptor],
+    links: &mut Vec<atoll_ui::Destination>,
+) {
+    if network.is_some() && catalog.iter().any(|op| op.name == SUMMARY) {
+        links.insert(
+            links.len().saturating_sub(1),
+            atoll_ui::Destination {
+                name: "Support".into(),
+                href: crate::Route::Support {
+                    network: network.map(|id| id.to_string()),
+                    case: None,
+                }
+                .to_string(),
+                icon: atoll_ui::Glyph::Shield,
+                count: None,
+            },
+        );
+    }
+    crate::players_board::navigation(network, catalog, links);
 }
 
 fn age(seconds: u64, present: bool) -> String {

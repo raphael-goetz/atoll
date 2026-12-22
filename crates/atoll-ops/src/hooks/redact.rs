@@ -140,14 +140,17 @@ fn category_label(category: Category) -> String {
 /// when the destination names a Studio address.
 fn studio_link(dest: &Destination, event: &Envelope) -> Option<String> {
     let base = dest.view.studio_url.as_deref()?.trim_end_matches('/');
-    let operation = match event.payload {
-        Payload::Case { .. } => "moderation.case.get",
-        Payload::Appeal { .. } => "moderation.appeal.get",
-        Payload::Sanction { .. } => "sanction.list",
-        _ => return None,
-    };
     let network = dest.scope.strip_prefix("network:")?;
-    Some(format!("{base}/operations/{operation}?network={network}"))
+    match &event.payload {
+        // The support page opens the case; the ID is random and grants nothing.
+        Payload::Case { case, .. } | Payload::Appeal { case, .. } => {
+            Some(format!("{base}/support?network={network}&case={case}"))
+        }
+        Payload::Sanction { .. } => {
+            Some(format!("{base}/operations/sanction.list?network={network}"))
+        }
+        _ => None,
+    }
 }
 
 /// Mask personal data in every string of a JSON value.
