@@ -90,8 +90,29 @@ pub(crate) struct Draft {
     account: String,
     rank: String,
     hours: String,
+    /// Exact seconds of the entry being edited, until someone edits the hours.
+    kept_secs: Option<u64>,
     kinds: String,
     address_ranges: bool,
+}
+
+impl Draft {
+    fn edit_hours(&mut self, hours: String) {
+        self.hours = hours;
+        self.kept_secs = None;
+    }
+
+    /// What the hours field cannot show about the duration it keeps.
+    fn hours_hint(&self) -> Option<String> {
+        self.kept_secs
+            .filter(|secs| *secs == u64::MAX || !secs.is_multiple_of(3_600))
+            .map(|secs| {
+                format!(
+                    "This entry allows {}. That stays unless you change this field.",
+                    duration(secs)
+                )
+            })
+    }
 }
 
 /// The form filled from an existing entry. Narrower scopes cannot be typed
@@ -101,6 +122,7 @@ pub(crate) fn draft_of(entry: &Entry) -> Draft {
         account: entry.account.clone(),
         rank: entry.limits.rank.to_string(),
         hours: (entry.limits.max_duration_secs / 3_600).max(1).to_string(),
+        kept_secs: Some(entry.limits.max_duration_secs),
         kinds: entry
             .limits
             .kinds
@@ -123,13 +145,17 @@ pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str>
         .ok()
         .filter(|rank| (1..1000).contains(rank))
         .ok_or("Enter a rank from 1 to 999.")?;
-    let hours: u64 = draft
-        .hours
-        .trim()
-        .parse()
-        .ok()
-        .filter(|hours| *hours > 0)
-        .ok_or("Enter the longest timed sanction in whole hours.")?;
+    let max_duration_secs = match draft.kept_secs {
+        Some(secs) => secs,
+        None => draft
+            .hours
+            .trim()
+            .parse()
+            .ok()
+            .filter(|hours: &u64| *hours > 0)
+            .ok_or("Enter the longest timed sanction in whole hours.")?
+            .saturating_mul(3_600),
+    };
     let kinds: Vec<&str> = draft
         .kinds
         .split(',')
@@ -145,7 +171,7 @@ pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str>
         "expected_revision": revision,
         "limits": {
             "rank": rank,
-            "max_duration_secs": hours.saturating_mul(3_600),
+            "max_duration_secs": max_duration_secs,
             "scopes": ["network"],
             "address_ranges": draft.address_ranges,
             "kinds": if kinds.is_empty() { Value::Null } else { json!(kinds) },
@@ -283,7 +309,8 @@ pub(crate) fn Panel(
                         TextField { id: "staff-rank", label: "Rank (1 to 999)", kind: TextKind::Number,
                             value: draft().rank, disabled: busy, on_edit: move |v| draft.write().rank = v }
                         TextField { id: "staff-hours", label: "Longest timed sanction (hours)", kind: TextKind::Number,
-                            value: draft().hours, disabled: busy, on_edit: move |v| draft.write().hours = v }
+                            value: draft().hours, hint: draft().hours_hint(), disabled: busy,
+                            on_edit: move |v| draft.write().edit_hours(v) }
                         TextField { id: "staff-kinds", label: "Kinds", value: draft().kinds, disabled: busy,
                             hint: "warn, kick, ban, mute, confine. Leave empty for all kinds.",
                             on_edit: move |v| draft.write().kinds = v }
@@ -360,6 +387,7 @@ mod tests {
             account: "acc_01TEST".into(),
             rank: "5".into(),
             hours: "2".into(),
+            kept_secs: None,
             kinds: "warn, mute".into(),
             address_ranges: false,
         };
@@ -368,7 +396,11 @@ mod tests {
         assert_eq!(value["limits"]["kinds"], json!(["warn", "mute"]));
         assert_eq!(value["expected_revision"], 3);
         // Editing starts from the entry's own values.
-        assert_eq!(draft_of(&directory().entries[0]), draft);
+        let kept = Draft {
+            kept_secs: Some(7200),
+            ..draft.clone()
+        };
+        assert_eq!(draft_of(&directory().entries[0]), kept);
         draft.rank = "1000".into();
         assert_eq!(input(&draft, 3).unwrap_err(), "Enter a rank from 1 to 999.");
         draft.rank = "5".into();
@@ -376,5 +408,32 @@ mod tests {
         assert!(input(&draft, 3).unwrap_err().starts_with("Kinds are"));
         draft.kinds.clear();
         assert_eq!(input(&draft, 3).unwrap()["limits"]["kinds"], Value::Null);
+    }
+
+    #[test]
+    fn an_untouched_duration_keeps_its_seconds() {
+        for (secs, hint) in [
+            (600, Some("600 seconds")),
+            (5_400, Some("5400 seconds")),
+            (7_200, None),
+            (u64::MAX, Some("no limit")),
+        ] {
+            let mut entry = directory().entries[0].clone();
+            entry.limits.max_duration_secs = secs;
+            let mut draft = draft_of(&entry);
+            draft.rank = "6".into();
+            let sent = input(&draft, 3).unwrap();
+            assert_eq!(sent["limits"]["max_duration_secs"], secs);
+            assert_eq!(sent["limits"]["rank"], 6);
+            match (draft.hours_hint(), hint) {
+                (Some(shown), Some(expected)) => assert!(shown.contains(expected), "{shown}"),
+                (shown, expected) => assert_eq!(shown.as_deref(), expected),
+            }
+            // Typing the value on display counts as an edit.
+            draft.edit_hours("1".into());
+            assert_eq!(draft.hours_hint(), None);
+            let sent = input(&draft, 3).unwrap();
+            assert_eq!(sent["limits"]["max_duration_secs"], 3_600);
+        }
     }
 }
