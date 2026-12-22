@@ -142,9 +142,12 @@ async fn put(way: &impl Way, work: &Work, snapshot: &Snapshot, place: bool) -> b
     )
 }
 
-// Every path ends: at home, or after the time limit as a normal player on
-// the current server, at its own place there or at the spawn, whatever kept
-// the character from going home.
+// Ends at home, or after the time limit as a normal player on the current
+// server, at its own place there or at the spawn. Two cases are asked again
+// without a limit, and neither can last: `Busy` or `Offline`, because the
+// session works off its queued move and a closed connection has no more work,
+// and a server that cannot reset the character yet, because it is loading,
+// moving to another world or on the death screen until it respawns or leaves.
 async fn restore(way: &impl Way, work: &Work, snapshot: Snapshot) -> Result<Signal, Duration> {
     let home = snapshot.server;
     let away = work.server != home;

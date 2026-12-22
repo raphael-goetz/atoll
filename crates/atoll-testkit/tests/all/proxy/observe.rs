@@ -16,7 +16,7 @@ use atoll_moderation::observe::{
 };
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
 use atoll_proxy::{Backend, Proxy, StaticDirectory};
-use atoll_pumpkin::{Engine, RunningEngine};
+use atoll_pumpkin::{Engine, EngineConfig, RunningEngine};
 use atoll_store::Store;
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::{
@@ -1141,4 +1141,122 @@ async fn giving_up_the_way_home_goes_to_the_own_place_and_ends_the_record() -> R
     assert!(near(now.position, spawn.position), "{now:?} {spawn:?}");
     assert_eq!(now.game_mode, GameMode::Survival);
     rig.shutdown().await
+}
+
+// The engine stops waiting for a client's "loaded" report after 60 ticks, on
+// the death screen as well. A respawn would undo whatever was done there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_on_the_death_screen_is_observed_or_restored() -> Result {
+    #[derive(Debug, PartialEq)]
+    struct Steps {
+        captured: bool,
+        ready: bool,
+        applied: bool,
+        restored: bool,
+    }
+
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        april_fools: false,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..EngineConfig::default()
+    })
+    .await?;
+    let server = InstanceId::generate();
+    let connect = async |name: &str| {
+        let options = BotOptions {
+            respawn: false,
+            ..BotOptions::named(name)
+        };
+        Bot::connect(engine.local_addr(), options).await
+    };
+    let mut staff = connect("Warden").await?;
+    let mut target = connect("Suspect").await?;
+    let (warden, suspect) = (staff.uuid(), target.uuid());
+    let commands = engine.commands();
+    let snapshot = async |player: Uuid| -> Result<Option<Snapshot>> {
+        let found = commands.try_enqueue(move |ctx| ctx.observer_snapshot(player, server))?;
+        Ok(found.wait().await?.1)
+    };
+    let present = async |player: Uuid| -> Result<Snapshot> {
+        timeout(WAIT, async {
+            loop {
+                if let Some(found) = snapshot(player).await? {
+                    return Ok(found);
+                }
+            }
+        })
+        .await?
+    };
+    let home = Snapshot {
+        position: [12.5, 200.0, -4.5],
+        ..present(warden).await?
+    };
+    present(suspect).await?;
+    // Every step in every tick, until well after the engine's 60 ticks.
+    let attempt = async |restore: bool, expected: Steps| -> Result {
+        let mut first = None;
+        loop {
+            let home = home.clone();
+            let (tick, found) = commands
+                .try_enqueue(move |ctx| Steps {
+                    captured: ctx.observer_snapshot(warden, server).is_some(),
+                    ready: ctx.observation_ready(warden, suspect),
+                    applied: ctx.apply_observation(warden, suspect, true),
+                    restored: restore && ctx.restore_observer(warden, &home),
+                })?
+                .wait()
+                .await?;
+            assert_eq!(found, expected, "tick {tick}");
+            if tick > *first.get_or_insert(tick) + 80 {
+                return Ok(());
+            }
+        }
+    };
+    let died = |event: &BotEvent| matches!(event, BotEvent::Died);
+
+    engine.run_console_command("kill Suspect").await?;
+    target.wait_for(died, WAIT).await?;
+    let nothing_applied = Steps {
+        captured: true,
+        ready: false,
+        applied: false,
+        restored: false,
+    };
+    attempt(false, nothing_applied).await?;
+    let now = present(warden).await?;
+    assert_eq!(now.game_mode, home.game_mode);
+    assert!(now.own_camera && now.visible);
+    target.respawn().await?;
+    present(suspect).await?;
+
+    engine.run_console_command("kill Warden").await?;
+    staff.wait_for(died, WAIT).await?;
+    let nothing = Steps {
+        captured: false,
+        ready: false,
+        applied: false,
+        restored: false,
+    };
+    attempt(true, nothing).await?;
+    staff.respawn().await?;
+    present(warden).await?;
+    let wanted = home.clone();
+    let (_, restored) = commands
+        .try_enqueue(move |ctx| ctx.restore_observer(warden, &wanted))?
+        .wait()
+        .await?;
+    assert!(restored);
+    staff
+        .wait_for(
+            |e| matches!(e, BotEvent::PositionSync { position, .. } if near(*position, home.position)),
+            WAIT,
+        )
+        .await?;
+    engine.shutdown().await?;
+    Ok(())
 }

@@ -150,6 +150,7 @@ pub(super) async fn connect(
     play.observe_chunks = options.observe_chunks;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
+    play.respawn = options.respawn;
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
@@ -209,6 +210,7 @@ struct Play {
     observe_chunks: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
+    respawn: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
 }
@@ -229,6 +231,7 @@ impl Play {
             observe_chunks: false,
             pack_responses: Default::default(),
             lenient: false,
+            respawn: true,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
         }
@@ -479,9 +482,12 @@ impl Play {
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             PlayPacket::Health(health) if health <= 0.0 => {
-                // Respawn at once. The respawn teleport sends a fresh "loaded".
-                self.writer.write(serverbound::respawn()?).await?;
+                // The respawn teleport sends a fresh "loaded".
                 self.loaded = false;
+                self.emit(BotEvent::Died);
+                if self.respawn {
+                    self.writer.write(serverbound::respawn()?).await?;
+                }
             }
             PlayPacket::Health(_) => (),
             PlayPacket::EntitySpawned {

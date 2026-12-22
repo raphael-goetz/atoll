@@ -72,6 +72,9 @@ pub struct BotOptions {
     /// Treat play packets that fail to decode as unobserved instead of
     /// closing the connection. Load runs against other servers use this.
     pub lenient: bool,
+    /// Respawn as soon as the player dies. When off, the bot stays on the
+    /// death screen until [`Bot::respawn`].
+    pub respawn: bool,
 }
 
 impl Default for BotOptions {
@@ -83,6 +86,7 @@ impl Default for BotOptions {
             observe_chunks: false,
             pack_responses: Vec::new(),
             lenient: false,
+            respawn: true,
         }
     }
 }
@@ -200,6 +204,8 @@ pub enum BotEvent {
         /// Source position in blocks.
         position: [f64; 3],
     },
+    /// The player died.
+    Died,
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.
@@ -487,6 +493,12 @@ impl Bot {
         self.send(serverbound::swing()?, Change::None).await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
             .await
+    }
+
+    /// Leave the death screen. Bots do this on their own unless
+    /// [`BotOptions::respawn`] is off.
+    pub async fn respawn(&self) -> Result<(), BotError> {
+        self.send(serverbound::respawn()?, Change::None).await
     }
 
     /// Close an open window, as the client does on Escape.
