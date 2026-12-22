@@ -14,7 +14,6 @@ use atoll_control::{
     GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, PublishTemplate,
     RegisterNode, ResourceProfile, Resources, Revision, SetNodePorts, Template, WorldPolicy,
 };
-use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configuration, configure};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
 use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, TokenId};
@@ -281,20 +280,10 @@ pub(super) async fn provision(
         }
     };
     let network_id = network.id;
-    // The owner can be bootstrapped between runs. Never replace a reviewed
-    // staff directory or enable address-wide actions by default.
+    // The owner holds moderation.staff, so it moderates and manages the staff
+    // directory in every network without an entry. Further staff get their
+    // limits through moderation.staff.set; nothing is written here.
     let owner = auth.bootstrap_owner()?;
-    if let Some(owner) = owner
-        && store
-            .read(|tx| Ok(configuration(tx, network_id)?))?
-            .is_none()
-    {
-        let policy = NetworkPolicy {
-            staff: [(owner, RoleLimits::network(1, u64::MAX))].into(),
-            ..NetworkPolicy::default()
-        };
-        store.write(|tx| Ok(configure(tx, network_id, &policy, 0)?))?;
-    }
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
     let node_id = local_node(registry, &setup, network_id, credential_id).await?;
     node_config(&node_dir, network_id, node_id)?;

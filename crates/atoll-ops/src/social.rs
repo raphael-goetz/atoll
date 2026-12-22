@@ -36,6 +36,13 @@ pub trait Directory: Send + Sync + 'static {
     ) -> Result<bool, ApiError>;
 }
 
+/// Player references a network knows, for input checks of staff operations.
+/// The identity service installs it in every context it builds.
+pub trait PlayerReferences: Send + Sync + 'static {
+    /// Whether the opaque reference belongs to a player of this network.
+    fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError>;
+}
+
 fn denied() -> ApiError {
     ApiError::new(ErrorCode::Forbidden, "Social operation not permitted")
 }

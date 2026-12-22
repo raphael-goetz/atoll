@@ -486,6 +486,28 @@ pub(crate) fn verify_consent(
     Ok(Some(proof.reviewer))
 }
 
+/// Whether the staff member who confirmed `plan_id` through `plan.approve`
+/// still holds `grant` with the session they confirmed in.
+pub(crate) fn consent_holds(ctx: &Context, tx: &WriteTx, plan_id: PlanId, grant: &str) -> bool {
+    let Ok(Some(proof)) = tx.get(CONSENTS, &plan_id) else {
+        return false;
+    };
+    let proof = proof.value;
+    ctx.service::<Arc<dyn ReviewerAuthority>>()
+        .is_ok_and(|authority| {
+            authority
+                .verify(
+                    tx,
+                    &proof.reviewer,
+                    proof.credential,
+                    &proof.generation,
+                    &proof.scope,
+                    grant,
+                )
+                .is_ok()
+        })
+}
+
 struct Approve;
 
 #[derive(Deserialize, JsonSchema)]
