@@ -61,25 +61,33 @@ struct Window {
     carried: Option<WindowStack>,
 }
 
-/// The next full contents, after an optional window open with this title.
-async fn contents(bot: &mut Bot, title: Option<&str>) -> Result<Window> {
-    if let Some(title) = title {
-        bot.wait_for(
+/// Wait until a window with this title opens, then return its contents.
+async fn opened(bot: &mut Bot, title: &str) -> Result<Window> {
+    let event = bot
+        .wait_for(
             |e| matches!(e, BotEvent::Window(WindowPacket::Open { title: t, .. }) if t == title),
             WAIT,
         )
         .await?;
-    }
+    let BotEvent::Window(WindowPacket::Open { window, .. }) = event else {
+        unreachable!()
+    };
+    contents(bot, window).await
+}
+
+/// The next full contents of this window. The server also sends the player's
+/// own inventory (window 0), after a join even while a menu is open.
+async fn contents(bot: &mut Bot, id: i32) -> Result<Window> {
     let mut latest = bot
         .wait_for(
-            |e| matches!(e, BotEvent::Window(WindowPacket::Content { .. })),
+            |e| matches!(e, BotEvent::Window(WindowPacket::Content { window, .. }) if *window == id),
             WAIT,
         )
         .await?;
     // Take the newest contents once the server has settled.
     sleep(Duration::from_millis(150)).await;
     while let Ok(event) = bot.events().try_recv() {
-        if matches!(event, BotEvent::Window(WindowPacket::Content { .. })) {
+        if matches!(event, BotEvent::Window(WindowPacket::Content { window, .. }) if window == id) {
             latest = event;
         }
     }
@@ -142,7 +150,7 @@ async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result 
     }
 
     assert_eq!(menus.open(viewer, &page("Shop 1/2", "Gold", 5))?, 1);
-    let first = contents(&mut bot, Some("Shop 1/2")).await?;
+    let first = opened(&mut bot, "Shop 1/2").await?;
     intact(&first, "Gold 5");
 
     // An allowed click runs its action exactly once, at revision 1.
@@ -153,19 +161,19 @@ async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result 
         (clicked.player, clicked.revision, clicked.kind),
         (viewer, 1, MenuEventKind::Action(BUY))
     );
-    let after = contents(&mut bot, None).await?;
+    let after = contents(&mut bot, first.id).await?;
     intact(&after, "Gold 5");
 
     // An updated bound entry is visible in place under a new revision.
     assert_eq!(menus.update(viewer, &page("Shop 1/2", "Gold", 7))?, 2);
-    let updated = contents(&mut bot, None).await?;
+    let updated = contents(&mut bot, after.id).await?;
     intact(&updated, "Gold 7");
 
     // A click against the previous contents is stale: refused, no action.
     bot.click_window(after.id, after.state, 0, 0, ClickMode::Pickup)
         .await?;
     assert_eq!(event(&mut events).await?.kind, MenuEventKind::Refused);
-    let mut current = contents(&mut bot, None).await?;
+    let mut current = contents(&mut bot, updated.id).await?;
     intact(&current, "Gold 7");
 
     // Drags, shift-clicks, hotbar swaps, throws, right clicks and clicks on
@@ -190,7 +198,7 @@ async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result 
             MenuEventKind::Refused,
             "{slot} {button} {mode:?}"
         );
-        current = contents(&mut bot, None).await?;
+        current = contents(&mut bot, current.id).await?;
         intact(&current, "Gold 7");
     }
 
@@ -200,14 +208,14 @@ async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result 
         .await?;
     assert_eq!(event(&mut events).await?.kind, MenuEventKind::Action(NEXT));
     assert_eq!(menus.update(viewer, &page("Laden 2/2", "Silber", 3))?, 3);
-    let second = contents(&mut bot, Some("Laden 2/2")).await?;
+    let second = opened(&mut bot, "Laden 2/2").await?;
     intact(&second, "Silber 3");
     assert_ne!(second.id, current.id);
     // The old window's state is stale after the switch.
     bot.click_window(second.id, current.state, 0, 0, ClickMode::Pickup)
         .await?;
     assert_eq!(event(&mut events).await?.kind, MenuEventKind::Refused);
-    let latest = contents(&mut bot, None).await?;
+    let latest = contents(&mut bot, second.id).await?;
     bot.click_window(latest.id, latest.state, 0, 0, ClickMode::Pickup)
         .await?;
     let bought = event(&mut events).await?;
