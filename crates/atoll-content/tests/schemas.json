@@ -1344,6 +1344,23 @@
               "$ref": "#/$defs/Bounds"
             }
           },
+          "display": {
+            "description": "Model placement relative to the furnishing's origin.",
+            "$ref": "#/$defs/FurnitureDisplay",
+            "default": {
+              "rotation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": 1.0,
+              "translation": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
           "interaction_boxes": {
             "description": "Volumes for targeting and interaction.",
             "type": "array",
@@ -1357,7 +1374,7 @@
             "$ref": "#/$defs/AssetRef"
           },
           "rotation": {
-            "description": "Placement rule.",
+            "description": "Placement rule, including the rotation step.",
             "$ref": "#/$defs/Rotation"
           },
           "seats": {
@@ -1374,6 +1391,51 @@
           "model",
           "rotation"
         ]
+      },
+      "FurnitureDisplay": {
+        "description": "Transform from the model's own origin to the placed furnishing's origin.",
+        "type": "object",
+        "properties": {
+          "rotation": {
+            "description": "XYZ Euler angles in degrees.",
+            "type": "array",
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "scale": {
+            "description": "Uniform scale factor.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0,
+            "maximum": 4
+          },
+          "translation": {
+            "description": "Offset in blocks, applied last.",
+            "type": "array",
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "additionalProperties": false
       },
       "Glyph": {
         "description": "Metrics use signed vertical offsets and support moving the cursor backwards.",

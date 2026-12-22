@@ -79,6 +79,7 @@
 - [Rig playback](development/rig-runtime.md)
 - [Animation playback](development/animation-runtime.md)
 - [Kraken in Studio](development/kraken-studio.md)
+- [Content editors](development/content-editors.md)
 - [Kraken operations and MCP](development/kraken-operations.md)
 - [Kraken history](development/kraken-history.md)
 - [Kraken network settings](development/kraken-network.md)

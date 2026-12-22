@@ -4,6 +4,7 @@
 mod assistant;
 mod auth;
 mod console;
+mod content;
 mod control;
 mod instances;
 mod kraken;
