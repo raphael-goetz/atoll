@@ -116,4 +116,45 @@ async fn built_in_roles_decide_who_may_use_and_configure_tern() {
             ),
         }
     }
+
+    // A loopback or private provider is reserved to an owner of the whole
+    // installation: neither a network admin nor a network's owner may save one.
+    let password = OperationId::generate().to_string();
+    let id = change(
+        &registry,
+        &global,
+        "account.create",
+        json!({"handle": "localowner", "display_name": "Local", "password": password}),
+    )
+    .await;
+    change(
+        &registry,
+        &global,
+        "role.assign",
+        json!({"account_id": id, "scope": scope, "role": "owner"}),
+    )
+    .await;
+    staff.push(("owner", sign_in("localowner", &password, Some(scope))));
+    let private =
+        json!({"provider": {"kind": "local", "endpoint": "http://127.0.0.1:9/v1", "model": "m"}});
+    let plan = |ctx: &Context| {
+        registry.dispatch(
+            &ctx.fresh(),
+            "assistant.configure",
+            Call {
+                input: private.clone(),
+                mode: Mode::Plan,
+                plan_id: None,
+            },
+        )
+    };
+    for (role, ctx) in &staff {
+        if matches!(*role, "admin" | "owner") {
+            let refused = plan(ctx).await.unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Forbidden, "{role}");
+        }
+    }
+    plan(&owner)
+        .await
+        .expect("the installation's owner may use a private address");
 }

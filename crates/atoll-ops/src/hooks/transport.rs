@@ -26,7 +26,7 @@ pub(super) struct Outcome {
 
 // Never persist reqwest errors. They may include the URL or server-provided data.
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
-enum Failure {
+pub(crate) enum Failure {
     #[error("egress_denied")]
     Denied,
     #[error("dns")]
@@ -72,6 +72,39 @@ fn public(ip: IpAddr) -> bool {
                     (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0x0fff)
                 )
         }
+    }
+}
+
+/// Where an address leads, for callers with their own private-target rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reach {
+    /// Global unicast.
+    Public,
+    /// Loopback or a private network.
+    Private,
+    /// Link-local, cloud metadata and every other special range.
+    Refused,
+}
+
+pub(crate) fn reach(ip: IpAddr) -> Reach {
+    let ip = ip.to_canonical();
+    if public(ip) {
+        return Reach::Public;
+    }
+    let private = match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => {
+            let [first, second, ..] = ip.segments();
+            // Two clouds place metadata services inside the unique local range.
+            ip.is_loopback()
+                || first & 0xfe00 == 0xfc00
+                    && !matches!((first, second), (0xfd00, 0xec2) | (0xfd20, 0xce))
+        }
+    };
+    if private {
+        Reach::Private
+    } else {
+        Reach::Refused
     }
 }
 
@@ -121,34 +154,42 @@ impl Resolve for Pinned {
     }
 }
 
-fn pin(
+fn select(
     answers: impl IntoIterator<Item = SocketAddr>,
-    private: bool,
-    plaintext: bool,
-) -> Result<Pinned, Failure> {
+    allowed: impl Fn(IpAddr) -> bool,
+) -> Result<SocketAddr, Failure> {
     let mut first = None;
     for address in answers {
-        if !permitted(address.ip(), private, plaintext) {
+        if !allowed(address.ip()) {
             return Err(Failure::Denied);
         }
         first.get_or_insert(address);
     }
-    first.map(Pinned).ok_or(Failure::Dns)
+    first.ok_or(Failure::Dns)
 }
 
-async fn client(url: &Url, private: bool) -> Result<Client, Failure> {
+/// Resolve the host of `url` once and return the address to connect to. One
+/// answer that is not allowed refuses the whole set.
+pub(crate) async fn resolve(
+    url: &Url,
+    allowed: impl Fn(IpAddr) -> bool,
+) -> Result<SocketAddr, Failure> {
     let port = url.port_or_known_default().ok_or(Failure::Denied)?;
-    let plaintext = url.scheme() == "http";
-    let pinned = match url.host().ok_or(Failure::Denied)? {
-        Host::Ipv4(ip) => Pinned(SocketAddr::new(ip.into(), port)),
-        Host::Ipv6(ip) => Pinned(SocketAddr::new(ip.into(), port)),
+    match url.host().ok_or(Failure::Denied)? {
+        Host::Ipv4(ip) => select([SocketAddr::new(ip.into(), port)], allowed),
+        Host::Ipv6(ip) => select([SocketAddr::new(ip.into(), port)], allowed),
         Host::Domain(name) => {
             let addresses = tokio::net::lookup_host((name, port))
                 .await
                 .map_err(|_| Failure::Dns)?;
-            pin(addresses, private, plaintext)?
+            select(addresses, allowed)
         }
-    };
+    }
+}
+
+async fn client(url: &Url, private: bool) -> Result<Client, Failure> {
+    let plaintext = url.scheme() == "http";
+    let pinned = Pinned(resolve(url, |ip| permitted(ip, private, plaintext)).await?);
     Client::builder()
         .tls_backend_rustls()
         .dns_resolver(pinned)

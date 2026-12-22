@@ -597,8 +597,14 @@ async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
         .await
         .unwrap()
         .output;
-    assert_eq!(test["outcome"], "unreachable", "{test}");
-    assert!(test["message"].as_str().unwrap().contains("base address"));
+    // A private address never reveals what answered there.
+    assert_eq!(test["outcome"], "not_usable", "{test}");
+    assert!(
+        test["message"]
+            .as_str()
+            .unwrap()
+            .contains("Check the base address")
+    );
     for output in [&saved, &status, &test] {
         assert!(!output.to_string().contains(MARKER), "{output}");
     }
@@ -672,7 +678,7 @@ pub(crate) async fn settle(
 }
 
 #[tokio::test]
-async fn an_admin_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
+async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     use atoll_ai::fake::{FakeProvider, Reply};
     const MARKER: &str = "sk-SYNTHETIC-FORM-MARKER-77ab";
     let tmp = tempfile::tempdir().unwrap();
@@ -688,6 +694,25 @@ async fn an_admin_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     let mut dom = VirtualDom::new(App)
         .with_root_context(history)
         .with_root_context(admin.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the empty form", |html| {
+        html.contains("Save first, then test the connection")
+    })
+    .await;
+    // An admin of the network cannot point the host at its own loopback.
+    interact(&mut dom, "tern-settings-endpoint", Some(fake.endpoint()));
+    interact(&mut dom, "tern-settings-model", Some("fake-local"));
+    interact(&mut dom, "tern-settings-save", None);
+    settle(&mut dom, "the refusal", |html| {
+        html.contains("Not saved") && html.contains("Only an owner of the whole installation may")
+    })
+    .await;
+    assert!(fake.requests().is_empty());
+
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "the empty form", |html| {
         html.contains("Save first, then test the connection")
@@ -720,8 +745,8 @@ async fn an_admin_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     })
     .await;
     interact(&mut dom, "tern-settings-test", None);
-    let html = settle(&mut dom, "a refused key", |html| {
-        html.contains("The provider refused the key")
+    let html = settle(&mut dom, "an unusable provider", |html| {
+        html.contains("No usable provider answered")
     })
     .await;
     assert!(!html.contains(MARKER));

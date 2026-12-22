@@ -17,9 +17,11 @@ use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, PlanId
 use serde_json::{Value, json};
 
 const MARKER: &str = "sk-SYNTHETIC-MARKER-7f3a";
-const ALL: [&str; 6] = [
+const ALL: [&str; 7] = [
     "assistant.use",
     "assistant.manage",
+    // Only an installation-wide owner holds it; the fake runs on loopback.
+    "assistant.private",
     "content.read",
     "cms.write",
     "cms.review",
@@ -570,7 +572,7 @@ async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
     user.configure(json!({
         "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
         "api_key":MARKER,
-        "limits":{"max_completion_tokens":64,"max_prompt_bytes":32768,"token_budget":1000,
+        "limits":{"max_completion_tokens":64,"max_prompt_bytes":32768,"token_budget":100000,
             "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
     }))
     .await;
@@ -584,7 +586,15 @@ async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
         outcomes.push(result["outcome"].as_str().unwrap().to_owned());
     }
     // The script is empty for the fourth request: the fake answers 503.
-    assert_eq!(outcomes, ["ok", "wrong_key", "model_unknown", "rejected"]);
+    // A private address reveals only whether a usable provider answered; the
+    // detailed outcomes of public providers are unit-tested next to `explain`.
+    assert_eq!(outcomes, ["ok", "not_usable", "not_usable", "not_usable"]);
+    let turn = user
+        .turn(json!({"mode":"ask","prompt":"Hi"}))
+        .await
+        .unwrap_err();
+    assert!(!turn.message.contains("503"), "{turn:?}");
+    assert!(turn.message.contains("No usable provider"), "{turn:?}");
     // The key went only to the provider, in the header.
     assert_eq!(
         fake.requests()[0].authorization.as_deref(),
@@ -705,4 +715,66 @@ async fn a_kept_key_never_moves_to_another_address() {
         let saved = user.change("assistant.configure", input).await.unwrap();
         assert_eq!(saved["key_configured"], true, "{same}");
     }
+}
+
+#[tokio::test]
+async fn private_and_metadata_addresses_need_the_grant_or_are_refused() {
+    let f = Fixture::new();
+    let owner = f.user(&ALL);
+    let admin = f.user(&["assistant.use", "assistant.manage"]);
+    let provider = |kind: &str, endpoint: &str| {
+        let mut input = json!({"provider":{"kind":kind,"endpoint":endpoint,"model":"m"}});
+        if kind == "remote" {
+            input["api_key"] = json!(MARKER);
+        }
+        input
+    };
+    for (kind, endpoint) in [
+        ("local", "http://127.0.0.1:9/v1"),
+        ("local", "http://localhost:9/v1"),
+        ("local", "http://10.0.0.5:8080/x"),
+        ("local", "http://models.internal/v1"),
+        ("remote", "http://127.0.0.1:9/v1"),
+        ("remote", "https://localhost/v1"),
+        ("remote", "https://192.168.1.4/v1"),
+        ("remote", "https://[fd12:3456::1]/v1"),
+    ] {
+        let input = provider(kind, endpoint);
+        let refused = admin
+            .call("assistant.configure", Mode::Plan, input.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{endpoint}");
+        owner
+            .call("assistant.configure", Mode::Plan, input)
+            .await
+            .unwrap_or_else(|e| panic!("{endpoint}: {e:?}"));
+    }
+    // Nobody reaches link-local or metadata addresses.
+    for (kind, endpoint) in [
+        ("local", "http://169.254.169.254/latest"),
+        ("local", "http://[fd00:ec2::254]/latest"),
+        ("remote", "https://169.254.169.254/latest"),
+        ("remote", "https://168.63.129.16/v1"),
+        ("remote", "https://[fe80::1]/v1"),
+        ("remote", "https://[::ffff:169.254.169.254]/v1"),
+        ("remote", "https://100.100.100.200/v1"),
+    ] {
+        for user in [&owner, &admin] {
+            let refused = user
+                .call("assistant.configure", Mode::Plan, provider(kind, endpoint))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidInput, "{endpoint}");
+        }
+    }
+    // A public provider needs no more than assistant.manage, and an admin can
+    // still turn a private one off.
+    admin
+        .configure(provider("remote", "https://models.example.test/v1"))
+        .await;
+    owner
+        .configure(provider("local", "http://127.0.0.1:9/v1"))
+        .await;
+    admin.configure(json!({"provider":null})).await;
 }

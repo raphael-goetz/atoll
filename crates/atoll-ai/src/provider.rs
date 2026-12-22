@@ -6,7 +6,12 @@
 //! address. Errors are a closed set of fixed messages, so neither the key
 //! nor a provider response body can reach a log, a plan or a caller.
 
-use std::{future::Future, net::IpAddr, pin::Pin, time::Duration};
+use std::{
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    time::Duration,
+};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,7 +94,7 @@ impl ProviderSettings {
         };
         let private = loopback
             || match host {
-                Host::Ipv4(ip) => ip.is_private() || ip.is_link_local(),
+                Host::Ipv4(ip) => ip.is_private(),
                 Host::Ipv6(ip) => {
                     IpAddr::V6(ip).is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00
                 }
@@ -286,6 +291,27 @@ impl OpenAiCompatible {
         key: Option<ApiKey>,
         timeout: Duration,
     ) -> Result<Self, SettingsError> {
+        Self::build(settings, key, timeout, None)
+    }
+
+    /// Build a client that connects only to `address`, which the caller
+    /// resolved and checked. The host name stays in the request for the
+    /// Host header and certificate verification, and is never looked up again.
+    pub fn pinned(
+        settings: ProviderSettings,
+        key: Option<ApiKey>,
+        timeout: Duration,
+        address: SocketAddr,
+    ) -> Result<Self, SettingsError> {
+        Self::build(settings, key, timeout, Some(address))
+    }
+
+    fn build(
+        settings: ProviderSettings,
+        key: Option<ApiKey>,
+        timeout: Duration,
+        address: Option<SocketAddr>,
+    ) -> Result<Self, SettingsError> {
         let url = settings.validate()?;
         match (settings.kind, &key) {
             (ProviderKind::Remote, None) => {
@@ -296,9 +322,15 @@ impl OpenAiCompatible {
             }
             _ => {}
         }
-        let http = reqwest::Client::builder()
+        // A proxy from the environment would choose the destination itself.
+        let mut http = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
+            .timeout(timeout);
+        if let (Some(address), Some(Host::Domain(name))) = (address, url.host()) {
+            http = http.resolve(name, address);
+        }
+        let http = http
             .build()
             .map_err(|_| SettingsError::Endpoint("The HTTP client is unavailable"))?;
         Ok(Self {
@@ -413,6 +445,8 @@ mod tests {
             (ProviderKind::Remote, "https://api.example.com/v1?key=x"),
             (ProviderKind::Local, "http://api.example.com/v1"),
             (ProviderKind::Local, "ftp://127.0.0.1/v1"),
+            (ProviderKind::Local, "http://169.254.169.254/v1"),
+            (ProviderKind::Local, "http://[fe80::1]/v1"),
         ] {
             assert!(settings(kind, endpoint).validate().is_err(), "{endpoint}");
         }

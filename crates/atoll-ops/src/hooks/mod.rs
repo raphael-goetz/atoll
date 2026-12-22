@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use events::{Envelope, EventType};
 pub(super) use operations::register;
 pub(crate) use redact::scrub;
+pub(crate) use transport::{Reach, reach, resolve};
 pub(super) use worker::run;
 
 type Id = OperationId;

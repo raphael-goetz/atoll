@@ -573,19 +573,25 @@ impl ReadOperation for Triage {
             .checked_duration_since(Instant::now())
             .unwrap_or_default()
             .saturating_sub(Duration::from_secs(1));
-        let (provider, meter) = assistant::connect(
+        let deadline = Instant::now() + remaining;
+        let Some((provider, meter)) = assistant::connect(
             &store,
             &network.to_string(),
             &settings,
             remaining.min(assistant::PROVIDER_TIMEOUT),
-        )?;
+        )
+        .await?
+        else {
+            pause(&store, network, OffReason::ProviderFailed)?;
+            return off(&store);
+        };
         let count = excerpts.len();
         let outcome = atoll_ai::run(
             &provider,
             &meter,
             &settings.limits,
             triage::request(&excerpts),
-            Instant::now() + remaining,
+            deadline,
             |answer| triage::parse(answer, count),
         )
         .await;

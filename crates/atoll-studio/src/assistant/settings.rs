@@ -373,6 +373,11 @@ fn ProviderForm(
     let saved_key = status.key_configured;
     let moved = f.key_moved(&status);
     let typing_key = f.needs_key(&status);
+    let address_hint = if remote {
+        "The address before /chat/completions, such as https://api.example.com/v1."
+    } else {
+        "The address before /chat/completions, such as http://127.0.0.1:11434/v1. Only an owner of the whole installation can save a loopback or private address."
+    };
     let kinds: Vec<Choice> = KINDS.iter().map(|(id, l)| Choice::new(*id, *l)).collect();
     rsx! {
         div { class: "ui-stack studio-tern-settings",
@@ -388,7 +393,7 @@ fn ProviderForm(
                     on_select: move |kind| form.write().kind = kind }
                 TextField { id: "tern-settings-endpoint", label: "Base address", value: f.endpoint.clone(),
                     required: true, autocomplete: "off".to_string(),
-                    hint: "The address before /chat/completions, such as http://127.0.0.1:11434/v1.".to_string(),
+                    hint: address_hint.to_string(),
                     on_edit: move |v| form.write().endpoint = v }
                 TextField { id: "tern-settings-model", label: "Model name", value: f.model.clone(), required: true,
                     autocomplete: "off".to_string(), on_edit: move |v| form.write().model = v }

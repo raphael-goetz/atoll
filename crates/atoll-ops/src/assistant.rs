@@ -14,6 +14,7 @@
 
 use std::{
     collections::BTreeSet,
+    net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,16 +29,22 @@ use atoll_types::{ApiError, ErrorCode, Impact};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use url::{Host, Url};
 
 use crate::{
-    Call, Context, Mode, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
-    Risk, WriteServices, kraken, sealing,
+    Call, Context, Mode, Mutation, Operation, Preview, PrincipalKind, ReadOperation,
+    RegistrationError, Registry, Risk, WriteServices,
+    hooks::{self, Reach},
+    kraken, sealing,
 };
 
 /// Grant to use Tern in a network scope.
 pub const USE: &str = "assistant.use";
 /// Grant to configure the provider, key and limits of a network.
 pub const MANAGE: &str = "assistant.manage";
+/// Grant to point the provider at a loopback or private address. Only an
+/// installation-wide owner holds it.
+const PRIVATE: &str = "assistant.private";
 /// Agent surface recorded on every plan and dry-run Tern issues.
 pub const SURFACE: &str = "assistant";
 const KEY_FILE: &str = "assistant.key";
@@ -59,6 +66,43 @@ pub(crate) struct Settings {
     key: Option<sealing::Sealed>,
     pricing: Pricing,
     pub(crate) limits: Limits,
+    /// Saved by someone holding [PRIVATE] for a loopback or private address.
+    /// Without it such an address is never contacted.
+    #[serde(default)]
+    private_target: bool,
+}
+
+impl Settings {
+    /// May a request go to this resolved address?
+    fn permits(&self, ip: IpAddr) -> bool {
+        match hooks::reach(ip) {
+            Reach::Public => !self.private_target && self.provider.kind == ProviderKind::Remote,
+            Reach::Private => self.private_target,
+            Reach::Refused => false,
+        }
+    }
+}
+
+/// Does this endpoint name a loopback or private target? Refuses link-local
+/// and metadata addresses. The name of a remote provider is not a private
+/// target: it must resolve to a public address when it is contacted.
+fn private_target(provider: &ProviderSettings, url: &Url) -> Result<bool, ApiError> {
+    let ip = match url.host() {
+        Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
+        Some(Host::Domain(name)) => {
+            return Ok(provider.kind == ProviderKind::Local || name == "localhost");
+        }
+        None => return Err(invalid("/provider", "The endpoint needs a host")),
+    };
+    match hooks::reach(ip) {
+        Reach::Public => Ok(false),
+        Reach::Private => Ok(true),
+        Reach::Refused => Err(invalid(
+            "/provider",
+            "This address cannot be used for a provider",
+        )),
+    }
 }
 
 /// Trusted host service that lets Tern dispatch registry operations as the
@@ -234,13 +278,34 @@ fn invalid(path: &str, message: &str) -> ApiError {
     error
 }
 
+/// The endpoint of a provider the caller may save, and whether it is private.
+fn endpoint(ctx: &Context, provider: &ProviderSettings) -> Result<(Url, bool), ApiError> {
+    let url = provider
+        .validate()
+        .map_err(|error| invalid("/provider", &error.to_string()))?;
+    let private = private_target(provider, &url)?;
+    if private && (ctx.principal.kind() != PrincipalKind::Staff || !ctx.principal.allows(PRIVATE)) {
+        let mut error = ApiError::new(
+            ErrorCode::Forbidden,
+            "Only an owner of the whole installation may use a loopback or private address",
+        );
+        error.details = json!({ "path": "/provider" });
+        return Err(error);
+    }
+    Ok((url, private))
+}
+
 enum KeyChange {
     None,
     Keep,
     Replace,
 }
 
-fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange, ApiError> {
+fn check(
+    ctx: &Context,
+    input: &ConfigureInput,
+    current: Option<&Settings>,
+) -> Result<KeyChange, ApiError> {
     if input.limits.max_rounds == 0 || input.limits.max_completion_tokens == 0 {
         return Err(invalid("/limits", "Allow at least one round and one token"));
     }
@@ -250,9 +315,7 @@ fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange
         }
         return Ok(KeyChange::None);
     };
-    let url = provider
-        .validate()
-        .map_err(|error| invalid("/provider", &error.to_string()))?;
+    let (url, _) = endpoint(ctx, provider)?;
     let stored = current.filter(|s| s.key.is_some());
     match (provider.kind, &input.api_key, input.keep_key) {
         (_, Some(_), true) => Err(invalid("/keep_key", "Supply a new key or keep the old one")),
@@ -302,6 +365,22 @@ impl Mutation for Configure {
         }))
     }
 
+    fn related_grants(
+        input: &ConfigureInput,
+        _: &impl ReadTransaction,
+    ) -> Result<Vec<String>, ApiError> {
+        let private = input
+            .provider
+            .as_ref()
+            .and_then(|provider| Some((provider, provider.validate().ok()?)))
+            .is_some_and(|(provider, url)| private_target(provider, &url).unwrap_or(true));
+        Ok(if private {
+            vec![PRIVATE.into()]
+        } else {
+            Vec::new()
+        })
+    }
+
     fn preview(
         &self,
         ctx: &Context,
@@ -310,7 +389,7 @@ impl Mutation for Configure {
     ) -> Result<Preview, ApiError> {
         let network = kraken::network(ctx)?.to_string();
         let current = state.get(SETTINGS, network.as_str())?;
-        let change = check(input, current.as_ref().map(|row| &row.value))?;
+        let change = check(ctx, input, current.as_ref().map(|row| &row.value))?;
         let key = match change {
             KeyChange::None => "none",
             KeyChange::Keep => "kept",
@@ -356,7 +435,7 @@ impl Mutation for Configure {
     ) -> Result<Configured, ApiError> {
         let network = kraken::network(ctx)?.to_string();
         let current = tx.get(SETTINGS, network.as_str())?;
-        let change = check(&input, current.as_ref().map(|row| &row.value))?;
+        let change = check(ctx, &input, current.as_ref().map(|row| &row.value))?;
         let Some(provider) = input.provider else {
             if let Some(row) = current {
                 tx.delete(SETTINGS, network.as_str(), Some(row.version))?;
@@ -367,6 +446,7 @@ impl Mutation for Configure {
                 limits: input.limits,
             });
         };
+        let (_, private_target) = endpoint(ctx, &provider)?;
         let key = match change {
             KeyChange::None => None,
             KeyChange::Keep => current.as_ref().and_then(|row| row.value.key.clone()),
@@ -386,6 +466,7 @@ impl Mutation for Configure {
             key,
             pricing: input.pricing,
             limits: input.limits,
+            private_target,
         };
         let key_configured = settings.key.is_some();
         tx.put(
@@ -451,14 +532,29 @@ impl Meter for StoreMeter {
     }
 }
 
+/// Longest wait for the address of a provider.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Open the sealed key and build the client and meter of a network's
 /// provider. Tern and AI moderation assist both use this, never a copy.
-pub(crate) fn connect(
+///
+/// The provider's name is resolved once and the client is bound to the
+/// checked address. `None` means no permitted address was found; callers
+/// must not say more than that.
+pub(crate) async fn connect(
     store: &Store,
     network: &str,
     settings: &Settings,
     timeout: Duration,
-) -> Result<(OpenAiCompatible, StoreMeter), ApiError> {
+) -> Result<Option<(OpenAiCompatible, StoreMeter)>, ApiError> {
+    let url = settings
+        .provider
+        .validate()
+        .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
+    let lookup = hooks::resolve(&url, |ip| settings.permits(ip));
+    let Ok(Ok(address)) = tokio::time::timeout(timeout.min(RESOLVE_TIMEOUT), lookup).await else {
+        return Ok(None);
+    };
     let key = match &settings.key {
         Some(sealed) => {
             let node = sealing::existing(store.data_dir(), KEY_FILE).map_err(|_| sealed_key())?;
@@ -468,7 +564,7 @@ pub(crate) fn connect(
         }
         None => None,
     };
-    let provider = OpenAiCompatible::new(settings.provider.clone(), key, timeout)
+    let provider = OpenAiCompatible::pinned(settings.provider.clone(), key, timeout, address)
         .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
     let meter = StoreMeter {
         store: store.clone(),
@@ -477,7 +573,7 @@ pub(crate) fn connect(
         limits: settings.limits,
         pricing: settings.pricing,
     };
-    Ok((provider, meter))
+    Ok(Some((provider, meter)))
 }
 
 /// Input of `assistant.turn`.
@@ -671,9 +767,15 @@ fn system_prompt(input: &TurnInput, assets: &str) -> String {
     }
 }
 
-fn turn_error(error: TurnError) -> ApiError {
+/// All a caller learns about a private address that did not answer as a
+/// provider, or about a name that leads to no permitted address.
+const NOT_USABLE: &str = "No usable provider answered at the saved address. Check the base address, the key, the model name and that the server is running.";
+
+/// `private` hides what answered at a loopback or private address.
+fn turn_error(error: TurnError, private: bool) -> ApiError {
     let steps = json!(error.steps());
     let mut api = match &error {
+        TurnError::Provider(..) if private => unavailable(NOT_USABLE),
         TurnError::Meter(MeterError::Limit(limit), _) => {
             ApiError::new(ErrorCode::RateLimited, limit.to_string())
         }
@@ -800,12 +902,15 @@ impl ReadOperation for TakeTurn {
         let assets = kind.map_or_else(String::new, |k| {
             asset_context(&store, &ctx.principal.scope, k)
         });
-        let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))?;
+        let deadline = Instant::now() + remaining;
+        let private = settings.private_target;
+        let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))
+            .await?
+            .ok_or_else(|| unavailable(NOT_USABLE))?;
         let messages = vec![
             Message::new(Role::System, system_prompt(&input, &assets)),
             Message::new(Role::User, input.prompt.clone()),
         ];
-        let deadline = Instant::now() + remaining;
         let mut turn = Turn {
             mode: input.mode,
             provider: settings.provider.clone(),
@@ -829,7 +934,7 @@ impl ReadOperation for TakeTurn {
                     |answer| validate_draft(kind, answer, &models),
                 )
                 .await
-                .map_err(turn_error)?;
+                .map_err(|error| turn_error(error, private))?;
                 turn.steps = outcome.steps;
                 let draft = outcome.value;
                 let model = turn
@@ -869,7 +974,7 @@ impl ReadOperation for TakeTurn {
                     },
                 )
                 .await
-                .map_err(turn_error)?;
+                .map_err(|error| turn_error(error, private))?;
                 turn.steps = outcome.steps;
                 let proposal = outcome.value;
                 // A denied authorization ends the turn; it is never repaired.
@@ -899,7 +1004,7 @@ impl ReadOperation for TakeTurn {
                     },
                 )
                 .await
-                .map_err(turn_error)?;
+                .map_err(|error| turn_error(error, private))?;
                 turn.steps = outcome.steps;
                 turn.answer = Some(outcome.value);
             }
@@ -922,6 +1027,9 @@ pub struct TestInput {}
 pub enum TestOutcome {
     /// The provider answered a chat completion.
     Ok,
+    /// No usable provider at a loopback or private address, or a name that
+    /// leads to no permitted address. Deliberately says no more.
+    NotUsable,
     /// Nothing answered at the base address.
     Unreachable,
     /// The provider refused the key.
@@ -950,10 +1058,13 @@ pub struct TestResult {
     pub model: Option<String>,
 }
 
-/// Fixed explanation of a failed connection test.
-pub fn explain(error: &TurnError) -> (TestOutcome, String) {
+/// Fixed explanation of a failed connection test. `private` hides what
+/// answered at a loopback or private address.
+fn explain(error: &TurnError, private: bool) -> (TestOutcome, String) {
     use atoll_ai::ProviderError;
     match error {
+        TurnError::Meter(error, _) => (TestOutcome::Limit, error.to_string()),
+        _ if private => (TestOutcome::NotUsable, NOT_USABLE.into()),
         TurnError::Provider(ProviderError::Unavailable, _) => (
             TestOutcome::Unreachable,
             "Nothing answered at this address. Check the base address and that the server is running.".into(),
@@ -978,7 +1089,6 @@ pub fn explain(error: &TurnError) -> (TestOutcome, String) {
             TestOutcome::Timeout,
             "The provider did not answer in time.".into(),
         ),
-        TurnError::Meter(error, _) => (TestOutcome::Limit, error.to_string()),
         // The test accepts any answer, so these cannot happen.
         TurnError::Invalid(..) | TurnError::Repeated(..) => (
             TestOutcome::Unreadable,
@@ -997,7 +1107,7 @@ impl Operation for TestConnection {
     type Output = TestResult;
     const NAME: &'static str = "assistant.test";
     const SUMMARY: &'static str = "Send one short request to the configured assistant provider";
-    const DESCRIPTION: &'static str = "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.";
+    const DESCRIPTION: &'static str = "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. For a loopback or private address it only says whether a usable provider answered. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.";
     const CAPABILITY: &'static str = MANAGE;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = false;
@@ -1009,7 +1119,15 @@ impl ReadOperation for TestConnection {
         let (settings, _) = load(&store, &network)?;
         let settings =
             settings.ok_or_else(|| unavailable("No assistant provider is configured"))?;
-        let (provider, meter) = connect(&store, &network, &settings, TEST_TIMEOUT)?;
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        let Some((provider, meter)) = connect(&store, &network, &settings, TEST_TIMEOUT).await?
+        else {
+            return Ok(TestResult {
+                outcome: TestOutcome::NotUsable,
+                message: NOT_USABLE.into(),
+                model: None,
+            });
+        };
         let limits = Limits {
             max_completion_tokens: 16,
             max_rounds: 1,
@@ -1023,7 +1141,6 @@ impl ReadOperation for TestConnection {
             ),
             Message::new(Role::User, "ping"),
         ];
-        let deadline = Instant::now() + TEST_TIMEOUT;
         match atoll_ai::run(&provider, &meter, &limits, messages, deadline, |_| Ok(())).await {
             Ok(outcome) => Ok(TestResult {
                 outcome: TestOutcome::Ok,
@@ -1031,7 +1148,7 @@ impl ReadOperation for TestConnection {
                 model: outcome.steps.last().map(|step| step.model.clone()),
             }),
             Err(error) => {
-                let (outcome, message) = explain(&error);
+                let (outcome, message) = explain(&error, settings.private_target);
                 Ok(TestResult {
                     outcome,
                     message,
@@ -1103,4 +1220,74 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read_hidden(Stage, None)?;
     registry.register_read_hidden(TestConnection, Some(TEST_TIMEOUT + Duration::from_secs(5)))?;
     registry.register_mutation(Configure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_ai::ProviderError;
+
+    fn settings(kind: ProviderKind, private_target: bool) -> Settings {
+        Settings {
+            provider: ProviderSettings {
+                kind,
+                endpoint: "https://models.example.test/v1".into(),
+                model: "m".into(),
+            },
+            key: None,
+            pricing: Pricing::default(),
+            limits: Limits::default(),
+            private_target,
+        }
+    }
+
+    #[test]
+    fn a_resolved_address_must_match_what_was_saved() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let remote = settings(ProviderKind::Remote, false);
+        let granted = settings(ProviderKind::Local, true);
+        // A remote name that starts to point inside is not contacted.
+        assert!(remote.permits(ip("8.8.8.8")));
+        assert!(!remote.permits(ip("10.0.0.5")) && !remote.permits(ip("127.0.0.1")));
+        // A local name must stay on the private network.
+        assert!(granted.permits(ip("10.0.0.5")) && !granted.permits(ip("8.8.8.8")));
+        // Settings from before the grant existed fail closed.
+        assert!(!settings(ProviderKind::Local, false).permits(ip("127.0.0.1")));
+        for metadata in ["169.254.169.254", "fd00:ec2::254", "fe80::1"] {
+            assert!(!remote.permits(ip(metadata)) && !granted.permits(ip(metadata)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_leads_inside_is_refused_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut remote = settings(ProviderKind::Remote, false);
+        remote.provider.endpoint = "https://localhost:9/v1".into();
+        let refused = connect(&store, "n", &remote, Duration::from_secs(5)).await;
+        assert!(matches!(refused, Ok(None)));
+    }
+
+    #[test]
+    fn only_a_public_provider_is_explained_in_detail() {
+        let failed = |error| TurnError::Provider(error, Vec::new());
+        for (error, public) in [
+            (ProviderError::Unavailable, TestOutcome::Unreachable),
+            (ProviderError::Rejected(401), TestOutcome::WrongKey),
+            (ProviderError::Rejected(404), TestOutcome::ModelUnknown),
+            (ProviderError::Rejected(500), TestOutcome::Rejected),
+            (ProviderError::Protocol, TestOutcome::Unreadable),
+            (ProviderError::Uncertain, TestOutcome::Timeout),
+        ] {
+            assert_eq!(explain(&failed(error), false).0, public);
+            // Every failure at a private address reads the same.
+            assert_eq!(
+                explain(&failed(error), true),
+                (TestOutcome::NotUsable, NOT_USABLE.to_owned())
+            );
+            let turn = turn_error(failed(error), true);
+            assert_eq!(turn.message, NOT_USABLE);
+            assert_eq!(turn.code, ErrorCode::Unavailable);
+        }
+    }
 }

@@ -268,12 +268,13 @@ Studio user, so it can never do more than that user.
 
 ### Who may use and configure Tern
 
-Two capabilities gate the assistant, and the built-in roles carry them:
+Three capabilities gate the assistant, and the built-in roles carry them:
 
 | Capability | Built-in roles | Covers |
 | --- | --- | --- |
 | `assistant.use` | `builder`, `developer`, `admin`, `owner` | `assistant.status`, `assistant.turn`, `assistant.stage` |
 | `assistant.manage` | `admin`, `owner` | `assistant.configure`: provider, key and budgets; `assistant.test` |
+| `assistant.private` | `owner` of the whole installation | `assistant.configure` with a loopback or private address |
 
 `viewer`, `supporter`, `moderator` and the duty templates have neither.
 Holding `assistant.use` adds no authority over content: each turn still runs
@@ -307,6 +308,18 @@ is stored. The operation is excluded from MCP.
            "cost_budget_micros":0,"max_rounds":12,"max_repairs":2}}
 ```
 
+A loopback or private address, and so every `local` provider, needs the
+additional `assistant.private` grant. Only an owner whose role covers the
+whole installation holds it, in an interactive staff session; it cannot be
+delegated or put in a custom role. Link-local and cloud metadata addresses
+are always refused. The name of a `remote` provider must resolve to public
+addresses only. Each request resolves the name once, checks every answer
+with the [same rules as webhooks](../../crates/atoll-ops/src/hooks/transport.rs)
+and connects to the checked address, without a proxy. A private provider saved
+before this grant existed stops working until an owner saves it again. For a
+private address or a name that leads to one, `assistant.test` and a turn only
+say whether a usable provider answered.
+
 Tern appends `/chat/completions` to the endpoint and never follows
 redirects. A turn may run for up to 180 seconds, longer than the default
 30-second request deadline, and each provider request for at most 120
@@ -336,7 +349,8 @@ succeeds for a local endpoint. **Test connection** calls `assistant.test`,
 which sends one small request to the saved provider and answers in plain
 words: working, nothing at this address, wrong key, unknown model or wrong
 path, another error status, not an OpenAI-compatible answer, no answer in
-time, or a spent budget. It spends a few tokens. **Turn off** applies
+time, or a spent budget. For a loopback or private address it only tells a
+usable provider from an unusable one. It spends a few tokens. **Turn off** applies
 `assistant.configure` with `provider: null`.
 
 ### Modes and operations

@@ -16,6 +16,58 @@ use tokio::net::TcpListener;
 
 use super::*;
 
+fn pin(
+    answers: impl IntoIterator<Item = SocketAddr>,
+    private: bool,
+    plaintext: bool,
+) -> Result<Pinned, Failure> {
+    select(answers, |ip| permitted(ip, private, plaintext)).map(Pinned)
+}
+
+#[tokio::test]
+async fn link_local_and_metadata_addresses_are_never_private_targets() {
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    for address in ["8.8.8.8", "2606:4700:4700::1111"] {
+        assert_eq!(reach(ip(address)), Reach::Public, "{address}");
+    }
+    for address in [
+        "127.0.0.1",
+        "10.0.0.5",
+        "172.16.0.1",
+        "192.168.1.1",
+        "::1",
+        "fd12:3456::1",
+        "::ffff:10.0.0.5",
+    ] {
+        assert_eq!(reach(ip(address)), Reach::Private, "{address}");
+    }
+    for address in [
+        "169.254.169.254",
+        "::ffff:169.254.169.254",
+        "168.63.129.16",
+        "100.100.100.200",
+        "192.0.0.192",
+        "0.0.0.0",
+        "224.0.0.1",
+        "::",
+        "fe80::1",
+        "fd00:ec2::254",
+        "fd20:ce::254",
+        "64:ff9b::a9fe:a9fe",
+    ] {
+        assert_eq!(reach(ip(address)), Reach::Refused, "{address}");
+    }
+    let url = Url::parse("http://10.0.0.5:8080/v1").unwrap();
+    assert_eq!(
+        resolve(&url, |ip| reach(ip) == Reach::Private).await,
+        Ok(SocketAddr::from(([10, 0, 0, 5], 8080)))
+    );
+    assert_eq!(
+        resolve(&url, |ip| reach(ip) == Reach::Public).await,
+        Err(Failure::Denied)
+    );
+}
+
 #[test]
 fn url_checks_cannot_be_bypassed_by_plaintext_or_noncanonical_hosts() {
     let local = Ipv4Addr::LOCALHOST;

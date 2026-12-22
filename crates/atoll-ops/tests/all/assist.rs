@@ -57,6 +57,7 @@ impl Fixture {
             AccountId::generate().to_string(),
             [
                 "assistant.manage",
+                "assistant.private",
                 "assistant.use",
                 "moderation.read",
                 "moderation.assist",
