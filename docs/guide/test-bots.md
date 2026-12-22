@@ -71,7 +71,7 @@ Each event is one line on standard output: UTC time, bot name, kind and JSON.
 Text is plain, without colors.
 
 ```text
-21:04:11.532 Player1 chat {"sender":"Staff1","text":"Hello"}
+21:04:11.532 Player1 chat {"sender":null,"text":"<Staff1> Hello"}
 ```
 
 | Kind | Meaning |
@@ -79,7 +79,7 @@ Text is plain, without colors.
 | `joined` | On the network: own entity ID, dimension, game mode, position. |
 | `switched` | The proxy moved the bot to another server, with the same data. |
 | `moved` | The server moved the bot; with the dimension if that changed. |
-| `chat` | A player's message. The sender is a bot's name or a profile ID. |
+| `chat` | A player's message. In offline mode `sender` is usually null and the text starts with the name, as in `<Player1> Hello`. |
 | `system` | A message without a player, including command answers. |
 | `actionbar`, `title`, `bossbar` | Text on the screen. Repeats are left out. |
 | `window` | Contents of a window or the inventory: ID, kind, title, filled slots. |
