@@ -1049,3 +1049,23 @@ fn a_configured_proxy_never_sees_plain_http() {
             .all(|r| r.starts_with("CONNECT atoll.invalid:443"))
     );
 }
+
+#[test]
+fn a_second_sign_in_ends_the_session_it_replaces() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let first = signed_in(home.path(), &base, &password);
+    let second = signed_in(home.path(), &base, &password);
+    assert_ne!(first, second);
+    let list = |session: &str| {
+        command()
+            .env("ATOLL_SESSION", session)
+            .args(["--json", "ops", "list", "--server", &base])
+            .output()
+            .unwrap()
+    };
+    refused(&list(&first), 3);
+    printed(&list(&second));
+}

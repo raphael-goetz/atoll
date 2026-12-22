@@ -54,38 +54,65 @@ fn origin(server: &str) -> Result<String, ApiError> {
         .map_err(|_| invalid("Invalid server URL"))
 }
 
+/// What stands in the way of using the saved sessions.
+enum Unusable {
+    /// Other users could have read these sessions.
+    Exposed(Saved),
+    /// The content, and with it the list of servers, is lost.
+    Damaged,
+    Unreadable,
+}
+
+impl From<Unusable> for ApiError {
+    fn from(problem: Unusable) -> Self {
+        invalid(match problem {
+            Unusable::Exposed(_) => {
+                "Other users can read ~/.atoll/sessions.json. Run chmod 600 on it, then sign in again with atoll auth login"
+            }
+            Unusable::Damaged => {
+                "~/.atoll/sessions.json is damaged. Run atoll auth login to replace it"
+            }
+            Unusable::Unreadable => "Cannot read ~/.atoll/sessions.json",
+        })
+    }
+}
+
 impl Saved {
     /// Read the saved sessions. A missing file or home is an empty store.
     pub(super) fn load() -> Result<Self, ApiError> {
-        file().map_or_else(|_| Ok(Self::default()), |path| Self::read(&path))
+        match file() {
+            Ok(path) => Ok(Self::read(&path)?),
+            Err(_) => Ok(Self::default()),
+        }
     }
 
-    fn read(path: &Path) -> Result<Self, ApiError> {
-        let text = match fs::read_to_string(path) {
+    fn read(path: &Path) -> Result<Self, Unusable> {
+        let text = match fs::read(path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            Err(_) => return Err(invalid("Cannot read ~/.atoll/sessions.json")),
+            Err(_) => return Err(Unusable::Unreadable),
         };
+        let saved = serde_json::from_slice(&text).map_err(|_| Unusable::Damaged)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(path)
-                .map_err(|_| invalid("Cannot read ~/.atoll/sessions.json"))?
+                .map_err(|_| Unusable::Unreadable)?
                 .permissions()
                 .mode();
             if mode & 0o077 != 0 {
-                return Err(invalid(
-                    "Other users can read ~/.atoll/sessions.json. Run chmod 600 on it, then sign in again with atoll auth login",
-                ));
+                return Err(Unusable::Exposed(saved));
             }
         }
-        serde_json::from_str(&text).map_err(|_| {
-            invalid("~/.atoll/sessions.json is damaged. Remove it and run atoll auth login")
-        })
+        Ok(saved)
     }
 
-    /// Replace the file in one step. The temporary file is created private.
-    fn write(&self, path: &Path) -> Result<(), ApiError> {
+    /// Change the file while no other command does: read it again under a
+    /// lock, edit it and write it back. Nothing slow may run in `edit`.
+    fn change<T>(
+        path: &Path,
+        edit: impl FnOnce(Result<Self, Unusable>) -> Result<(Self, T), ApiError>,
+    ) -> Result<T, ApiError> {
         let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot save the session");
         let dir = path
             .parent()
@@ -95,6 +122,26 @@ impl Saved {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(dir).map_err(failed)?;
+        // The session file is replaced on each write, so it cannot carry the
+        // lock itself. This one stays, and holds no content.
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .map_err(failed)?;
+        lock.lock().map_err(failed)?;
+        let (saved, result) = edit(Self::read(path))?;
+        saved.write(path)?;
+        Ok(result)
+    }
+
+    /// Replace the file in one step. The temporary file is created private.
+    fn write(&self, path: &Path) -> Result<(), ApiError> {
+        let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot save the session");
+        let dir = path
+            .parent()
+            .ok_or_else(|| invalid("Invalid session file"))?;
         let mut file = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
         serde_json::to_writer(&mut file, self)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode the session"))?;
@@ -180,12 +227,11 @@ fn overriding() -> Option<&'static str> {
 async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiError> {
     let path = file()?;
     // A damaged or exposed file must not block the sign-in that replaces it.
-    let mut saved = Saved::load().unwrap_or_default();
-    let server = server(matches, &saved)?;
+    let server = server(matches, &Saved::read(&path).unwrap_or_default())?;
     let handle = args
         .get_one::<String>("handle")
         .ok_or_else(|| invalid("Missing handle"))?;
-    let mut input = json!({"handle": handle, "password": bootstrap::secret("Password: ")?});
+    let mut input = json!({"handle": handle, "password": bootstrap::secret(&format!("Password for {handle} at {server}: "))?});
     if args.get_flag("second-factor") {
         input["second_factor"] = json!(bootstrap::secret("Second-factor code: ")?);
     }
@@ -210,16 +256,33 @@ async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiErro
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "The host returned no session"))
     };
     let account_id = field("account_id")?;
-    saved.sessions.insert(
-        server.clone(),
-        Session {
-            token: field("token")?,
-            handle: handle.clone(),
-            account_id: account_id.clone(),
+    let token = field("token")?;
+    let session = Session {
+        token: token.clone(),
+        handle: handle.clone(),
+        account_id: account_id.clone(),
+    };
+    let kept = Saved::change(&path, |saved| Ok(replace(saved, &server, session)));
+    let (replaced, lost) = match kept {
+        Ok(kept) => kept,
+        Err(error) => {
+            // Nobody can use a session that was not saved.
+            let _ = end(&server, token).await;
+            return Err(error);
+        }
+    };
+    // Only now is there a new session to work with. The old one may have
+    // ended by itself, and a failure here must not hide the sign-in.
+    let ended = match replaced {
+        Some(old) => match end(&server, old.token).await {
+            Ok(()) => None,
+            Err(error) if error.code == ErrorCode::Unauthorized => None,
+            Err(_) => Some(
+                "The session this sign-in replaced could not be ended. It ends on the host after 30 minutes without use.",
+            ),
         },
-    );
-    saved.current = Some(server.clone());
-    saved.write(&path)?;
+        None => None,
+    };
     if let Some(name) = overriding()
         && io::stderr().is_terminal()
     {
@@ -230,8 +293,42 @@ async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiErro
     }
     Ok(report(json!({
         "signed_in": true, "server": server, "handle": handle, "account_id": account_id,
-        "overridden_by": overriding(),
+        "overridden_by": overriding(), "sessions_not_kept": lost, "note": ended,
     })))
+}
+
+/// Put a new session into the file. Returns the session it replaces, and a
+/// text about sessions of other servers that could not be kept.
+fn replace(
+    saved: Result<Saved, Unusable>,
+    server: &str,
+    session: Session,
+) -> (Saved, (Option<Session>, Option<String>)) {
+    let (mut saved, replaced, lost) = match saved {
+        Ok(mut saved) => {
+            let replaced = saved.sessions.remove(server);
+            (saved, replaced, None)
+        }
+        Err(Unusable::Exposed(mut old)) => {
+            let replaced = old.sessions.remove(server);
+            let servers: Vec<_> = old.sessions.into_keys().collect();
+            let lost = (!servers.is_empty()).then(|| {
+                format!(
+                    "Other users could read the file, so the sessions for these servers were removed: {}. Sign in there again; the old sessions end after 30 minutes without use.",
+                    servers.join(", ")
+                )
+            });
+            (Saved::default(), replaced, lost)
+        }
+        Err(Unusable::Damaged | Unusable::Unreadable) => (
+            Saved::default(),
+            None,
+            Some("The file could not be read, so the sessions for all other servers were lost. Sign in there again; the old sessions end after 30 minutes without use.".into()),
+        ),
+    };
+    saved.sessions.insert(server.to_owned(), session);
+    saved.current = Some(server.to_owned());
+    (saved, (replaced, lost))
 }
 
 /// Leave out what does not apply instead of printing null.
@@ -259,17 +356,19 @@ async fn logout(matches: &ArgMatches) -> Result<Value, ApiError> {
             .map_err(|error| rejected(error, &server, "ATOLL_SESSION"))?;
         return Ok(json!({"signed_out": true, "server": server, "ended_on_host": true}));
     }
-    let mut saved = Saved::load()?;
-    let server = server(matches, &saved)?;
-    let session = saved
-        .sessions
-        .remove(&server)
-        .ok_or_else(|| signed_out(&server))?;
-    if saved.current.as_ref() == Some(&server) {
-        saved.current = None;
-    }
+    let server = server(matches, &Saved::load()?)?;
     // Forget the secret first, so it is gone even if the host is away.
-    saved.write(&file()?)?;
+    let session = Saved::change(&file()?, |saved| {
+        let mut saved = saved?;
+        let session = saved
+            .sessions
+            .remove(&server)
+            .ok_or_else(|| signed_out(&server))?;
+        if saved.current.as_ref() == Some(&server) {
+            saved.current = None;
+        }
+        Ok((saved, session))
+    })?;
     let ended = match end(&server, session.token).await {
         Ok(()) => true,
         // This host issued the session and had already ended it.
@@ -382,13 +481,13 @@ mod tests {
     fn sessions_are_private_and_bound_to_their_server() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new/sessions.json");
-        assert!(Saved::read(&path).unwrap().current.is_none());
+        assert!(Saved::read(&path).ok().unwrap().current.is_none());
         let mut saved = Saved::default();
         saved
             .sessions
             .insert("https://a.test".into(), session("one"));
-        saved.write(&path).unwrap();
-        let read = Saved::read(&path).unwrap();
+        Saved::change(&path, |_| Ok((saved, ()))).unwrap();
+        let read = Saved::read(&path).ok().unwrap();
         assert_eq!(read.token("https://a.test:443/"), Some("one"));
         assert_eq!(read.token("https://b.test"), None);
         assert_eq!(read.token("http://a.test"), None);
@@ -399,8 +498,53 @@ mod tests {
             assert_eq!(mode(&path), 0o600);
             assert_eq!(mode(path.parent().unwrap()), 0o700);
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-            let error = Saved::read(&path).err().unwrap();
+            let error = ApiError::from(Saved::read(&path).err().unwrap());
             assert!(error.message.contains("chmod 600"));
         }
+    }
+
+    #[test]
+    fn a_change_starts_from_what_is_in_the_file_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let login = |server: &'static str, token: &'static str| {
+            Saved::change(&path, move |saved| {
+                Ok(replace(saved, server, session(token)))
+            })
+            .unwrap()
+        };
+        // Many sign-ins at once: each one keeps what the others wrote.
+        std::thread::scope(|threads| {
+            for server in ["https://a.test", "https://b.test", "https://c.test"] {
+                threads.spawn(move || login(server, "first"));
+            }
+        });
+        let saved = Saved::read(&path).ok().unwrap();
+        assert_eq!(saved.sessions.len(), 3);
+
+        // A second sign-in hands back the session it replaces.
+        let (replaced, lost) = login("https://a.test", "second");
+        assert_eq!(replaced.unwrap().token, "first");
+        assert!(lost.is_none());
+        // One that fails leaves the file as it was.
+        let failed = Saved::change(&path, |_| Err::<(Saved, ()), _>(invalid("no")));
+        assert!(failed.is_err());
+        let saved = Saved::read(&path).ok().unwrap();
+        assert_eq!(saved.token("https://a.test"), Some("second"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            let (replaced, lost) = login("https://a.test", "third");
+            assert_eq!(replaced.unwrap().token, "second");
+            let lost = lost.unwrap();
+            assert!(lost.contains("https://b.test") && lost.contains("https://c.test"));
+            assert!(!lost.contains("first"));
+        }
+        fs::write(&path, "{").unwrap();
+        let (replaced, lost) = login("https://a.test", "fourth");
+        assert!(replaced.is_none());
+        assert!(lost.unwrap().contains("all other servers"));
     }
 }
