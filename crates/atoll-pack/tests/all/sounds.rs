@@ -224,3 +224,22 @@ fn a_registry_from_before_measured_lengths_is_accepted_without_placed_sounds() {
             .is_none()
     );
 }
+
+#[test]
+fn too_many_placed_sounds_in_one_chunk_block_the_pack() {
+    let (mut content, blobs) = release(OGG);
+    for n in 0..32 {
+        let mut copy = content.entry(id(3)).unwrap().clone();
+        copy.id = id(40 + n);
+        copy.key = format!("harbor:pier/{n}").parse().unwrap();
+        content.entries.push(copy);
+    }
+    let error = compile(&content, &blobs, CompileOptions::new(Target::Java26_4_1)).unwrap_err();
+    assert_eq!(error.diagnostics.len(), 1);
+    assert_eq!(error.diagnostics[0].code, DiagnosticCode::LimitExceeded);
+    let message = &error.diagnostics[0].message;
+    assert!(
+        message.starts_with("33 placed sounds reach chunk ") && message.contains("of map harbor"),
+        "{message}"
+    );
+}

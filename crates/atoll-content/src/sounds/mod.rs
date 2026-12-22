@@ -29,6 +29,15 @@ pub const MAX_SOUND_INTERVAL: u32 = 1_728_000;
 pub const MAX_SOUND_RADIUS: f32 = 256.0;
 /// Largest horizontal extent of a region in blocks. Use `everywhere` beyond it.
 pub const MAX_SOUND_REGION: f64 = 1024.0;
+/// Most placed sounds that a viewer in one chunk can be in reach of. Biome and
+/// `everywhere` areas count in every chunk of their place.
+pub const MAX_SOUNDS_PER_CHUNK: usize = 32;
+/// Most chunks that the points and regions of one release cover, counting a
+/// chunk once per placed sound.
+pub const MAX_SOUND_CHUNKS: u64 = 131_072;
+/// Most scheduled starts for one viewer in one tick. The rest follow in the
+/// next ticks.
+pub const MAX_SOUND_STARTS: usize = 16;
 
 const WORLD_LIMIT: f64 = 30_000_000.0;
 const MAX_VOLUME: f32 = 16.0;
@@ -112,6 +121,15 @@ pub enum SoundPlacement {
         /// Server group.
         group: GroupId,
     },
+}
+
+impl std::fmt::Display for SoundPlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Map { map } => write!(f, "map {map}"),
+            Self::Group { group } => write!(f, "group {group}"),
+        }
+    }
 }
 
 impl SoundPlacement {

@@ -370,7 +370,13 @@ pub(super) fn package(
 fn unplaced(renderer: &Renderer<'_>) -> Result<Vec<Diagnostic>, Diagnostic> {
     let sounds =
         SoundRegistry::compile(renderer.content, &renderer.recordings).map_err(|error| {
-            Diagnostic::error(DiagnosticCode::InvalidAsset, "/entries", error.to_string())
+            let code = match error {
+                SoundError::Crowded { .. } | SoundError::Chunks { .. } => {
+                    DiagnosticCode::LimitExceeded
+                }
+                _ => DiagnosticCode::InvalidAsset,
+            };
+            Diagnostic::error(code, "/entries", error.to_string())
         })?;
     let entries = renderer.content.entries.iter().enumerate();
     Ok(entries

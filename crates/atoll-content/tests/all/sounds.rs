@@ -515,3 +515,93 @@ fn emitters_are_checked_at_the_authored_field() {
             .any(|d| d.code == DiagnosticCode::WrongReferenceKind)
     );
 }
+
+fn everywhere(sound: usize) -> Value {
+    json!({"sound":id(sound),"area":{"kind":"everywhere"}})
+}
+
+#[test]
+fn a_crowded_chunk_is_refused_with_its_place_and_count() {
+    let compile = |emitters| SoundRegistry::compile(&content(emitters), &recordings());
+    // Ten in the whole map, ten in a biome and twelve in chunks 4 to 5.
+    let mut emitters: Vec<_> = (0..10).map(|_| everywhere(TRACK)).collect();
+    emitters.extend(
+        (0..10)
+            .map(|_| json!({"sound":id(BELL),"area":{"kind":"biome","biome":"minecraft:plains"}})),
+    );
+    emitters.extend((0..12).map(|_| region(BELL, "ambient", 64.0, 90.0)));
+    compile(emitters.clone()).unwrap();
+    let mut nether = region(BELL, "ambient", 80.0, 90.0);
+    nether["world"] = json!("minecraft:the_nether");
+    emitters.push(nether);
+    let error = compile(emitters.clone()).unwrap_err();
+    assert_eq!(
+        error,
+        SoundError::Crowded {
+            place: map("harbor"),
+            chunk: "chunk 5, 1".into(),
+            count: 33,
+            limit: MAX_SOUNDS_PER_CHUNK,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "33 placed sounds reach chunk 5, 1 of map harbor. The limit is 32"
+    );
+    // Another place or a distant chunk does not count.
+    emitters.pop();
+    emitters.push(region(BELL, "ambient", 640.0, 650.0));
+    let mut quarry = everywhere(TRACK);
+    quarry["place"] = json!(map("quarry"));
+    emitters.push(quarry);
+    compile(emitters).unwrap();
+    let error = compile((0..33).map(|_| everywhere(TRACK)).collect()).unwrap_err();
+    assert!(error.to_string().contains("every chunk of map harbor"));
+}
+
+#[test]
+fn the_total_area_of_a_release_is_bounded() {
+    // 65 by 65 chunks each, far enough apart not to overlap.
+    let large = |n: u32| {
+        let x = 2048 * n;
+        json!({"sound":id(TRACK),"area":{"kind":"region","min":[x,0,0],"max":[x + 1024,1,1024]}})
+    };
+    let compile = |n| SoundRegistry::compile(&content((0..n).map(large).collect()), &recordings());
+    compile(31).unwrap();
+    assert_eq!(
+        compile(32).unwrap_err(),
+        SoundError::Chunks {
+            count: 32 * 65 * 65,
+            limit: MAX_SOUND_CHUNKS,
+        }
+    );
+}
+
+#[test]
+fn starts_per_tick_are_bounded_and_the_rest_follow() {
+    let point = json!({"sound":id(BELL),"repeat":false,
+        "area":{"kind":"point","position":[0,10,8],"radius":6}});
+    let mut placed = director(vec![point; 20], 1);
+    let a = player(1);
+    assert_eq!(placed.advance(&[at(a, 0.0)]).len(), MAX_SOUND_STARTS);
+    assert_eq!(placed.advance(&[at(a, 0.0)]).len(), 20 - MAX_SOUND_STARTS);
+    assert!(placed.advance(&[at(a, 0.0)]).is_empty());
+    assert_eq!(placed.work().due, 20);
+    // Sounds that follow the viewer share one instance and one packet.
+    let mut shared = director((0..32).map(|_| everywhere(TRACK)).collect(), 1);
+    assert_eq!(shared.advance(&[at(a, 0.0)]).len(), 1);
+    assert_eq!((shared.active(a), shared.work().due), (32, 32));
+}
+
+#[test]
+fn a_recording_longer_than_its_interval_overlaps_itself() {
+    let mut emitter = region(TRACK, "ambient", 0.0, 20.0);
+    emitter["interval_ticks"] = json!(10);
+    let mut director = director(vec![emitter], 1);
+    let a = player(1);
+    let mut starts = 0;
+    for _ in 0..20 {
+        starts += director.advance(&[at(a, 5.0)]).len();
+    }
+    assert_eq!(starts, 2);
+}

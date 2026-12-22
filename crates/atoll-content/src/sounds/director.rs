@@ -14,8 +14,8 @@ use std::{
 use atoll_types::{ContentId, PlayerId};
 
 use super::{
-    MIN_SOUND_INTERVAL, RegisteredEmitter, SoundArea, SoundChannel, SoundError, SoundPlacement,
-    SoundRegistry, valid_pitch, valid_position, valid_volume,
+    MAX_SOUND_STARTS, MIN_SOUND_INTERVAL, RegisteredEmitter, SoundArea, SoundChannel, SoundError,
+    SoundPlacement, SoundRegistry, valid_pitch, valid_position, valid_volume,
 };
 use crate::Key;
 
@@ -373,12 +373,13 @@ impl SoundDirector {
             tick,
             viewer,
         };
-        self.work.due += clock.start(state, true, &left, out);
+        let mut budget = MAX_SOUND_STARTS;
+        self.work.due += clock.start(state, true, &left, &mut budget, out);
         for owner in &left {
             state.end(*owner, tick);
         }
         state.reap(viewer, tick, out);
-        self.work.due += clock.start(state, false, &left, out);
+        self.work.due += clock.start(state, false, &left, &mut budget, out);
         // An explicit playback without another start is over once silent.
         state.uses.retain(|owner, u| {
             matches!(owner, Owner::Emitter(_)) || u.next.is_some() || u.until > tick
@@ -528,12 +529,14 @@ struct Clock {
 }
 
 impl Clock {
-    /// Start every due use of one kind and return how many were due.
+    /// Start the due uses of one kind while the budget lasts. Returns how many
+    /// were handled. The others stay due.
     fn start(
         &self,
         state: &mut Viewer,
         follow: bool,
         left: &BTreeSet<Owner>,
+        budget: &mut usize,
         out: &mut Vec<SoundCommand>,
     ) -> u64 {
         let due: Vec<_> = state
@@ -546,38 +549,65 @@ impl Clock {
             })
             .map(|(owner, _)| *owner)
             .collect();
+        // Running instances of sounds that follow the viewer. One pass here
+        // replaces a search through all uses for every due sound.
+        let mut running: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        if follow && !due.is_empty() {
+            for (owner, u) in &state.uses {
+                if u.follows() && u.until > self.tick {
+                    running
+                        .entry((u.event.clone(), u.channel))
+                        .or_default()
+                        .insert((u.until, u.next, *owner));
+                }
+            }
+        }
+        let mut handled = 0;
         for owner in &due {
-            // The running instance of a sound that follows the viewer.
-            let running = state.uses.get(owner).filter(|_| follow).and_then(|own| {
-                state
-                    .uses
-                    .iter()
-                    .filter(|(other, u)| {
-                        *other != owner
-                            && u.follows()
-                            && u.is(&own.event, own.channel)
-                            && u.until > self.tick
-                    })
-                    .map(|(_, u)| (u.until, u.next))
-                    .max()
-            });
             let Some(own) = state.uses.get_mut(owner) else {
                 continue;
             };
-            own.next = own.interval.map(|interval| self.tick + interval);
-            if self.unit(*owner) >= f64::from(own.chance) {
-                continue;
+            let shared = running.get(&(own.event.clone(), own.channel));
+            // Every owner appears once, so this looks at two entries at most.
+            let other = shared.and_then(|shared| {
+                shared
+                    .iter()
+                    .rev()
+                    .find(|(_, _, other)| other != owner)
+                    .map(|(until, next, _)| (*until, *next))
+            });
+            let plays = self.unit(*owner) < f64::from(own.chance);
+            if plays && other.is_none() {
+                if *budget == 0 {
+                    // Still due in the next tick.
+                    continue;
+                }
+                *budget -= 1;
             }
-            if let Some((until, next)) = running {
-                own.until = until;
-                // Start again together with the instance this use joined.
-                own.next = own.interval.map(|_| next.unwrap_or(until).max(until));
-            } else {
-                own.until = self.tick + own.duration;
-                out.push(own.start(self.viewer, self.variant(*owner)));
+            handled += 1;
+            let before = (own.until, own.next, *owner);
+            own.next = own.interval.map(|interval| self.tick + interval);
+            if plays {
+                if let Some((until, next)) = other {
+                    own.until = until;
+                    // Start again together with the instance this use joined.
+                    own.next = own.interval.map(|_| next.unwrap_or(until).max(until));
+                } else {
+                    own.until = self.tick + own.duration;
+                    out.push(own.start(self.viewer, self.variant(*owner)));
+                }
+            }
+            if follow {
+                let after = (own.until, own.next, *owner);
+                let pair = (own.event.clone(), own.channel);
+                let shared = running.entry(pair).or_default();
+                shared.remove(&before);
+                if after.0 > self.tick {
+                    shared.insert(after);
+                }
             }
         }
-        due.len() as u64
+        handled
     }
 
     fn unit(&self, owner: Owner) -> f64 {

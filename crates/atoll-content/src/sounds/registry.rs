@@ -6,7 +6,10 @@ use atoll_types::ContentId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MIN_SOUND_INTERVAL, SoundArea, SoundEmitter, SoundPlacement};
+use super::{
+    MAX_SOUND_CHUNKS, MAX_SOUNDS_PER_CHUNK, MIN_SOUND_INTERVAL, SoundArea, SoundEmitter,
+    SoundPlacement,
+};
 use crate::{AssetHash, ContentSet, Definition, Key, Severity, Sound, SoundSource};
 
 /// Attenuation distance the client uses when a variant names none.
@@ -24,7 +27,7 @@ pub struct Recording {
 }
 
 /// A sound cannot be resolved or played.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SoundError {
     /// The release content did not pass validation.
     #[error("The sounds of this release failed validation")]
@@ -32,6 +35,28 @@ pub enum SoundError {
     /// A recording has no measured length.
     #[error("A recording of this release was not measured. Build the pack again")]
     Recording,
+    /// Too many placed sounds reach one chunk.
+    #[error("{count} placed sounds reach {chunk} of {place}. The limit is {limit}")]
+    Crowded {
+        /// Map or group.
+        place: SoundPlacement,
+        /// The chunk by its chunk coordinates, or every chunk.
+        chunk: String,
+        /// Placed sounds in reach, with the biome that has the most.
+        count: usize,
+        /// [`MAX_SOUNDS_PER_CHUNK`].
+        limit: usize,
+    },
+    /// The areas of the release are too large in total.
+    #[error(
+        "The points and regions of this release cover {count} chunks in total. The limit is {limit}. Use `everywhere` or smaller areas"
+    )]
+    Chunks {
+        /// Covered chunks, once per placed sound.
+        count: u64,
+        /// [`MAX_SOUND_CHUNKS`].
+        limit: u64,
+    },
     /// No active sound with this identity.
     #[error("Unknown sound")]
     Unknown,
@@ -89,28 +114,44 @@ struct Index {
     everywhere: Vec<usize>,
 }
 
+/// First and last chunk of a bounded area, inclusive.
+fn cells(area: &SoundArea) -> Option<([i32; 2], [i32; 2])> {
+    let (min, max) = match area {
+        SoundArea::Point { position, radius } => {
+            let r = f64::from(*radius);
+            (position.map(|v| v - r), position.map(|v| v + r))
+        }
+        SoundArea::Region { min, max } => (*min, *max),
+        SoundArea::Biome { .. } | SoundArea::Everywhere {} => return None,
+    };
+    Some((
+        [chunk(min[0]), chunk(min[2])],
+        [chunk(max[0]), chunk(max[2])],
+    ))
+}
+
+/// Number of chunks that [`cells`] spans.
+fn covered(area: &SoundArea) -> u64 {
+    cells(area).map_or(0, |(min, max)| {
+        (0..2)
+            .map(|axis| u64::from(max[axis].abs_diff(min[axis])) + 1)
+            .product()
+    })
+}
+
 impl Index {
     fn insert(&mut self, slot: usize, area: &SoundArea) {
-        let (min, max) = match area {
-            SoundArea::Point { position, radius } => {
-                let r = f64::from(*radius);
-                (position.map(|v| v - r), position.map(|v| v + r))
+        if let Some((min, max)) = cells(area) {
+            for x in min[0]..=max[0] {
+                for z in min[1]..=max[1] {
+                    self.cells.entry([x, z]).or_default().push(slot);
+                }
             }
-            SoundArea::Region { min, max } => (*min, *max),
-            SoundArea::Biome { biome } => {
-                let name = short(biome.as_str()).to_owned();
-                self.biomes.entry(name).or_default().push(slot);
-                return;
-            }
-            SoundArea::Everywhere {} => {
-                self.everywhere.push(slot);
-                return;
-            }
-        };
-        for x in chunk(min[0])..=chunk(max[0]) {
-            for z in chunk(min[2])..=chunk(max[2]) {
-                self.cells.entry([x, z]).or_default().push(slot);
-            }
+        } else if let SoundArea::Biome { biome } = area {
+            let name = short(biome.as_str()).to_owned();
+            self.biomes.entry(name).or_default().push(slot);
+        } else {
+            self.everywhere.push(slot);
         }
     }
 
@@ -137,6 +178,43 @@ fn short(name: &str) -> &str {
 struct Site {
     any: Index,
     worlds: HashMap<String, Index>,
+}
+
+impl Site {
+    /// The most emitters in reach of one chunk, and that chunk unless none has
+    /// a point or region. Every named dimension adds to the emitters without.
+    fn busiest(&self) -> (usize, Option<[i32; 2]>) {
+        let any = &self.any;
+        let cell = any.cells.iter().map(|(at, near)| (near.len(), *at)).max();
+        let biome = any.biomes.values().map(Vec::len).max();
+        let none = Index::default();
+        std::iter::once(&none)
+            .chain(self.worlds.values())
+            .map(|own| {
+                let shared = |at: &[i32; 2]| any.cells.get(at).map_or(0, Vec::len);
+                // The coordinates make the reported chunk deterministic.
+                let cell = own
+                    .cells
+                    .iter()
+                    .map(|(at, near)| (near.len() + shared(at), *at))
+                    .max()
+                    .max(cell);
+                let shared = |name: &str| any.biomes.get(name).map_or(0, Vec::len);
+                let biome = own
+                    .biomes
+                    .iter()
+                    .map(|(name, inside)| inside.len() + shared(name))
+                    .max()
+                    .max(biome);
+                let near = cell.map_or(0, |(near, _)| near) + biome.unwrap_or(0);
+                (
+                    near + any.everywhere.len() + own.everywhere.len(),
+                    cell.map(|(_, at)| at),
+                )
+            })
+            .max()
+            .unwrap_or_default()
+    }
 }
 
 /// Immutable sounds and emitters of one release.
@@ -192,6 +270,21 @@ impl SoundRegistry {
             }
         }
 
+        let count: u64 = entries
+            .iter()
+            .filter_map(|entry| match &entry.definition {
+                Definition::SoundEmitter(emitter) => Some(covered(&emitter.area)),
+                _ => None,
+            })
+            .sum();
+        // Checked before the index allocates anything.
+        if count > MAX_SOUND_CHUNKS {
+            return Err(SoundError::Chunks {
+                count,
+                limit: MAX_SOUND_CHUNKS,
+            });
+        }
+
         let mut registry = Self {
             sounds,
             ..Self::default()
@@ -225,6 +318,20 @@ impl SoundRegistry {
                     .unwrap_or(duration)
                     .max(MIN_SOUND_INTERVAL),
             });
+        }
+        for (place, site) in &registry.sites {
+            let (count, chunk) = site.busiest();
+            if count > MAX_SOUNDS_PER_CHUNK {
+                return Err(SoundError::Crowded {
+                    place: place.clone(),
+                    chunk: chunk.map_or_else(
+                        || "every chunk".to_owned(),
+                        |[x, z]| format!("chunk {x}, {z}"),
+                    ),
+                    count,
+                    limit: MAX_SOUNDS_PER_CHUNK,
+                });
+            }
         }
         Ok(registry)
     }
