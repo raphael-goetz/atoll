@@ -1,0 +1,227 @@
+//! Server-owned inventory menus in a running engine, observed and clicked
+//! through real Java packets.
+
+use std::{error::Error, time::Duration};
+
+use atoll_pumpkin::{
+    Engine, EngineConfig, MenuEvent, MenuEventKind, MenuStack, MenuView, WorldKind,
+};
+use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_types::PlayerId;
+use atoll_wire::menus::{ClickMode, WindowPacket, WindowStack};
+use serde_json::json;
+use tokio::{
+    sync::mpsc::UnboundedReceiver,
+    time::{Instant, sleep, timeout},
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+const WAIT: Duration = Duration::from_secs(20);
+const BUY: u32 = 1;
+const NEXT: u32 = 2;
+
+/// A one-row shop page as a host would render it from Kraken data.
+fn page(title: &str, ware: &str, price: i64) -> MenuView {
+    MenuView {
+        title: json!({"text": title}),
+        rows: 1,
+        slots: vec![
+            MenuStack {
+                index: 0,
+                item: "minecraft:gold_ingot".into(),
+                model: None,
+                count: 1,
+                name: json!({"text": format!("{ware} {price}")}),
+                action: Some(BUY),
+            },
+            MenuStack {
+                index: 4,
+                item: "minecraft:paper".into(),
+                model: None,
+                count: 1,
+                name: json!({"text": "Info"}),
+                action: None,
+            },
+            MenuStack {
+                index: 8,
+                item: "minecraft:arrow".into(),
+                model: None,
+                count: 1,
+                name: json!({"text": "Next"}),
+                action: Some(NEXT),
+            },
+        ],
+    }
+}
+
+struct Window {
+    id: i32,
+    state: i32,
+    slots: Vec<Option<WindowStack>>,
+    carried: Option<WindowStack>,
+}
+
+/// The next full contents, after an optional window open with this title.
+async fn contents(bot: &mut Bot, title: Option<&str>) -> Result<Window> {
+    if let Some(title) = title {
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title: t, .. }) if t == title),
+            WAIT,
+        )
+        .await?;
+    }
+    let mut latest = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Content { .. })),
+            WAIT,
+        )
+        .await?;
+    // Take the newest contents once the server has settled.
+    sleep(Duration::from_millis(150)).await;
+    while let Ok(event) = bot.events().try_recv() {
+        if matches!(event, BotEvent::Window(WindowPacket::Content { .. })) {
+            latest = event;
+        }
+    }
+    match latest {
+        BotEvent::Window(WindowPacket::Content {
+            window,
+            state,
+            slots,
+            carried,
+        }) => Ok(Window {
+            id: window,
+            state,
+            slots,
+            carried,
+        }),
+        _ => unreachable!(),
+    }
+}
+
+fn name(window: &Window, slot: usize) -> Option<&str> {
+    window.slots.get(slot)?.as_ref()?.name.as_deref()
+}
+
+/// Nothing left its slot: the menu row is intact, the player's own 36 slots
+/// are empty and the cursor holds nothing.
+fn intact(window: &Window, ware: &str) {
+    assert_eq!(window.slots.len(), 9 + 36);
+    assert_eq!(name(window, 0), Some(ware));
+    assert_eq!(name(window, 4), Some("Info"));
+    assert_eq!(name(window, 8), Some("Next"));
+    assert!(window.slots[9..].iter().all(Option::is_none));
+    assert!(window.carried.is_none());
+}
+
+async fn event(events: &mut UnboundedReceiver<MenuEvent>) -> Result<MenuEvent> {
+    Ok(timeout(WAIT, events.recv())
+        .await?
+        .ok_or("menu events closed")?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        view_distance: 2,
+        simulation_distance: 2,
+        world: WorldKind::Flat,
+        ..Default::default()
+    })
+    .await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
+    let viewer = PlayerId(bot.uuid());
+    let joined = Instant::now();
+    while engine.online_players().is_empty() && joined.elapsed() < WAIT {
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(menus.open(viewer, &page("Shop 1/2", "Gold", 5))?, 1);
+    let first = contents(&mut bot, Some("Shop 1/2")).await?;
+    intact(&first, "Gold 5");
+
+    // An allowed click runs its action exactly once, at revision 1.
+    bot.click(first.id, first.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    let clicked = event(&mut events).await?;
+    assert_eq!(
+        (clicked.player, clicked.revision, clicked.kind),
+        (viewer, 1, MenuEventKind::Action(BUY))
+    );
+    let after = contents(&mut bot, None).await?;
+    intact(&after, "Gold 5");
+
+    // An updated bound entry is visible in place under a new revision.
+    assert_eq!(menus.update(viewer, &page("Shop 1/2", "Gold", 7))?, 2);
+    let updated = contents(&mut bot, None).await?;
+    intact(&updated, "Gold 7");
+
+    // A click against the previous contents is stale: refused, no action.
+    bot.click(after.id, after.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Refused);
+    let mut current = contents(&mut bot, None).await?;
+    intact(&current, "Gold 7");
+
+    // Drags, shift-clicks, hotbar swaps, throws, right clicks and clicks on
+    // decoration or the player's own slots never run an action or move a stack.
+    let refused: [(i16, i8, ClickMode); 9] = [
+        (-999, 0, ClickMode::QuickCraft),
+        (0, 1, ClickMode::QuickCraft),
+        (-999, 2, ClickMode::QuickCraft),
+        (0, 0, ClickMode::QuickMove),
+        (0, 0, ClickMode::Swap),
+        (0, 0, ClickMode::Throw),
+        (0, 1, ClickMode::Pickup),
+        (4, 0, ClickMode::Pickup),
+        (20, 0, ClickMode::Pickup),
+    ];
+    for (slot, button, mode) in refused {
+        bot.click(current.id, current.state, slot, button, mode)
+            .await?;
+        let seen = event(&mut events).await?;
+        assert_eq!(
+            seen.kind,
+            MenuEventKind::Refused,
+            "{slot} {button} {mode:?}"
+        );
+        current = contents(&mut bot, None).await?;
+        intact(&current, "Gold 7");
+    }
+
+    // A page switch (and a locale switch, which changes the title) reopens
+    // the window with the other page's contents.
+    bot.click(current.id, current.state, 8, 0, ClickMode::Pickup)
+        .await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Action(NEXT));
+    assert_eq!(menus.update(viewer, &page("Laden 2/2", "Silber", 3))?, 3);
+    let second = contents(&mut bot, Some("Laden 2/2")).await?;
+    intact(&second, "Silber 3");
+    assert_ne!(second.id, current.id);
+    // The old window's state is stale after the switch.
+    bot.click(second.id, current.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Refused);
+    let latest = contents(&mut bot, None).await?;
+    bot.click(latest.id, latest.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    let bought = event(&mut events).await?;
+    assert_eq!(
+        (bought.revision, bought.kind),
+        (3, MenuEventKind::Action(BUY))
+    );
+
+    // Every click produced exactly one event.
+    sleep(Duration::from_millis(300)).await;
+    assert!(events.try_recv().is_err());
+    menus.close(viewer)?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Closed);
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

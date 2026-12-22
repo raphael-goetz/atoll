@@ -1,0 +1,405 @@
+//! Server-owned inventory menus. The host renders a [`MenuView`] (title,
+//! rows, decorative stacks and the action ID of each clickable slot) and the
+//! engine shows it in a generic chest window. Stacks never move: every click,
+//! drag, shift-click, hotbar swap, throw and clone is answered with a full
+//! resync. Only a plain left click on a slot with an action, made against the
+//! window state the server sent last, reports that action, once, together
+//! with the server-owned view revision. Patch P064 exposes the state ID the
+//! client clicked against.
+
+use std::{
+    any::Any,
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering},
+};
+
+use atoll_types::PlayerId;
+use pumpkin_core::{entity::player::Player, server::Server};
+use pumpkin_data::{
+    data_component_impl::{CustomNameImpl, ItemModelImpl},
+    item::Item,
+    item_stack::ItemStack,
+    screen::WindowType,
+};
+use pumpkin_inventory::{
+    Inventory,
+    inventory::SimpleInventory,
+    player::player_inventory::PlayerInventory,
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
+    slot::NormalSlot,
+};
+use pumpkin_protocol::java::server::play::SlotActionType;
+use pumpkin_util::text::TextComponent;
+use serde_json::Value as Json;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::{EngineError, RunningEngine};
+
+/// One displayed stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuStack {
+    /// Zero-based row-major slot.
+    pub index: u8,
+    /// Vanilla item shown, such as `minecraft:paper`.
+    pub item: String,
+    /// `minecraft:item_model` for a custom icon from the release's pack.
+    pub model: Option<String>,
+    /// Stack count, 1 to 64.
+    pub count: u8,
+    /// Java text component for the stack name.
+    pub name: Json,
+    /// Action reported for a valid click. Absent for decoration.
+    pub action: Option<u32>,
+}
+
+/// A complete window as the host rendered it for one viewer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuView {
+    /// Java text component for the window title, including any background
+    /// glyphs from the font allocator.
+    pub title: Json,
+    /// Number of nine-slot rows, 1 to 6.
+    pub rows: u8,
+    /// Occupied slots.
+    pub slots: Vec<MenuStack>,
+}
+
+/// What happened in an open menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEventKind {
+    /// A valid click on a slot bound to this action.
+    Action(u32),
+    /// A click was refused: stale, not a plain click, or on an unbound slot.
+    Refused,
+    /// The viewer closed the window or another window replaced it.
+    Closed,
+}
+
+/// One event of a menu session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuEvent {
+    /// Viewer.
+    pub player: PlayerId,
+    /// Server-owned view revision the event refers to.
+    pub revision: u64,
+    /// Outcome.
+    pub kind: MenuEventKind,
+}
+
+/// A menu operation was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum MenuError {
+    /// The engine stopped.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    /// The viewer is not online.
+    #[error("viewer offline")]
+    Offline,
+    /// The viewer has no menu of this runtime open.
+    #[error("no menu open")]
+    NotOpen,
+    /// The view is malformed: rows, slot index, count or item.
+    #[error("invalid menu view: {0}")]
+    Invalid(&'static str),
+}
+
+/// Cloneable handle to the menu runtime of one engine.
+#[derive(Clone)]
+pub struct Menus {
+    server: Weak<Server>,
+    events: mpsc::UnboundedSender<MenuEvent>,
+    open: Arc<Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>>,
+}
+
+impl std::fmt::Debug for Menus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Menus").finish_non_exhaustive()
+    }
+}
+
+struct MenuHandler {
+    behaviour: ScreenHandlerBehaviour,
+    inventory: Arc<SimpleInventory>,
+    actions: BTreeMap<usize, u32>,
+    revision: u64,
+    rows: u8,
+    title: Json,
+    viewer: PlayerId,
+    events: mpsc::UnboundedSender<MenuEvent>,
+    closed: bool,
+}
+
+fn window(rows: u8) -> Option<WindowType> {
+    Some(match rows {
+        1 => WindowType::Generic9x1,
+        2 => WindowType::Generic9x2,
+        3 => WindowType::Generic9x3,
+        4 => WindowType::Generic9x4,
+        5 => WindowType::Generic9x5,
+        6 => WindowType::Generic9x6,
+        _ => return None,
+    })
+}
+
+fn component(json: &Json) -> Result<TextComponent, MenuError> {
+    serde_json::from_value(json.clone()).map_err(|_| MenuError::Invalid("text component"))
+}
+
+type Rendered = (Vec<(usize, ItemStack)>, BTreeMap<usize, u32>);
+
+fn render(view: &MenuView) -> Result<Rendered, MenuError> {
+    window(view.rows).ok_or(MenuError::Invalid("rows"))?;
+    let size = usize::from(view.rows) * 9;
+    let mut stacks = Vec::with_capacity(view.slots.len());
+    let mut actions = BTreeMap::new();
+    for slot in &view.slots {
+        let index = usize::from(slot.index);
+        if index >= size || stacks.iter().any(|(i, _)| *i == index) {
+            return Err(MenuError::Invalid("slot index"));
+        }
+        if !(1..=64).contains(&slot.count) {
+            return Err(MenuError::Invalid("count"));
+        }
+        let item = Item::from_registry_key(&slot.item).ok_or(MenuError::Invalid("item"))?;
+        let mut stack = ItemStack::new(slot.count, item);
+        stack.set_data_component(CustomNameImpl {
+            name: component(&slot.name)?,
+        });
+        if let Some(model) = &slot.model {
+            stack.set_data_component(ItemModelImpl {
+                id: model.clone().into(),
+            });
+        }
+        stacks.push((index, stack));
+        if let Some(action) = slot.action {
+            actions.insert(index, action);
+        }
+    }
+    Ok((stacks, actions))
+}
+
+impl MenuHandler {
+    fn fill(&mut self, stacks: Vec<(usize, ItemStack)>) {
+        for i in 0..self.inventory.size() {
+            self.inventory.set_stack(i, ItemStack::EMPTY.clone());
+        }
+        for (index, stack) in stacks {
+            self.inventory.set_stack(index, stack);
+        }
+    }
+
+    fn emit(&self, kind: MenuEventKind) {
+        let _ = self.events.send(MenuEvent {
+            player: self.viewer,
+            revision: self.revision,
+            kind,
+        });
+    }
+}
+
+impl ScreenHandler for MenuHandler {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
+        &self.behaviour
+    }
+
+    fn get_behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
+        &mut self.behaviour
+    }
+
+    fn quick_move(&mut self, _: &dyn InventoryPlayer, _: i32) -> ItemStack {
+        ItemStack::EMPTY.clone()
+    }
+
+    fn on_slot_click(
+        &mut self,
+        slot_index: i32,
+        button: i32,
+        action_type: SlotActionType,
+        _: &dyn InventoryPlayer,
+    ) {
+        let current = self.behaviour.revision.load(Ordering::Relaxed) as i32;
+        let fresh = self.behaviour.click_revision.take() == Some(current);
+        let action =
+            (fresh && action_type == SlotActionType::Pickup && button == 0 && slot_index >= 0)
+                .then(|| self.actions.get(&(slot_index as usize)).copied())
+                .flatten();
+        self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
+        // Undo every client prediction: the cursor stays empty and no stack
+        // leaves its slot, in the menu or in the player's inventory.
+        *self
+            .behaviour
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        self.sync_state();
+    }
+
+    fn on_closed(&mut self, _: &dyn InventoryPlayer) {
+        // The cursor never holds a menu stack, so nothing is handed out.
+        *self
+            .behaviour
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        if !self.closed {
+            self.closed = true;
+            self.emit(MenuEventKind::Closed);
+        }
+    }
+}
+
+impl Menus {
+    fn player(&self, viewer: PlayerId) -> Result<Arc<Player>, MenuError> {
+        let server = self
+            .server
+            .upgrade()
+            .ok_or(MenuError::Engine(EngineError::InvalidConfig(
+                "engine stopped",
+            )))?;
+        server
+            .get_player_by_uuid(viewer.0)
+            .ok_or(MenuError::Offline)
+    }
+
+    /// Open a menu, replacing any open window. Returns view revision 1.
+    pub fn open(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
+        let (stacks, actions) = render(view)?;
+        let window = window(view.rows).ok_or(MenuError::Invalid("rows"))?;
+        let title = component(&view.title)?;
+        let player = self.player(viewer)?;
+        player.increment_screen_handler_sync_id();
+        let sync_id = player.screen_handler_sync_id.load(Ordering::Relaxed);
+        let inventory = Arc::new(SimpleInventory::new(usize::from(view.rows) * 9));
+        let mut behaviour = ScreenHandlerBehaviour::new(sync_id, Some(window));
+        behaviour.allow_grab_items = false;
+        behaviour.allow_put_items = false;
+        behaviour.container_slots = inventory.size();
+        let mut handler = MenuHandler {
+            behaviour,
+            inventory: Arc::clone(&inventory),
+            actions,
+            revision: 1,
+            rows: view.rows,
+            title: view.title.clone(),
+            viewer,
+            events: self.events.clone(),
+            closed: false,
+        };
+        for i in 0..inventory.size() {
+            let menu: Arc<dyn Inventory> = inventory.clone();
+            handler.add_slot(Arc::new(NormalSlot::new(menu, i)));
+        }
+        let own: Arc<dyn Inventory> = Arc::<PlayerInventory>::clone(&player.inventory);
+        handler.add_player_slots(&own);
+        handler.fill(stacks);
+        let handler = Arc::new(Mutex::new(handler));
+        self.open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(viewer.0, Arc::clone(&handler));
+        let shared: Arc<Mutex<dyn ScreenHandler>> = handler;
+        player.open_handled_screen_direct(shared, &title);
+        Ok(1)
+    }
+
+    /// Replace the contents of the open menu in place, for a page switch,
+    /// a locale change or an updated binding. A different row count or
+    /// title reopens the window, since the client cannot retitle one. Returns the new view revision. Clicks
+    /// made against the previous contents are refused.
+    pub fn update(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
+        let (stacks, actions) = render(view)?;
+        let player = self.player(viewer)?;
+        let handler = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&viewer.0)
+            .cloned()
+            .ok_or(MenuError::NotOpen)?;
+        let current = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if Arc::as_ptr(&current).cast::<()>() != Arc::as_ptr(&handler).cast::<()>() {
+            return Err(MenuError::NotOpen);
+        }
+        let mut menu = handler.lock().unwrap_or_else(PoisonError::into_inner);
+        if menu.closed {
+            return Err(MenuError::NotOpen);
+        }
+        if menu.rows != view.rows || menu.title != view.title {
+            let revision = menu.revision + 1;
+            menu.closed = true;
+            drop(menu);
+            self.open(viewer, view)?;
+            return self.set_revision(viewer, revision);
+        }
+        menu.revision += 1;
+        menu.actions = actions;
+        menu.fill(stacks);
+        menu.sync_state();
+        Ok(menu.revision)
+    }
+
+    fn set_revision(&self, viewer: PlayerId, revision: u64) -> Result<u64, MenuError> {
+        let handler = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&viewer.0)
+            .cloned()
+            .ok_or(MenuError::NotOpen)?;
+        handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .revision = revision;
+        Ok(revision)
+    }
+
+    /// Close the open menu of this runtime, if any.
+    pub fn close(&self, viewer: PlayerId) -> Result<(), MenuError> {
+        let player = self.player(viewer)?;
+        if self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&viewer.0)
+            .is_some()
+        {
+            player.close_handled_screen();
+        }
+        Ok(())
+    }
+}
+
+impl RunningEngine {
+    /// The client locale of an online player as a canonical tag such as `de-AT`.
+    pub fn player_locale(&self, player: PlayerId) -> Option<String> {
+        let player = self.server.get_player_by_uuid(player.0)?;
+        let raw = player.config.load().locale.replace('_', "-");
+        atoll_content::rich_text::normalize_locale(&raw)
+    }
+
+    /// Start the menu runtime. Events of every menu arrive on the receiver.
+    pub fn install_menus(&self) -> (Menus, mpsc::UnboundedReceiver<MenuEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        (
+            Menus {
+                server: Arc::downgrade(&self.server),
+                events,
+                open: Arc::default(),
+            },
+            receiver,
+        )
+    }
+}

@@ -19,6 +19,25 @@ pub(crate) fn announce(capabilities: &mut BTreeSet<String>) {
 pub(crate) async fn run(engine: &RunningEngine, lines: Vec<String>, actors: &mut Commands) {
     for line in lines {
         // The line itself stays out of the log; only its output is visible.
+        match actors
+            .menu
+            .handle(&line, |player| engine.player_locale(player))
+        {
+            Ok(true) => continue,
+            Err(error) => {
+                warn!(%error, "menu command rejected");
+                continue;
+            }
+            Ok(false) => {}
+        }
+        match actors.hud.handle(&line) {
+            Ok(true) => continue,
+            Err(error) => {
+                warn!(%error, "HUD command rejected");
+                continue;
+            }
+            Ok(false) => {}
+        }
         match actors.handle(&engine.actors(), &line).await {
             Ok(true) => continue,
             Err(error) => {

@@ -5,6 +5,8 @@ mod blocks;
 mod console;
 mod content;
 pub mod games;
+mod hud;
+mod menus;
 pub mod packs;
 mod runtime;
 

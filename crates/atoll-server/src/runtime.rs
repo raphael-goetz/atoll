@@ -234,6 +234,8 @@ async fn serve(
     }
     .context("starting server")?;
     crate::blocks::install(&engine, blocks.as_ref())?;
+    actors.hud = crate::hud::install(&engine, blocks.as_ref())?;
+    actors.menu = crate::menus::install(&engine, blocks.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

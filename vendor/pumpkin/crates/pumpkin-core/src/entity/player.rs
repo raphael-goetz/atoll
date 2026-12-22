@@ -8939,6 +8939,7 @@ impl Player {
                 .revision
                 .load(Ordering::Relaxed) as i32);
 
+        screen_handler.get_behaviour_mut().click_revision = Some(packet.revision.0);
         screen_handler.disable_sync();
         screen_handler.on_slot_click(
             i32::from(slot),
