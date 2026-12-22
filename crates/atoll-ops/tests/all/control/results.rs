@@ -184,3 +184,28 @@ async fn reading_results_takes_the_grant_for_player_records() {
         assert_eq!(analyst(&host).read(name, input).await, json!([]));
     }
 }
+
+#[tokio::test]
+async fn an_aborted_round_never_holds_a_best_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::arena(&host, Some(game)).await;
+    let snapshot = f.node.poll(&host).await;
+    let (first, second) = (&snapshot["assignments"][0], &snapshot["assignments"][1]);
+    let mut aborted = sealed(second, game, 5);
+    aborted["outcome"] = json!("aborted");
+    f.submit(&host, second, vec![aborted]).await.unwrap();
+    let input = json!({
+        "network_id":f.network, "game":"ring", "stat":"best_ticks", "order":"lowest"
+    });
+    let analyst = analyst(&host);
+    let read = || analyst.read("game.results.best", input.clone());
+    assert_eq!(read().await, json!([]));
+    f.submit(&host, first, vec![sealed(first, game, 90)])
+        .await
+        .unwrap();
+    let best = read().await;
+    assert_eq!(best.as_array().unwrap().len(), 1);
+    assert_eq!(best[0]["value"], 90);
+}

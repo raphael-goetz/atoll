@@ -186,8 +186,8 @@ revision of the instance's template pins.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's
-best round total of one statistic of a game over every stored round, lowest
-first by default or highest with `order = highest`; the parkour example
+best round total of one statistic of a game over every stored round that
+finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
 records its run times this way (`best_ticks`). Both need `players.read`,
 because they return player IDs with places and statistics. Because the records
 live in control, a best time survives restarts of the arena that played it.

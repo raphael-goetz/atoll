@@ -11478,7 +11478,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Each player's best round total of one statistic of a game, over all stored\nrounds, ordered best first (at most 256 players).",
+        "description": "Each player's best round total of one statistic of a game, over all stored\nrounds that finished, ordered best first (at most 256 players).",
         "properties": {
           "game": {
             "description": "Game identifier.",

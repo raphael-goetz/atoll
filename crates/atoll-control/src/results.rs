@@ -390,7 +390,7 @@ pub enum BestOrder {
 }
 
 /// Each player's best round total of one statistic of a game, over all stored
-/// rounds, ordered best first (at most 256 players).
+/// rounds that finished, ordered best first (at most 256 players).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListGameBests {
@@ -430,7 +430,11 @@ impl Query for ListGameBests {
         let mut best = std::collections::BTreeMap::<String, GameBest>::new();
         tx.visit(RESULTS, |(network, _), row| {
             let row = row.value;
-            if network != self.network_id || row.record.game != self.game {
+            // An aborted round holds partial totals, which would win `lowest`.
+            if network != self.network_id
+                || row.record.game != self.game
+                || row.record.outcome != RoundEnd::Finished
+            {
                 return Ok(());
             }
             let mut totals = std::collections::BTreeMap::<&str, i64>::new();
