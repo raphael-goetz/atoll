@@ -140,13 +140,16 @@ pub struct ActionCatalog {
     operations: BTreeMap<String, Operation>,
 }
 
+/// The kinds a server dispatches need only the editing capability, which the
+/// built-in developer and admin roles hold. The others need a capability that
+/// no built-in role grants, so a fresh installation refuses them at authoring.
 impl Default for ActionCatalog {
     fn default() -> Self {
         use DestinationKind::*;
         Self {
             destinations: [
-                (OpenMenu, "menus.open"),
-                (EmitEvent, "games.emit"),
+                (OpenMenu, "cms.write"),
+                (EmitEvent, "cms.write"),
                 (GiveKit, "kits.give"),
                 (GiveReward, "rewards.give"),
                 (Transfer, "routes.transfer"),

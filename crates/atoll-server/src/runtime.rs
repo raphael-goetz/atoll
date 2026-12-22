@@ -259,7 +259,7 @@ async fn serve(
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     crate::blocks::install(&engine, pinned.as_ref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
-    actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
+    actors.menu = crate::menus::install(&engine, pinned.as_ref(), games.clone())?;
     // Placed sounds play while this handle lives, which includes the drain.
     let sounds = crate::sounds::install(&engine, pinned.as_ref(), link.template())?;
     // Engine::start waits for the first complete tick. Require a second
