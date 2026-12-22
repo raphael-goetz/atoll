@@ -188,8 +188,9 @@ To change only the events of a destination, leave `url`, `format` and
 copied from a read, is refused: give the full address or leave it out.
 
 If `webhook-urls.key` is missing or does not fit, no destination with a sealed
-address can deliver. Attempts fail with `signing_key` in the history, and
-`webhook.create` and `webhook.update` name the file in their error. Atoll does
+address can deliver. Attempts fail with `signing_key` in the history.
+`webhook.update` names the file in its error, and so does `webhook.create` when
+the file is missing. A foreign key file is noticed only by the update. Atoll does
 not make a new key while sealed addresses exist, because that would make them
 unreadable for good. There are two ways out:
 
